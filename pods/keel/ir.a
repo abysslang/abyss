@@ -94,9 +94,12 @@ Graph :: struct {
         value := if ty == Ty.void_ { Val.none } else { self.value(ty, inst) }
         self.ops.push(op)
         self.results.push(value)
-        self.words.push(left)
-        self.words.push(right)
-        self.words.push(extra)
+        self.words.reserve(3)
+        words := self.words.ptr_at(self.words.len)
+        words[0] = left
+        words[1] = right
+        words[2] = extra
+        self.words.len = self.words.len + 3
         inst
     }
 
@@ -132,7 +135,7 @@ Graph :: struct {
                 self.uses.set(use as Use, Val.none)
                 use = use + 1
             }
-            first = id.next_id(Use, self.uses.values.len) as u32
+            first = self.uses.next_id() as u32
             for value in args { self.uses.add(value) }
             self.arg_space.set(at, args.len as u32)
         }
@@ -161,7 +164,7 @@ Graph :: struct {
         count := self.arg_count.get(at)
         first := self.arg_start.get(at)
         if count == self.arg_space.get(at) {
-            start := id.next_id(Use, self.uses.values.len) as u32
+            start := self.uses.next_id() as u32
             space := count * 2 + 1
             pos: u32 = 0
             while pos < count {
@@ -335,24 +338,24 @@ Function :: struct {
     }
 
     first_inst :: fn(self &Self, block Block) Inst {
-        self.layout.first.get(id.slot(block))
+        self.layout.ends(block).first
     }
 
     last_inst :: fn(self &Self, block Block) Inst {
-        self.layout.last.get(id.slot(block))
+        self.layout.ends(block).last
     }
 
     next_inst :: fn(self &Self, inst Inst) Inst {
-        self.layout.next.get(id.slot(inst))
+        self.layout.node(inst).next
     }
 
     prev_inst :: fn(self &Self, inst Inst) Inst {
-        self.layout.prev.get(id.slot(inst))
+        self.layout.node(inst).prev
     }
 
     inst_block :: fn(self &Self, inst Inst) Block {
         if id.slot(inst) >= self.graph.ops.len { ret Block.none }
-        self.layout.owner.get(id.slot(inst))
+        self.layout.node(inst).owner
     }
 
     opcode :: fn(self &Self, inst Inst) Op {
@@ -523,7 +526,7 @@ Function :: struct {
     }
 
     call :: fn(self &Self, symbol Symbol, ty Ty, args Slice(Val)) Val {
-        first := id.next_id(Use, self.graph.uses.values.len)
+        first := self.graph.uses.next_id()
         for value in args { self.graph.uses.add(value) }
         self.emit(Op.call, ty, symbol as u32, first as u32, args.len as u32)
     }

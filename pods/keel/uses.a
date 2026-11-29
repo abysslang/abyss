@@ -2,69 +2,72 @@ id :: @import("./id")
 Use :: id.Use
 Val :: id.Val
 
+Link :: struct {
+    value      Val
+    prev, next Use
+}
+
 Uses :: struct {
-    heads  Vec(Use)
-    values Vec(Val)
-    prev   Vec(Use)
-    next   Vec(Use)
+    heads Vec(Use)
+    links Vec(Link)
 
     new :: fn() Self {
-        .{
-            heads: Vec(Use).empty()
-            values: Vec(Val).empty()
-            prev: Vec(Use).empty()
-            next: Vec(Use).empty()
-        }
+        .{ heads: Vec(Use).empty(), links: Vec(Link).empty() }
     }
 
     destroy :: fn(self &Self) {
         self.heads.destroy()
-        self.values.destroy()
-        self.prev.destroy()
-        self.next.destroy()
+        self.links.destroy()
     }
 
     head :: fn(self &Self, value Val) Use {
         self.heads.get(id.slot(value))
     }
 
+    next_id :: fn(self &Self) Use { id.next_id(Use, self.links.len) }
+    node :: fn(self &Self, key Use) &Link { self.links.ptr_at(id.slot(key)) }
+
     set :: fn(self &Self, use Use, value Val) {
-        at := id.slot(use)
-        old := self.values.get(at)
+        if use == Use.none { ret }
+        link := self.node(use)
+        old := link.value
         if old == value { ret }
         if old != Val.none {
-            left := self.prev.get(at)
-            right := self.next.get(at)
+            left := link.prev
+            right := link.next
             if left == Use.none {
                 self.heads.set(id.slot(old), right)
             } else {
-                self.next.set(id.slot(left), right)
+                self.node(left).next = right
             }
-            if right != Use.none { self.prev.set(id.slot(right), left) }
+            if right != Use.none { self.node(right).prev = left }
         }
-        self.values.set(at, value)
-        self.prev.set(at, Use.none)
-        self.next.set(at, Use.none)
+        first := Use.none
         if value != Val.none {
-            first := self.head(value)
-            if first != Use.none { self.prev.set(id.slot(first), use) }
-            self.next.set(at, first)
+            first = self.head(value)
+            if first != Use.none { self.node(first).prev = use }
             self.heads.set(id.slot(value), use)
         }
+        *link = .{ value: value, prev: Use.none, next: first }
     }
 
     add :: fn(self &Self, value Val) u32 {
-        use := id.next_id(Use, self.values.len)
-        self.values.push(Val.none)
-        self.prev.push(Use.none)
-        self.next.push(Use.none)
-        self.set(use, value)
+        use := self.next_id()
+        self.links.grow()
+        first := Use.none
+        if value != Val.none {
+            first = self.head(value)
+            if first != Use.none { self.node(first).prev = use }
+            self.heads.set(id.slot(value), use)
+        }
+        *self.links.ptr_at(self.links.len) = .{ value: value, prev: Use.none, next: first }
+        self.links.len = self.links.len + 1
         use as u32
     }
 
     value :: fn(self &Self, use u32) Val {
         if use == Use.none as u32 { ret Val.none }
-        self.values.get(id.slot(use))
+        self.node(use as Use).value
     }
 
     replace :: fn(self &Self, from, to Val) {
