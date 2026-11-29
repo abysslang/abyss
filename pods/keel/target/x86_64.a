@@ -94,10 +94,16 @@ frame_disp :: fn(code &Buffer, reg, offset u64) {
 }
 
 reg_op :: fn(code &Buffer, opcode, dest, source u64) {
-    code.put(0x48 | ((dest >> 3) << 2) | (source >> 3), 1)
-    if opcode > 255 { code.put(0x0f, 1) }
-    code.put(opcode, 1)
-    code.put(0xc0 | ((dest & 7) << 3) | (source & 7), 1)
+    reg_op_width(code, opcode, dest, source, false)
+}
+
+reg_op_width :: fn(code &Buffer, opcode, dest, source u64, narrow bool) {
+    rex := (if narrow { 0x40 } else { 0x48 }) | ((dest >> 3) << 2) | (source >> 3)
+    if rex != 0x40 { code.put(rex, 1) }
+    modrm := 0xc0 | ((dest & 7) << 3) | (source & 7)
+    if opcode > 255 { code.put(0x0f | ((opcode & 255) << 8) | (modrm << 16), 3) } else {
+        code.put(opcode | (modrm << 8), 2)
+    }
 }
 
 normalize_reg :: fn(code &Buffer, ty Ty, reg u64) {
@@ -915,7 +921,8 @@ Encoder :: struct {
             profile.leave(span)
             ret
         }
-        space := count as u64 * 16
+        argc := count as u64 - pos
+        space := if argc <= 3 { 0 as u64 } else { argc * 16 }
         adjust_stack(code, space, true)
         args := Arguments.new()
         while pos < count as u64 {
@@ -923,8 +930,9 @@ Encoder :: struct {
             args.move(code, self.allocation.get(value), body.value_type(value), false)
             pos = pos + 1
         }
-        code.put(0xb0, 1)
-        code.put(args.sse, 1)
+        if not direct or self.air.get(target as ir.Symbol).kind == program.Kind.external {
+            code.put(0xb0 | (args.sse << 8), 2)
+        }
         if direct {
             code.put(0xe8, 1)
             self.image.relative(symbol, 4)
@@ -1091,8 +1099,9 @@ Encoder :: struct {
         99
     }
 
-    emit_alu_imm :: fn(code &Buffer, subop, dest u64, imm i64) {
-        code.put(0x48 | (dest >> 3), 1)
+    emit_alu_imm :: fn(code &Buffer, subop, dest u64, imm i64, narrow bool) {
+        rex := (if narrow { 0x40 } else { 0x48 }) | (dest >> 3)
+        if rex != 0x40 { code.put(rex, 1) }
         if imm >= -128 and imm <= 127 {
             code.put(0x83, 1)
             code.put(0xc0 | (subop << 3) | (dest & 7), 1)
@@ -1216,10 +1225,10 @@ Encoder :: struct {
         l_home := allocation.get(first)
         if Encoder.const_i32(body, second, &imm) {
             if Encoder.in_gp(l_home) {
-                Encoder.emit_alu_imm(code, 7, l_home, imm)
+                Encoder.emit_alu_imm(code, 7, l_home, imm, false)
             } else {
                 load_home(code, l_home, 0)
-                Encoder.emit_alu_imm(code, 7, 0, imm)
+                Encoder.emit_alu_imm(code, 7, 0, imm, false)
             }
             ret
         }
@@ -1267,7 +1276,7 @@ Encoder :: struct {
         Encoder.stride_log2(stride) < 4
     }
 
-    const_folds_into :: fn(body &Function, c_inst, next Inst, c_val Val) bool {
+    const_folds_into :: fn(body &Function, next Inst, c_val Val) bool {
         if next == Inst.none { ret false }
         nop := body.opcode(next)
         imm: i64 = 0
@@ -1516,13 +1525,13 @@ Encoder :: struct {
 
         if op == Op.constant and result != Val.none and not wide(ty) {
             if Encoder.single_use(body, result) and
-                Encoder.const_folds_into(body, inst, body.next_inst(inst), result) {
+                Encoder.const_folds_into(body, body.next_inst(inst), result) {
                 ret
             }
             home := self.allocation.get(result)
             if regalloc.in_register(home) and not regalloc.in_xmm(home) {
                 imm_reg(code, home, arg0 as u64 | ((arg1 as u64) << 32))
-                normalize_reg(code, ty, home)
+                if ty != Ty.u32_ { normalize_reg(code, ty, home) }
                 ret
             }
         }
@@ -1550,6 +1559,7 @@ Encoder :: struct {
             if opcode != 0 and not floating(operand_ty) {
                 to := self.allocation.get(result)
                 dest := if regalloc.in_register(to) { to } else { 0 }
+                narrow := ty == Ty.u32_
                 imm: i64 = 0
                 if op == Op.mul {
                     src_val := if Encoder.const_i32(body, second, &imm) {
@@ -1565,7 +1575,8 @@ Encoder :: struct {
                             load_home(code, l_home, dest)
                             dest
                         }
-                        code.put(0x48 | ((dest >> 3) << 2) | (src >> 3), 1)
+                        rex := (if narrow { 0x40 } else { 0x48 }) | ((dest >> 3) << 2) | (src >> 3)
+                        if rex != 0x40 { code.put(rex, 1) }
                         if imm >= -128 and imm <= 127 {
                             code.put(0x6b, 1)
                             code.put(0xc0 | ((dest & 7) << 3) | (src & 7), 1)
@@ -1575,7 +1586,7 @@ Encoder :: struct {
                             code.put(0xc0 | ((dest & 7) << 3) | (src & 7), 1)
                             code.put(imm as u64, 4)
                         }
-                        normalize_reg(code, ty, dest)
+                        if not narrow { normalize_reg(code, ty, dest) }
                         save_home(code, to, dest)
                         ret
                     }
@@ -1584,21 +1595,26 @@ Encoder :: struct {
                 if subop != 99 {
                     if Encoder.const_i32(body, second, &imm) {
                         load_home(code, self.allocation.get(first), dest)
-                        Encoder.emit_alu_imm(code, subop, dest, imm)
-                        normalize_reg(code, ty, dest)
+                        Encoder.emit_alu_imm(code, subop, dest, imm, narrow)
+                        if not narrow { normalize_reg(code, ty, dest) }
                         save_home(code, to, dest)
                         ret
                     }
                     if op != Op.sub and Encoder.const_i32(body, first, &imm) {
                         load_home(code, self.allocation.get(second), dest)
-                        Encoder.emit_alu_imm(code, subop, dest, imm)
-                        normalize_reg(code, ty, dest)
+                        Encoder.emit_alu_imm(code, subop, dest, imm, narrow)
+                        if not narrow { normalize_reg(code, ty, dest) }
                         save_home(code, to, dest)
                         ret
                     }
                 }
                 left := self.allocation.get(first)
                 right := self.allocation.get(second)
+                if op != Op.sub and to == right {
+                    swap := left
+                    left = right
+                    right = swap
+                }
                 rhs := if regalloc.in_register(right) and (to != right or left == right) {
                     right
                 } else {
@@ -1606,8 +1622,8 @@ Encoder :: struct {
                     1 as u64
                 }
                 load_home(code, left, dest)
-                reg_op(code, opcode, dest, rhs)
-                normalize_reg(code, ty, dest)
+                reg_op_width(code, opcode, dest, rhs, narrow)
+                if not narrow { normalize_reg(code, ty, dest) }
                 save_home(code, to, dest)
                 ret
             }
@@ -1619,7 +1635,9 @@ Encoder :: struct {
                     to := self.allocation.get(result)
                     dest := if Encoder.in_gp(to) { to } else { 0 }
                     load_home(code, self.allocation.get(first), dest)
-                    code.put(0x48 | (dest >> 3), 1)
+                    narrow := ty == Ty.u32_
+                    rex := (if narrow { 0x40 } else { 0x48 }) | (dest >> 3)
+                    if rex != 0x40 { code.put(rex, 1) }
                     code.put(0xc1, 1)
                     code.put(
                         (
@@ -1670,6 +1688,47 @@ Encoder :: struct {
                 offset {
                     disp: i64 = 0
                     if Encoder.can_fold_offset(body, inst, &disp) { ret }
+                    to := self.allocation.get(result)
+                    dest := if Encoder.in_gp(to) { to } else { 0 }
+                    base_home := self.allocation.get(first)
+                    base := if Encoder.in_gp(base_home) { base_home } else {
+                        load_home(code, base_home, 0)
+                        0 as u64
+                    }
+                    idx: i64 = 0
+                    if Encoder.const_i32(body, second, &idx) {
+                        disp = idx * arg2 as i64
+                        if disp >= -2147483648 and disp <= 2147483647 {
+                            if disp == 0 { move_reg(code, dest, base) } else {
+                                Encoder.emit_mem(
+                                    code
+                                    true
+                                    0
+                                    0
+                                    0x8d
+                                    dest
+                                    base
+                                    0
+                                    0
+                                    false
+                                    disp
+                                )
+                            }
+                            save_home(code, to, dest)
+                            ret
+                        }
+                    }
+                    scale := Encoder.stride_log2(arg2)
+                    if scale < 4 {
+                        index_home := self.allocation.get(second)
+                        reg := if Encoder.in_gp(index_home) { index_home } else {
+                            load_home(code, index_home, 1)
+                            1 as u64
+                        }
+                        Encoder.emit_mem(code, true, 0, 0, 0x8d, dest, base, reg, scale, true, 0)
+                        save_home(code, to, dest)
+                        ret
+                    }
                     self.load_value(code, first, 0)
                     self.load_value(code, second, 1)
                     if arg2 != 1 {
