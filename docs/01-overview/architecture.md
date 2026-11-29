@@ -70,11 +70,14 @@ Both native backends use the same AIR optimizations. Keel simplifies control flo
 (pruning unreachable blocks, collapsing trivial branches, simplifying invariant
 block parameters, threading jumps, and merging straight-line blocks), promotes
 local scalar stack slots to SSA values (carrying changing values through branches
-and loops as block arguments), folds expressions, and eliminates dead
-instructions, write-only stack slots, and unreachable program declarations
-in-place. Slots with escaping addresses or incompatible memory accesses stay in
-memory. The AIR builder folds fixed-width integer expressions when it can, and
-Keel runs these passes in an in-place fixed-point pipeline.
+and loops as block arguments), and reuses equivalent expressions within a block.
+The AIR builder folds fixed-width integer expressions when it can. After
+promotion, Keel folds newly exposed constants and recognizes rotates. It marks
+live values and stack writes together, then removes dead instructions and block
+arguments. Slots with escaping addresses or incompatible memory accesses stay in
+memory. Keel revisits the CFG when these changes expose new simplifications and
+limits the amount of code copied by inlining. Short, side-effect-free integer
+branches can inline as value selections.
 
 To inspect Abyss IR (AIR), run `abyssc --dump-air main.a`. The compiler
 finishes type checking and AIR optimization, then prints function bodies as basic blocks and SSA values, along

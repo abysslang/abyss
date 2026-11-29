@@ -11,32 +11,128 @@ ops :: @import("../ops")
 Program :: @import("../program").Program
 Workspace :: workspace.Workspace
 
-fold_body :: fn(body &ir.Function) bool {
-    cfg_hint := false
-    fold_body_with_cfg(body, &cfg_hint)
+Op :: ops.Op
+Val :: id.Val
+Inst :: id.Inst
+
+ValueKey :: struct {
+    left, right u32
+    op          Op
+    ty          ops.Ty
+    extra       u32
 }
 
-fold_body_with_cfg :: fn(body &ir.Function, cfg_hint &bool) bool {
+ValueEntry :: struct {
+    key   ValueKey
+    value Val
+    block id.Block
+}
+
+combine_rotate :: fn(body &ir.Function, inst Inst) {
+    ty := body.value_type(body.result(inst))
+    if ty != ops.Ty.u32_ and ty != ops.Ty.u64_ { ret }
+    left := body.defining_inst(body.operand_at(inst, Op.bor, 0))
+    right := body.defining_inst(body.operand_at(inst, Op.bor, 1))
+    if left == Inst.none or right == Inst.none { ret }
+    if body.opcode(left) == Op.shr {
+        swap := left
+        left = right
+        right = swap
+    }
+    if body.opcode(left) != Op.shl or body.opcode(right) != Op.shr { ret }
+    value := body.operand_at(left, Op.shl, 0)
+    if value != body.operand_at(right, Op.shr, 0) { ret }
+    a := body.defining_inst(body.operand_at(left, Op.shl, 1))
+    b := body.defining_inst(body.operand_at(right, Op.shr, 1))
+    if a == Inst.none or b == Inst.none or body.opcode(a) != Op.constant or
+        body.opcode(b) != Op.constant { ret }
+    width := ops.bits(ty) as u64
+    count := body.constant_bits(a) & (width - 1)
+    if count == 0 or count + (body.constant_bits(b) & (width - 1)) != width { ret }
+    body.graph.uses.set(body.payload(inst, 0) as id.Use, value)
+    body.graph.uses.set(body.payload(inst, 1) as id.Use, Val.none)
+    body.graph.ops.set(id.slot(inst), Op.rol)
+    body.graph.words.set(id.slot(inst) * 3 + 1, count as u32)
+}
+
+reuse_value :: fn(body &ir.Function, inst Inst, block id.Block, entries &ValueEntry) bool {
+    op := body.opcode(inst)
+    if op == Op.bor {
+        combine_rotate(body, inst)
+        op = body.opcode(inst)
+    }
+    if op == Op.select {
+        cond := body.defining_inst(body.operand_at(inst, op, 0))
+        if cond != Inst.none and body.opcode(cond) == Op.constant {
+            arm := if body.constant_bits(cond) == 0 { 2 as u64 } else { 1 as u64 }
+            body.replace_uses(body.result(inst), body.operand_at(inst, op, arm))
+            ret body.remove(inst)
+        }
+        ret false
+    }
+    if op != Op.offset and op != Op.constant and op != Op.cast and op != Op.neg and
+        op != Op.invert and
+        op != Op.rol and
+        not ir.binary(op) { ret false }
+    result := body.result(inst)
+    ty := body.value_type(result)
+    left := if op == Op.constant { body.payload(inst, 0) } else {
+        body.operand_at(inst, op, 0) as u32
+    }
+    right: u32 = 0
+    if op == Op.constant or op == Op.rol {
+        right = body.payload(inst, 1)
+    } else if ir.binary(op) or op == Op.offset {
+        right = body.operand_at(inst, op, 1) as u32
+    }
+    extra := if op == Op.offset { body.payload(inst, 2) } else { 0 as u32 }
+    if op == Op.cast and ty == body.value_type(left as Val) {
+        body.replace_uses(result, left as Val)
+        ret body.remove(inst)
+    }
+    hash := (left * 0x9e3779b1) ^ (right * 0x85ebca77) ^ (op as u32 * 0xc2b2ae3d) ^
+        (extra * 0x27d4eb2f) ^
+        (ty as u32)
+    entry := entries + ((hash ^ (hash >> 16)) & 63) as u64
+    if entry.block == block and entry.key.op == op and entry.key.ty == ty and
+        entry.key.left == left and
+        entry.key.right == right and
+        entry.key.extra == extra {
+        body.replace_uses(result, entry.value)
+        ret body.remove(inst)
+    }
+    *entry = .{
+        key: .{ left: left, right: right, op: op, ty: ty, extra: extra }
+        value: result
+        block: block
+    }
+    false
+}
+
+simplify_values :: fn(body &ir.Function, fold_changed bool) bool {
     timing := profile.enter(Phase.backend_fold)
-    result := fold_body_impl(body, cfg_hint)
+    result := simplify_values_impl(body, fold_changed)
     profile.leave(timing)
     result
 }
 
-fold_body_impl :: fn(body &ir.Function, cfg_hint &bool) bool {
-    changed := false
+simplify_values_impl :: fn(body &ir.Function, fold_changed bool) bool {
+    cfg_hint := false
+    entries: [64]ValueEntry
     for b in Range.new(1, ((body.block_count() + 1) as i32)) {
-        inst := body.first_inst(b as ir.Block)
-        while inst != ir.Inst.none {
-            if body.fold_inst(inst) {
-                changed = true
-                res := body.result(inst)
-                if res != id.Val.none and body.value_type(res) == ops.Ty.i1 { *cfg_hint = true }
+        block := b as id.Block
+        inst := body.first_inst(block)
+        while inst != Inst.none {
+            next := body.next_inst(inst)
+            if fold_changed and body.fold_inst(inst) and
+                body.value_type(body.result(inst)) == ops.Ty.i1 {
+                cfg_hint = true
             }
-            inst = body.next_inst(inst)
+            reuse_value(body, inst, block, &entries[0])
+            inst = next
         }
     }
-    changed
+    cfg_hint
 }
 
 is_straight_entry :: fn(body &ir.Function) bool {
@@ -56,27 +152,17 @@ run :: fn(program &Program, pointer_bytes u32) {
 optimize_body :: fn(body &ir.Function, pointer_bytes u32, ws &Workspace, do_mem2reg bool) {
     straight := is_straight_entry(body)
     if not straight { cfg.run_in(body, ws) }
-    promoted := if do_mem2reg { mem2reg.run_in(body, pointer_bytes, ws) } else { false }
-    fold0_cfg := false
-    if promoted { fold_body_with_cfg(body, &fold0_cfg) }
-    need_cfg := (promoted or fold0_cfg) and not is_straight_entry(body)
-    round := 0
-    while round < 4 {
-        changed := false
-        if need_cfg and cfg.run_in(body, ws) { changed = true }
-        need_cfg = false
-        dce_cfg := false
-        dce_changed := dce.run_with_cfg(body, ws, &dce_cfg)
-        fold_cfg := false
-        fold_changed := fold_body_with_cfg(body, &fold_cfg)
-        if dce_changed or fold_changed {
-            changed = true
-            need_cfg = (dce_cfg or fold_cfg) and not is_straight_entry(body)
+    rewritten := not do_mem2reg or mem2reg.run_in(body, pointer_bytes, ws)
+    needs_cfg := simplify_values(body, rewritten) or rewritten
+    for round in Range.new(0, 4) {
+        if needs_cfg and not is_straight_entry(body) and cfg.run_in(body, ws) {
+            if simplify_values(body, true) { cfg.run_in(body, ws) }
         }
-        if not changed { break }
-        round = round + 1
+        cfg_hint := false
+        dce.run_with_cfg(body, ws, &cfg_hint)
+        if not cfg_hint or is_straight_entry(body) { break }
+        needs_cfg = true
     }
-    if need_cfg and cfg.run_in(body, ws) { dce.run_in(body, ws) }
 }
 
 run_impl :: fn(program &Program, pointer_bytes u32) {

@@ -110,7 +110,17 @@ if grep -Fq 'dead_helper' "$work/prune.air"; then
     cat "$work/prune.air"
     exit 1
 fi
-grep -Fq 'live_helper' "$work/prune.air"
+grep -Fq '= const i32 5' "$work/prune.air"
+
+"$compiler" --dump-air "$PWD/tests/air_optimizations.a" bounded_rotate > "$work/bounded_rotate.air"
+grep -Fq '= select ' "$work/bounded_rotate.air"
+grep -Fq '= rol ' "$work/bounded_rotate.air"
+if grep -Eq '= (call|shl|shr) ' "$work/bounded_rotate.air"; then
+    cat "$work/bounded_rotate.air"
+    exit 1
+fi
+"$compiler" --dump-air "$PWD/tests/air_optimizations.a" quotient_pair > "$work/quotient_pair.air"
+grep -Fq '= call ' "$work/quotient_pair.air"
 
 cat > "$work/edges.a" <<'ABYSS'
 keel :: @import("pods/keel")

@@ -223,7 +223,7 @@ map_jump_args :: fn(
 thread_edge :: fn(
     body &Function
     edge Edge
-    seen &bool
+    seen &Edge
     cur &Vec(Val)
     next &Vec(Val)
 ) bool {
@@ -231,8 +231,6 @@ thread_edge :: fn(
     if target == Block.none or not is_pure_jump_block(body, target) { ret false }
     first_jump := body.last_inst(target)
     if body.edge_target(body.successor(first_jump, 0)) == target { ret false }
-    count := body.block_count()
-    mem.mem_set(seen as &u8, 0, (count + 1) * @sizeof(bool))
     cur.clear()
     edge_count := body.argument_count(edge)
     pos: u32 = 0
@@ -241,8 +239,8 @@ thread_edge :: fn(
         pos = pos + 1
     }
     final_target := target
-    while is_pure_jump_block(body, final_target) and not seen[final_target as u32] {
-        seen[final_target as u32] = true
+    while seen[final_target as u32] != edge and is_pure_jump_block(body, final_target) {
+        seen[final_target as u32] = edge
         jump := body.last_inst(final_target)
         hop := body.edge_target(body.successor(jump, 0))
         if hop == final_target { break }
@@ -258,7 +256,7 @@ thread_edge :: fn(
 thread_jumps :: fn(
     body &Function
     reachable &bool
-    seen &bool
+    seen &Edge
     cur &Vec(Val)
     next &Vec(Val)
 ) bool {
@@ -379,7 +377,7 @@ run_impl :: fn(body &Function, ws &Workspace) bool {
         incoming: table(Incoming, arena, body.graph.targets.len + 1)
         reachable: table(bool, arena, count + 1)
     }
-    seen := table(bool, arena, count + 1)
+    seen := table(Edge, arena, count + 1)
     merged := table(Block, arena, count + 1)
     queue := &ws.blocks
     cur := &ws.vals
@@ -396,14 +394,11 @@ run_impl :: fn(body &Function, ws &Workspace) bool {
             if prune_unreachable(body, info.reachable) { pass_changed = true }
         }
         if simplify_block_params(body, &info) { pass_changed = true }
+        mem.mem_set(seen as &u8, 0, (count + 1) * @sizeof(Edge))
         if thread_jumps(body, info.reachable, seen, cur, next) {
             pass_changed = true
             info.fill(body, queue)
             if prune_unreachable(body, info.reachable) { pass_changed = true }
-            if simplify_branches(body, info.reachable) {
-                info.fill(body, queue)
-                prune_unreachable(body, info.reachable)
-            }
         }
         if merge_blocks(body, &info, merged) { pass_changed = true }
         if pass_changed { changed = true }

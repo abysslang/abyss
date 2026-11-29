@@ -3,45 +3,129 @@ id :: @import("../id")
 ops :: @import("../ops")
 program :: @import("../program")
 mem :: @import("std/mem")
+fall :: @import("std/sys").fall
 Function :: ir.Function
 Program :: program.Program
 Block :: id.Block
 Inst :: id.Inst
 Val :: id.Val
-Use :: id.Use
 Op :: ops.Op
 Ty :: ops.Ty
 
-eligible_callee :: fn(callee &Function) u8 {
-    if callee.block_count() != 1 { ret 0 }
-    last := callee.last_inst(Block.entry)
-    if last == Inst.none or callee.opcode(last) != Op.ret_ { ret 0 }
-    count: u64 = 0
-    inst := callee.first_inst(Block.entry)
-    while inst != Inst.none {
-        op := callee.opcode(inst)
-        if op == Op.stack or op == Op.call or op == Op.call_indirect or op == Op.trap or
-            op == Op.jump or
-            op == Op.branch {
-            ret 0
+scalar_integer :: fn(ty Ty) bool {
+    bits := ops.bits(ty)
+    bits != 0 and bits <= 64
+}
+
+can_speculate :: fn(callee &Function, inst Inst, op Op) bool {
+    if op != Op.constant and op != Op.select and op != Op.cast and op != Op.neg and op != Op.rol and
+        op != Op.invert and
+        (not ir.binary(op) or op == Op.div or op == Op.rem) { ret false }
+    if not scalar_integer(callee.value_type(callee.result(inst))) { ret false }
+    for index in Range.new(0, ir.fixed_uses(op) as i32) {
+        if not scalar_integer(callee.value_type(callee.operand_at(inst, op, index as u64))) {
+            ret false
         }
-        count = count + 1
-        if count > 16 { ret 0 }
+    }
+    true
+}
+
+visit :: fn(callee &Function, block Block, budget &u32, depth u32, speculative bool) bool {
+    if depth == 0 or (block != Block.entry and callee.parameter_count(block) != 0) { ret false }
+    inst := callee.first_inst(block)
+    while inst != Inst.none {
+        if *budget == 0 { ret false }
+        *budget = *budget - 1
+        op := callee.opcode(inst)
+        if op == Op.ret_ {
+            ret not speculative or scalar_integer(callee.value_type(callee.operand(inst, 0)))
+        }
+        if op == Op.branch {
+            yes := callee.successor(inst, 0)
+            no := callee.successor(inst, 1)
+            ret callee.argument_count(yes) == 0 and callee.argument_count(no) == 0 and
+                visit(callee, callee.edge_target(yes), budget, depth - 1, true) and
+                visit(callee, callee.edge_target(no), budget, depth - 1, true)
+        }
+        if speculative {
+            if not can_speculate(callee, inst, op) { ret false }
+        } else if op == Op.stack or op == Op.call or op == Op.call_indirect or op == Op.trap or
+            op == Op.jump {
+            ret false
+        }
         inst = callee.next_inst(inst)
     }
-    count as u8
+    false
+}
+
+eligible_callee :: fn(callee &Function) u8 {
+    if callee.block_count() == 0 { ret 0 }
+    last := callee.last_inst(Block.entry)
+    if last == Inst.none { ret 0 }
+    op := callee.opcode(last)
+    if op != Op.ret_ and op != Op.branch { ret 0 }
+    budget: u32 = 24
+    if visit(callee, Block.entry, &budget, 4, op == Op.branch) { (24 - budget) as u8 } else { 0 }
+}
+
+Clone :: struct {
+    caller &Function
+    callee &Function
+    call   Inst
+    values &Vec(Val)
+
+    mapped :: fn(self &Self, value Val) Val {
+        if value == Val.none { ret value }
+        self.values.get(id.slot(value))
+    }
+
+    insert :: fn(self &Self, op Op, ty Ty, words &u32) Val {
+        self.caller.layout.add_inst()
+        inst := self.caller.graph.inst(op, ty, words[0], words[1], words[2])
+        self.caller.layout.insert_before(self.call, inst)
+        self.caller.result(inst)
+    }
+
+    clone_block :: fn(self &Self, block Block) Val {
+        callee := self.callee
+        inst := callee.first_inst(block)
+        while inst != Inst.none {
+            op := callee.opcode(inst)
+            if op == Op.ret_ { ret self.mapped(callee.operand(inst, 0)) }
+            if op == Op.branch {
+                cond := self.mapped(callee.operand(inst, 0))
+                yes := self.clone_block(callee.edge_target(callee.successor(inst, 0)))
+                no := self.clone_block(callee.edge_target(callee.successor(inst, 1)))
+                uses := &self.caller.graph.uses
+                words: [3]u32 = .[
+                    uses.add(cond) as u32
+                    uses.add(yes) as u32
+                    uses.add(no) as u32
+                ]
+                ret self.insert(Op.select, self.caller.value_type(yes), &words[0])
+            }
+            words: [3]u32 = .[
+                callee.payload(inst, 0)
+                callee.payload(inst, 1)
+                callee.payload(inst, 2)
+            ]
+            for index in Range.new(0, ir.fixed_uses(op) as i32) {
+                value := self.mapped(callee.operand_at(inst, op, index as u64))
+                words[index as u64] = self.caller.graph.uses.add(value) as u32
+            }
+            result := callee.result(inst)
+            mapped := self.insert(op, callee.value_type(result), &words[0])
+            if result != Val.none { self.values.set(id.slot(result), mapped) }
+            inst = callee.next_inst(inst)
+        }
+        Val.none
+    }
 }
 
 inline_call :: fn(caller &Function, call_inst Inst, callee &Function, vmap &Vec(Val)) bool {
     p_count := callee.parameter_count(Block.entry)
     if caller.payload(call_inst, 2) != p_count { ret false }
     call_res := caller.result(call_inst)
-    last := callee.last_inst(Block.entry)
-    ret_op := callee.operand(last, 0)
-    if call_res != Val.none {
-        if ret_op == Val.none { ret false }
-        if caller.value_type(call_res) != callee.value_type(ret_op) { ret false }
-    }
     pi: u32 = 0
     while pi < p_count {
         param := callee.parameter(Block.entry, pi)
@@ -53,43 +137,16 @@ inline_call :: fn(caller &Function, call_inst Inst, callee &Function, vmap &Vec(
     vmap.clear()
     vmap.reserve(v_count)
     vmap.len = v_count
-    mem.mem_set(vmap.ptr as &u8, 0, v_count * @sizeof(Val))
     pi = 0
     while pi < p_count {
         param := callee.parameter(Block.entry, pi)
         vmap.set(param as u64 - 1, caller.operand(call_inst, pi as u64))
         pi = pi + 1
     }
-    ci := callee.first_inst(Block.entry)
-    while ci != Inst.none {
-        op := callee.opcode(ci)
-        if op == Op.ret_ {
-            if call_res != Val.none {
-                mapped_ret := vmap.get(ret_op as u64 - 1)
-                if not caller.replace_uses(call_res, mapped_ret) { ret false }
-            }
-            break
-        }
-        w0 := callee.payload(ci, 0)
-        w1 := callee.payload(ci, 1)
-        w2 := callee.payload(ci, 2)
-        n_uses := ir.fixed_uses(op)
-        if n_uses >= 1 {
-            w0 = caller.graph.uses.add(vmap.get(callee.operand(ci, 0) as u64 - 1)) as u32
-        }
-        if n_uses >= 2 {
-            w1 = caller.graph.uses.add(vmap.get(callee.operand(ci, 1) as u64 - 1)) as u32
-        }
-        if n_uses >= 3 {
-            w2 = caller.graph.uses.add(vmap.get(callee.operand(ci, 2) as u64 - 1)) as u32
-        }
-        res := callee.result(ci)
-        res_ty := if res == Val.none { Ty.void_ } else { callee.value_type(res) }
-        caller.layout.add_inst()
-        ni := caller.graph.inst(op, res_ty, w0, w1, w2)
-        caller.layout.insert_before(call_inst, ni)
-        if res != Val.none { vmap.set(res as u64 - 1, caller.result(ni)) }
-        ci = callee.next_inst(ci)
+    clone: Clone = .{ caller: caller, callee: callee, call: call_inst, values: vmap }
+    result := clone.clone_block(Block.entry)
+    if call_res != Val.none {
+        if not caller.replace_uses(call_res, result) { #fall }
     }
     caller.remove(call_inst)
     true
@@ -99,17 +156,9 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
     decl_count := module.declarations.len
     func_count := module.functions.len
     if decl_count == 0 or func_count == 0 { ret false }
-    eligible := Vec(u8).with_cap(decl_count + 1)
-    eligible.len = decl_count + 1
-    mem.mem_set(eligible.ptr as &u8, 0, decl_count + 1)
-    di: u64 = 0
-    while di < decl_count {
-        decl := module.declarations.get(di)
-        if decl.kind == program.Kind.function and decl.body != 0 {
-            callee := module.functions.ptr_at(decl.body as u64 - 1)
-            eligible.set(di + 1, eligible_callee(callee))
-        }
-        di = di + 1
+    eligible := Vec(u8).with_cap(func_count)
+    for body in module.functions.iter_ref() {
+        eligible.push(eligible_callee(body))
     }
     vmap := Vec(Val).new()
     any_inlined := false
@@ -117,13 +166,11 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
     changed.reserve(func_count)
     changed.len = func_count
     mem.mem_set(changed.ptr as &u8, 0, func_count)
-    fi: u64 = 0
-    while fi < func_count {
+    fi := func_count
+    while fi > 0 {
+        fi = fi - 1
         caller := module.functions.ptr_at(fi)
-        if caller.graph.ops.len > 4096 {
-            fi = fi + 1
-            cont
-        }
+        if caller.graph.ops.len > 4096 { cont }
         budget: u64 = 128
         inlined_here := false
         bcount := caller.block_count()
@@ -133,12 +180,13 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
                 next := caller.next_inst(inst)
                 if caller.opcode(inst) == Op.call {
                     target := caller.payload(inst, 0) as u64
-                    if target > 0 and target <= decl_count and eligible.get(target) != 0 {
+                    if target > 0 and target <= decl_count {
                         decl := module.declarations.get(target - 1)
-                        if decl.body as u64 - 1 != fi {
+                        if decl.body != 0 and decl.body as u64 - 1 != fi {
                             callee := module.functions.ptr_at(decl.body as u64 - 1)
-                            c_len := eligible.get(target) as u64
-                            if c_len <= budget and inline_call(caller, inst, callee, &vmap) {
+                            c_len := eligible.get(decl.body as u64 - 1) as u64
+                            if c_len != 0 and c_len <= budget and
+                                inline_call(caller, inst, callee, &vmap) {
                                 budget = budget - c_len
                                 inlined_here = true
                                 any_inlined = true
@@ -151,8 +199,10 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
             }
             if budget == 0 { break }
         }
-        if inlined_here { changed.set(fi, true) }
-        fi = fi + 1
+        if inlined_here {
+            changed.set(fi, true)
+            eligible.set(fi, eligible_callee(caller))
+        }
     }
     vmap.destroy()
     eligible.destroy()

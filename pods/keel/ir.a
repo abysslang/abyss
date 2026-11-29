@@ -21,10 +21,10 @@ binary :: fn(op Op) bool {
 }
 
 fixed_uses :: fn(op Op) u64 {
-    if op == Op.copy_bytes { ret 3 }
+    if op == Op.copy_bytes or op == Op.select { ret 3 }
     if binary(op) or op == Op.offset or op == Op.store or op == Op.copy { ret 2 }
     match op {
-        neg, invert, cast, load, zero, branch, ret_ { 1 }
+        neg, invert, cast, rol, load, zero, branch, ret_ { 1 }
         else { 0 }
     }
 }
@@ -379,12 +379,22 @@ Function :: struct {
 
     operand :: fn(self &Self, inst Inst, position u64) Val {
         op := self.opcode(inst)
-        if op == Op.call or op == Op.call_indirect {
-            if position >= self.graph.word(inst, 2) as u64 { ret Val.none }
-            ret self.graph.uses.value(self.graph.word(inst, 1) + position as u32)
+        if position >= self.operand_count(inst, op) { ret Val.none }
+        self.operand_at(inst, op, position)
+    }
+
+    operand_count :: fn(self &Self, inst Inst, op Op) u64 {
+        if op == Op.call or op == Op.call_indirect { ret self.payload(inst, 2) as u64 }
+        fixed_uses(op)
+    }
+
+    operand_at :: fn(self &Self, inst Inst, op Op, position u64) Val {
+        word := if op == Op.call or op == Op.call_indirect {
+            self.payload(inst, 1) + position as u32
+        } else {
+            self.payload(inst, position)
         }
-        if position >= fixed_uses(op) { ret Val.none }
-        self.graph.uses.value(self.graph.word(inst, position))
+        self.graph.uses.value(word)
     }
 
     payload :: fn(self &Self, inst Inst, position u64) u32 {
@@ -492,6 +502,10 @@ Function :: struct {
     }
 
     offset :: fn(self &Self, base, index Val, stride u32) Val {
+        def := self.defining_inst(index)
+        if def != Inst.none and self.opcode(def) == Op.constant and self.constant_bits(def) == 0 {
+            ret base
+        }
         self.emit(Op.offset, Ty.ptr, self.graph.uses.add(base), self.graph.uses.add(index), stride)
     }
 

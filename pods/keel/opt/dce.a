@@ -13,7 +13,6 @@ Program :: program.Program
 Block :: id.Block
 Edge :: id.Edge
 Inst :: id.Inst
-Use :: id.Use
 Val :: id.Val
 Symbol :: id.Symbol
 Ty :: ops.Ty
@@ -31,13 +30,12 @@ safe_div_divisor :: fn(body &Function, inst Inst) bool {
     def := body.defining_inst(divisor)
     if def == Inst.none or body.opcode(def) != Op.constant { ret false }
     ty := body.value_type(divisor)
-    bits := body.constant_bits(def)
-    if bits == 0 { ret false }
-    if not ops.signed(ty) { ret true }
     width := ops.bits(ty)
     if width == 0 or width > 64 { ret false }
     limit := if width == 64 { ~(0 as u64) } else { ((1 as u64) << width as u64) - 1 }
-    if (bits & limit) != limit { ret true }
+    bits := body.constant_bits(def) & limit
+    if bits == 0 { ret false }
+    if not ops.signed(ty) or bits != limit { ret true }
     dividend := body.operand(inst, 0)
     ddef := body.defining_inst(dividend)
     if ddef == Inst.none or body.opcode(ddef) != Op.constant { ret false }
@@ -45,8 +43,7 @@ safe_div_divisor :: fn(body &Function, inst Inst) bool {
     (body.constant_bits(ddef) & limit) != min_bits
 }
 
-is_removable :: fn(body &Function, inst Inst) bool {
-    op := body.opcode(inst)
+is_removable :: fn(body &Function, inst Inst, op Op) bool {
     if op == Op.div or op == Op.rem {
         ty := body.value_type(body.result(inst))
         if ty == Ty.f32_ or ty == Ty.f64_ { ret true }
@@ -54,433 +51,131 @@ is_removable :: fn(body &Function, inst Inst) bool {
     }
     if ir.binary(op) { ret true }
     match op {
-        neg, invert, cast, constant, stack, address, offset { true }
+        neg, invert, cast, constant, stack, address, offset, rol, select { true }
         else { false }
     }
 }
 
-operand_count :: fn(body &Function, inst Inst) u64 {
-    op := body.opcode(inst)
-    if op == Op.call or op == Op.call_indirect { ret body.payload(inst, 2) as u64 }
-    ir.fixed_uses(op)
-}
+Marks :: struct {
+    body                &Function
+    accesses, next      &Inst
+    roots               &Val
+    live_inst, live_val &bool
+    insts               &Vec(Inst)
+    vals                &Vec(Val)
 
-WorkQueue :: struct {
-    body   &Function
-    items  &Vec(Inst)
-    queued &bool
-
-    push :: fn(self &Self, inst Inst) {
-        if inst == Inst.none or self.body.inst_block(inst) == Block.none { ret }
-        slot := id.slot(inst)
-        if self.queued[slot] { ret }
-        self.queued[slot] = true
-        self.items.push(inst)
+    root :: fn(self &Self, value Val) Val {
+        if value == Val.none { ret Val.none }
+        cached := self.roots[id.slot(value)]
+        if cached != Val.none { ret if cached == no_root() { Val.none } else { cached } }
+        def := self.body.defining_inst(value)
+        root := Val.none
+        if def != Inst.none {
+            match self.body.opcode(def) {
+                stack { root = value, {} }
+                offset { root = self.root(self.body.operand(def, 0)), {} }
+                else {}
+            }
+        }
+        self.roots[id.slot(value)] = if root == Val.none { no_root() } else { root }
+        root
     }
 
-    drain :: fn(self &Self, operands &Vec(Val)) bool {
-        changed := false
-        while not self.items.is_empty() {
-            inst := self.items.pop()
-            slot := id.slot(inst)
-            self.queued[slot] = false
-            if self.body.inst_block(inst) == Block.none or not is_removable(self.body, inst) {
-                cont
-            }
-            res := self.body.result(inst)
-            if res != Val.none and self.body.has_uses(res) { cont }
-            operands.clear()
-            n := operand_count(self.body, inst)
-            pos: u64 = 0
-            while pos < n {
-                val := self.body.operand(inst, pos)
-                if val != Val.none { operands.push(val) }
-                pos = pos + 1
-            }
-            if self.body.remove(inst) {
-                changed = true
-                for val in operands {
-                    def := self.body.defining_inst(val)
-                    if def != Inst.none and is_removable(self.body, def) and
-                        not self.body.has_uses(val) {
-                        self.push(def)
+    mark_inst :: fn(self &Self, inst Inst) {
+        if self.live_inst[id.slot(inst)] { ret }
+        self.live_inst[id.slot(inst)] = true
+        self.insts.push(inst)
+    }
+
+    seed :: fn(self &Self, inst Inst, has_stack bool) {
+        body := self.body
+        op := body.opcode(inst)
+        if is_removable(body, inst, op) { ret }
+        if has_stack {
+            match op {
+                store, zero, copy, load {
+                    root := self.root(body.operand(inst, 0))
+                    if root != Val.none and
+                        (op != Op.copy or self.root(body.operand(inst, 1)) != Val.none) {
+                        slot := id.slot(root)
+                        self.next[id.slot(inst)] = self.accesses[slot]
+                        self.accesses[slot] = inst
+                        ret
                     }
                 }
+                else {}
             }
         }
-        changed
+        self.mark_inst(inst)
     }
-}
 
-StackSlot :: struct {
-    active  bool
-    invalid bool
-    first   Inst
-    last    Inst
-}
-
-append_slot_op :: fn(item &StackSlot, next_link &Inst, inst Inst) {
-    if item.last == Inst.none { item.first = inst } else {
-        next_link[id.slot(item.last)] = inst
-    }
-    item.last = inst
-}
-
-mark_invalid :: fn(body &Function, root &Val, slots &StackSlot, inst Inst) {
-    n := operand_count(body, inst)
-    pos: u64 = 0
-    while pos < n {
-        val := body.operand(inst, pos)
-        if val != Val.none {
-            r := root[id.slot(val)]
-            if r != Val.none { slots[id.slot(r)].invalid = true }
-        }
-        pos = pos + 1
-    }
-    op := body.opcode(inst)
-    if op == Op.jump or op == Op.branch {
-        epos: u64 = 0
-        edge := body.successor(inst, epos)
-        while edge != Edge.none {
-            ecount := body.argument_count(edge)
-            apos: u32 = 0
-            while apos < ecount {
-                val := body.argument(edge, apos)
-                if val != Val.none {
-                    r := root[id.slot(val)]
-                    if r != Val.none { slots[id.slot(r)].invalid = true }
-                }
-                apos = apos + 1
-            }
-            epos = epos + 1
-            edge = body.successor(inst, epos)
-        }
-    }
-}
-
-eliminate_dead_stacks :: fn(
-    body &Function
-    arena &Arena
-    wq &WorkQueue
-    stored &Vec(Val)
-    dead_offsets &Vec(Inst)
-) bool {
-    vcount := body.value_count()
-    if vcount == 0 { ret false }
-    slots := table(StackSlot, arena, vcount)
-    root := table(Val, arena, vcount)
-    offsets := dead_offsets
-    offsets.clear()
-    has_stack := false
-    bcount := body.block_count()
-    for b in Range.new(1, ((bcount + 1) as i32)) {
-        inst := body.first_inst(b as Block)
+    mark_value :: fn(self &Self, val Val) {
+        if val == Val.none or self.live_val[id.slot(val)] { ret }
+        self.live_val[id.slot(val)] = true
+        def := self.body.defining_inst(val)
+        if def == Inst.none { self.vals.push(val) } else { self.mark_inst(def) }
+        if self.roots == 0 as &Val { ret }
+        root := self.roots[id.slot(val)]
+        if root == Val.none or root == no_root() { ret }
+        slot := id.slot(root)
+        inst := self.accesses[slot]
+        self.accesses[slot] = Inst.none
         while inst != Inst.none {
-            op := body.opcode(inst)
-            if op == Op.stack {
-                res := body.result(inst)
-                if res != Val.none {
-                    slots[id.slot(res)].active = true
-                    root[id.slot(res)] = res
-                    has_stack = true
-                }
-            } else if op == Op.offset and has_stack {
-                offsets.push(inst)
-            }
-            inst = body.next_inst(inst)
+            self.mark_inst(inst)
+            inst = self.next[id.slot(inst)]
         }
     }
-    if not has_stack { ret false }
-    prop := true
-    while prop {
-        prop = false
-        for inst in offsets {
-            res := body.result(inst)
-            base := body.operand(inst, 0)
-            if res != Val.none and base != Val.none {
-                r := root[id.slot(base)]
-                if r != Val.none and root[id.slot(res)] != r {
-                    root[id.slot(res)] = r
-                    prop = true
-                }
-            }
-        }
-    }
-    next_link := table(Inst, arena, body.graph.ops.len)
-    for b in Range.new(1, ((bcount + 1) as i32)) {
-        inst := body.first_inst(b as Block)
-        while inst != Inst.none {
-            op := body.opcode(inst)
-            handled := false
-            if op == Op.store {
-                addr := body.operand(inst, 0)
-                val := body.operand(inst, 1)
-                if addr != Val.none and root[id.slot(addr)] != Val.none {
-                    r := root[id.slot(addr)]
-                    vr := if val != Val.none { root[id.slot(val)] } else { Val.none }
-                    if vr != r {
-                        append_slot_op(slots + id.slot(r), next_link, inst)
-                        if vr != Val.none { slots[id.slot(vr)].invalid = true }
-                        handled = true
-                    }
-                }
-            } else if op == Op.zero {
-                addr := body.operand(inst, 0)
-                if addr != Val.none and root[id.slot(addr)] != Val.none {
-                    append_slot_op(slots + id.slot(root[id.slot(addr)]), next_link, inst)
-                    handled = true
-                }
-            } else if op == Op.copy {
-                dest := body.operand(inst, 0)
-                src := body.operand(inst, 1)
-                if dest != Val.none and src != Val.none and root[id.slot(dest)] != Val.none and
-                    root[id.slot(src)] != Val.none and
-                    root[id.slot(dest)] != root[id.slot(src)] {
-                    append_slot_op(slots + id.slot(root[id.slot(dest)]), next_link, inst)
-                    slots[id.slot(root[id.slot(src)])].invalid = true
-                    handled = true
-                }
-            } else if op == Op.load {
-                addr := body.operand(inst, 0)
-                if addr != Val.none and root[id.slot(addr)] != Val.none and
-                    not body.has_uses(body.result(inst)) {
-                    append_slot_op(slots + id.slot(root[id.slot(addr)]), next_link, inst)
-                    handled = true
-                }
-            } else if op == Op.offset {
-                base := body.operand(inst, 0)
-                idx := body.operand(inst, 1)
-                if base != Val.none and root[id.slot(base)] != Val.none and
-                    (idx == Val.none or root[id.slot(idx)] == Val.none) {
-                    append_slot_op(slots + id.slot(root[id.slot(base)]), next_link, inst)
-                    handled = true
-                }
-            }
-            if not handled and op != Op.stack { mark_invalid(body, root, slots, inst) }
-            inst = body.next_inst(inst)
-        }
-    }
-    changed := false
-    for idx in Range.new(0, (vcount as i32)) {
-        item := slots + idx as u64
-        if not item.active or item.invalid { cont }
-        slot := id.next_id(Val, idx as u64)
-        stack_inst := body.defining_inst(slot)
-        if stack_inst == Inst.none or body.inst_block(stack_inst) == Block.none { cont }
-        stored.clear()
-        dead_offsets.clear()
-        cur := item.first
-        while cur != Inst.none {
-            nxt := next_link[id.slot(cur)]
-            if body.inst_block(cur) != Block.none {
-                op := body.opcode(cur)
-                if op == Op.offset {
-                    dead_offsets.push(cur)
-                } else {
-                    if op == Op.store { stored.push(body.operand(cur, 1)) } else if op == Op.copy {
-                        stored.push(body.operand(cur, 1))
-                    } else if op == Op.offset {
-                        stored.push(body.operand(cur, 1))
-                    }
-                    if body.remove(cur) { changed = true }
-                }
-            }
-            cur = nxt
-        }
-        oi := dead_offsets.len
-        while oi > 0 {
-            oi = oi - 1
-            off := dead_offsets.get(oi)
-            if body.inst_block(off) != Block.none {
-                idx_val := body.operand(off, 1)
-                if idx_val != Val.none { stored.push(idx_val) }
-                if body.remove(off) { changed = true }
-            }
-        }
-        if not body.has_uses(slot) and body.remove(stack_inst) {
-            changed = true
-            for val in stored {
-                def := body.defining_inst(val)
-                if def != Inst.none and is_removable(body, def) and not body.has_uses(val) {
-                    wq.push(def)
-                }
-            }
-        }
-    }
-    changed
 }
 
-mark_sweep :: fn(body &Function, ws &Workspace, has_stack &bool, cfg_hint &bool) bool {
-    bcount := body.block_count()
-    icount := body.graph.ops.len
-    vcount := body.value_count()
-    if bcount == 0 or icount == 0 or vcount == 0 { ret false }
-    arena := &ws.arena
-    starts := table(u32, arena, bcount + 2)
-    edges := table(Edge, arena, body.graph.targets.len + 1)
-    for src in Range.new(1, ((bcount + 1) as i32)) {
+no_root :: fn() Val { (~(0 as u32)) as Val }
+
+predecessors :: fn(body &Function, arena &Arena) Slice(Slice(Edge)) {
+    count := body.block_count()
+    starts := table(u32, arena, count + 2)
+    edges := arena.alloc(body.graph.targets.len * @sizeof(Edge)) as &Edge
+    for src in Range.new(1, (count + 1) as i32) {
         last := body.last_inst(src as Block)
         if last == Inst.none { cont }
-        for epos in Range.new(0, 2) {
-            edge := body.successor(last, epos as u64)
+        for pos in Range.new(0, 2) {
+            edge := body.successor(last, pos as u64)
             if edge == Edge.none { break }
             target := body.edge_target(edge) as u32
             starts[target + 1] = starts[target + 1] + 1
         }
     }
-    for index in Range.new(1, ((bcount + 1) as i32)) {
+    for index in Range.new(1, (count + 1) as i32) {
         starts[index + 1] = starts[index + 1] + starts[index]
     }
-    for src in Range.new(1, ((bcount + 1) as i32)) {
+    for src in Range.new(1, (count + 1) as i32) {
         last := body.last_inst(src as Block)
         if last == Inst.none { cont }
-        for epos in Range.new(0, 2) {
-            edge := body.successor(last, epos as u64)
+        for pos in Range.new(0, 2) {
+            edge := body.successor(last, pos as u64)
             if edge == Edge.none { break }
             target := body.edge_target(edge) as u32
+            edges[starts[target]] = edge
             starts[target] = starts[target] + 1
-            edges[starts[target] - 1] = edge
         }
     }
-    param_owner := table(Block, arena, vcount)
-    param_pos := table(u32, arena, vcount)
-    for b in Range.new(2, ((bcount + 1) as i32)) {
-        block := b as Block
-        pcount := body.parameter_count(block)
-        pos: u32 = 0
-        while pos < pcount {
-            param := body.parameter(block, pos)
-            param_owner[id.slot(param)] = block
-            param_pos[id.slot(param)] = pos
-            pos = pos + 1
-        }
+    incoming := arena.alloc(count * @sizeof(Slice(Edge))) as &Slice(Edge)
+    for index in Range.new(0, count as i32) {
+        first := starts[index]
+        incoming[index] = Slice(Edge).new(edges + first as u64, (starts[index + 1] - first) as u64)
     }
-    live_inst := table(bool, arena, icount)
-    live_val := table(bool, arena, vcount)
-    mark_insts := &ws.insts
-    mark_vals := &ws.vals
-    mark_insts.clear()
-    mark_vals.clear()
-    ep: u32 = 0
-    ec := body.parameter_count(Block.entry)
-    while ep < ec {
-        live_val[id.slot(body.parameter(Block.entry, ep))] = true
-        ep = ep + 1
-    }
-    for b in Range.new(1, ((bcount + 1) as i32)) {
-        inst := body.first_inst(b as Block)
-        while inst != Inst.none {
-            if not is_removable(body, inst) {
-                live_inst[id.slot(inst)] = true
-                mark_insts.push(inst)
-            }
-            inst = body.next_inst(inst)
-        }
-    }
-    while not mark_insts.is_empty() or not mark_vals.is_empty() {
-        while not mark_insts.is_empty() {
-            inst := mark_insts.pop()
-            n := operand_count(body, inst)
-            pos: u64 = 0
-            while pos < n {
-                val := body.operand(inst, pos)
-                if val != Val.none and not live_val[id.slot(val)] {
-                    live_val[id.slot(val)] = true
-                    mark_vals.push(val)
-                }
-                pos = pos + 1
-            }
-        }
-        while not mark_vals.is_empty() {
-            val := mark_vals.pop()
-            def := body.defining_inst(val)
-            if def != Inst.none {
-                if body.inst_block(def) != Block.none and not live_inst[id.slot(def)] {
-                    live_inst[id.slot(def)] = true
-                    mark_insts.push(def)
-                }
-                cont
-            }
-            owner := param_owner[id.slot(val)]
-            if owner == Block.none { cont }
-            p := param_pos[id.slot(val)]
-            first := starts[id.slot(owner)]
-            incoming := Slice(Edge).new(
-                edges + first as u64
-                (starts[id.slot(owner) + 1] - first) as u64
-            )
-            for edge in incoming {
-                arg := body.argument(edge, p)
-                if arg != Val.none and not live_val[id.slot(arg)] {
-                    live_val[id.slot(arg)] = true
-                    mark_vals.push(arg)
-                }
-            }
-        }
-    }
-    changed := false
-    for b in Range.new(1, ((bcount + 1) as i32)) {
-        block := b as Block
-        removed := false
-        inst := body.first_inst(block)
-        while inst != Inst.none {
-            nxt := body.next_inst(inst)
-            if not live_inst[id.slot(inst)] {
-                body.strip_uses(inst)
-                res := body.result(inst)
-                if res != Val.none {
-                    body.graph.types.set(id.slot(res), Ty.void_)
-                    body.graph.defs.set(id.slot(res), Inst.none)
-                }
-                body.layout.unlink(inst)
-                changed = true
-                removed = true
-            } else if body.opcode(inst) == Op.stack {
-                *has_stack = true
-            }
-            inst = nxt
-        }
-        if removed and b > 1 {
-            first := body.first_inst(block)
-            if first != Inst.none and first == body.last_inst(block) and
-                body.opcode(first) == Op.jump {
-                *cfg_hint = true
-            }
-        }
-    }
-    for b in Range.new(2, ((bcount + 1) as i32)) {
-        block := b as Block
-        pcount := body.parameter_count(block)
-        if pcount == 0 or body.first_inst(block) == Inst.none { cont }
-        first := starts[id.slot(block)]
-        incoming := Slice(Edge).new(
-            edges + first as u64
-            (starts[id.slot(block) + 1] - first) as u64
-        )
-        pos := pcount
-        while pos > 0 {
-            pos = pos - 1
-            param := body.parameter(block, pos)
-            if live_val[id.slot(param)] { cont }
-            for edge in incoming { body.graph.remove_edge_arg(edge, pos) }
-            body.remove_parameter(block, pos)
-            *cfg_hint = true
-            changed = true
-        }
-    }
-    changed
+    Slice(Slice(Edge)).new(incoming, count)
+}
+
+Param :: struct {
+    block Block
+    pos   u32
 }
 
 run :: fn(body &Function) bool {
     ws := Workspace.new()
-    result := run_in(body, &ws)
+    cfg_hint := false
+    result := run_with_cfg(body, &ws, &cfg_hint)
     ws.destroy()
     result
-}
-
-run_in :: fn(body &Function, ws &Workspace) bool {
-    cfg_hint := false
-    run_with_cfg(body, ws, &cfg_hint)
 }
 
 run_with_cfg :: fn(body &Function, ws &Workspace, cfg_hint &bool) bool {
@@ -491,29 +186,115 @@ run_with_cfg :: fn(body &Function, ws &Workspace, cfg_hint &bool) bool {
 }
 
 run_impl :: fn(body &Function, ws &Workspace, cfg_hint &bool) bool {
-    count := body.graph.ops.len
-    if count == 0 { ret false }
+    blocks := body.block_count()
+    inst_count := body.graph.ops.len
+    values := body.value_count()
+    if blocks == 0 or inst_count == 0 or values == 0 { ret false }
     ws.reset()
     arena := &ws.arena
-    wq: WorkQueue = .{
-        body: body
-        items: &ws.insts
-        queued: table(bool, arena, count)
+    has_stack := false
+    for op in body.graph.ops {
+        if op == Op.stack { has_stack = true, break }
     }
-    operands := &ws.vals
-    stored := &ws.vals2
-    changed := false
-    pass_changed := true
-    while pass_changed {
-        pass_changed = false
-        has_stack := false
-        if mark_sweep(body, ws, &has_stack, cfg_hint) { pass_changed = true }
-        if has_stack and eliminate_dead_stacks(body, arena, &wq, stored, &ws.insts2) {
-            pass_changed = true
-            *cfg_hint = true
-            wq.drain(operands)
+    marks: Marks = .{
+        body: body
+        accesses: if has_stack { table(Inst, arena, values) } else { 0 as &Inst }
+        next: if has_stack { table(Inst, arena, inst_count) } else { 0 as &Inst }
+        roots: if has_stack { table(Val, arena, values) } else { 0 as &Val }
+        live_inst: table(bool, arena, inst_count)
+        live_val: table(bool, arena, values)
+        insts: &ws.insts
+        vals: &ws.vals
+    }
+    params := 0 as &Param
+    has_params := false
+    for index in Range.new(1, (blocks + 1) as i32) {
+        block := index as Block
+        if block != Block.entry {
+            count := body.parameter_count(block)
+            if count != 0 and not has_params {
+                params = table(Param, arena, values)
+                has_params = true
+            }
+            for pos in Range.new(0, count as i32) {
+                params[id.slot(body.parameter(block, pos as u32))] = .{
+                    block: block
+                    pos: pos as u32
+                }
+            }
         }
-        if pass_changed { changed = true }
+        inst := body.first_inst(block)
+        while inst != Inst.none {
+            marks.seed(inst, has_stack)
+            inst = body.next_inst(inst)
+        }
+    }
+    incoming := if has_params { predecessors(body, arena) } else { Slice(Slice(Edge)).empty() }
+    while not marks.insts.is_empty() or not marks.vals.is_empty() {
+        while not marks.insts.is_empty() {
+            inst := marks.insts.pop()
+            op := body.opcode(inst)
+            for pos in Range.new(0, body.operand_count(inst, op) as i32) {
+                marks.mark_value(body.operand_at(inst, op, pos as u64))
+            }
+        }
+        if not has_params { break }
+        while not marks.vals.is_empty() {
+            param := params[id.slot(marks.vals.pop())]
+            if param.block == Block.none { cont }
+            for edge in incoming.get(id.slot(param.block)) {
+                marks.mark_value(body.argument(edge, param.pos))
+            }
+        }
+    }
+    changed := false
+    for index in Range.new(1, (blocks + 1) as i32) {
+        block := index as Block
+        removed := false
+        inst := body.first_inst(block)
+        while inst != Inst.none {
+            next := body.next_inst(inst)
+            if not marks.live_inst[id.slot(inst)] {
+                body.strip_uses(inst)
+                value := body.result(inst)
+                if value != Val.none {
+                    body.graph.types.set(id.slot(value), Ty.void_)
+                    body.graph.defs.set(id.slot(value), Inst.none)
+                }
+                body.layout.unlink(inst)
+                removed = true
+            }
+            inst = next
+        }
+        if removed {
+            changed = true
+            first := body.first_inst(block)
+            if block != Block.entry and first != Inst.none and first == body.last_inst(block) and
+                body.opcode(first) == Op.jump {
+                *cfg_hint = true
+            }
+        }
+    }
+    if not has_params { ret changed }
+    for index in Range.new(2, (blocks + 1) as i32) {
+        block := index as Block
+        pos := body.parameter_count(block)
+        while pos > 0 {
+            pos = pos - 1
+            if marks.live_val[id.slot(body.parameter(block, pos))] { cont }
+            for edge in incoming.get(id.slot(block)) { body.graph.remove_edge_arg(edge, pos) }
+        }
+    }
+    for index in Range.new(2, (blocks + 1) as i32) {
+        block := index as Block
+        pos := body.parameter_count(block)
+        while pos > 0 {
+            pos = pos - 1
+            if marks.live_val[id.slot(body.parameter(block, pos))] { cont }
+            body.remove_parameter(block, pos)
+            *cfg_hint = true
+            changed = true
+        }
     }
     changed
 }

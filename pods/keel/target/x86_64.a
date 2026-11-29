@@ -1314,6 +1314,27 @@ Encoder :: struct {
         false
     }
 
+    flags_for :: fn(self &Self, consumer Inst, value Val) u64 {
+        body := self.body
+        code := &self.image.text
+        prev := body.defining_inst(value)
+        if prev != Inst.none and body.next_inst(prev) == consumer and
+            Encoder.is_cmp_op(body.opcode(prev)) and
+            Encoder.single_use(body, value) {
+            left := body.operand(prev, 0)
+            ty := body.value_type(left)
+            if not floating(ty) and not wide(ty) {
+                Encoder.emit_cmp_operands(code, body, &self.allocation, left, body.operand(prev, 1))
+                ret compare_flag(body.opcode(prev), signed(ty))
+            }
+        }
+        home := self.allocation.get(value)
+        reg := if Encoder.in_gp(home) { home } else { 0 }
+        load_home(code, home, reg)
+        reg_op(code, 0x85, reg, reg)
+        0x95
+    }
+
     resolve_addr :: fn(
         self &Self
         inst Inst
@@ -1649,14 +1670,15 @@ Encoder :: struct {
                         1
                     )
                     code.put(shift, 1)
-                    normalize_reg(code, ty, dest)
+                    if not narrow { normalize_reg(code, ty, dest) }
                     save_home(code, to, dest)
                     ret
                 }
             }
             if Encoder.is_cmp_op(op) and not floating(operand_ty) {
                 next := body.next_inst(inst)
-                if next != Inst.none and body.opcode(next) == Op.branch and
+                if next != Inst.none and
+                    (body.opcode(next) == Op.branch or body.opcode(next) == Op.select) and
                     body.operand(next, 0) == result and
                     Encoder.single_use(body, result) {
                     ret
@@ -1672,6 +1694,39 @@ Encoder :: struct {
             }
         } else {
             match op {
+                select {
+                    flag := self.flags_for(inst, first)
+                    yes := self.allocation.get(second)
+                    no := self.allocation.get(body.operand_at(inst, op, 2))
+                    to := self.allocation.get(result)
+                    dest := if Encoder.in_gp(to) { to } else { 0 }
+                    if yes == dest {
+                        swap := yes
+                        yes = no
+                        no = swap
+                        flag = flag ^ 1
+                    }
+                    source := if Encoder.in_gp(yes) { yes } else {
+                        load_home(code, yes, 1)
+                        1 as u64
+                    }
+                    load_home(code, no, dest)
+                    code.put(0x48 | ((dest >> 3) << 2) | (source >> 3), 1)
+                    code.put(0x0f | ((flag - 0x50) << 8), 2)
+                    code.put(0xc0 | ((dest & 7) << 3) | (source & 7), 1)
+                    save_home(code, to, dest)
+                    ret
+                }
+                rol {
+                    to := self.allocation.get(result)
+                    dest := if Encoder.in_gp(to) { to } else { 0 }
+                    self.load_value(code, first, dest)
+                    rex := (if ty == Ty.u32_ { 0x40 } else { 0x48 }) | (dest >> 3)
+                    if rex != 0x40 { code.put(rex, 1) }
+                    code.put(0xc1 | ((0xc0 | (dest & 7)) << 8) | (arg1 as u64 << 16), 3)
+                    save_home(code, to, dest)
+                    ret
+                }
                 constant {
                     immediate(code, arg0 as u64 | ((arg1 as u64) << 32))
                     if wide(ty) { code.raw("\x31\xd2") }
@@ -1910,26 +1965,8 @@ Encoder :: struct {
                 branch {
                     yes := body.successor(inst, 0)
                     no := body.successor(inst, 1)
-                    prev := body.defining_inst(first)
-                    cc: u64 = 0x85
-                    ncc: u64 = 0x84
-                    if prev != Inst.none and body.next_inst(prev) == inst and
-                        Encoder.is_cmp_op(body.opcode(prev)) and
-                        Encoder.single_use(body, first) and
-                        not floating(body.value_type(body.operand(prev, 0))) and
-                        not wide(body.value_type(body.operand(prev, 0))) {
-                        op0 := body.operand(prev, 0)
-                        op1 := body.operand(prev, 1)
-                        op_ty := body.value_type(op0)
-                        Encoder.emit_cmp_operands(code, body, &self.allocation, op0, op1)
-                        cc = compare_flag(body.opcode(prev), signed(op_ty)) - 0x10
-                        ncc = cc ^ 1
-                    } else {
-                        home := self.allocation.get(first)
-                        reg := if regalloc.in_register(home) { home } else { 0 }
-                        load_home(code, home, reg)
-                        reg_op(code, 0x85, reg, reg)
-                    }
+                    cc := self.flags_for(inst, first) - 0x10
+                    ncc := cc ^ 1
                     if body.argument_count(yes) == 0 and body.edge_target(yes) != self.next_block {
                         code.put(0x0f, 1)
                         code.put(cc, 1)
