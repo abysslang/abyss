@@ -133,7 +133,7 @@ run_code :: fn(mode u8) Str {
 
 Job :: fn(F type, C type, R type, cmpt mode u8) type {
     extern struct {
-        entry   fn(&u8)
+        entry   &fn(&u8)
         work    F
         capture C
         result  R
@@ -170,34 +170,34 @@ start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(
     Result(Thread(R)).ok(.{ handle: handle, job: job as &u8, result: result })
 }
 
-spawn :: fn(R type, work fn() R) Result(Thread(R)) {
+spawn :: fn(R type, work &fn() R) Result(Thread(R)) {
     #check_capture(@type_info(Unit), @type_info(R), false)
     unit: Unit
-    start_job(fn() R, Unit, R, NO_CAPTURE, work, unit)
+    start_job(&fn() R, Unit, R, NO_CAPTURE, work, unit)
 }
 
-spawn_with :: fn(C type, R type, work fn(C) R, capture C) Result(Thread(R)) {
+spawn_with :: fn(C type, R type, work &fn(C) R, capture C) Result(Thread(R)) {
     #check_capture(@type_info(C), @type_info(R), false)
-    start_job(fn(C) R, C, R, WITH_CAPTURE, work, capture)
+    start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
-spawn_shared :: fn(C type, R type, work fn(C) R, capture C) Result(Thread(R)) {
+spawn_shared :: fn(C type, R type, work &fn(C) R, capture C) Result(Thread(R)) {
     #check_capture(@type_info(C), @type_info(R), true)
-    start_job(fn(C) R, C, R, WITH_CAPTURE, work, capture)
+    start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
-spawn_task :: fn(C type, work fn(C), capture C) Result(Thread(Unit)) {
+spawn_task :: fn(C type, work &fn(C), capture C) Result(Thread(Unit)) {
     #check_capture(@type_info(C), @type_info(Unit), false)
-    start_job(fn(C), C, Unit, TASK, work, capture)
+    start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
-spawn_shared_task :: fn(C type, work fn(C), capture C) Result(Thread(Unit)) {
-    start_job(fn(C), C, Unit, TASK, work, capture)
+spawn_shared_task :: fn(C type, work &fn(C), capture C) Result(Thread(Unit)) {
+    start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
-spawn_detached :: fn(C type, work fn(C), capture C) Result(Unit) {
+spawn_detached :: fn(C type, work &fn(C), capture C) Result(Unit) {
     #check_capture(@type_info(C), @type_info(Unit), false)
-    started := start_job(fn(C), C, Unit, DETACHED, work, capture)
+    started := start_job(&fn(C), C, Unit, DETACHED, work, capture)
     if started.is_error() { ret Result(Unit).err(started.unwrap_error()) }
     Result(Unit).ok(.{})
 }
@@ -242,7 +242,7 @@ Mutex :: fn(T type) type {
             }
         }
 
-        with_lock :: fn(self &Self, R type, work fn(&T) R) R {
+        with_lock :: fn(self &Self, R type, work &fn(&T) R) R {
             #check_capture(@type_info(Unit), @type_info(R), false)
             result := work(self.lock())
             self.unlock()

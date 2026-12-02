@@ -178,12 +178,16 @@ CstParser :: struct {
     }
 
     is_type_token :: fn(self &Self, k TokenKind) bool {
-        (k == TokenKind.o_paren) or (k == TokenKind.amp) or (k == TokenKind.star) or
-            (k == TokenKind.o_bracket) or
-            (k == TokenKind.at) or
-            (k == TokenKind.kw_fn) or
-            (k == TokenKind.kw_struct) or
-            (k == TokenKind.kw_enum)
+        k == TokenKind.ident or k == TokenKind.o_paren or k == TokenKind.amp or
+            k == TokenKind.star or
+            k == TokenKind.o_bracket or
+            k == TokenKind.at or
+            k == TokenKind.kw_struct or
+            k == TokenKind.kw_enum or
+            k == TokenKind.hash or
+            k == TokenKind.kw_cmpt or
+            k == TokenKind.kw_if or
+            k == TokenKind.kw_match
     }
 
     peek_trivia_free :: fn(self &Self, offset u64) Token {
@@ -268,7 +272,7 @@ CstParser :: struct {
         self.parse_expr(0 as u8)
     }
 
-    parse_extern :: fn(self &Self, min_bp u8) &CstNode {
+    parse_extern :: fn(self &Self) &CstNode {
         self.bump()
         header := Str.empty()
         if self.consume_if(TokenKind.o_bracket) {
@@ -296,102 +300,80 @@ CstParser :: struct {
         if self.peek() == TokenKind.kw_struct {
             node.add_child(self.parse_struct())
         } else if self.peek() == TokenKind.kw_fn {
-            node.add_child(self.parse_fn(min_bp))
+            signature := self.parse_named_signature()
+            if self.peek_trivia_free(0).kind == TokenKind.o_brace and
+                self.peek() != TokenKind.comment {
+                self.skip_ws_and_nl()
+                signature.add_child(self.parse_block())
+            }
+            node.add_child(signature)
+        } else if self.peek() == TokenKind.amp and self.peek_non_ws(1).kind == TokenKind.kw_fn {
+            node.add_child(self.parse_callable_type())
         } else {
             self.failed = true
         }
         node
     }
 
-    flush_anonymous_params :: fn(self &Self, node &CstNode, pending &Vec(Str)) {
-        for name in pending.as_slice() {
-            param := cst_new(self.arena, CstKind.fn_param, "")
-            param.add_child(cst_leaf(self.arena, CstKind.ident, name))
-            node.add_child(param)
-        }
-        pending.clear()
-    }
-
-    is_primitive :: fn(self &Self, name Str) bool {
-        name.eq("i8") or name.eq("i16") or name.eq("i32") or name.eq("i64") or name.eq("i128") or
-            name.eq("u8") or
-            name.eq("u16") or
-            name.eq("u32") or
-            name.eq("u64") or
-            name.eq("u128") or
-            name.eq("f32") or
-            name.eq("f64") or
-            name.eq("bool") or
-            name.eq("type")
-    }
-
-    parse_fn :: fn(self &Self, min_bp u8) &CstNode {
-        self.bump()
-        node := cst_new(self.arena, CstKind.fn_def, "")
+    parse_named_signature :: fn(self &Self) &CstNode {
+        self.expect(TokenKind.kw_fn)
         self.expect(TokenKind.o_paren)
-        pending := Vec(Str).new()
-        while not self.is_eof() {
-            k := self.peek()
-            if k == TokenKind.comment or k == TokenKind.newline or k == TokenKind.c_paren {
-                self.flush_anonymous_params(node, &pending)
-                self.read_trivia(node, TokenKind.c_paren)
-                if self.is_eof() or self.peek() == TokenKind.c_paren { break }
-            }
+        node := cst_new(self.arena, CstKind.fn_def, "fn(")
+        self.read_trivia(node, TokenKind.c_paren)
+        while not self.failed and not self.is_eof() and self.peek() != TokenKind.c_paren {
             comptime := self.consume_if(TokenKind.kw_cmpt)
             param := cst_new(self.arena, CstKind.fn_param, if comptime { "cmpt" } else { "" })
-            k = self.peek()
-            next := self.peek_non_ws(1).kind
-            if comptime {
-                if pending.len != 0 or k != TokenKind.ident { self.failed = true }
+            while self.peek() == TokenKind.ident {
                 param.add_child(cst_leaf(self.arena, CstKind.ident, self.bump().text))
-                param.add_child(self.parse_type())
-            } else if self.is_type_token(k) or
-                (
-                    k == TokenKind.ident and
-                        (
-                            next == TokenKind.dot or next == TokenKind.pipe
-                        )
-                ) {
-                self.flush_anonymous_params(node, &pending)
-                param.add_child(self.parse_type())
-            } else if k == TokenKind.ident {
-                name := self.bump().text
-                pending.push(name)
-                k = self.peek()
-                if k == TokenKind.ident or self.is_type_token(k) {
-                    for item in pending.as_slice() {
-                        param.add_child(cst_leaf(self.arena, CstKind.ident, item))
-                    }
-                    pending.clear()
-                    param.add_child(self.parse_type())
-                } else {
-                    if self.is_primitive(name) { self.flush_anonymous_params(node, &pending) }
-                    self.list_separator(TokenKind.c_paren)
-                    cont
-                }
-            } else {
+                if comptime or not self.consume_if(TokenKind.comma) { break }
+                if self.peek() == TokenKind.newline { node.multiline = true }
+                self.skip_ws_and_nl()
+                if self.peek() != TokenKind.ident { self.failed = true }
+            }
+            if param.child_count() == 0 or not self.is_type_token(self.peek()) {
                 self.failed = true
                 break
             }
+            param.add_child(self.parse_type())
             node.add_child(param)
             self.list_separator(TokenKind.c_paren)
+            self.read_trivia(node, TokenKind.c_paren)
         }
-        self.flush_anonymous_params(node, &pending)
-        pending.destroy()
+        self.finish_signature(node)
+    }
+
+    parse_callable_type :: fn(self &Self) &CstNode {
+        self.expect(TokenKind.amp)
+        self.expect(TokenKind.kw_fn)
+        self.expect(TokenKind.o_paren)
+        node := cst_new(self.arena, CstKind.fn_def, "&fn(")
+        self.read_trivia(node, TokenKind.c_paren)
+        while not self.failed and not self.is_eof() and self.peek() != TokenKind.c_paren {
+            param := cst_new(self.arena, CstKind.fn_param, "")
+            param.add_child(self.parse_type())
+            node.add_child(param)
+            self.list_separator(TokenKind.c_paren)
+            self.read_trivia(node, TokenKind.c_paren)
+        }
+        self.finish_signature(node)
+    }
+
+    finish_signature :: fn(self &Self, node &CstNode) &CstNode {
         self.expect(TokenKind.c_paren)
-        self.skip_ws()
-        next := self.peek()
-        if next == TokenKind.ident or self.is_type_token(next) or next == TokenKind.o_paren {
-            ret_ty := self.parse_type()
-            node.add_child(ret_ty)
+        if self.is_type_token(self.peek()) {
+            node.add_child(self.parse_type())
         }
-        self.skip_ws()
-        if min_bp <= 15 and self.peek_trivia_free(0).kind == TokenKind.o_brace and
-            self.peek() != TokenKind.comment {
-            self.skip_ws_and_nl()
-            body := self.parse_block()
-            node.add_child(body)
+        node
+    }
+
+    parse_fn :: fn(self &Self) &CstNode {
+        node := self.parse_named_signature()
+        self.skip_ws_and_nl()
+        if self.peek() != TokenKind.o_brace {
+            self.failed = true
+            ret node
         }
+        node.add_child(self.parse_block())
         node
     }
 
@@ -874,10 +856,13 @@ CstParser :: struct {
             ret self.parse_array_type()
         }
         if k == TokenKind.kw_extern {
-            ret self.parse_extern(min_bp)
+            ret self.parse_extern()
         }
         if k == TokenKind.kw_fn {
-            ret self.parse_fn(min_bp)
+            ret self.parse_fn()
+        }
+        if k == TokenKind.amp and self.peek_non_ws(1).kind == TokenKind.kw_fn {
+            ret self.parse_callable_type()
         }
         if k == TokenKind.kw_struct {
             ret self.parse_struct()

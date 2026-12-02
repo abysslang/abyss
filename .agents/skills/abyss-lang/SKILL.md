@@ -139,7 +139,7 @@ Access positions with `.0`, `.1` and so on. A tuple pattern binds names locally,
 ### Functions & Methods
 ```abyss
 -- Standalone function
-add :: fn(a: i32, b: i32) i32 {
+add :: fn(a, b i32) i32 {
     a + b               -- Implicit tail return
 }
 
@@ -423,8 +423,8 @@ Foreign C functions are declared using the `extern fn` syntax without a function
     ```
   - **Anonymous parameters** (type only, no identifier):
     ```abyss
-    add :: extern fn(i32, i32) i32
-    print_str :: extern fn(&u8) i32
+    add :: extern &fn(i32, i32) i32
+    print_str :: extern &fn(&u8) i32
     ```
 
 ### 7.2 Two-Way C ABI: Exporting Abyss Functions to C
@@ -468,12 +468,12 @@ Header :: extern struct {
 
 ### 7.4 Function Type Alias Disambiguation
 
-Top-level function signatures declared **without** `extern` and **without** a body are parsed and bound as **function type aliases** (binding to `ty_id_type()`):
+Use `&fn(A, B) R` for a function pointer type and bind it to a name to make an alias. Its parameters are types without names. A `fn` definition requires named parameters and a body; imported signatures use `extern fn` with names or `extern &fn` with types.
 
 ```abyss
-Callback :: fn(i32) bool
-BinaryOp :: fn(i32, i32) i32
-UnaryOp  :: fn(i32) i32
+Callback :: &fn(i32) bool
+BinaryOp :: &fn(i32, i32) i32
+UnaryOp  :: &fn(i32) i32
 
 -- Using function type aliases in signatures:
 apply :: fn(cb Callback, val i32) bool {
@@ -510,7 +510,7 @@ Division :: extern ["stdlib.h"] "div_t" struct {
     rem  i32
 }
 
-divide :: extern ["stdlib.h"] "div" fn(i32, i32) Division
+divide :: extern ["stdlib.h"] "div" &fn(i32, i32) Division
 end_of_file :: fn() i32 { @c_value("stdio.h", "EOF", i32) }
 ```
 

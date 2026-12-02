@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/cli_embedding_test.XXXXXX")
 cp -r "${ROOT_DIR}/compiler" "${ROOT_DIR}/pods" "${WORK_DIR}/"
 mkdir "${WORK_DIR}/scripts"
-cp "${ROOT_DIR}/scripts/seed_compile.sh" "${ROOT_DIR}/scripts/seed_imports.awk" "${WORK_DIR}/scripts/"
+cp "${ROOT_DIR}/scripts/seed_compile.sh" "${ROOT_DIR}/scripts/seed_imports.awk" "${ROOT_DIR}/scripts/seed_tuples.awk" "${WORK_DIR}/scripts/"
 cp "${ROOT_DIR}/abyss" "${WORK_DIR}/"
 cp "${COMPILER}" "${WORK_DIR}/abyssc"
 (

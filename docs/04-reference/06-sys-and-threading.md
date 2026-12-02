@@ -91,12 +91,12 @@ Worker callbacks are ordinary typed functions, and the capture is passed as a va
 
 | Function | Signature | Notes |
 | :--- | :--- | :--- |
-| `spawn` | `fn(work fn() R) Result(Thread(R))` | No capture. |
-| `spawn_with` | `fn(work fn(C) R, capture C) Result(Thread(R))` | Copy a pointer-free capture into the job. |
-| `spawn_shared` | `fn(work fn(C) R, capture C) Result(Thread(R))` | Allow borrowed state; the caller keeps it alive. |
-| `spawn_task` | `fn(work fn(C), capture C) Result(Thread(Unit))` | Fire a function with no result. |
-| `spawn_shared_task` | `fn(work fn(C), capture C) Result(Thread(Unit))` | Task with borrowed state. |
-| `spawn_detached` | `fn(work fn(C), capture C) Result(Unit)` | Start and forget; the worker frees its own job. |
+| `spawn` | `fn(work &fn() R) Result(Thread(R))` | No capture. |
+| `spawn_with` | `fn(work &fn(C) R, capture C) Result(Thread(R))` | Copy a pointer-free capture into the job. |
+| `spawn_shared` | `fn(work &fn(C) R, capture C) Result(Thread(R))` | Allow borrowed state; the caller keeps it alive. |
+| `spawn_task` | `fn(work &fn(C), capture C) Result(Thread(Unit))` | Fire a function with no result. |
+| `spawn_shared_task` | `fn(work &fn(C), capture C) Result(Thread(Unit))` | Task with borrowed state. |
+| `spawn_detached` | `fn(work &fn(C), capture C) Result(Unit)` | Start and forget; the worker frees its own job. |
 
 `spawn_with` and `spawn_detached` require a **pointer-free** capture and result: scalars, arrays, and value structs. Pointers, `Str`, slices, native header types, and anything containing them are rejected at compile time with `captures must be pointer-free; use spawn_shared for borrowed state`. `spawn_shared` and `spawn_shared_task` waive that check so you can pass a `&T`, with the responsibility of keeping the memory alive and synchronized falling on you.
 
@@ -190,7 +190,7 @@ main :: fn() {
 | `lock` | `fn(self &Self) &T` | Block until locked; returns a mutable pointer. |
 | `try_lock` | `fn(self &Self) Maybe(&T)` | Non-blocking attempt. |
 | `unlock` | `fn(self &Self)` | Release. |
-| `with_lock` | `fn(self &Self, work fn(&T) R) R` | Lock, call, unlock; `R` must be pointer-free. |
+| `with_lock` | `fn(self &Self, work &fn(&T) R) R` | Lock, call, unlock; `R` must be pointer-free. |
 | `destroy` | `fn(self &Self) Result(Unit)` | Release the native lock. |
 
 ```abyss

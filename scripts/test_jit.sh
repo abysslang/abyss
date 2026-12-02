@@ -8,8 +8,8 @@ mkdir -p "$work"
 
 cat > "$work/run.a" <<'ABYSS'
 Env :: @import("std/env").Env
-Cmp :: fn(&u8, &u8) i32
-AbiHook :: fn(i32, &u8)
+Cmp :: &fn(&u8, &u8) i32
+AbiHook :: &fn(i32, &u8)
 qsort :: extern fn(base &i32, count, stride u64, compare Cmp)
 register_exit :: extern "on_exit" fn(handler AbiHook, context &u8) i32
 process_count :: extern "abyss_process_arg_count" fn() i32
@@ -92,7 +92,7 @@ Arena :: @import("std/allocator").Arena
 fall :: @import("std/sys").fall
 Ty :: keel.Ty
 Val :: keel.Val
-Operation :: fn(i32) i32
+Operation :: &fn(i32) i32
 
 twice :: fn(input i32) i32 { input * 2 }
 

@@ -8,9 +8,7 @@ parse :: @import("compiler/parser/core")
 parse_expr :: @import("compiler/parser/parser").parse_expr
 prec :: @import("compiler/parser/prec").prec
 Token :: @import("compiler/token").Token
-parse_builtin_type :: @import("compiler/typer/common").parse_builtin_type
 is_core_source :: @import("compiler/typer/decl").is_core_source
-ty_id_none :: @import("compiler/types").ty_id_none
 parse_common :: @import("./common")
 parse_ident :: @import("./expr").parse_ident
 parse_block :: @import("./stmt").parse_block
@@ -135,48 +133,22 @@ parse_var_decl :: fn(p &parse.Parser, lhs u32, right_bp u8) u32 {
     node
 }
 
-define_param :: fn(p &parse.Parser, name_hir u32) u32 {
-    k := hir.hir_kind
-    if p.hir.kind(name_hir) != k.ident {
-        parse.parse_error_at(
-            p
-            c"parameter name must be an identifier"
-            parse_common.span_of_hir(p, name_hir)
-        )
-    }
-    name_id := p.hir.lhs(name_hir)
-    sym_id := p.db.alloc_local_symbol(p.file_id, name_id, name_hir)
-    p.env.define(name_id, sym_id)
-    p.db.set_hir_symbol(name_hir, sym_id)
-    sym_id
-}
-
-push_arg :: fn(p &parse.Parser, args &Vec(u32), name u32, ty u32) {
-    k := hir.hir_kind
-    sp := parse_common.span_of_hir(p, ty)
-    sym_id := id_none()
+push_arg :: fn(p &parse.Parser, name, ty u32) u32 {
+    arg := p.hir.push(hir.hir_kind.arg, name, ty, hir.hir_none())
+    span := parse_common.span_of_hir(p, ty)
     if name != hir.hir_none() {
-        sym_id = define_param(p, name)
-        sp = span_merge(parse_common.span_of_hir(p, name), sp)
+        name_id := p.hir.lhs(name)
+        sym := p.db.alloc_local_symbol(p.file_id, name_id, name)
+        p.env.define(name_id, sym)
+        p.db.set_hir_symbol(name, sym)
+        p.db.set_hir_symbol(arg, sym)
+        span = span_merge(parse_common.span_of_hir(p, name), span)
     }
-    arg_id := p.hir.push(k.arg, name, ty, hir.hir_none())
-    parse_common.set_span(p, arg_id, sp)
-    if sym_id != id_none() {
-        p.db.set_hir_symbol(arg_id, sym_id)
-    }
-    args.push(arg_id)
-}
-
-flush_anonymous_params :: fn(p &parse.Parser, args, pending &Vec(u32)) {
-    for param in pending.as_slice() {
-        push_arg(p, args, hir.hir_none(), param)
-    }
-    pending.clear()
+    parse_common.set_span(p, arg, span)
 }
 
 reject_ellipsis :: fn(p &parse.Parser) {
-    if parse.peek(p) == Token.dot and parse.peek_n(p, 1) == Token.dot and
-        parse.peek_n(p, 2) == Token.dot {
+    if parse.peek(p) == Token.dot and parse.peek_n(p, 1) == Token.dot {
         parse.parse_error_at(
             p
             c"variadic parameters are not supported; use tuples for type-safe formatting"
@@ -185,165 +157,145 @@ reject_ellipsis :: fn(p &parse.Parser) {
     }
 }
 
-parse_params :: fn(p &parse.Parser) u32 {
-    t := Token
-    k := hir.hir_kind
-    args := Vec(u32).new()
-    pending_names := Vec(u32).new()
+type_start :: fn(tok Token) bool {
+    tok == Token.ident or tok == Token.o_paren or tok == Token.amp or tok == Token.star or
+        tok == Token.o_bracket or
+        tok == Token.at or
+        tok == Token.kw_struct or
+        tok == Token.kw_enum or
+        tok == Token.hash or
+        tok == Token.kw_cmpt or
+        tok == Token.kw_if or
+        tok == Token.kw_match
+}
 
-    while (parse.peek(p) != t.c_paren) and (not parse.is_eof(p)) {
+parse_named_params :: fn(p &parse.Parser) u32 {
+    args := Vec(u32).new()
+    names := Vec(u32).new()
+    while parse.peek(p) != Token.c_paren and not parse.is_eof(p) {
         reject_ellipsis(p)
-        if pending_names.len > 0 and parse.peek_preceded_by_newline(p) {
-            flush_anonymous_params(p, &args, &pending_names)
-        }
-        if parse.optional(p, t.kw_cmpt) {
-            if pending_names.len > 0 {
+        comptime := parse.optional(p, Token.kw_cmpt)
+        names.push(parse_ident(p))
+        while not comptime and parse.optional(p, Token.comma) {
+            if parse.peek(p) == Token.kw_cmpt {
                 parse.parse_error_at(
                     p
                     c"compile-time parameters cannot share a type with preceding parameters"
                     parse.curr_span(p)
                 )
             }
-            name := parse_ident(p)
-            ty := parse_expr(p, prec().var_def + (1 as u8))
-            push_arg(p, &args, name, ty)
-            p.hir.set_extra(args.get(args.len - 1), 1)
-            parse_common.check_separator(
-                p
-                t.c_paren
-                c"expected ',' or newline after compile-time parameter"
-            )
-            cont
+            names.push(parse_ident(p))
         }
-        is_type_token := (parse.peek(p) == t.o_paren) or (parse.peek(p) == t.amp) or
-            (parse.peek(p) == t.star) or
-            (parse.peek(p) == t.o_bracket) or
-            (parse.peek(p) == t.at) or
-            (parse.peek(p) == t.kw_fn) or
-            (parse.peek(p) == t.kw_struct) or
-            (parse.peek(p) == t.kw_enum)
-
-        if is_type_token or
-            (
-                parse.peek(p) == t.ident and parse.peek_n(p, 1) == t.dot and
-                    parse.peek_n(p, 2) == t.ident
-            ) {
-            flush_anonymous_params(p, &args, &pending_names)
-            ty := parse_expr(p, prec().var_def + (1 as u8))
-            push_arg(p, &args, hir.hir_none(), ty)
-            parse_common.check_separator(p, t.c_paren, c"expected ',' or newline after parameter")
-            cont
-        }
-        if parse.peek(p) != t.ident {
-            parse.parse_error_at(p, c"expected parameter name or type", parse.curr_span(p))
-        }
-        name := parse_ident(p)
-        pending_names.push(name)
         reject_ellipsis(p)
-
-        next_tk := parse.peek(p)
-        has_explicit_type := (next_tk == t.o_paren) or (next_tk == t.ident) or (next_tk == t.amp) or
-            (next_tk == t.star) or
-            (next_tk == t.o_bracket) or
-            (next_tk == t.at) or
-            (next_tk == t.kw_fn) or
-            (next_tk == t.kw_struct) or
-            (next_tk == t.kw_enum)
-        if has_explicit_type and not parse.peek_preceded_by_newline(p) {
-            ty := parse_expr(p, prec().var_def + (1 as u8))
-            for param in pending_names.as_slice() {
-                push_arg(p, &args, param, ty)
+        if not type_start(parse.peek(p)) or parse.peek_preceded_by_newline(p) {
+            parse.parse_error_at(p, c"expected a type after parameter name", parse.curr_span(p))
+        }
+        ty := parse_expr(p, prec().var_def + (1 as u8))
+        for name in names.as_slice() {
+            arg := push_arg(p, name, ty)
+            if comptime { p.hir.set_extra(arg, 1) }
+            args.push(arg)
+        }
+        names.clear()
+        parse_common.check_separator(
+            p
+            Token.c_paren
+            if comptime { c"expected ',' or newline after compile-time parameter" } else {
+                c"expected ',' or newline after parameter"
             }
-            pending_names.clear()
-            parse_common.check_separator(p, t.c_paren, c"expected ',' or newline after parameter")
-            cont
-        }
-
-        name_text := p.db.interner.get(p.hir.lhs(name))
-        if parse_builtin_type(&p.db.types, name_text) != ty_id_none() {
-            flush_anonymous_params(p, &args, &pending_names)
-        }
-        if parse.optional(p, t.comma) {
-            cont
-        }
-        if parse.peek(p) == t.c_paren {
-            break
-        }
-        if parse.peek_preceded_by_newline(p) {
-            cont
-        }
-        parse.parse_error_at(p, c"expected parameter type or ','", parse.curr_span(p))
+        )
     }
-
-    parse.expect(p, t.c_paren)
-
-    flush_anonymous_params(p, &args, &pending_names)
-    pending_names.destroy()
-
-    params := hir.hir_none()
-    if args.len > 0 {
-        params = parse_common.add_list(p, &args)
-    }
-    args.destroy()
-    params
+    names.destroy()
+    finish_params(p, &args)
 }
 
-parse_fn :: fn(p &parse.Parser, min_bp u8) u32 {
-    t := Token
-    k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
-    parse.expect(p, t.o_paren)
+parse_type_params :: fn(p &parse.Parser) u32 {
+    args := Vec(u32).new()
+    while parse.peek(p) != Token.c_paren and not parse.is_eof(p) {
+        reject_ellipsis(p)
+        ty := parse_expr(p, prec().var_def + (1 as u8))
+        args.push(push_arg(p, hir.hir_none(), ty))
+        parse_common.check_separator(
+            p
+            Token.c_paren
+            c"expected ',' or newline after parameter type"
+        )
+    }
+    finish_params(p, &args)
+}
 
-    saved_toplv := p.toplv_sym
-    p.toplv_sym = id_none()
+finish_params :: fn(p &parse.Parser, args &Vec(u32)) u32 {
+    parse.expect(p, Token.c_paren)
+    list := if args.len == 0 { hir.hir_none() } else { parse_common.add_list(p, args) }
+    args.destroy()
+    list
+}
 
-    env_mark := p.env.mark()
-    params := parse_params(p)
-
+finish_signature :: fn(
+    p &parse.Parser
+    kind hir.HirExprKind
+    params u32
+    start @import("compiler/nexus/nexus").Span
+) u32 {
     ret_ty := hir.hir_none()
-    sp_end := parse.prev_span(p)
-
-    next := parse.peek(p)
-    has_ret := (not parse.is_eof(p)) and (not parse.peek_preceded_by_newline(p)) and
-        (next != t.o_brace) and
-        (next != t.eq) and
-        (next != t.comma) and
-        (next != t.c_paren) and
-        (next != t.c_brace) and
-        (next != t.semi)
-
-    if has_ret {
+    end := parse.prev_span(p)
+    if type_start(parse.peek(p)) and not parse.peek_preceded_by_newline(p) {
         ret_ty = parse_expr(p, prec().var_def + (1 as u8))
-        sp_end = parse_common.span_of_hir(p, ret_ty)
+        end = parse_common.span_of_hir(p, ret_ty)
     }
-    p.toplv_sym = saved_toplv
-    is_toplv_fn := p.toplv_sym != id_none()
+    node := p.hir.push(kind, params, ret_ty, hir.hir_none())
+    parse_common.set_span(p, node, span_merge(start, end))
+}
 
-    fn_sym := id_none()
-    if is_toplv_fn {
-        fn_sym = p.toplv_sym
-        p.toplv_sym = id_none()
-    }
-    fn_node := p.hir.push(k.function, params, ret_ty, hir.hir_none())
-    if is_toplv_fn {
-        p.db.set_hir_symbol(fn_node, fn_sym)
-    }
-    body := hir.hir_none()
-    can_have_body := min_bp <= prec().var_def
-    if can_have_body and (parse.peek(p) == t.o_brace) {
-        body = parse_block(p)
-        sp_end = parse_common.span_of_hir(p, body)
-        p.hir.set_rhs(body, fn_node)
-        if not is_toplv_fn {
-            fn_sym = p.db.alloc_local_symbol(p.file_id, 0, fn_node)
-            p.db.set_hir_symbol(fn_node, fn_sym)
-        }
-    }
-    p.env.reset(env_mark)
+parse_callable_type :: fn(p &parse.Parser) u32 {
+    start := parse.curr_span(p)
+    parse.bump(p)
+    parse.expect(p, Token.kw_fn)
+    parse.expect(p, Token.o_paren)
+    saved := p.toplv_sym
+    p.toplv_sym = id_none()
+    params := parse_type_params(p)
+    node := finish_signature(p, hir.hir_kind.function_type, params, start)
+    p.toplv_sym = saved
+    node
+}
 
-    p.hir.set_extra(fn_node, body)
-    parse_common.set_span(p, fn_node, span_merge(sp_start, sp_end))
+parse_named_signature :: fn(p &parse.Parser) u32 {
+    start := parse.curr_span(p)
+    parse.expect(p, Token.kw_fn)
+    parse.expect(p, Token.o_paren)
+    sym := p.toplv_sym
+    p.toplv_sym = id_none()
+    params := parse_named_params(p)
+    node := finish_signature(p, hir.hir_kind.function, params, start)
+    if sym != id_none() { p.db.set_hir_symbol(node, sym) }
+    node
+}
+
+parse_fn_body :: fn(p &parse.Parser, node u32) {
+    if parse.peek(p) != Token.o_brace {
+        parse.parse_error_at(
+            p
+            c"expected function body; use '&fn' for a function type"
+            parse.curr_span(p)
+        )
+    }
+    body := parse_block(p)
+    p.hir.set_rhs(body, node)
+    p.hir.set_extra(node, body)
+    if p.db.get_hir_symbol(node) == id_none() {
+        p.db.set_hir_symbol(node, p.db.alloc_local_symbol(p.file_id, 0, node))
+    }
+    start := parse_common.span_of_hir(p, node)
+    parse_common.set_span(p, node, span_merge(start, parse_common.span_of_hir(p, body)))
+}
+
+parse_fn :: fn(p &parse.Parser) u32 {
+    mark := p.env.mark()
+    node := parse_named_signature(p)
+    parse_fn_body(p, node)
+    p.env.reset(mark)
+    node
 }
 
 extern_string :: fn(p &parse.Parser) Str {
@@ -355,7 +307,7 @@ extern_string :: fn(p &parse.Parser) Str {
     raw.sub(1, raw.len - 2)
 }
 
-parse_extern :: fn(p &parse.Parser, min_bp u8) u32 {
+parse_extern :: fn(p &parse.Parser) u32 {
     t := Token
     start := parse.curr_span(p)
     if is_core_source(p.db.get_file_path(p.file_id)) {
@@ -395,15 +347,35 @@ parse_extern :: fn(p &parse.Parser, min_bp u8) u32 {
             parse.parse_error_at(p, c"expected a C identifier for the external symbol", name_span)
         }
         custom_sym = p.db.interner.intern(name)
-        if not native_type and parse.peek(p) != t.kw_fn {
-            parse.parse_error_at(p, c"expected 'fn' after custom extern symbol", parse.curr_span(p))
+        if not native_type and parse.peek(p) != t.kw_fn and parse.peek(p) != t.amp {
+            parse.parse_error_at(
+                p
+                c"expected 'fn' or '&fn' after custom extern symbol"
+                parse.curr_span(p)
+            )
         }
     }
-    if parse.peek(p) == t.kw_fn {
-        if p.toplv_sym == id_none() or p.db.sym_tok_start(p.toplv_sym) == id_none() {
+    if parse.peek(p) == t.kw_fn or parse.peek(p) == t.amp {
+        sym := p.toplv_sym
+        if sym == id_none() or p.db.sym_tok_start(sym) == id_none() {
             parse.parse_error_at(p, c"external functions require a top-level binding", start)
         }
-        fn_node := parse_fn(p, min_bp)
+        mark := p.env.mark()
+        fn_node := if parse.peek(p) == t.amp {
+            node := parse_callable_type(p)
+            p.toplv_sym = id_none()
+            p.hir.set_kind(node, hir.hir_kind.function)
+            p.db.set_hir_symbol(node, sym)
+            if parse.peek(p) == t.o_brace and not parse.peek_preceded_by_newline(p) {
+                parse.parse_error_at(p, c"extern '&fn' cannot have a body", parse.curr_span(p))
+            }
+            node
+        } else {
+            node := parse_named_signature(p)
+            if parse.peek(p) == t.o_brace { parse_fn_body(p, node) }
+            node
+        }
+        p.env.reset(mark)
         if import_module != id_none() {
             if p.hir.extra(fn_node) != hir.hir_none() {
                 parse.parse_error_at(p, c"WebAssembly imports cannot have a function body", start)

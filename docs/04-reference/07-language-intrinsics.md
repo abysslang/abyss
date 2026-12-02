@@ -52,7 +52,7 @@ main :: fn() {
 
 | Keyword | Role |
 | :--- | :--- |
-| `fn` | Function or function type. |
+| `fn` | Function definition; `&fn` introduces a function pointer type. |
 | `struct` | Struct type (`struct { ... }`) or nominal tuple (`struct(...)`). |
 | `enum` | Enum type. |
 | `extern` | Foreign function, export, or C-layout struct or header binding. |

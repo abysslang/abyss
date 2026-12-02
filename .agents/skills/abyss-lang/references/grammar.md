@@ -52,7 +52,7 @@ references are allowed, but circular value initialization is rejected.
 
 ## 3. Types
 
-For hosted native code, use `extern ["header.h"] "symbol" fn(...) T` to use the C declaration in the header. Omit `"symbol"` to use the Abyss binding name. Use `extern ["header.h"] "CType" struct { ... }` for a named native type. Its fields, if listed, keep their C names, and its layout comes from the header.
+For hosted native code, use `extern ["header.h"] "symbol" &fn(...) T` to use the C declaration in the header. Omit `"symbol"` to use the Abyss binding name. Use `extern ["header.h"] "CType" struct { ... }` for a named native type. Its fields, if listed, keep their C names, and its layout comes from the header.
 
 ### Primitive Types
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`
@@ -65,7 +65,7 @@ For hosted native code, use `extern ["header.h"] "symbol" fn(...) T` to use the 
 
 ### Compound Types
 - **Pointers**: `&T` (raw memory reference)
-- **Functions**: `fn(A, B) C`
+- **Function pointers**: `&fn(A, B) C`; the parameter list contains types only. Omit the result for a function that returns no value. `fn(a A, b B) C { ... }` defines a value, using names and a body. The result starts on the same line as the closing parenthesis.
 - **Fixed Arrays**: `[N]T` (e.g. `[4]i32`, initialized with `.[1, 2, 3, 4]`)
 - **Slices**: `[]T` or `Slice(T)`
 - **Tuples**: `(T1, T2)` is structural and `struct(T1, T2)` declares a nominal tuple (works in bindings and type functions). Use `.(v1, v2)` or `.()` for values and `.0`, `.1` for projection. Local patterns use `(a, (_, c)) := value`. `(T,)` is a single element type; `(T)` is grouping; `struct(T)` needs no trailing comma.

@@ -182,7 +182,7 @@ main :: fn() i32 {
 }
 ```
 
-- `flag` sets a `bool`. `value` uses a reader of type `fn(Str) Maybe(T)`, `optional` stores a successful read in a `Maybe(T)`, and `repeated` appends to a caller-owned `Vec(T)`. Initialize fields with your defaults before parsing. Use `.with_default("text")` on a value option to allow the bare spelling; explicit overrides use `--name=value`.
+- `flag` sets a `bool`. `value` uses a reader of type `&fn(Str) Maybe(T)`, `optional` stores a successful read in a `Maybe(T)`, and `repeated` appends to a caller-owned `Vec(T)`. Initialize fields with your defaults before parsing. Use `.with_default("text")` on a value option to allow the bare spelling; explicit overrides use `--name=value`.
 - `arg` stores a positional value in a `cli.Token`, which retains its original argument index. Use `.require()` for a required positional. Name commands with `cli.Command.new`; scope an option with `.in_command(id)`. Use nonzero command IDs. An unscoped option is global; a scoped option uses the command selected at that point in parsing.
 - `--` ends option parsing. Commands using `.forwarding()` record the separator index in `Result.tail` after at least one positional. Use `.forwarding_after_separator()` to forward only arguments after `--`, even when the caller uses a default positional value. Forward the remaining arguments unchanged.
 - The parser borrows the argument strings and schema slices. Keep them alive while using the parsed strings or generating help. Parsing mutates the supplied settings as it goes, so discard them on an error. The caller decides how to print help, version text, and diagnostics and which status to exit with.

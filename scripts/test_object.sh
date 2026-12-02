@@ -13,7 +13,7 @@ combine_impl :: extern "combine" fn(a, b, c, d, e, f i32) i32 {
 ABYSS
 
 cat > "$work/main.a" <<'ABYSS'
-combine :: extern fn(i32, i32, i32, i32, i32, i32) i32
+combine :: extern &fn(i32, i32, i32, i32, i32, i32) i32
 counter: i32 = 2
 
 main :: fn() i32 {

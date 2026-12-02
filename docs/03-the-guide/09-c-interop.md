@@ -16,7 +16,7 @@ main :: fn() {
 
 ## 1. Declaring Foreign Functions
 
-An `extern fn` has a signature and no body. By default the Abyss binding name becomes the C linker symbol:
+An imported function has a signature and no body. Use `extern fn` for named parameters or `extern &fn` for a list of types. By default the Abyss binding name becomes the C linker symbol:
 
 ```abyss
 malloc :: extern fn(size u64) &u8
@@ -31,7 +31,7 @@ c_sqrt :: extern "sqrt" fn(x f64) f64
 CAbs :: extern "abs" fn(n i32) i32
 ```
 
-Parameters may be named, grouped, or left anonymous. Mixing styles on one line is allowed and matches how C declarations often read:
+In a named signature, consecutive parameter names can share a type:
 
 ```abyss
 mix :: extern "C_ABI_Mixed_widths" fn(
@@ -44,12 +44,12 @@ mix :: extern "C_ABI_Mixed_widths" fn(
 
 ### Function Type Aliases
 
-A top-level declaration with a signature and no `extern`, no body, is a function type alias. It is the idiomatic way to name a callback signature:
+Bind an `&fn` type to name a callback signature:
 
 ```abyss
-Unary :: fn(i32) i32
-Compare :: fn(i32, i32) i32
-Select :: fn()
+Unary :: &fn(i32) i32
+Compare :: &fn(i32, i32) i32
+Select :: &fn()
 
 c_invoke :: extern fn(value i32, apply Unary) i32
 c_call_select :: extern fn(select Select)
@@ -171,7 +171,7 @@ Division :: extern ["stdlib.h"] "div_t" struct {
     rem  i32
 }
 
-divide :: extern ["stdlib.h"] "div" fn(i32, i32) Division
+divide :: extern ["stdlib.h"] "div" &fn(i32, i32) Division
 ```
 
 `@type_info(Division).kind` is `TypeKind.c_type`. Use `&Void` for a C `void *` — for example when comparing the result of `tmpfile()` against `0 as &Void`.
@@ -218,7 +218,7 @@ When a value must be reinterpreted as ABI storage of the same size, copy the bit
 
 ```abyss
 Void :: @typeof({})
-Work :: fn(&u8)
+Work :: &fn(&u8)
 
 run :: fn(job &Void) {
     work: Work
@@ -227,7 +227,7 @@ run :: fn(job &Void) {
 }
 ```
 
-`@memcpy` copies `@sizeof(Work)` bytes between equal-size storage, so a `fn(&u8)` recovered from an opaque `&Void` keeps its exact bit pattern. Use it wherever a numeric cast would change the value.
+`@memcpy` copies `@sizeof(Work)` bytes between equal-size storage, so a `&fn(&u8)` recovered from an opaque `&Void` keeps its exact bit pattern. Use it wherever a numeric cast would change the value.
 
 ### VM
 
@@ -237,8 +237,8 @@ The AIR interpreter dispatches foreign calls through `libffi` at runtime, so `ab
 
 | FFI task | Idiomatic Abyss | Avoid |
 | :--- | :--- | :--- |
-| **Import a function** | `puts :: extern fn(&u8) i32` | Hand-written wrappers |
-| **Rename a binding** | `sin :: extern "sin" fn(f64) f64` | Re-exporting C names verbatim |
+| **Import a function** | `puts :: extern &fn(&u8) i32` | Hand-written wrappers |
+| **Rename a binding** | `sin :: extern "sin" &fn(f64) f64` | Re-exporting C names verbatim |
 | **Export to C** | `add :: extern fn(a, b i32) i32 { a + b }` | Name mangling tricks |
 | **Shared records** | `Point :: extern struct { x, y f64 }` | Manual offsets and sizes |
 | **Header binding** | `extern ["stdio.h"] ...` | Restating prototypes |

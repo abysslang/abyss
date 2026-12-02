@@ -33,13 +33,18 @@ if ! "${COMPILER}" --version 2>/dev/null | grep -qx 'abyssc target-aware'; then
     build_bridge ec958cf93edcd0c877177f52286ee8cdace6f1d8 target
 fi
 
+legacy_tuples=true
 printf '%s\n' 'main :: fn() i32 { @import("core/target").target.ptr_bits as i32 }' > "${WORK_DIR}/probe.a"
 if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     legacy_imports=false
     printf '%s\n' 'main :: fn() i32 { .(1, 2).0 }' > "${WORK_DIR}/probe.a"
     if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
-        "${COMPILER}" "${ROOT_DIR}/compiler/main.a" "${OUTPUT}"
-        exit
+        legacy_tuples=false
+        printf '%s\n' 'Callback :: fn(i32) i32' 'main :: fn() i32 { @sizeof(Callback) as i32 }' > "${WORK_DIR}/probe.a"
+        if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
+            "${COMPILER}" "${ROOT_DIR}/compiler/main.a" "${OUTPUT}"
+            exit
+        fi
     fi
 else
     legacy_imports=true
@@ -53,12 +58,16 @@ if [ -d pods/cli ]; then
     cp -R pods/cli "${STAGE}/pods/"
 fi
 while IFS= read -r -d '' source; do
-    awk -f "${ROOT_DIR}/scripts/seed_tuples.awk" "${source}" > "${source}.seed"
-    if "${legacy_imports}"; then
-        awk -f "${ROOT_DIR}/scripts/seed_imports.awk" "${source}.seed" > "${source}.imports"
-        mv "${source}.imports" "${source}.seed"
+    if "${legacy_tuples}"; then
+        awk -f "${ROOT_DIR}/scripts/seed_tuples.awk" "${source}" > "${source}.seed"
+        mv "${source}.seed" "${source}"
     fi
+    sed 's/&fn(/fn(/g' "${source}" > "${source}.seed"
     mv "${source}.seed" "${source}"
+    if "${legacy_imports}"; then
+        awk -f "${ROOT_DIR}/scripts/seed_imports.awk" "${source}" > "${source}.seed"
+        mv "${source}.seed" "${source}"
+    fi
 done < <(find "${STAGE}/compiler" "${STAGE}/pods" -name '*.a' -print0)
 
 printf '%s\n' 'main :: fn() i32 { @source_location().line as i32 }' > "${WORK_DIR}/probe.a"

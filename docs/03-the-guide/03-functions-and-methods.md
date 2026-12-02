@@ -157,12 +157,12 @@ main :: fn() {
 
 ## 4. Function Values
 
-`fn(T) R` is a function type and can be written anywhere a type is expected:
+`&fn(T) R` is a function pointer type and can be written anywhere a type is expected:
 
 ```abyss
 double :: fn(value i32) i32 { value * 2 }
 
-apply :: fn(work fn(i32) i32, value i32) i32 {
+apply :: fn(work &fn(i32) i32, value i32) i32 {
     work(value)
 }
 
@@ -172,15 +172,15 @@ main :: fn() {
     inline := fn(value i32) i32 { value + 1 }
     print(inline(1))
 
-    pointer: fn(i32) i32 = double
+    pointer: &fn(i32) i32 = double
     print(pointer(4))
 }
 ```
 
-A top-level declaration with no body and no `extern` is a function type alias:
+Bind a function pointer type to a name to make a reusable alias. Its parameter list contains only types:
 
 ```abyss
-Callback :: fn(i32) bool
+Callback :: &fn(i32) bool
 
 is_big :: fn(value i32) bool {
     value > 10
@@ -196,7 +196,7 @@ Function values may be stored in struct fields, returned from functions, and pas
 
 ```abyss
 Ops :: struct {
-    op fn(i32, i32) i32
+    op &fn(i32, i32) i32
 }
 
 add :: fn(a, b i32) i32 { a + b }

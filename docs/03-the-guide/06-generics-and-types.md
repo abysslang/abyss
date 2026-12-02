@@ -199,10 +199,10 @@ main :: fn() {
 
 ## 5. Function Types and Aliases
 
-A function type is written `fn(T1, T2) R`. Name one at top level to create a reusable alias:
+A function type is written `&fn(T1, T2) R`. Name one at top level to create a reusable alias:
 
 ```abyss
-Compare :: fn(i32, i32) i32
+Compare :: &fn(i32, i32) i32
 
 ascending :: fn(a i32, b i32) i32 { a - b }
 doubled :: fn(value i32) i32 { value * 2 }
@@ -211,7 +211,7 @@ main :: fn() {
     cmp: Compare = ascending
     print(cmp(3, 5))
 
-    fn_ptr: fn(i32) i32 = doubled
+    fn_ptr: &fn(i32) i32 = doubled
     print(fn_ptr(21))
 }
 ```
@@ -263,7 +263,7 @@ A generic struct that refers to itself only through a pointer is fine; a value c
 | **Inference** | `Vec().new()` then `push(x)` | Repeating type arguments at every call |
 | **Compile-time value** | `fn(T type, cmpt N u64) type` | Runtime length checks |
 | **Branching on a type** | `fn(c bool) type { ... }` | Duplicated declarations |
-| **Function value** | `fn(i32) i32` alias | Manual `&u8` casts |
+| **Function value** | `&fn(i32) i32` alias | Manual `&u8` casts |
 
 ---
 
