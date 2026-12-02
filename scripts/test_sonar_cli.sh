@@ -47,6 +47,7 @@ EOF
 test ! -s "$work/stdout"
 rg -q '^Finished in [0-9]+ ms$' "$work/build"
 rg -q 'Binary: .*\.abyss/sonar/bin/app$' "$work/build"
+if rg -q $'\033' "$work/build"; then exit 1; fi
 test -x .abyss/sonar/bin/app
 test -f .abyss/sonar/vendor/first/first.a
 test -f .abyss/sonar/vendor/second/second.a
@@ -78,4 +79,33 @@ test ! -s "$work/error"
 
 if "$sonar" build absent.a > "$work/stdout" 2> "$work/error"; then exit 1; fi
 if rg -q '^Finished' "$work/error"; then exit 1; fi
+rg -q '^sonar: error: build failed$' "$work/error"
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$sonar" <<'PY'
+import os
+import subprocess
+import sys
+import tty
+
+def capture(args, **overrides):
+    master, slave = os.openpty()
+    try:
+        tty.setraw(slave)
+        env = dict(os.environ, TERM="xterm")
+        env.pop("NO_COLOR", None)
+        env.update(overrides)
+        result = subprocess.run([sys.argv[1], *args], stdout=subprocess.PIPE, stderr=slave, env=env)
+        return result.returncode, os.read(master, 8192)
+    finally:
+        os.close(slave)
+        os.close(master)
+
+success, report = capture(["build", "exit.a"])
+assert success == 0 and b"\x1b[1;32mFinished\x1b[0m" in report
+failure, report = capture(["add"])
+assert failure == 1 and b"\x1b[1;31msonar: error:\x1b[0m" in report
+assert b"\x1b" not in capture(["add"], NO_COLOR="1")[1]
+assert b"\x1b" not in capture(["add"], TERM="dumb")[1]
+PY
+fi
 printf '%s\n' '  PASS  sonar CLI, build output, layout, and shared partial Git cache'
