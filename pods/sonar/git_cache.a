@@ -1,0 +1,58 @@
+fs :: @import("std/fs")
+Arena :: @import("std/allocator").Arena
+fmt :: @import("std/fmt").fmt
+Path :: @import("std/path").Path
+shell :: @import("./workspace")
+
+checkout :: fn(arena &Arena, cache Str, url Str) Maybe(Str) {
+    hash := 14695981039346656037 as u64
+    index: u64 = 0
+    while index < url.len {
+        hash = (hash ^ (url.ptr[index] as u64)) * 1099511628211
+        index = index + 1
+    }
+    repo := Path.normalize(arena, Path.join(arena, cache, fmt(arena, "{}", .(hash)).as_str()))
+    if fs.File.exists(Path.join(arena, repo, ".git/HEAD")) { ret Maybe(Str).some(repo) }
+    if not shell.ensure_dir_all(arena, cache) { ret Maybe(Str).none() }
+    cmd := shell.Process.new(arena, "git")
+    for option in .[
+        "clone"
+        "-q"
+        "--depth=1"
+        "--no-local"
+        "--filter=blob:none"
+        "--no-checkout"
+        "--"
+    ] {
+        cmd.add(option)
+    }
+    cmd.add(url)
+    cmd.add(repo)
+    if cmd.run() != 0 { ret Maybe(Str).none() }
+    Maybe(Str).some(repo)
+}
+
+materialize :: fn(arena &Arena, repo Str, path Str) Maybe(Str) {
+    subdir := Path.normalize(arena, path)
+    if Path.is_absolute(subdir) or subdir.eq("..") or subdir.starts_with("../") {
+        ret Maybe(Str).none()
+    }
+    dir := Path.join(arena, repo, subdir)
+    if fs.File.exists(Path.join(arena, dir, "pod.json")) { ret Maybe(Str).some(dir) }
+    cmd := shell.Process.new(arena, "git")
+    for option in .[
+        "--literal-pathspecs"
+        "-C"
+        repo
+        "restore"
+        "--quiet"
+        "--source=HEAD"
+        "--worktree"
+        "--"
+    ] {
+        cmd.add(option)
+    }
+    cmd.add(if subdir.len == 0 { "." } else { subdir })
+    if cmd.run() != 0 { ret Maybe(Str).none() }
+    Maybe(Str).some(dir)
+}

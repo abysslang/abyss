@@ -2,7 +2,6 @@ Maybe :: @import("core/maybe").Maybe
 Arena :: @import("std/allocator").Arena
 Vec :: @import("std/collections/vec").Vec
 Dir :: @import("std/fs").Dir
-File :: @import("std/fs").File
 to_cstr :: @import("std/fs").to_cstr
 Path :: @import("std/path").Path
 Str :: @import("std/string").Str
@@ -12,9 +11,9 @@ CBuildInfo :: @import("./manifest").CBuildInfo
 Dependency :: @import("./manifest").Dependency
 PodManifest :: @import("./manifest").PodManifest
 SemVer :: @import("./semver").SemVer
-ensure_dir_all :: @import("./vendor").ensure_dir_all
-
-system :: extern fn(cmd &u8) i32
+git :: @import("./git_cache")
+fmt :: @import("std/fmt").fmt
+shell :: @import("./workspace")
 
 ResolvedPod :: struct {
     name     Str
@@ -37,11 +36,18 @@ ResolutionResult :: struct {
 
 Resolver :: struct {
     arena        &Arena
+    git_dir      Str
     resolved     Vec(ResolvedPod)
     active_stack Vec(Str)
     errors       Vec(Str)
-    new :: fn(arena &Arena) Self {
-        .{ arena: arena, resolved: Vec(ResolvedPod).new(), active_stack: Vec(Str).new(), errors: Vec(Str).new() }
+    new :: fn(arena &Arena, git_dir Str) Self {
+        .{
+            arena: arena
+            git_dir: git_dir
+            resolved: Vec(ResolvedPod).new()
+            active_stack: Vec(Str).new()
+            errors: Vec(Str).new()
+        }
     }
 
     find_resolved :: fn(self &Self, name Str) Maybe(u64) {
@@ -74,6 +80,7 @@ Resolver :: struct {
         if dep_path.len == 0 {
             ret base_dir
         }
+        if Path.is_absolute(dep_path) { ret Path.normalize(self.arena, dep_path) }
         joined := if base_dir.len > 0 {
             Path.join(self.arena, base_dir, dep_path)
         } else {
@@ -82,85 +89,70 @@ Resolver :: struct {
         Path.normalize(self.arena, joined)
     }
 
-    repo_name_from_url :: fn(self &Self, url Str) Str {
-        last_slash: u64 = 0
-        i: u64 = 0
-        while i < url.len {
-            ch := *(url.ptr + i)
-            if (ch == ('/' as u8)) or (ch == (':' as u8)) {
-                last_slash = i + 1
-            }
-            i = i + 1
-        }
-        name_part := url.sub(last_slash, url.len - last_slash)
-        if name_part.ends_with(".git") and (name_part.len > 4) {
-            name_part.sub(0, name_part.len - 4)
-        } else {
-            name_part
-        }
-    }
-
-    resolve_git_pod :: fn(self &Self, dep Dependency) Str {
-        repo_name := self.repo_name_from_url(dep.git)
-        cache_base := Path.join(self.arena, ".vendor/.cache/git", repo_name)
-        ensure_dir_all(self.arena, ".vendor/.cache/git")
-
-        c_cache := to_cstr(self.arena, cache_base)
-        if not Dir.exists(c_cache) {
-            cmd := String.new(self.arena)
-            cmd.push_str("git clone --depth 1 ")
-            cmd.push_str(dep.git)
-            cmd.push_str(" ")
-            cmd.push_str(cache_base)
-            cmd.push_str(" >/dev/null 2>&1")
-            res := system(to_cstr(self.arena, cmd.as_str()))
-            if res != 0 {
-                cand1 := Path.join(self.arena, "..", repo_name)
-                cand2 := Path.join(self.arena, "../..", repo_name)
-                cand3 := Path.join(self.arena, "/home/jhosein58/Workspace", repo_name)
-                cand_chosen := if Dir.exists(to_cstr(self.arena, cand1)) {
-                    cand1
-                } else if Dir.exists(to_cstr(self.arena, cand2)) {
-                    cand2
-                } else if Dir.exists(to_cstr(self.arena, cand3)) {
-                    cand3
-                } else {
-                    Str.empty()
-                }
-                if cand_chosen.len > 0 {
-                    cmd2 := String.new(self.arena)
-                    cmd2.push_str("git clone --depth 1 ")
-                    cmd2.push_str(cand_chosen)
-                    cmd2.push_str(" ")
-                    cmd2.push_str(cache_base)
-                    cmd2.push_str(" >/dev/null 2>&1")
-                    _res2 := system(to_cstr(self.arena, cmd2.as_str()))
-                }
-            }
-        }
-        if dep.subdir.len > 0 {
-            Path.join(self.arena, cache_base, dep.subdir)
-        } else {
-            cache_base
-        }
-    }
-
-    resolve_pod :: fn(self &Self, base_dir Str, dep Dependency) {
+    resolve_pod :: fn(self &Self, base_dir Str, parent_repo Str, dep Dependency) {
         name := dep.name
-        if self.is_active(name) {
+        if not shell.valid_name(name) {
+            self.add_error(fmt(self.arena, "invalid dependency name '{}'", .(name)).as_str())
             ret
         }
-        target_dir := if dep.git.len > 0 {
-            self.resolve_git_pod(dep)
-        } else if dep.path.len > 0 {
-            self.resolve_dir(base_dir, dep.path)
-        } else {
-            tc_cand := Path.join(self.arena, "pods", name)
-            if Dir.exists(to_cstr(self.arena, tc_cand)) {
-                tc_cand
-            } else {
-                self.resolve_dir(base_dir, dep.path)
+        if self.is_active(name) { ret }
+
+        repo := parent_repo
+        target_dir := self.resolve_dir(base_dir, dep.path)
+        if dep.git.len > 0 {
+            if Path.is_absolute(dep.subdir) {
+                self.add_error(
+                    fmt(
+                        self.arena
+                        "dependency '{}' requires a relative Git subdirectory"
+                        .(name)
+                    ).as_str()
+                )
+                ret
             }
+            url := if dep.git.starts_with("./") or dep.git.starts_with("../") {
+                self.resolve_dir(base_dir, dep.git)
+            } else { dep.git }
+            remote := git.checkout(self.arena, self.git_dir, url)
+            if remote.is_none() {
+                self.add_error(
+                    fmt(self.arena, "cannot fetch Git dependency '{}'", .(name)).as_str()
+                )
+                ret
+            }
+            repo = remote.unwrap()
+            target_dir = Path.join(self.arena, repo, dep.subdir)
+        } else if dep.path.len == 0 {
+            candidate := Path.join(self.arena, "pods", name)
+            if Dir.exists(to_cstr(self.arena, candidate)) {
+                repo = ""
+                target_dir = candidate
+            }
+        }
+        if repo.len > 0 {
+            normal := Path.normalize(self.arena, target_dir)
+            if not normal.eq(repo) and
+                (not normal.starts_with(repo) or normal.ptr[repo.len] != '/') {
+                self.add_error(
+                    fmt(self.arena, "dependency '{}' escapes its Git repository", .(name)).as_str()
+                )
+                ret
+            }
+            subdir := if normal.eq(repo) { "" } else {
+                normal.sub(repo.len + 1, normal.len - repo.len - 1)
+            }
+            source := git.materialize(self.arena, repo, subdir)
+            if source.is_none() {
+                self.add_error(
+                    fmt(
+                        self.arena
+                        "cannot check out Git dependency '{}' at '{}'"
+                        .(name, subdir)
+                    ).as_str()
+                )
+                ret
+            }
+            target_dir = source.unwrap()
         }
         manifest_path := Path.join(self.arena, target_dir, "pod.json")
 
@@ -205,17 +197,28 @@ Resolver :: struct {
                 ret
             }
             if manifest.version.gt(curr.version) {
-                self.resolved.set(idx, ResolvedPod.new(name, manifest.version, target_dir, manifest.entry, manifest.c_build))
+                self.resolved.set(
+                    idx
+                    ResolvedPod.new(
+                        name
+                        manifest.version
+                        target_dir
+                        manifest.entry
+                        manifest.c_build
+                    )
+                )
             }
             ret
         }
         self.active_stack.push(name)
-        self.resolved.push(ResolvedPod.new(name, manifest.version, target_dir, manifest.entry, manifest.c_build))
+        self.resolved.push(
+            ResolvedPod.new(name, manifest.version, target_dir, manifest.entry, manifest.c_build)
+        )
 
         i: u64 = 0
         while i < manifest.deps.len {
             child_dep := manifest.deps.get(i)
-            self.resolve_pod(target_dir, child_dep)
+            self.resolve_pod(target_dir, repo, child_dep)
             i = i + 1
         }
 
@@ -226,7 +229,7 @@ Resolver :: struct {
         i: u64 = 0
         while i < root_manifest.deps.len {
             dep := root_manifest.deps.get(i)
-            self.resolve_pod(root_dir, dep)
+            self.resolve_pod(root_dir, "", dep)
             i = i + 1
         }
         .{ pods: self.resolved, errors: self.errors }

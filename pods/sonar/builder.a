@@ -1,158 +1,94 @@
 target :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Vec :: @import("std/collections/vec").Vec
-File :: @import("std/fs").File
-to_cstr :: @import("std/fs").to_cstr
 Path :: @import("std/path").Path
-Str :: @import("std/string").Str
-String :: @import("std/string").String
-
+fmt :: @import("std/fmt").fmt
 CBuildInfo :: @import("./manifest").CBuildInfo
 ResolvedPod :: @import("./resolver").ResolvedPod
-ensure_dir_all :: @import("./vendor").ensure_dir_all
-
-system :: extern fn(cmd &u8) i32
-
-thread_flags :: if target.target_os == target.Os.windows { "" } else { " -pthread" }
+shell :: @import("./workspace")
 
 Builder :: struct {
-    arena      &Arena
-    vendor_dir Str
-    cache_dir  Str
-    cc         Str
-    new :: fn(arena &Arena, vendor_dir Str) Self {
-        c_dir := Path.join(arena, vendor_dir, ".cache")
-        .{ arena: arena, vendor_dir: vendor_dir, cache_dir: c_dir, cc: "gcc" }
+    arena    &Arena
+    layout   shell.Layout
+    objects  Vec(Str)
+    ld_flags Vec(Str)
+
+    new :: fn(arena &Arena, layout shell.Layout) Self {
+        .{ arena: arena, layout: layout, objects: Vec(Str).new(), ld_flags: Vec(Str).new() }
     }
 
-    compile_manifest_c_sources :: fn(self &Self, base_dir Str, pod_name Str, c_build CBuildInfo, objects &Vec(Str), ld_flags &Vec(Str)) bool {
-        for flag in c_build.ld_flags {
-            ld_flags.push(flag)
-        }
-        if c_build.sources.len == 0 {
-            ret true
-        }
-        ensure_dir_all(self.arena, self.cache_dir)
-        pod_cache_dir := Path.join(self.arena, self.cache_dir, pod_name)
-        ensure_dir_all(self.arena, pod_cache_dir)
-
-        si: u64 = 0
-        while si < c_build.sources.len {
-            src_rel := c_build.sources.get(si)
-            src_path := Path.join(self.arena, base_dir, src_rel)
-            base_name := Path.base(src_rel)
-            obj_name := Path.ensure_ext(self.arena, base_name, ".o")
-            obj_path := Path.join(self.arena, pod_cache_dir, obj_name)
-
-            cmd_buf := String.new(self.arena)
-            cmd_buf.push_str(self.cc)
-            cmd_buf.push_str(" -c ")
-            cmd_buf.push_str(src_path)
-            cmd_buf.push_str(" -o ")
-            cmd_buf.push_str(obj_path)
-
-            ii: u64 = 0
-            while ii < c_build.include_dirs.len {
-                inc_rel := c_build.include_dirs.get(ii)
-                inc_path := Path.join(self.arena, base_dir, inc_rel)
-                cmd_buf.push_str(" -I")
-                cmd_buf.push_str(inc_path)
-                ii = ii + 1
+    compile_manifest_c_sources :: fn(
+        self &Self
+        base_dir Str
+        pod_name Str
+        c_build CBuildInfo
+    ) bool {
+        for flag in c_build.ld_flags { self.ld_flags.push(flag) }
+        if c_build.sources.len == 0 { ret true }
+        if not shell.ensure_dir_all(self.arena, self.layout.temp) { ret false }
+        for source in c_build.sources {
+            obj := fmt(
+                self.arena
+                "{}/{}-{}.o"
+                .(self.layout.temp, pod_name, self.objects.len)
+            ).as_str()
+            cmd := shell.Process.new(self.arena, "gcc")
+            cmd.add("-c")
+            cmd.add(Path.join(self.arena, base_dir, source))
+            cmd.add("-o")
+            cmd.add(obj)
+            for include in c_build.include_dirs {
+                cmd.add("-I")
+                cmd.add(Path.join(self.arena, base_dir, include))
             }
-
-            cfi: u64 = 0
-            while cfi < c_build.c_flags.len {
-                cmd_buf.push_char(' ' as u8)
-                cmd_buf.push_str(c_build.c_flags.get(cfi))
-                cfi = cfi + 1
-            }
-
-            c_cmd := to_cstr(self.arena, cmd_buf.as_str())
-            status := system(c_cmd)
-            if status != 0 {
-                ret false
-            }
-            objects.push(obj_path)
-            si = si + 1
-        }
-
-        true
-    }
-
-    compile_c_sources :: fn(self &Self, pods Vec(ResolvedPod), objects &Vec(Str), ld_flags &Vec(Str)) bool {
-        i: u64 = 0
-        while i < pods.len {
-            pod := pods.get(i)
-            base_dir := if pod.root_dir.len > 0 {
-                pod.root_dir
-            } else {
-                Path.join(self.arena, self.vendor_dir, pod.name)
-            }
-            ok := self.compile_manifest_c_sources(base_dir, pod.name, pod.c_build, objects, ld_flags)
-            if not ok {
-                ret false
-            }
-            i = i + 1
+            for flag in c_build.c_flags { cmd.add(flag) }
+            if cmd.run() != 0 { ret false }
+            self.objects.push(obj)
         }
         true
     }
 
-    build_target :: fn(self &Self, abyssc_bin Str, entry_src Str, out_bin Str, map_args Vec(Str), objects Vec(Str), ld_flags Vec(Str)) bool {
-        out_dir := Path.dir(out_bin)
-        if out_dir.len > 0 {
-            ensure_dir_all(self.arena, out_dir)
-        }
-        out_c := Path.ensure_ext(self.arena, out_bin, ".c")
-
-        cmd_abyss := String.new(self.arena)
-        cmd_abyss.push_str(abyssc_bin)
-        cmd_abyss.push_str(" b ")
-        cmd_abyss.push_str(entry_src)
-        cmd_abyss.push_char(' ' as u8)
-        cmd_abyss.push_str(out_c)
-        cmd_abyss.push_str(" -I ")
-        cmd_abyss.push_str(self.vendor_dir)
-
-        mi: u64 = 0
-        while mi < map_args.len {
-            m_arg := map_args.get(mi)
-            if (not m_arg.starts_with("core=")) and (not m_arg.starts_with("std=")) {
-                cmd_abyss.push_str(" --map ")
-                cmd_abyss.push_str(m_arg)
+    compile_c_sources :: fn(self &Self, pods Vec(ResolvedPod)) bool {
+        for pod in pods {
+            if not self.compile_manifest_c_sources(pod.root_dir, pod.name, pod.c_build) {
+                ret false
             }
-            mi = mi + 1
         }
+        true
+    }
 
-        c_abyss := to_cstr(self.arena, cmd_abyss.as_str())
-        status := system(c_abyss)
-        if status != 0 {
-            ret false
+    build_target :: fn(self &Self, compiler Str, source Str, output Str, maps Vec(Str)) bool {
+        if not shell.ensure_dir_all(self.arena, Path.dir(output)) or
+            not shell.ensure_dir_all(self.arena, self.layout.temp) { ret false }
+        generated := Path.join(self.arena, self.layout.temp, "build.c")
+        compile := shell.Process.new(self.arena, compiler)
+        compile.add("b")
+        compile.add(source)
+        compile.add(generated)
+        compile.add("-I")
+        compile.add(self.layout.vendor)
+        for mapping in maps {
+            if mapping.starts_with("core=") or mapping.starts_with("std=") { cont }
+            compile.add("--map")
+            compile.add(mapping)
         }
-        cmd_link := String.new(self.arena)
-        cmd_link.push_str(self.cc)
-        cmd_link.push_str(thread_flags)
-        cmd_link.push_str(" -std=gnu99 -D_POSIX_C_SOURCE=200809L -Wno-implicit-function-declaration -Wno-error=incompatible-pointer-types -O2 ")
-        cmd_link.push_str(out_c)
-
-        oi: u64 = 0
-        while oi < objects.len {
-            cmd_link.push_char(' ' as u8)
-            cmd_link.push_str(objects.get(oi))
-            oi = oi + 1
+        if compile.run() != 0 { ret false }
+        link := shell.Process.new(self.arena, "gcc")
+        if target.target_os != target.Os.windows { link.add("-pthread") }
+        for option in .[
+            "-std=gnu99"
+            "-D_POSIX_C_SOURCE=200809L"
+            "-Wno-implicit-function-declaration"
+            "-Wno-error=incompatible-pointer-types"
+            "-O2"
+        ] {
+            link.add(option)
         }
-
-        cmd_link.push_str(" -o ")
-        cmd_link.push_str(out_bin)
-
-        li: u64 = 0
-        while li < ld_flags.len {
-            cmd_link.push_char(' ' as u8)
-            cmd_link.push_str(ld_flags.get(li))
-            li = li + 1
-        }
-
-        c_link := to_cstr(self.arena, cmd_link.as_str())
-        link_status := system(c_link)
-        link_status == 0
+        link.add(generated)
+        for obj in self.objects { link.add(obj) }
+        link.add("-o")
+        link.add(output)
+        for flag in self.ld_flags { link.add(flag) }
+        link.run() == 0
     }
 }

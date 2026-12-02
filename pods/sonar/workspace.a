@@ -1,0 +1,71 @@
+fs :: @import("std/fs")
+Arena :: @import("std/allocator").Arena
+Vec :: @import("std/collections/vec").Vec
+fmt :: @import("std/fmt").fmt
+Path :: @import("std/path").Path
+host :: @import("./process")
+
+remove :: extern fn(path &u8) i32
+
+Process :: struct {
+    arena &Arena
+    args  Vec(&u8)
+
+    new :: fn(arena &Arena, name Str) Self {
+        args := Vec(&u8).new()
+        args.push(fs.to_cstr(arena, name))
+        .{ arena: arena, args: args }
+    }
+
+    add :: fn(self &Self, value Str) {
+        self.args.push(fs.to_cstr(self.arena, value))
+    }
+
+    run :: fn(self &Self) i32 {
+        self.args.push(0 as &u8)
+        argv := self.args.ptr
+        name := argv[0]
+        status := host.execute(name, argv)
+        self.args.destroy()
+        status
+    }
+}
+
+ensure_dir_all :: fn(arena &Arena, path Str) bool {
+    if path.len == 0 or fs.Dir.exists(fs.to_cstr(arena, path)) { ret true }
+    if not ensure_dir_all(arena, Path.dir(path)) { ret false }
+    name := fs.to_cstr(arena, path)
+    fs.Dir.create(name) or fs.Dir.exists(name)
+}
+
+valid_name :: fn(name Str) bool {
+    name.len != 0 and Path.base(name).eq(name) and not name.eq(".") and not name.eq("..") and
+        not Path.is_absolute(name)
+}
+
+Layout :: struct {
+    vendor, git, temp, bin Str
+
+    new :: fn(arena &Arena, root Str) Self {
+        state := Path.join(arena, root, ".abyss/sonar")
+        pid := host.process_id()
+        .{
+            vendor: Path.join(arena, state, "vendor")
+            git: Path.join(arena, state, "cache/git")
+            temp: fmt(arena, "{}/tmp/{}", .(state, pid)).as_str()
+            bin: Path.join(arena, state, "bin")
+        }
+    }
+
+    clean :: fn(self &Self, arena &Arena) {
+        dir := fs.Dir.open(fs.to_cstr(arena, self.temp))
+        if dir.is_none() { ret }
+        listing := dir.unwrap()
+        for entry in listing {
+            remove(fs.to_cstr(arena, Path.join(arena, self.temp, entry.name)))
+        }
+        listing.close()
+        path := fs.to_cstr(arena, self.temp)
+        host.remove_dir(path)
+    }
+}

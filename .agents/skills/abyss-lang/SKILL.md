@@ -246,9 +246,9 @@ Sonar is the official package manager, registry client, and polyglot build orche
 - `sonar init [name]`: Initialize a standard `pod.json` manifest.
 - `sonar add <pod> [ver]`: Query the `abyss-index` registry, add the pod to `dependencies`, clone Git repo, and vendor dependencies.
 - `sonar update`: Pull latest pod definitions from the central `abyss-index` repository.
-- `sonar vendor`: Resolve dependencies (MVS, cycle check, conflict check) and vendor into `.vendor/`.
-- `sonar build [src] [out]`: Compile native C sources, link objects, and invoke compiler with `--map` module remapping.
-- `sonar run [src]`: Build and immediately execute project binary.
+- `sonar vendor`: Resolve dependencies and vendor them into `.abyss/sonar/vendor/`.
+- `sonar build [src] [out]`: Build into `.abyss/sonar/bin/<pod>` by default and report the time and path on stderr.
+- `sonar run [src]`: Build with the same report, execute the binary, and propagate its exit status.
 - `sonar test [target]`: Auto-discover and run all unit test suites in `tests/` or a specified test target with ANSI color formatting. Auto-maps `test` pod and pod under test.
 
 ### Pod Manifest (`pod.json`)
@@ -290,7 +290,8 @@ Sonar is the official package manager, registry client, and polyglot build orche
    - DFS active-stack tracking detects mutual cycles (`A <-> B`) cleanly without infinite recursion.
 3. **Polyglot & C Wrappers**:
    - Pods can contain native C sources (`.c`, `.h`).
-   - Sonar compiles C sources into cached objects in `.vendor/.cache/` and links them into the final binary with specified `ld_flags`.
+   - Sonar stages generated C and native objects under `.abyss/sonar/tmp/` and links them with the specified `ld_flags`.
+   - Git pods from the same URL share a shallow cache in `.abyss/sonar/cache/git/`; Sonar checks out only the requested subtrees.
 4. **Compiler Module Flags**:
    - `-I <dir>`: Generic search directory for module imports.
    - `--map <prefix>=<path>`: Generic path remapping for module namespaces.

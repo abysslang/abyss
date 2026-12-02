@@ -19,7 +19,7 @@ ResolvedPod :: @import("./resolver").ResolvedPod
 Resolver :: @import("./resolver").Resolver
 SemVer :: @import("./semver").SemVer
 VendorManager :: @import("./vendor").VendorManager
-ensure_dir_all :: @import("./vendor").ensure_dir_all
+ensure_dir_all :: @import("./workspace").ensure_dir_all
 
 expect :: fn(cond bool, msg Str) {
     if not cond {
@@ -76,7 +76,10 @@ test_manifest :: fn(arena &Arena) {
     expect(opt.is_some(), "manifest parse failed")
     m := opt.unwrap()
     expect(m.name.eq("raylib-wrapper"), "manifest name mismatch")
-    expect(m.version.major == 5 and m.version.minor == 0 and m.version.patch == 1, "manifest version mismatch")
+    expect(
+        m.version.major == 5 and m.version.minor == 0 and m.version.patch == 1
+        "manifest version mismatch"
+    )
     expect(m.entry.eq("src/raylib.a"), "entry mismatch")
     expect(m.deps.len == 1, "deps count mismatch")
     expect(m.deps.get(0).name.eq("math"), "dep name mismatch")
@@ -90,21 +93,33 @@ test_resolver_transitive_and_mvs :: fn(arena &Arena) {
     ensure_dir_all(arena, "tmp/sonar_t/core_v12")
     ensure_dir_all(arena, "tmp/sonar_t/utils")
 
-    File.write_string("tmp/sonar_t/core_v10/pod.json", "{\"name\": \"core\", \"version\": \"1.0.0\"}")
-    File.write_string("tmp/sonar_t/core_v12/pod.json", "{\"name\": \"core\", \"version\": \"1.2.0\"}")
-    File.write_string("tmp/sonar_t/utils/pod.json", "{\"name\": \"utils\", \"version\": \"1.0.0\", \"dependencies\": {\"core\": {\"version\": \"^1.0.0\", \"path\": \"../core_v10\"}}}")
+    File.write_string(
+        "tmp/sonar_t/core_v10/pod.json"
+        "{\"name\": \"core\", \"version\": \"1.0.0\"}"
+    )
+    File.write_string(
+        "tmp/sonar_t/core_v12/pod.json"
+        "{\"name\": \"core\", \"version\": \"1.2.0\"}"
+    )
+    File.write_string(
+        "tmp/sonar_t/utils/pod.json"
+        "{\"name\": \"utils\", \"version\": \"1.0.0\", \"dependencies\": {\"core\": {\"version\": \"^1.0.0\", \"path\": \"../core_v10\"}}}"
+    )
 
     root_src := "{\"name\": \"app\", \"version\": \"0.1.0\", \"dependencies\": {\"utils\": {\"version\": \"^1.0.0\", \"path\": \"./tmp/sonar_t/utils\"}, \"core\": {\"version\": \"^1.1.0\", \"path\": \"./tmp/sonar_t/core_v12\"}}}"
     root_m := PodManifest.parse(arena, root_src).unwrap()
 
-    r := Resolver.new(arena)
+    r := Resolver.new(arena, ".abyss/sonar/cache/git")
     res := r.resolve_root(".", root_m)
     expect(res.ok(), "transitive mvs resolution must succeed")
     expect(res.pods.len == 2, "must resolve exactly 2 pods")
 
     core_idx := r.find_resolved("core").unwrap()
     core_pod := res.pods.get(core_idx)
-    expect(core_pod.version.major == 1 and core_pod.version.minor == 2, "mvs must select core 1.2.0")
+    expect(
+        core_pod.version.major == 1 and core_pod.version.minor == 2
+        "mvs must select core 1.2.0"
+    )
     print("  ✔ PASS  transitive_and_mvs\n")
 }
 
@@ -112,13 +127,19 @@ test_resolver_cycles :: fn(arena &Arena) {
     ensure_dir_all(arena, "tmp/sonar_c/pkg_a")
     ensure_dir_all(arena, "tmp/sonar_c/pkg_b")
 
-    File.write_string("tmp/sonar_c/pkg_a/pod.json", "{\"name\": \"pkg_a\", \"version\": \"1.0.0\", \"dependencies\": {\"pkg_b\": {\"version\": \"^1.0.0\", \"path\": \"../pkg_b\"}}}")
-    File.write_string("tmp/sonar_c/pkg_b/pod.json", "{\"name\": \"pkg_b\", \"version\": \"1.0.0\", \"dependencies\": {\"pkg_a\": {\"version\": \"^1.0.0\", \"path\": \"../pkg_a\"}}}")
+    File.write_string(
+        "tmp/sonar_c/pkg_a/pod.json"
+        "{\"name\": \"pkg_a\", \"version\": \"1.0.0\", \"dependencies\": {\"pkg_b\": {\"version\": \"^1.0.0\", \"path\": \"../pkg_b\"}}}"
+    )
+    File.write_string(
+        "tmp/sonar_c/pkg_b/pod.json"
+        "{\"name\": \"pkg_b\", \"version\": \"1.0.0\", \"dependencies\": {\"pkg_a\": {\"version\": \"^1.0.0\", \"path\": \"../pkg_a\"}}}"
+    )
 
     root_src := "{\"name\": \"app_cycle\", \"version\": \"0.1.0\", \"dependencies\": {\"pkg_a\": {\"version\": \"^1.0.0\", \"path\": \"./tmp/sonar_c/pkg_a\"}}}"
     root_m := PodManifest.parse(arena, root_src).unwrap()
 
-    r := Resolver.new(arena)
+    r := Resolver.new(arena, ".abyss/sonar/cache/git")
     res := r.resolve_root(".", root_m)
     expect(res.ok(), "cycle resolution must succeed without infinite loop")
     expect(res.pods.len == 2, "both cyclic pods must be resolved")
@@ -133,13 +154,19 @@ test_resolver_major_conflict :: fn(arena &Arena) {
 
     File.write_string("tmp/sonar_cf/lib_v1/pod.json", "{\"name\": \"lib\", \"version\": \"1.0.0\"}")
     File.write_string("tmp/sonar_cf/lib_v2/pod.json", "{\"name\": \"lib\", \"version\": \"2.0.0\"}")
-    File.write_string("tmp/sonar_cf/dep_a/pod.json", "{\"name\": \"dep_a\", \"version\": \"1.0.0\", \"dependencies\": {\"lib\": {\"version\": \"^1.0.0\", \"path\": \"../lib_v1\"}}}")
-    File.write_string("tmp/sonar_cf/dep_b/pod.json", "{\"name\": \"dep_b\", \"version\": \"1.0.0\", \"dependencies\": {\"lib\": {\"version\": \"^2.0.0\", \"path\": \"../lib_v2\"}}}")
+    File.write_string(
+        "tmp/sonar_cf/dep_a/pod.json"
+        "{\"name\": \"dep_a\", \"version\": \"1.0.0\", \"dependencies\": {\"lib\": {\"version\": \"^1.0.0\", \"path\": \"../lib_v1\"}}}"
+    )
+    File.write_string(
+        "tmp/sonar_cf/dep_b/pod.json"
+        "{\"name\": \"dep_b\", \"version\": \"1.0.0\", \"dependencies\": {\"lib\": {\"version\": \"^2.0.0\", \"path\": \"../lib_v2\"}}}"
+    )
 
     root_src := "{\"name\": \"app_conflict\", \"version\": \"0.1.0\", \"dependencies\": {\"dep_a\": {\"version\": \"^1.0.0\", \"path\": \"./tmp/sonar_cf/dep_a\"}, \"dep_b\": {\"version\": \"^1.0.0\", \"path\": \"./tmp/sonar_cf/dep_b\"}}}"
     root_m := PodManifest.parse(arena, root_src).unwrap()
 
-    r := Resolver.new(arena)
+    r := Resolver.new(arena, ".abyss/sonar/cache/git")
     res := r.resolve_root(".", root_m)
     expect(not res.ok(), "major version conflict must fail")
     expect(res.errors.len > 0, "must report conflict error")
@@ -148,14 +175,25 @@ test_resolver_major_conflict :: fn(arena &Arena) {
 
 test_vendoring :: fn(arena &Arena) {
     ensure_dir_all(arena, "tmp/sonar_v/pkg_foo")
-    File.write_string("tmp/sonar_v/pkg_foo/pod.json", "{\"name\": \"pkg_foo\", \"version\": \"1.0.0\"}")
+    File.write_string(
+        "tmp/sonar_v/pkg_foo/pod.json"
+        "{\"name\": \"pkg_foo\", \"version\": \"1.0.0\"}"
+    )
     File.write_string("tmp/sonar_v/pkg_foo/foo.a", "foo_val :: fn() u32 { 42 }")
 
     pods := Vec(ResolvedPod).new()
-    pods.push(ResolvedPod.new("pkg_foo", SemVer.new(1, 0, 0), "tmp/sonar_v/pkg_foo", "foo.a", CBuildInfo.empty()))
+    pods.push(
+        ResolvedPod.new(
+            "pkg_foo"
+            SemVer.new(1, 0, 0)
+            "tmp/sonar_v/pkg_foo"
+            "foo.a"
+            CBuildInfo.empty()
+        )
+    )
 
     vm := VendorManager.new(arena, "tmp/sonar_v/.vendor")
-    maps := vm.vendor_all(pods)
+    maps := vm.vendor_all(pods).unwrap()
     expect(maps.len == 1, "must produce 1 map arg")
     expect(File.exists("tmp/sonar_v/.vendor/pkg_foo/foo.a"), "vendored file must exist")
     expect(File.exists("tmp/sonar_v/.vendor/vendor.json"), "vendor.json must exist")

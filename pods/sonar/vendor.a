@@ -8,30 +8,33 @@ Str :: @import("std/string").Str
 String :: @import("std/string").String
 
 ResolvedPod :: @import("./resolver").ResolvedPod
+shell :: @import("./workspace")
 
-system :: extern fn(cmd &u8) i32
-
-ensure_dir_all :: fn(arena &Arena, dir_path Str) {
-    c_path := to_cstr(arena, dir_path)
-    if Dir.exists(c_path) {
-        ret
+copy_tree :: fn(arena &Arena, src Str, dst Str) bool {
+    if not shell.ensure_dir_all(arena, dst) { ret false }
+    opened := Dir.open(to_cstr(arena, src))
+    if opened.is_none() { ret false }
+    dir := opened.unwrap()
+    for entry in dir {
+        if entry.name.eq(".git") or entry.name.eq(".abyss") or entry.name.eq(".vendor") { cont }
+        source := Path.join(arena, src, entry.name)
+        dest := Path.join(arena, dst, entry.name)
+        ok := if entry.is_dir() {
+            copy_tree(arena, source, dest)
+        } else if entry.is_file() {
+            buffer := Arena.new(65536)
+            content := File.read_to_string(&buffer, source)
+            copied := content.is_some() and File.write_string(dest, content.unwrap())
+            buffer.destroy()
+            copied
+        } else { true }
+        if not ok {
+            dir.close()
+            ret false
+        }
     }
-    cmd := String.new(arena)
-    cmd.push_str("mkdir -p ")
-    cmd.push_str(dir_path)
-    _res := system(to_cstr(arena, cmd.as_str()))
-}
-
-copy_file :: fn(arena &Arena, src Str, dst Str) {
-    content_opt := File.read_to_string(arena, src)
-    if content_opt.is_none() {
-        ret
-    }
-    dst_dir := Path.dir(dst)
-    if dst_dir.len > 0 {
-        ensure_dir_all(arena, dst_dir)
-    }
-    File.write_string(dst, content_opt.unwrap())
+    dir.close()
+    true
 }
 
 VendorManager :: struct {
@@ -41,8 +44,8 @@ VendorManager :: struct {
         .{ arena: arena, vendor_dir: vendor_dir }
     }
 
-    vendor_all :: fn(self &Self, pods Vec(ResolvedPod)) Vec(Str) {
-        ensure_dir_all(self.arena, self.vendor_dir)
+    vendor_all :: fn(self &Self, pods Vec(ResolvedPod)) Maybe(Vec(Str)) {
+        if not shell.ensure_dir_all(self.arena, self.vendor_dir) { ret Maybe(Vec(Str)).none() }
         map_args := Vec(Str).new()
 
         manifest_buf := String.new(self.arena)
@@ -52,20 +55,8 @@ VendorManager :: struct {
         while i < pods.len {
             pod := pods.get(i)
             target_pod_dir := Path.join(self.arena, self.vendor_dir, pod.name)
-            ensure_dir_all(self.arena, target_pod_dir)
-
-            files := Dir.walk(self.arena, pod.root_dir, Str.empty())
-            fi: u64 = 0
-            while fi < files.len {
-                f_path := files.get(fi)
-                sub_rel := if f_path.starts_with(pod.root_dir) and (f_path.len > pod.root_dir.len) {
-                    f_path.sub(pod.root_dir.len + 1, f_path.len - pod.root_dir.len - 1)
-                } else {
-                    Path.base(f_path)
-                }
-                dst_path := Path.join(self.arena, target_pod_dir, sub_rel)
-                copy_file(self.arena, f_path, dst_path)
-                fi = fi + 1
+            if not copy_tree(self.arena, pod.root_dir, target_pod_dir) {
+                ret Maybe(Vec(Str)).none()
             }
 
             entry_stem := if pod.entry.ends_with(".a") {
@@ -95,8 +86,9 @@ VendorManager :: struct {
 
         manifest_buf.push_str("  ]\n}\n")
         vendor_json_path := Path.join(self.arena, self.vendor_dir, "vendor.json")
-        File.write_string(vendor_json_path, manifest_buf.as_str())
-
-        map_args
+        if not File.write_string(vendor_json_path, manifest_buf.as_str()) {
+            ret Maybe(Vec(Str)).none()
+        }
+        Maybe(Vec(Str)).some(map_args)
     }
 }

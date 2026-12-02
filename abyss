@@ -39,7 +39,7 @@ prepare_compiler() {
 
     SEED_COMPILER="${ROOT_DIR}/abyssc"
     COMPILER_BIN="${ROOT_DIR}/tmp/abyssc-current"
-    if [ ! -x "${COMPILER_BIN}" ] || [ "${SEED_COMPILER}" -nt "${COMPILER_BIN}" ] || [ -n "$(find "${ROOT_DIR}/compiler" "${ROOT_DIR}/pods" -type f -not -path '*/.vendor/*' -newer "${COMPILER_BIN}" 2>/dev/null)" ]; then
+    if [ ! -x "${COMPILER_BIN}" ] || [ "${SEED_COMPILER}" -nt "${COMPILER_BIN}" ] || [ -n "$(find "${ROOT_DIR}/compiler" "${ROOT_DIR}/pods" \( -name .abyss -o -name .vendor \) -prune -o -type f -newer "${COMPILER_BIN}" -print -quit 2>/dev/null)" ]; then
         BUILD_DIR=$(mktemp -d "${ROOT_DIR}/tmp/embed_build.XXXXXX")
         if ! bash "${ROOT_DIR}/scripts/seed_compile.sh" "${SEED_COMPILER}" "${BUILD_DIR}/stage1.c" >"${BUILD_DIR}/stage1_compile.log" 2>&1; then
             echo "[ERROR] Stage 1 failed: Current seed compiler failed to compile compiler sources!" >&2
@@ -92,6 +92,14 @@ build_wasi() {
     "${COMPILER_BIN}" b --target wasi "${ROOT_DIR}/compiler/main.a" "${dist_dir}/abyssc-wasi.c"
     clang -w --target=wasm32-wasi -ffreestanding -nostdlib -O3 -Wl,-z,stack-size=2097152 "${dist_dir}/abyssc-wasi.c" -o "${dist_dir}/abyssc.wasm"
     echo "Built ${dist_dir}/abyssc.wasm"
+}
+
+build_host_tool() {
+    local source="$1" output="$2" level="$3"
+    shift 3
+    "${COMPILER_BIN}" b "$@" "${source}" "${output}.c"
+    gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L "${level}" -Wno-builtin-declaration-mismatch \
+        -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${output}.c" -o "${output}"
 }
 
 case "${CMD}" in
@@ -281,7 +289,7 @@ EOF
         cp "${DIST_DIR}/sonar-linux-x86_64" "${LINUX_BUNDLE}/bin/sonar"
         cp "${DIST_DIR}/abyssfmt-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssfmt"
         ln -sf abyssfmt "${LINUX_BUNDLE}/bin/abyss-fmt"
-        tar --exclude=.vendor -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${LINUX_BUNDLE}"
+        tar --exclude=.vendor --exclude=.abyss -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${LINUX_BUNDLE}"
         cp "${ROOT_DIR}/README.md" "${LINUX_BUNDLE}/" 2>/dev/null || true
         cp "${ROOT_DIR}/LICENSE" "${LINUX_BUNDLE}/" 2>/dev/null || true
         tar -czf "${DIST_DIR}/abyss-linux-x86_64.tar.gz" -C "${ROOT_DIR}/tmp" "abyss"
@@ -295,7 +303,7 @@ EOF
             cp "${DIST_DIR}/sonar-windows-x86_64.exe" "${WIN_BUNDLE}/bin/sonar.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyssfmt.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyss-fmt.exe"
-            tar --exclude=.vendor -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${WIN_BUNDLE}"
+            tar --exclude=.vendor --exclude=.abyss -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${WIN_BUNDLE}"
             cp "${ROOT_DIR}/README.md" "${WIN_BUNDLE}/" 2>/dev/null || true
             cp "${ROOT_DIR}/LICENSE" "${WIN_BUNDLE}/" 2>/dev/null || true
             ZIP_WORK="$(mktemp -d "${DIST_DIR}/windows_package.XXXXXX")"
@@ -367,20 +375,24 @@ EOF
         ;;
     b-fmt)
         prepare_compiler
-        "${COMPILER_BIN}" b "${ROOT_DIR}/pods/fmt/main.a" "${ROOT_DIR}/tmp/fmt.c"
-        gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${ROOT_DIR}/tmp/fmt.c" -o "${ROOT_DIR}/abyssfmt"
+        build_host_tool "${ROOT_DIR}/pods/fmt/main.a" "${ROOT_DIR}/tmp/abyssfmt" -O3
+        mv "${ROOT_DIR}/tmp/abyssfmt" "${ROOT_DIR}/abyssfmt"
         echo "Built ${ROOT_DIR}/abyssfmt"
         ;;
     sonar)
-        CALLER_DIR="${ORIG_PWD}"
         prepare_compiler
-        cd "${CALLER_DIR}"
-        export ABYSS_COMPILER="${COMPILER_BIN}"
-        if [ -x "${ROOT_DIR}/sonar" ]; then
-            "${ROOT_DIR}/sonar" "$@"
-        else
-            "${COMPILER_BIN}" --map json="${ROOT_DIR}/pods/json/json" r "${ROOT_DIR}/pods/sonar/main.a" -- "$@"
+        SONAR_BIN="${ROOT_DIR}/tmp/sonar-current"
+        if [ ! -x "${SONAR_BIN}" ] || [ "${COMPILER_BIN}" -nt "${SONAR_BIN}" ]; then
+            SONAR_BUILD=$(mktemp -d "${ROOT_DIR}/tmp/sonar_build.XXXXXX")
+            trap 'rm -rf -- "${SONAR_BUILD}"' EXIT
+            build_host_tool "${ROOT_DIR}/pods/sonar/main.a" "${SONAR_BUILD}/sonar" -O2 --map "json=${ROOT_DIR}/pods/json/json"
+            mv "${SONAR_BUILD}/sonar" "${SONAR_BIN}"
+            rm -rf -- "${SONAR_BUILD}"
+            trap - EXIT
         fi
+        cd "${ORIG_PWD}"
+        export ABYSS_COMPILER="${COMPILER_BIN}"
+        exec "${SONAR_BIN}" "$@"
         ;;
     sonar-test)
         prepare_compiler

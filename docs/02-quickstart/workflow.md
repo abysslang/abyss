@@ -133,14 +133,16 @@ sonar build
 sonar run
 ```
 
-`sonar build` compiles the entry file (and any native sources), applying module maps for dependencies. `sonar run` does the same and then executes the binary.
+`sonar build` compiles the entry file and any native sources. `sonar run` builds the same way and then executes the binary. Both report the elapsed build time and binary path on stderr, leaving stdout available for program output. A successful direct `abyssc build` is silent unless you request output such as profiling.
+
+By default, Sonar writes the binary to `.abyss/sonar/bin/<pod>` and keeps its dependencies and build files under `.abyss/sonar/`. Use `sonar build SOURCE OUTPUT` to choose a different binary path, and `sonar build --help` for available arguments. Add `.abyss/` to your project's ignore file.
 
 ### Dependencies
 
 ```sh
 sonar add json        # add a pod from the central index
 sonar update          # refresh the local index
-sonar vendor          # resolve and vendor dependencies into .vendor/
+sonar vendor          # vendor dependencies into .abyss/sonar/vendor/
 ```
 
 Resolution keeps one entry per pod and prefers the highest version seen while every requirement stays satisfied; an unsatisfiable requirement is a version mismatch, and conflicting majors are rejected instead of silently unified. Dependency cycles are detected during traversal and resolved once.

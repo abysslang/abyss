@@ -62,12 +62,14 @@ A dependency may be remote or local:
 | `sonar init [name]` | Write a starter `pod.json`. |
 | `sonar add <pod> [ver]` | Add a dependency from the central index and vendor it. |
 | `sonar update` | Refresh the local package index. |
-| `sonar vendor` | Resolve dependencies and vendor them into `.vendor/`. |
+| `sonar vendor` | Resolve dependencies and vendor them into `.abyss/sonar/vendor/`. |
 | `sonar build [src] [out]` | Compile the pod (and native sources) into a binary. |
 | `sonar run [src]` | Build and run. |
 | `sonar test [target]` | Discover and run unit suites under `tests/`. |
 
-Resolution walks the dependency graph, keeps one entry per pod name, and prefers the highest version seen as long as every requirement is satisfied. A requirement that cannot be satisfied is reported as a version mismatch, and two different majors for the same pod are rejected instead of silently unified. A dependency cycle is detected during traversal and resolved once, so mutual dependencies do not loop. Pods that wrap C libraries declare their sources and flags under `c_build`; cached objects go in `.vendor/.cache/` and are linked into the final binary.
+Resolution walks the dependency graph, keeps one entry per pod name, and prefers the highest version seen as long as every requirement is satisfied. A requirement that cannot be satisfied is reported as a version mismatch, and two different majors for the same pod are rejected instead of silently unified. A dependency cycle is detected during traversal and resolved once, so mutual dependencies do not loop.
+
+Git dependencies with the same URL share one shallow cache in `.abyss/sonar/cache/git/`. Sonar checks out only the requested pod directories, including sibling pods required by relative path dependencies. Pods that wrap C libraries declare their sources and flags under `c_build`; generated C and object files use a temporary directory under `.abyss/sonar/tmp/`.
 
 ## 3. The `test` Pod
 

@@ -1,0 +1,24 @@
+sys :: @import("std/sys")
+
+process_id :: extern "getpid" fn() i32
+remove_dir :: extern "rmdir" fn(path &u8) i32
+fork :: extern fn() i32
+execvp :: extern fn(file &u8, args &&u8) i32
+waitpid :: extern fn(pid i32, status &i32, options i32) i32
+child_exit :: extern "_exit" fn(status i32)
+
+execute :: fn(file &u8, args &&u8) i32 {
+    pid := fork()
+    if pid == 0 {
+        execvp(file, args)
+        child_exit(127)
+    }
+    if pid < 0 { ret 1 }
+    status: i32 = 0
+    while waitpid(pid, &status, 0) < 0 {
+        if sys.last_error() != 4 { ret 1 }
+    }
+    signal := status & 127
+    if signal != 0 { ret 128 + signal }
+    status >> 8
+}

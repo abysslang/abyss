@@ -1,0 +1,49 @@
+Void :: @typeof({})
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+to_cstr :: @import("std/fs").to_cstr
+
+process_id :: extern ["process.h"] "_getpid" fn() i32
+native_remove_dir :: extern ["direct.h"] "_rmdir" fn(path &Void) i32
+spawn :: extern ["process.h"] "_spawnvp" fn(mode i32, file, args &Void) i64
+
+remove_dir :: fn(path &u8) i32 { native_remove_dir(path as &Void) }
+
+quote :: fn(arena &Arena, text Str) &u8 {
+    out := String.new(arena)
+    out.push_char('"')
+    index: u64 = 0
+    slashes: u64 = 0
+    while index < text.len {
+        byte := text.ptr[index]
+        index = index + 1
+        if byte == '\\' {
+            slashes = slashes + 1
+            cont
+        }
+        if byte == '"' { slashes = slashes * 2 + 1 }
+        while slashes > 0 {
+            out.push_char('\\')
+            slashes = slashes - 1
+        }
+        out.push_char(byte)
+    }
+    while slashes > 0 {
+        out.push_str("\\\\")
+        slashes = slashes - 1
+    }
+    out.push_char('"')
+    to_cstr(arena, out.as_str())
+}
+
+execute :: fn(file &u8, args &&u8) i32 {
+    arena := Arena.new(4096)
+    index: u64 = 0
+    while args[index] != (0 as &u8) {
+        args[index] = quote(&arena, Str.of(args[index]))
+        index = index + 1
+    }
+    status := spawn(0, file as &Void, args as &Void)
+    arena.destroy()
+    if status < 0 { 1 } else { status as i32 }
+}

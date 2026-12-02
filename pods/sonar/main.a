@@ -9,22 +9,20 @@ write :: @import("std/io").write
 Path :: @import("std/path").Path
 Str :: @import("std/string").Str
 String :: @import("std/string").String
-fall :: @import("std/sys").fall
 
-JsonKind :: @import("json").JsonKind
-JsonVal :: @import("json").JsonVal
 parse_json :: @import("json").parse_json
 
 Builder :: @import("./builder").Builder
-thread_flags :: @import("./builder").thread_flags
-CBuildInfo :: @import("./manifest").CBuildInfo
+shell :: @import("./workspace")
+cli :: @import("../cli")
+fmt :: @import("std/fmt").fmt
+sys :: @import("std/sys")
+time :: @import("std/time")
 Dependency :: @import("./manifest").Dependency
 PodManifest :: @import("./manifest").PodManifest
-Resolver :: @import("./resolver").Resolver
-SemVer :: @import("./semver").SemVer
+resolver_mod :: @import("./resolver")
+Resolver :: resolver_mod.Resolver
 VendorManager :: @import("./vendor").VendorManager
-
-system :: extern fn(cmd &u8) i32
 
 print_str :: fn(s Str) {
     write(s)
@@ -43,7 +41,9 @@ cmd_init :: fn(arena &Arena, name Str) {
     manifest_buf := String.new(arena)
     manifest_buf.push_str("{\n  \"name\": \"")
     manifest_buf.push_str(pod_name)
-    manifest_buf.push_str("\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"main.a\",\n  \"dependencies\": {},\n  \"c_build\": {\n    \"sources\": [],\n    \"include_dirs\": [],\n    \"c_flags\": [],\n    \"ld_flags\": []\n  }\n}\n")
+    manifest_buf.push_str(
+        "\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"main.a\",\n  \"dependencies\": {},\n  \"c_build\": {\n    \"sources\": [],\n    \"include_dirs\": [],\n    \"c_flags\": [],\n    \"ld_flags\": []\n  }\n}\n"
+    )
     File.write_string("pod.json", manifest_buf.as_str())
     print_line("initialized pod.json")
 }
@@ -53,14 +53,6 @@ find_index_dir :: fn(arena &Arena) Str {
     if env_idx.len > 0 {
         ret env_idx
     }
-    c_sibling := to_cstr(arena, "../abyss-index")
-    if Dir.exists(c_sibling) {
-        ret "../abyss-index"
-    }
-    c_sibling2 := to_cstr(arena, "/home/jhosein58/Workspace/abyss-index")
-    if Dir.exists(c_sibling2) {
-        ret "/home/jhosein58/Workspace/abyss-index"
-    }
     abyss_h := Env.abyss_home(arena)
     idx_path := if abyss_h.len > 0 {
         Path.join(arena, abyss_h, "index")
@@ -69,18 +61,23 @@ find_index_dir :: fn(arena &Arena) Str {
         if home.len > 0 {
             Path.join(arena, home, ".abyss/index")
         } else {
-            ".abyss/index"
+            ".abyss/sonar/index"
         }
     }
     c_idx := to_cstr(arena, idx_path)
     if Dir.exists(c_idx) {
         ret idx_path
     }
-    clone_cmd := String.new(arena)
-    clone_cmd.push_str("git clone --depth 1 https://github.com/jhosein58/abyss-index.git ")
-    clone_cmd.push_str(idx_path)
-    clone_cmd.push_str(" >/dev/null 2>&1")
-    _clone_res := system(to_cstr(arena, clone_cmd.as_str()))
+    if not shell.ensure_dir_all(arena, Path.dir(idx_path)) { ret "" }
+    cmd := shell.Process.new(arena, "git")
+    for option in .[
+        "clone"
+        "-q"
+        "--depth=1"
+        "https://github.com/jhosein58/abyss-index.git"
+        idx_path
+    ] { cmd.add(option) }
+    if cmd.run() != 0 { ret "" }
 
     if Dir.exists(c_idx) {
         ret idx_path
@@ -88,40 +85,53 @@ find_index_dir :: fn(arena &Arena) Str {
     Str.empty()
 }
 
-cmd_vendor :: fn(arena &Arena) Vec(Str) {
-    manifest_opt := PodManifest.load_file(arena, "pod.json")
-    if manifest_opt.is_none() {
-        print_line("error: cannot find or parse pod.json in current directory")
-        #fall
-    }
-    manifest := manifest_opt.unwrap()
+fail :: fn(message Str) {
+    sys.write_stderr("sonar: ")
+    sys.write_stderr(message)
+    sys.write_stderr("\n")
+    sys.exit_process(1)
+}
 
-    resolver := Resolver.new(arena)
-    res := resolver.resolve_root(".", manifest)
-    if not res.ok() {
-        i: u64 = 0
-        while i < res.errors.len {
-            print_str("[sonar error] ")
-            print_line(res.errors.get(i))
-            i = i + 1
+load_manifest :: fn(arena &Arena, path Str) PodManifest {
+    manifest := PodManifest.load_file(arena, path)
+    if manifest.is_none() { fail(fmt(arena, "cannot find or parse {}", .(path)).as_str()) }
+    manifest.unwrap()
+}
+
+resolve :: fn(arena &Arena, layout shell.Layout, root Str, manifest PodManifest) Vec(
+    resolver_mod.ResolvedPod
+) {
+    resolver := Resolver.new(arena, layout.git)
+    result := resolver.resolve_root(root, manifest)
+    if not result.ok() {
+        for error in result.errors {
+            sys.write_stderr("sonar: ")
+            sys.write_stderr(error)
+            sys.write_stderr("\n")
         }
-        #fall
+        sys.exit_process(1)
     }
-    vm := VendorManager.new(arena, ".vendor")
-    map_args := vm.vendor_all(res.pods)
-    print_line("[sonar] vendored dependencies into .vendor/")
-    map_args
+    result.pods
+}
+
+vendor :: fn(arena &Arena, layout shell.Layout, pods Vec(resolver_mod.ResolvedPod)) Vec(Str) {
+    manager := VendorManager.new(arena, layout.vendor)
+    maps := manager.vendor_all(pods)
+    if maps.is_none() { fail("could not vendor dependencies") }
+    maps.unwrap()
+}
+
+cmd_vendor :: fn(arena &Arena) {
+    layout := shell.Layout.new(arena, ".")
+    manifest := load_manifest(arena, "pod.json")
+    vendor(arena, layout, resolve(arena, layout, ".", manifest))
+    print_line(fmt(arena, "Vendored dependencies into {}", .(layout.vendor)).as_str())
 }
 
 cmd_add :: fn(arena &Arena, pod_name Str, ver_arg Str) {
-    if pod_name.len == 0 {
-        print_line("[sonar error] pod name required for 'sonar add'")
-        #fall
-    }
     idx_dir := find_index_dir(arena)
     if idx_dir.len == 0 {
-        print_line("[sonar error] cannot locate pod index repository (abyss-index)")
-        #fall
+        fail("cannot locate pod index repository (abyss-index)")
     }
     pod_meta_path := String.new(arena)
     pod_meta_path.push_str(idx_dir)
@@ -131,15 +141,11 @@ cmd_add :: fn(arena &Arena, pod_name Str, ver_arg Str) {
 
     meta_src_opt := File.read_to_string(arena, pod_meta_path.as_str())
     if meta_src_opt.is_none() {
-        print_str("[sonar error] pod '")
-        print_str(pod_name)
-        print_line("' not found in index")
-        #fall
+        fail(fmt(arena, "pod '{}' not found in index", .(pod_name)).as_str())
     }
     meta_json_opt := parse_json(arena, meta_src_opt.unwrap())
     if meta_json_opt.is_none() {
-        print_line("[sonar error] corrupted index entry")
-        #fall
+        fail("corrupted index entry")
     }
     meta_json := meta_json_opt.unwrap()
 
@@ -207,14 +213,11 @@ cmd_add :: fn(arena &Arena, pod_name Str, ver_arg Str) {
 cmd_update :: fn(arena &Arena) {
     idx_dir := find_index_dir(arena)
     if idx_dir.len == 0 {
-        print_line("[sonar error] cannot locate pod index")
-        #fall
+        fail("cannot locate pod index")
     }
-    cmd := String.new(arena)
-    cmd.push_str("git -C ")
-    cmd.push_str(idx_dir)
-    cmd.push_str(" pull --ff-only >/dev/null 2>&1")
-    _pull_res := system(to_cstr(arena, cmd.as_str()))
+    cmd := shell.Process.new(arena, "git")
+    for option in .[ "-C", idx_dir, "pull", "--quiet", "--ff-only" ] { cmd.add(option) }
+    if cmd.run() != 0 { fail("could not update pod index") }
     print_line("[sonar] pod index updated successfully")
 }
 
@@ -250,95 +253,50 @@ find_abyssc :: fn() Str {
     "abyssc"
 }
 
-cmd_build :: fn(arena &Arena, target_arg Str, out_arg Str) Str {
-    manifest_opt := PodManifest.load_file(arena, "pod.json")
-    if manifest_opt.is_none() {
-        print_line("error: cannot find or parse pod.json in current directory")
-        #fall
+prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) Vec(Str) {
+    if not shell.valid_name(manifest.name) { fail("invalid name in pod.json") }
+    pods := resolve(arena, builder.layout, root, manifest)
+    maps := vendor(arena, builder.layout, pods)
+    if not builder.compile_c_sources(pods) or
+        not builder.compile_manifest_c_sources(root, manifest.name, manifest.c_build) {
+        builder.layout.clean(arena)
+        fail("failed to compile native C sources")
     }
-    manifest := manifest_opt.unwrap()
-
-    target_src := if target_arg.len > 0 {
-        target_arg
-    } else {
-        manifest.entry
-    }
-    out_bin := if out_arg.len > 0 {
-        out_arg
-    } else {
-        Path.join(arena, "bin", manifest.name)
-    }
-
-    resolver := Resolver.new(arena)
-    res := resolver.resolve_root(".", manifest)
-    if not res.ok() {
-        i: u64 = 0
-        while i < res.errors.len {
-            print_str("[sonar error] ")
-            print_line(res.errors.get(i))
-            i = i + 1
-        }
-        #fall
-    }
-    vm := VendorManager.new(arena, ".vendor")
-    map_args := vm.vendor_all(res.pods)
-
-    builder := Builder.new(arena, ".vendor")
-    objects := Vec(Str).new()
-    ld_flags := Vec(Str).new()
-
-    c_ok := builder.compile_c_sources(res.pods, &objects, &ld_flags)
-    if not c_ok {
-        print_line("[sonar error] failed to compile native C sources")
-        #fall
-    }
-    c_root_ok := builder.compile_manifest_c_sources(".", manifest.name, manifest.c_build, &objects, &ld_flags)
-    if not c_root_ok {
-        print_line("[sonar error] failed to compile native C sources for root pod")
-        #fall
-    }
-    abyssc_bin := find_abyssc()
-    ok := builder.build_target(abyssc_bin, target_src, out_bin, map_args, objects, ld_flags)
-    if not ok {
-        print_line("[sonar error] build failed")
-        #fall
-    }
-    print_str("[sonar] successfully built ")
-    print_line(out_bin)
-    out_bin
+    maps
 }
 
-cmd_run :: fn(arena &Arena, target_arg Str) {
-    out_bin := cmd_build(arena, target_arg, Str.empty())
-    print_str("[sonar] running ")
-    print_line(out_bin)
-    run_cmd := String.new(arena)
-    run_cmd.push_str("./")
-    run_cmd.push_str(out_bin)
-    _run_res := system(to_cstr(arena, run_cmd.as_str()))
+cmd_build :: fn(arena &Arena, target_arg, out_arg Str) Str {
+    start := time.Instant.try_now()
+    layout := shell.Layout.new(arena, ".")
+    manifest := load_manifest(arena, "pod.json")
+    source := if target_arg.len > 0 { target_arg } else { manifest.entry }
+    output := if out_arg.len > 0 { out_arg } else { Path.join(arena, layout.bin, manifest.name) }
+    builder := Builder.new(arena, layout)
+    maps := prepare(arena, &builder, ".", manifest)
+    built := builder.build_target(find_abyssc(), source, output, maps)
+    layout.clean(arena)
+    if not built { fail("build failed") }
+    end := time.Instant.try_now()
+    if start.is_some() and end.is_some() {
+        millis := end.unwrap().duration_since(start.unwrap()).as_nanos() / 1000000
+        sys.write_stderr(
+            fmt(arena, "Finished in {} ms\n  Binary: {}\n", .(millis, output)).as_str()
+        )
+    } else {
+        sys.write_stderr(fmt(arena, "Finished\n  Binary: {}\n", .(output)).as_str())
+    }
+    output
 }
 
-find_dev_root :: fn(arena &Arena) Str {
-    env_dev := Str.of(Env.get_or(c"ABYSS_DEV", c""))
-    if env_dev.len > 0 {
-        ret env_dev
+run_binary :: fn(arena &Arena, output Str) i32 {
+    path := if Path.is_absolute(output) or output.starts_with("./") { output } else {
+        Path.join(arena, ".", output)
     }
-    if Dir.exists(to_cstr(arena, "pods/core")) {
-        ret "."
-    }
-    if Dir.exists(to_cstr(arena, "../pods/core")) {
-        ret ".."
-    }
-    if Dir.exists(to_cstr(arena, "../../pods/core")) {
-        ret "../.."
-    }
-    Str.empty()
+    cmd := shell.Process.new(arena, path)
+    cmd.run()
 }
 
 find_test_pod_path :: fn(arena &Arena) Str {
-    if File.exists(".vendor/test/pod.json") {
-        ret ".vendor/test"
-    }
     if File.exists("pods/test/pod.json") {
         ret "pods/test"
     }
@@ -374,9 +332,7 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
 
     if target_arg.ends_with(".a") {
         if not File.exists(target_arg) {
-            print_str("[sonar error] test file not found: ")
-            print_line(target_arg)
-            #fall
+            fail(fmt(arena, "test file not found: {}", .(target_arg)).as_str())
         }
         test_files.push(target_arg)
         pod_root = Path.dir(target_arg)
@@ -407,56 +363,20 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
         print_line("[sonar test] no test files found")
         ret
     }
+    root := if pod_root.len > 0 { pod_root } else { "." }
+    layout := shell.Layout.new(arena, root)
+    builder := Builder.new(arena, layout)
     map_args := Vec(Str).new()
-    objects := Vec(Str).new()
-    ld_flags := Vec(Str).new()
-    pod_json_path := if pod_root.len > 0 {
-        Path.join(arena, pod_root, "pod.json")
-    } else {
-        "pod.json"
-    }
-
+    pod_json_path := Path.join(arena, root, "pod.json")
     if File.exists(pod_json_path) {
-        manifest_opt := PodManifest.load_file(arena, pod_json_path)
-        if manifest_opt.is_some() {
-            manifest := manifest_opt.unwrap()
-            resolve_dir := if pod_root.len > 0 {
-                pod_root
-            } else {
-                "."
-            }
-            resolver := Resolver.new(arena)
-            res := resolver.resolve_root(resolve_dir, manifest)
-            vendor_dir := if pod_root.len > 0 {
-                Path.join(arena, pod_root, ".vendor")
-            } else {
-                ".vendor"
-            }
-            if res.ok() and res.pods.len > 0 {
-                vm := VendorManager.new(arena, vendor_dir)
-                map_args = vm.vendor_all(res.pods)
-            }
-            builder := Builder.new(arena, vendor_dir)
-            if res.ok() and res.pods.len > 0 {
-                builder.compile_c_sources(res.pods, &objects, &ld_flags)
-            }
-            builder.compile_manifest_c_sources(resolve_dir, manifest.name, manifest.c_build, &objects, &ld_flags)
-            if (manifest.name.len > 0) and (not manifest.name.eq("core")) and (not manifest.name.eq("std")) {
-                pod_map := String.new(arena)
-                pod_map.push_str(manifest.name)
-                pod_map.push_char('=' as u8)
-                mapped_path := if resolve_dir.eq(".") or (resolve_dir.len == 0) {
-                    if manifest.entry.ends_with(".a") {
-                        manifest.entry.sub(0, manifest.entry.len - 2)
-                    } else {
-                        manifest.name
-                    }
-                } else {
-                    resolve_dir
-                }
-                pod_map.push_str(mapped_path)
-                map_args.push(pod_map.as_str())
-            }
+        manifest := load_manifest(arena, pod_json_path)
+        map_args = prepare(arena, &builder, root, manifest)
+        if manifest.name.len > 0 and not manifest.name.eq("core") and not manifest.name.eq("std") {
+            entry := if manifest.entry.ends_with(".a") {
+                manifest.entry.sub(0, manifest.entry.len - 2)
+            } else { manifest.entry }
+            mapped := if root.eq(".") { entry } else { root }
+            map_args.push(fmt(arena, "{}={}", .(manifest.name, mapped)).as_str())
         }
     }
     has_test := false
@@ -476,7 +396,6 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
         test_map.push_str(test_path)
         map_args.push(test_map.as_str())
     }
-    dev_root := find_dev_root(arena)
     abyssc_bin := find_abyssc()
     print_str("[sonar test] discovered ")
     write(test_files.len)
@@ -485,54 +404,16 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
     passed_count: u32 = 0
     failed_count: u32 = 0
 
-    ti: u64 = 0
-    while ti < test_files.len {
-        tf := test_files.get(ti)
-        cmd_run := String.new(arena)
-        if dev_root.len > 0 {
-            cmd_run.push_str("ABYSS_DEV=")
-            cmd_run.push_str(dev_root)
-            cmd_run.push_char(' ' as u8)
-        }
-        cmd_run.push_str(abyssc_bin)
-        cmd_run.push_str(" b ")
-        m_idx: u64 = 0
-        while m_idx < map_args.len {
-            m_arg := map_args.get(m_idx)
-            if (not m_arg.starts_with("core=")) and (not m_arg.starts_with("std=")) {
-                cmd_run.push_str(" --map ")
-                cmd_run.push_str(m_arg)
-            }
-            m_idx = m_idx + 1
-        }
-        cmd_run.push_char(' ' as u8)
-        cmd_run.push_str(tf)
-        cmd_run.push_str(" /tmp/_sonar_t.c >/dev/null 2>&1 && gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O2 -Wno-implicit-function-declaration -Wno-error=incompatible-pointer-types")
-        cmd_run.push_str(thread_flags)
-        cmd_run.push_char(' ' as u8)
-        oi: u64 = 0
-        while oi < objects.len {
-            cmd_run.push_str(objects.get(oi))
-            cmd_run.push_char(' ' as u8)
-            oi = oi + 1
-        }
-        cmd_run.push_str("/tmp/_sonar_t.c ")
-        li: u64 = 0
-        while li < ld_flags.len {
-            cmd_run.push_str(ld_flags.get(li))
-            cmd_run.push_char(' ' as u8)
-            li = li + 1
-        }
-        cmd_run.push_str("-o /tmp/_sonar_t_bin >/dev/null 2>&1 && /tmp/_sonar_t_bin")
-
-        status := system(to_cstr(arena, cmd_run.as_str()))
-        if status == 0 {
+    output := Path.join(arena, layout.temp, "suite")
+    for test_file in test_files {
+        if builder.build_target(abyssc_bin, test_file, output, map_args) and
+            run_binary(arena, output) == 0 {
             passed_count = passed_count + 1
         } else {
             failed_count = failed_count + 1
         }
-        ti = ti + 1
     }
+    layout.clean(arena)
 
     print_line("--------------------------------------------------")
     if failed_count == 0 {
@@ -545,87 +426,84 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
         print_str(" of ")
         write(passed_count + failed_count)
         print_line(" test suite(s) failed")
-        #fall
+        sys.exit_process(1)
     }
 }
 
-cmd_help :: fn() {
-    print_line("Sonar: The Abyss Package Manager")
-    print_line("")
-    print_line("Usage:")
-    print_line("  sonar init [name]        Initialize a new pod.json")
-    print_line("  sonar add <name> [ver]   Add a pod from index to dependencies")
-    print_line("  sonar update             Update central pod index from git")
-    print_line("  sonar vendor             Resolve and vendor dependencies into .vendor/")
-    print_line("  sonar build [src] [out]  Build pod and its native dependencies")
-    print_line("  sonar run [src]          Build and execute pod binary")
-    print_line("  sonar test [target]      Discover and run unit tests for a pod")
-    print_line("  sonar help               Show this help message")
+INIT :: 1 as u32
+ADD :: 2 as u32
+UPDATE :: 3 as u32
+VENDOR :: 4 as u32
+BUILD :: 5 as u32
+RUN :: 6 as u32
+TEST :: 7 as u32
+HELP :: 8 as u32
+
+Options :: struct {
+    name, version, source, output, test cli.Token
 }
 
 main :: fn() {
     arena := Arena.new(8 * 1024 * 1024)
-    argc := Env.args_len()
-    if argc < 2 {
-        cmd_help()
+    commands: [8]cli.Command = .[
+        cli.Command.new(INIT, "init", "", "Write a starter pod.json")
+        cli.Command.new(ADD, "add", "", "Add a pod from the package index")
+        cli.Command.new(UPDATE, "update", "", "Update the package index")
+        cli.Command.new(VENDOR, "vendor", "", "Vendor dependencies into .abyss/sonar/vendor")
+        cli.Command.new(BUILD, "build", "", "Build the pod and its native dependencies")
+        cli.Command.new(RUN, "run", "", "Build and run the pod")
+        cli.Command.new(TEST, "test", "", "Discover and run pod tests")
+        cli.Command.new(HELP, "help", "", "Show this help")
+    ]
+    Option :: cli.Option(Options)
+    options: [7]Option = .[
+        cli.arg(Options, "name", "NAME", "Pod name (default: my-pod)").in_command(INIT)
+        cli.arg(Options, "name", "POD", "Pod name in the package index").in_command(ADD).require()
+        cli.arg(
+            Options
+            "version"
+            "VERSION"
+            "Version requirement (default: latest compatible)"
+        ).in_command(ADD)
+        cli.arg(Options, "source", "SOURCE", "Source file (default: manifest entry)").in_command(
+            BUILD
+        )
+        cli.arg(Options, "source", "SOURCE", "Source file (default: manifest entry)").in_command(
+            RUN
+        )
+        cli.arg(
+            Options
+            "output"
+            "OUTPUT"
+            "Binary path (default: .abyss/sonar/bin/<pod>)"
+        ).in_command(BUILD)
+        cli.arg(Options, "test", "TARGET", "Test file or pod directory").in_command(TEST)
+    ]
+    parser := cli.Parser(Options).new(
+        "sonar"
+        "The Abyss package manager"
+        ""
+        Slice(cli.Command).new(&commands[0], 8)
+        Slice(Option).new(&options[0], 7)
+    )
+    empty := cli.Token.defaulted("")
+    config: Options = .{ name: empty, version: empty, source: empty, output: empty, test: empty }
+    result := parser.parse(cli.process_args(), HELP, &config)
+    if result.status == cli.Status.help {
+        write(parser.help(&arena, result.command))
         ret
     }
-    cmd := Str.of(Env.arg(1))
-    if cmd.eq("init") {
-        name := if argc > 2 {
-            Str.of(Env.arg(2))
-        } else {
-            Str.empty()
-        }
-        cmd_init(&arena, name)
-    } else if cmd.eq("add") {
-        pod := if argc > 2 {
-            Str.of(Env.arg(2))
-        } else {
-            Str.empty()
-        }
-        ver := if argc > 3 {
-            Str.of(Env.arg(3))
-        } else {
-            Str.empty()
-        }
-        cmd_add(&arena, pod, ver)
-    } else if cmd.eq("update") {
-        cmd_update(&arena)
-    } else if cmd.eq("vendor") {
+    if result.status != cli.Status.ok { fail(result.message(&arena)) }
+    command := result.command
+    if command == INIT { cmd_init(&arena, config.name.text) } else if command == ADD {
+        cmd_add(&arena, config.name.text, config.version.text)
+    } else if command == UPDATE { cmd_update(&arena) } else if command == VENDOR {
         cmd_vendor(&arena)
-    } else if cmd.eq("build") {
-        target := if argc > 2 {
-            Str.of(Env.arg(2))
-        } else {
-            Str.empty()
-        }
-        out := if argc > 3 {
-            Str.of(Env.arg(3))
-        } else {
-            Str.empty()
-        }
-        cmd_build(&arena, target, out)
-    } else if cmd.eq("run") {
-        target := if argc > 2 {
-            Str.of(Env.arg(2))
-        } else {
-            Str.empty()
-        }
-        cmd_run(&arena, target)
-    } else if cmd.eq("test") {
-        target := if argc > 2 {
-            Str.of(Env.arg(2))
-        } else {
-            Str.empty()
-        }
-        cmd_test(&arena, target)
-    } else if cmd.eq("help") or cmd.eq("--help") or cmd.eq("-h") {
-        cmd_help()
-    } else {
-        print_str("unknown command '")
-        print_str(cmd)
-        print_line("'. Run 'sonar help' for usage.")
-        #fall
+    } else if command == BUILD {
+        cmd_build(&arena, config.source.text, config.output.text)
+    } else if command == RUN {
+        sys.exit_process(run_binary(&arena, cmd_build(&arena, config.source.text, "")))
+    } else if command == TEST { cmd_test(&arena, config.test.text) } else {
+        write(parser.help(&arena, 0))
     }
 }

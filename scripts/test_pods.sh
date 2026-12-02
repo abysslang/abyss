@@ -11,7 +11,7 @@ mkdir -p "${ROOT_DIR}/tmp"
 BUILD_DIR=$(mktemp -d "${ROOT_DIR}/tmp/pod_test.XXXXXX")
 SONAR_BIN="${BUILD_DIR}/sonar"
 "${COMPILER}" --map json="${ROOT_DIR}/pods/json/json" b "${ROOT_DIR}/pods/sonar/main.a" "${BUILD_DIR}/sonar.c"
-gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O2 "${BUILD_DIR}/sonar.c" -o "${SONAR_BIN}"
+gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -Wno-builtin-declaration-mismatch -O2 "${BUILD_DIR}/sonar.c" -o "${SONAR_BIN}"
 
 run_pod_test() {
     local POD_NAME="$1"
