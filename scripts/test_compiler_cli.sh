@@ -8,6 +8,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 
 "$compiler" --help > "$work/help"
 grep -Fq 'Usage: abyssc [COMMAND] [OPTIONS] [SOURCE]' "$work/help"
+grep -Fxq 'Commands:' "$work/help"
+grep -Eq '^  build, b +Compile source to C99 or an ELF object$' "$work/help"
+grep -Eq '^  run, r +Run an Abyss program on the host$' "$work/help"
+grep -Eq '^  --help, -h +Show this help$' "$work/help"
+if grep -Fq $'\033' "$work/help"; then
+    exit 1
+fi
 "$compiler" r -h > "$work/run-help"
 grep -Fq 'Usage: abyssc run [OPTIONS] [SOURCE] [-- ARGS...]' "$work/run-help"
 "$compiler" b --help > "$work/build-help"

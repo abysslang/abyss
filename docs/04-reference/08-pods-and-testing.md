@@ -172,7 +172,7 @@ main :: fn() i32 {
     result := app.parse(cli.process_args(), 0, &settings)
     status := match result.status {
         cli.Status.ok { print(settings.count), 0 }
-        cli.Status.help { io.write(app.help(&arena, result.command)), 0 }
+        cli.Status.help { io.write(app.terminal_help(&arena, result.command)), 0 }
         else { sys.write_stderr(result.message(&arena)), sys.write_stderr("\n"), 1 }
     }
     arena.destroy()
@@ -184,6 +184,7 @@ main :: fn() i32 {
 - `arg` stores a positional value in a `cli.Token`, which retains its original argument index. Use `.require()` for a required positional. Name commands with `cli.Command.new`; scope an option with `.in_command(id)`. Use nonzero command IDs. An unscoped option is global; a scoped option uses the command selected at that point in parsing.
 - `--` ends option parsing. For a forwarding command, it records the separator index in `Result.tail` once at least one positional was read. The caller can forward the remaining arguments unchanged.
 - The parser borrows the argument strings and schema slices. Keep them alive while using the parsed strings or generating help. Parsing mutates the supplied settings as it goes, so discard them on an error. The caller decides how to print help, version text, and diagnostics and which status to exit with.
+- Use `terminal_help` when writing help to standard output. It adds color on supported terminals and respects `NO_COLOR` and `TERM=dumb`. Use `help` for plain text regardless of the destination.
 
 ## 4. The `json` Pod
 

@@ -1,6 +1,7 @@
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 env :: @import("std/env")
+terminal :: @import("std/sys/terminal")
 
 Args :: Slice(&u8)
 
@@ -446,14 +447,25 @@ Parser :: fn(T type) type {
         }
 
         help :: fn(self &Self, arena &Arena, command u32) Str {
+            self.render_help(arena, command, false)
+        }
+
+        terminal_help :: fn(self &Self, arena &Arena, command u32) Str {
+            self.render_help(arena, command, terminal.supports_color(1))
+        }
+
+        render_help :: fn(self &Self, arena &Arena, command u32, color bool) Str {
             selected := self.command(command)
             out := String.new(arena)
-            out.push_str(if command == 0 { self.about } else { selected.about })
-            out.push_str("\n\nUsage: ")
-            out.push_str(self.name)
+            view: HelpView = .{ out: &out, color: color }
+            view.style("\x1b[1m", if command == 0 { self.about } else { selected.about })
+            out.push_str("\n\n")
+            view.style("\x1b[1;36m", "Usage:")
+            out.push_char(' ')
+            view.style("\x1b[1m", self.name)
             if command != 0 {
                 out.push_char(' ')
-                out.push_str(selected.name)
+                view.style("\x1b[1m", selected.name)
             } else if self.commands.len != 0 {
                 out.push_str(" [COMMAND]")
             }
@@ -467,25 +479,24 @@ Parser :: fn(T type) type {
             if selected.forward { out.push_str(" [-- ARGS...]") }
             out.push_char('\n')
             if command == 0 and self.commands.len != 0 {
-                out.push_str("\nCommands:\n")
+                view.section("Commands:")
                 for cmd in self.commands {
-                    entry(&out, cmd.name, cmd.alias, "", false, cmd.about)
+                    view.entry(cmd.name, cmd.alias, "", false, cmd.about)
                 }
             }
             arguments := false
             for option in self.options {
                 if option.kind != Kind.argument or not active(option.scope, command) { cont }
                 if not arguments {
-                    out.push_str("\nArguments:\n")
+                    view.section("Arguments:")
                     arguments = true
                 }
-                entry(&out, option.name, "", "", false, option.about)
+                view.entry(option.name, "", "", false, option.about)
             }
-            out.push_str("\nOptions:\n")
+            view.section("Options:")
             for option in self.options {
                 if option.kind == Kind.argument or not active(option.scope, command) { cont }
-                entry(
-                    &out
+                view.entry(
                     option.name
                     option.alias
                     option.label
@@ -493,28 +504,58 @@ Parser :: fn(T type) type {
                     option.about
                 )
             }
-            entry(&out, "--help", "-h", "", false, "Show this help")
+            view.entry("--help", "-h", "", false, "Show this help")
             if self.version.len != 0 {
-                entry(&out, "--version", "", "", false, "Show the version")
+                view.entry("--version", "", "", false, "Show the version")
             }
             out.as_str()
         }
     }
 }
 
-entry :: fn(out &String, name, alias, label Str, optional bool, about Str) {
-    out.push_str("  ")
-    out.push_str(name)
-    if alias.len != 0 {
-        out.push_str(", ")
-        out.push_str(alias)
+HelpView :: struct {
+    out   &String
+    color bool
+
+    style :: fn(self &Self, code, text Str) {
+        if self.color { self.out.push_str(code) }
+        self.out.push_str(text)
+        if self.color { self.out.push_str("\x1b[0m") }
     }
-    if label.len != 0 {
-        out.push_str(if optional { "[=" } else { " <" })
-        out.push_str(label)
-        out.push_char(if optional { ']' } else { '>' })
+
+    section :: fn(self &Self, name Str) {
+        self.out.push_char('\n')
+        self.style("\x1b[1;36m", name)
+        self.out.push_char('\n')
     }
-    out.push_str("\n      ")
-    out.push_str(about)
-    out.push_char('\n')
+
+    entry :: fn(self &Self, name, alias, label Str, optional bool, about Str) {
+        out := self.out
+        out.push_str("  ")
+        self.style("\x1b[36m", name)
+        width := 2 + name.char_count()
+        if alias.len != 0 {
+            out.push_str(", ")
+            self.style("\x1b[2m", alias)
+            width = width + 2 + alias.char_count()
+        }
+        if label.len != 0 {
+            out.push_str(if optional { "[=" } else { " <" })
+            self.style("\x1b[33m", label)
+            out.push_char(if optional { ']' } else { '>' })
+            width = width + 3 + label.char_count()
+        }
+        if about.len != 0 {
+            if width > 28 {
+                out.push_str("\n      ")
+            } else {
+                while width < 30 {
+                    out.push_char(' ')
+                    width = width + 1
+                }
+            }
+            out.push_str(about)
+        }
+        out.push_char('\n')
+    }
 }
