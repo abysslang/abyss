@@ -1,0 +1,55 @@
+elf :: @import("./elf64")
+x86_64 :: @import("./x86_64")
+machine :: @import("./image")
+Image :: machine.Image
+Program :: @import("../program").Program
+Ty :: @import("../ir").Ty
+Arena :: @import("std/allocator").Arena
+profile :: @import("../profile")
+Phase :: profile.Phase
+
+call :: fn(image &Image, symbol u32) {
+    image.text.put(0xe8, 1)
+    image.relative(symbol, machine.RelocKind.branch32)
+}
+
+entry :: fn(image &Image, has_result, hosted bool) {
+    name := if hosted { "main" } else { "_start" }
+    if image.find_export(name) != 0 { x86_64.fail("entry symbol is already defined") }
+    index := image.symbol(name, machine.Section.text, true)
+    code := &image.text
+    start := code.len()
+    if hosted { code.raw("\x55\x48\x89\xe5\x57\x56") } else {
+        code.raw("\x48\x83\xe4\xf0")
+    }
+    if image.initializer != 0 { call(image, image.initializer) }
+    if hosted {
+        set_args := image.find_export("abyss_process_set_args")
+        if set_args != 0 {
+            code.raw("\x48\x8b\x7d\xf8\x48\x8b\x75\xf0")
+            call(image, set_args)
+        }
+    }
+    call(image, image.entry)
+    if hosted {
+        if not has_result { code.raw("\x31\xc0") }
+        code.raw("\xc9\xc3")
+    } else {
+        if has_result { code.raw("\x89\xc7") } else { code.raw("\x31\xff") }
+        code.raw("\xb8\x3c\x00\x00\x00\x0f\x05\x0f\x0b")
+    }
+    image.define(index, start, code.len() - start)
+    image.initializer = 0
+}
+
+emit_object :: fn(arena &Arena, program &Program, executable, hosted bool) Str {
+    timing := profile.enter(Phase.backend_elf)
+    image := x86_64.compile(arena, program)
+    if executable { entry(&image, program.get(program.entry).result != Ty.void_, hosted) }
+    serialization := profile.enter(Phase.backend_elf_write)
+    result := elf.emit(arena, &image)
+    profile.leave(serialization)
+    image.destroy()
+    profile.leave(timing)
+    result
+}

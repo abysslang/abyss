@@ -1,0 +1,34 @@
+machine :: @import("./image")
+Image :: machine.Image
+Section :: machine.Section
+Mapping :: @import("std/sys/executable").Mapping
+
+Loaded :: struct {
+    mapping Mapping
+    data    &u8
+
+    destroy :: fn(self &Self) { self.mapping.destroy() }
+
+    address :: fn(self &Self, image &Image, index u32) u64 {
+        symbol := image.symbols.get(index as u64)
+        match symbol.section {
+            text { self.mapping.base as u64 + symbol.offset }
+            data { self.data as u64 + symbol.offset }
+            external { 0 }
+        }
+    }
+
+    lookup :: fn(self &Self, image &Image, name Str) u64 {
+        self.address(image, image.find_export(name))
+    }
+}
+
+Load :: struct {
+    code   Maybe(Loaded)
+    error  Str
+    symbol Str
+
+    failure :: fn(error Str, symbol Str) Self {
+        .{ code: Maybe(Loaded).none(), error: error, symbol: symbol }
+    }
+}

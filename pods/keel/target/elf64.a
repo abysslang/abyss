@@ -1,98 +1,7 @@
 Arena :: @import("std/allocator").Arena
-String :: @import("std/string").String
-
-Buffer :: struct {
-    bytes String
-
-    new :: fn(arena &Arena) Self { .{ bytes: String.new(arena) } }
-    len :: fn(self &Self) u64 { self.bytes.len }
-    view :: fn(self &Self) Str { self.bytes.as_str() }
-    raw :: fn(self &Self, bytes Str) { self.bytes.push_str(bytes) }
-
-    put :: fn(self &Self, value u64, size u64) {
-        start := self.len()
-        self.bytes.reserve(start + size)
-        self.bytes.len = start + size
-        self.patch(start, value, size)
-    }
-
-    patch :: fn(self &Self, at, value, size u64) {
-        pos: u64 = 0
-        while pos < size {
-            self.bytes.ptr[at + pos] = (value >> (pos * 8)) as u8
-            pos = pos + 1
-        }
-    }
-
-    align :: fn(self &Self, alignment u64) {
-        end := (self.len() + alignment - 1) & (0 - alignment)
-        self.zeros(end - self.len())
-    }
-
-    zeros :: fn(self &Self, size u64) {
-        start := self.len()
-        self.bytes.reserve(start + size)
-        pos: u64 = 0
-        while pos < size {
-            self.bytes.ptr[start + pos] = 0
-            pos = pos + 1
-        }
-        self.bytes.len = start + size
-    }
-}
-
-text_section :: fn() u16 { 1 }
-data_section :: fn() u16 { 2 }
-
-Image :: struct {
-    text, data, relocs, symbols, names Buffer
-    alignment u64
-    initializer u32
-
-    new :: fn(arena &Arena) Self {
-        image: Self = .{
-            text: Buffer.new(arena)
-            data: Buffer.new(arena)
-            relocs: Buffer.new(arena)
-            symbols: Buffer.new(arena)
-            names: Buffer.new(arena)
-            alignment: 1
-            initializer: 0
-        }
-        image.symbols.zeros(24)
-        image.names.put(0, 1)
-        image
-    }
-
-    symbol_count :: fn(self &Self) u32 { (self.symbols.len() / 24) as u32 }
-
-    symbol :: fn(self &Self, name Str, section u16, info u8) u32 {
-        index := self.symbol_count()
-        self.symbols.put(if name.len == 0 { 0 } else { self.names.len() }, 4)
-        self.symbols.put(info as u64, 1)
-        self.symbols.put(0, 1)
-        self.symbols.put(section as u64, 2)
-        self.symbols.zeros(16)
-        if name.len != 0 {
-            self.names.raw(name)
-            self.names.put(0, 1)
-        }
-        index
-    }
-
-    define :: fn(self &Self, symbol u32, offset, size u64) {
-        at := symbol as u64 * 24
-        self.symbols.patch(at + 8, offset, 8)
-        self.symbols.patch(at + 16, size, 8)
-    }
-
-    relative :: fn(self &Self, symbol, kind u32) {
-        self.relocs.put(self.text.len(), 8)
-        self.relocs.put((symbol as u64 << 32) | kind as u64, 8)
-        self.relocs.put((-4 as i64) as u64, 8)
-        self.text.put(0, 4)
-    }
-}
+machine :: @import("./image")
+Buffer :: machine.Buffer
+Image :: machine.Image
 
 Section :: struct {
     name, kind, link, info             u32
@@ -132,7 +41,7 @@ section :: fn(out, names &Buffer, name Str, bytes Str, kind u32, flags, align u6
     }
 }
 
-emit :: fn(arena &Arena, image &Image, first_global u32) Str {
+emit :: fn(arena &Arena, image &Image) Str {
     out := Buffer.new(arena)
     names := Buffer.new(arena)
     names.put(0, 1)
@@ -151,13 +60,34 @@ emit :: fn(arena &Arena, image &Image, first_global u32) Str {
 
     code := section(&out, &names, ".text", image.text.view(), 1, 6, 16)
     data := section(&out, &names, ".data", image.data.view(), 1, 3, image.alignment)
-    reloc := section(&out, &names, ".rela.text", image.relocs.view(), 4, 64, 8)
+    reloc := section(&out, &names, ".rela.text", Str.empty(), 4, 64, 8)
     reloc.link = 4
-    reloc.info = text_section() as u32
+    reloc.info = 1
+    for item in image.relocs {
+        out.put(item.offset, 8)
+        kind := if item.kind == machine.RelocKind.branch32 { 4 } else { 9 }
+        out.put((item.symbol as u64 << 32) | kind, 8)
+        out.put((-4 as i64) as u64, 8)
+    }
+    reloc.size = out.len() - reloc.offset
     reloc.stride = 24
-    symbols := section(&out, &names, ".symtab", image.symbols.view(), 2, 0, 8)
+    symbols := section(&out, &names, ".symtab", Str.empty(), 2, 0, 8)
     symbols.link = 5
-    symbols.info = first_global
+    symbols.info = image.globals
+    out.zeros(24)
+    index: u64 = 1
+    while index < image.symbols.len {
+        item := image.symbols.get(index)
+        kind := if item.section == machine.Section.data { 1 } else { 2 }
+        out.put(item.name as u64, 4)
+        out.put(kind | (if item.exported { 16 } else { 0 }), 1)
+        out.put(0, 1)
+        out.put(item.section as u64, 2)
+        out.put(item.offset, 8)
+        out.put(item.size, 8)
+        index = index + 1
+    }
+    symbols.size = out.len() - symbols.offset
     symbols.stride = 24
     strings := section(&out, &names, ".strtab", image.names.view(), 3, 0, 1)
     stack := section(&out, &names, ".note.GNU-stack", Str.empty(), 1, 0, 1)

@@ -1,0 +1,137 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+mem :: @import("std/mem")
+
+Buffer :: struct {
+    bytes String
+
+    new :: fn(arena &Arena) Self { .{ bytes: String.new(arena) } }
+    len :: fn(self &Self) u64 { self.bytes.len }
+    view :: fn(self &Self) Str { self.bytes.as_str() }
+    raw :: fn(self &Self, bytes Str) { self.bytes.push_str(bytes) }
+
+    put :: fn(self &Self, value u64, size u64) {
+        start := self.len()
+        self.bytes.reserve(start + size)
+        self.bytes.len = start + size
+        self.patch(start, value, size)
+    }
+
+    patch :: fn(self &Self, at, value, size u64) {
+        pos: u64 = 0
+        while pos < size {
+            self.bytes.ptr[at + pos] = (value >> (pos * 8)) as u8
+            pos = pos + 1
+        }
+    }
+
+    align :: fn(self &Self, alignment u64) {
+        self.zeros(aligned(self.len(), alignment) - self.len())
+    }
+
+    zeros :: fn(self &Self, size u64) {
+        start := self.len()
+        self.bytes.reserve(start + size)
+        if size != 0 { mem.mem_set(self.bytes.ptr + start, 0, size) }
+        self.bytes.len = start + size
+    }
+}
+
+aligned :: fn(size, alignment u64) u64 { (size + alignment - 1) & (0 - alignment) }
+
+Section :: enum u8 {
+    external
+    text
+    data
+}
+
+RelocKind :: enum u8 {
+    branch32
+    address_cell32
+}
+
+Reloc :: struct {
+    offset u64
+    symbol u32
+    kind   RelocKind
+}
+
+Symbol :: struct {
+    offset, size u64
+    name         u32
+    section      Section
+    exported     bool
+}
+
+Image :: struct {
+    text, data, names Buffer
+    relocs            Vec(Reloc)
+    symbols           Vec(Symbol)
+    alignment         u64
+    globals           u32
+    initializer       u32
+    entry             u32
+
+    new :: fn(arena &Arena) Self {
+        image: Self = .{
+            text: Buffer.new(arena)
+            data: Buffer.new(arena)
+            names: Buffer.new(arena)
+            relocs: Vec(Reloc).empty()
+            symbols: Vec(Symbol).new()
+            alignment: 1
+            globals: 0
+            initializer: 0
+            entry: 0
+        }
+        image.symbols.push(
+            .{ offset: 0, size: 0, name: 0, section: Section.external, exported: false }
+        )
+        image.names.put(0, 1)
+        image
+    }
+
+    destroy :: fn(self &Self) {
+        self.relocs.destroy()
+        self.symbols.destroy()
+    }
+
+    symbol_count :: fn(self &Self) u32 { self.symbols.len as u32 }
+
+    find_export :: fn(self &Self, name Str) u32 {
+        index := self.globals as u64
+        while index < self.symbols.len {
+            item := self.symbols.get(index)
+            if item.exported and item.section != Section.external and
+                Str.of(self.names.bytes.ptr + item.name as u64).eq(name) {
+                ret index as u32
+            }
+            index = index + 1
+        }
+        0
+    }
+
+    symbol :: fn(self &Self, name Str, section Section, exported bool) u32 {
+        index := self.symbol_count()
+        start := if name.len == 0 { 0 as u32 } else { self.names.len() as u32 }
+        self.symbols.push(
+            .{ offset: 0, size: 0, name: start, section: section, exported: exported }
+        )
+        if start != 0 {
+            self.names.raw(name)
+            self.names.put(0, 1)
+        }
+        index
+    }
+
+    define :: fn(self &Self, symbol u32, offset, size u64) {
+        item := self.symbols.ptr_at(symbol as u64)
+        item.offset = offset
+        item.size = size
+    }
+
+    relative :: fn(self &Self, symbol u32, kind RelocKind) {
+        self.relocs.push(.{ offset: self.text.len(), symbol: symbol, kind: kind })
+        self.text.put(0, 4)
+    }
+}

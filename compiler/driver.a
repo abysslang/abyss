@@ -1,13 +1,16 @@
 target :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
+env :: @import("std/env")
 fs :: @import("std/fs")
 sys :: @import("std/sys")
 
 c99 :: @import("pods/keel/target/c99")
-x86_64 :: @import("pods/keel/target/x86_64")
+native :: @import("pods/keel/target/linux_x86_64")
 air :: @import("compiler/air/lower")
 host :: @import("compiler/air/host")
+jit_symbols :: @import("compiler/air/host/jit_symbols")
+jit :: @import("pods/keel/target/jit")
 profile :: @import("pods/keel/profile")
 opt :: @import("pods/keel/opt/pipeline")
 Phase :: profile.Phase
@@ -35,6 +38,7 @@ CompilerConfig :: struct {
     src_path     &u8
     out_path     &u8
     is_vm_run    bool
+    jit_run      bool
     emit_object  bool
     hosted_obj   bool
     import_dirs  Vec(Str)
@@ -44,6 +48,7 @@ CompilerConfig :: struct {
     target_arch  target.Arch
     is_library   bool
     source_index i32
+    args_index   i32
     profiling    profile.Mode
     optimization opt.Level
     from_env :: fn() Self {
@@ -51,6 +56,7 @@ CompilerConfig :: struct {
         src := Env.get_or(c"ABYSS_SRC", c"main.a")
         out := Env.get_or(c"ABYSS_OUT", c"out.c")
         vm_run := Env.has(c"ABYSS_VM")
+        jit_run := Maybe(bool).none()
         emit_object := false
         hosted_obj := false
         import_dirs := Vec(Str).new()
@@ -65,6 +71,7 @@ CompilerConfig :: struct {
 
         pos_idx: i32 = 0
         source_index: i32 = 0
+        args_index: i32 = 0
         i: i32 = 1
         while i < argc {
             arg_cstr := Env.arg(i)
@@ -73,6 +80,16 @@ CompilerConfig :: struct {
                 vm_run = true
             } else if arg_str.eq("b") or arg_str.eq("build") {
                 vm_run = false
+            } else if vm_run and pos_idx != 0 and arg_str.eq("--") {
+                args_index = i
+                break
+            } else if arg_str.eq("--jit") or arg_str.eq("--interp") {
+                enabled := arg_str.eq("--jit")
+                if jit_run.is_some() and jit_run.unwrap() != enabled {
+                    sys.write_stderr("--jit and --interp cannot be combined\n")
+                    #sys.fall
+                }
+                jit_run = Maybe(bool).some(enabled)
             } else if arg_str.eq("--version") {
                 print("abyssc target-aware")
                 sys.exit_process(0)
@@ -171,7 +188,15 @@ CompilerConfig :: struct {
         }
         if vm_run and
             (library or target_os != platform.host_os() or target_arch != platform.host_arch()) {
-            print("VM execution requires a program for the host target")
+            sys.write_stderr("run requires a program for the host target\n")
+            #sys.fall
+        }
+        if jit_run.is_some() and not vm_run {
+            sys.write_stderr("--jit and --interp are only available with run\n")
+            #sys.fall
+        }
+        if jit_run.unwrap_or(false) and not jit.supported() {
+            sys.write_stderr("--jit requires a Linux x86_64 host\n")
             #sys.fall
         }
         if emit_object {
@@ -189,6 +214,7 @@ CompilerConfig :: struct {
             src_path: src
             out_path: out
             is_vm_run: vm_run
+            jit_run: jit_run.unwrap_or(false)
             emit_object: emit_object
             hosted_obj: hosted_obj
             import_dirs: import_dirs
@@ -198,12 +224,65 @@ CompilerConfig :: struct {
             target_arch: target_arch
             is_library: library
             source_index: source_index
+            args_index: args_index
             profiling: profiling
             optimization: if vm_run and not explicit_optimization { opt.Level.o0 } else {
                 optimization
             }
         }
     }
+}
+
+Program :: @import("pods/keel").Program
+SetArgs :: fn(i32, &&u8)
+Initialize :: fn()
+Entry :: fn() i32
+
+report_profile :: fn(arena &Arena) {
+    profile.stop()
+    profile.report(arena)
+}
+
+run_jit :: fn(arena &Arena, program &Program, has_result bool) i32 {
+    image := jit.compile(arena, program)
+    libs := jit_symbols.Libraries.new()
+    bindings := jit.Bindings.new()
+    bindings.context = &libs as &u8
+    bindings.fallback = jit_symbols.find
+    result := jit.load(&image, &bindings)
+    if result.code.is_none() {
+        sys.write_stderr(result.error)
+        if result.symbol.len != 0 {
+            sys.write_stderr(": ")
+            sys.write_stderr(result.symbol)
+        }
+        sys.write_stderr("\n")
+        #sys.fall
+    }
+    executable := result.code.unwrap()
+    set_args := executable.lookup(&image, "abyss_process_set_args")
+    init := executable.address(&image, image.initializer)
+    entry := executable.address(&image, image.entry)
+    image.destroy()
+    bindings.destroy()
+    report_profile(arena)
+    if set_args != 0 {
+        call := jit.function(SetArgs, set_args as &u8)
+        call(Env.args_len(), env.abyss_process_args())
+    }
+    if init != 0 {
+        call := jit.function(Initialize, init as &u8)
+        call()
+    }
+    status: i32 = 0
+    if has_result {
+        call := jit.function(Entry, entry as &u8)
+        status = call()
+    } else {
+        call := jit.function(Initialize, entry as &u8)
+        call()
+    }
+    status
 }
 
 Driver :: struct {
@@ -238,7 +317,8 @@ Driver :: struct {
             j = j + 1
         }
         executable := not self.config.is_library and self.config.target_os != target.Os.freestanding
-        eng.nexus.native_output = not self.config.is_vm_run
+        interpreted := self.config.is_vm_run and not self.config.jit_run
+        eng.nexus.native_output = not interpreted
         eng.nexus.native_executable = executable and eng.nexus.native_output
         profile.leave(setup)
         fid := eng.add_file_with_runtime(
@@ -255,27 +335,39 @@ Driver :: struct {
             sym_id
             id_none()
             self.config.optimization
-            self.config.is_vm_run
+            interpreted
         )
         if self.config.is_vm_run {
-            profile.stop()
-            profile.report(self.arena)
+            shift := self.config.source_index
+            if self.config.args_index != 0 {
+                shift = self.config.args_index
+                env.abyss_process_args()[shift as u64] = self.config.src_path
+            }
+            Env.shift_args(shift)
+            has_result := eng.nexus.types.kind(
+                eng.nexus.types.func_return(eng.type_of(sym_id))
+            ) !=
+                TyKind.unit
+            if self.config.jit_run {
+                status := run_jit(self.arena, &program, has_result)
+                program.destroy()
+                sys.exit_process(status)
+            }
+            report_profile(self.arena)
             runtime := host.Host.new()
             machine := runtime.machine(&program)
-            Env.shift_args(self.config.source_index)
             status := machine.run_program(Slice(u128).empty())
             machine.destroy()
             runtime.destroy()
             program.destroy()
-            if eng.nexus.types.kind(eng.nexus.types.func_return(eng.type_of(sym_id))) !=
-                TyKind.unit {
+            if has_result {
                 sys.exit_process(status as i32)
             }
             ret
         }
 
         output := if self.config.emit_object {
-            x86_64.emit(self.arena, &program, executable, self.config.hosted_obj)
+            native.emit_object(self.arena, &program, executable, self.config.hosted_obj)
         } else {
             c99.emit(self.arena, &program, self.config.target_os, executable)
         }

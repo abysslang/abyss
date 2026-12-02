@@ -1,11 +1,11 @@
-profile :: @import("pods/keel/profile")
+profile :: @import("../profile")
 Phase :: profile.Phase
-elf :: @import("pods/keel/target/elf64")
-abi :: @import("pods/keel/abi_types")
-ir :: @import("pods/keel/ir")
-id :: @import("pods/keel/id")
-program :: @import("pods/keel/program")
-sysv :: @import("pods/keel/target/sysv")
+machine :: @import("./image")
+abi :: @import("../abi_types")
+ir :: @import("../ir")
+id :: @import("../id")
+program :: @import("../program")
+sysv :: @import("./sysv")
 regalloc :: @import("./regalloc")
 Arena :: @import("std/allocator").Arena
 Op :: ir.Op
@@ -17,7 +17,10 @@ Edge :: ir.Edge
 Use :: id.Use
 Function :: ir.Function
 Allocation :: regalloc.Allocation
-Buffer :: elf.Buffer
+Buffer :: machine.Buffer
+Image :: machine.Image
+Section :: machine.Section
+RelocKind :: machine.RelocKind
 Program :: program.Program
 Classification :: sysv.Classification
 Class :: sysv.Class
@@ -77,7 +80,7 @@ arg_reg :: fn(index u32) u64 {
 
 wrapper_slot :: fn(value Val) u64 { value as u64 * 16 }
 
-frame_access :: fn(code &elf.Buffer, opcode, reg, offset u64) {
+frame_access :: fn(code &Buffer, opcode, reg, offset u64) {
     frame_mem(code, 0x48, opcode, reg, offset)
 }
 
@@ -207,7 +210,7 @@ save_home :: fn(code &Buffer, home u64, reg u64) {
     } else { frame_access(code, 0x89, reg, regalloc.offset(home)) }
 }
 
-normalize :: fn(code &elf.Buffer, ty Ty) {
+normalize :: fn(code &Buffer, ty Ty) {
     match ty {
         i1 { code.raw("\x83\xe0\x01") }
         i8_ { code.raw("\x48\x0f\xbe\xc0") }
@@ -221,7 +224,7 @@ normalize :: fn(code &elf.Buffer, ty Ty) {
     }
 }
 
-immediate :: fn(code &elf.Buffer, value u64) {
+immediate :: fn(code &Buffer, value u64) {
     imm_reg(code, 0, value)
 }
 
@@ -242,7 +245,7 @@ imm_reg :: fn(code &Buffer, reg, value u64) {
     }
 }
 
-condition :: fn(code &elf.Buffer, flag u64) {
+condition :: fn(code &Buffer, flag u64) {
     code.raw("\x0f")
     code.put(flag, 1)
     code.raw("\xc0\x0f\xb6\xc0")
@@ -260,18 +263,18 @@ compare_flag :: fn(op Op, signed_test bool) u64 {
     }
 }
 
-float_in :: fn(code &elf.Buffer, reg u64) {
+float_in :: fn(code &Buffer, reg u64) {
     code.raw("\x66\x48\x0f\x6e")
     code.put(0xc0 | (reg << 3) | reg, 1)
 }
 
-float_out :: fn(code &elf.Buffer) { code.raw("\x66\x48\x0f\x7e\xc0") }
+float_out :: fn(code &Buffer) { code.raw("\x66\x48\x0f\x7e\xc0") }
 
-float_prefix :: fn(code &elf.Buffer, ty Ty) {
+float_prefix :: fn(code &Buffer, ty Ty) {
     code.put(if ty == Ty.f32_ { 0xf3 } else { 0xf2 }, 1)
 }
 
-float_binary :: fn(code &elf.Buffer, op Op, ty Ty) {
+float_binary :: fn(code &Buffer, op Op, ty Ty) {
     float_in(code, 0)
     float_in(code, 1)
     if op as u8 >= Op.eq as u8 and op as u8 <= Op.ge as u8 {
@@ -306,7 +309,7 @@ float_binary :: fn(code &elf.Buffer, op Op, ty Ty) {
     float_out(code)
 }
 
-float_cast :: fn(code &elf.Buffer, source, result Ty) {
+float_cast :: fn(code &Buffer, source, result Ty) {
     if floating(source) {
         float_in(code, 0)
         float_prefix(code, source)
@@ -533,7 +536,7 @@ emit_entry_params :: fn(code &Buffer, body &ir.Function, allocation &regalloc.Al
     stack_moves.destroy()
 }
 
-adjust_stack :: fn(code &elf.Buffer, size u64, reserve bool) {
+adjust_stack :: fn(code &Buffer, size u64, reserve bool) {
     if size == 0 { ret }
     if size <= 127 {
         code.raw(if reserve { "\x48\x83\xec" } else { "\x48\x83\xc4" })
@@ -656,7 +659,7 @@ copy_count :: fn(code &Buffer, count u64) {
 }
 
 abi_invoke :: fn(
-    image &elf.Image
+    image &Image
     air &Program
     target, sig u32
     body &ir.Function
@@ -705,7 +708,7 @@ abi_invoke :: fn(
     code.put(plan.sse, 1)
     if target != 0 {
         code.put(0xe8, 1)
-        image.relative(target, 4)
+        image.relative(target, RelocKind.branch32)
     } else {
         load_home(code, allocation.get(body.operand(inst, 0)), 11)
         code.raw("\x41\xff\xd3")
@@ -720,7 +723,7 @@ abi_invoke :: fn(
     plan.args.destroy()
 }
 
-emit_wrapper :: fn(image &elf.Image, air &Program, decl program.Decl, wrapper, target u32) {
+emit_wrapper :: fn(image &Image, air &Program, decl program.Decl, wrapper, target u32) {
     code := &image.text
     start := code.len()
     plan := plan_call(air, decl.abi_signature)
@@ -772,7 +775,7 @@ emit_wrapper :: fn(image &elf.Image, air &Program, decl program.Decl, wrapper, t
         index = index + 1
     }
     code.put(0xe8, 1)
-    image.relative(target, 4)
+    image.relative(target, RelocKind.branch32)
     adjust_stack(code, outgoing, false)
     if plan.result.aggregate {
         if plan.result.memory { load_home(code, regalloc.memory(wrapper_slot(1 as Val)), 0) } else {
@@ -784,7 +787,7 @@ emit_wrapper :: fn(image &elf.Image, air &Program, decl program.Decl, wrapper, t
     image.define(wrapper, start, code.len() - start)
 }
 
-binary :: fn(code &elf.Buffer, op Op, ty Ty) {
+binary :: fn(code &Buffer, op Op, ty Ty) {
     signed_test := signed(ty)
     match op {
         iadd { code.raw("\x48\x01\xc8") }
@@ -812,7 +815,7 @@ binary :: fn(code &elf.Buffer, op Op, ty Ty) {
     }
 }
 
-read_mem :: fn(code &elf.Buffer, size u64) {
+read_mem :: fn(code &Buffer, size u64) {
     if size == 1 { code.raw("\x0f\xb6\x00") } else if size == 2 {
         code.raw("\x0f\xb7\x00")
     } else {
@@ -821,7 +824,7 @@ read_mem :: fn(code &elf.Buffer, size u64) {
     }
 }
 
-write_mem :: fn(code &elf.Buffer, size u64) {
+write_mem :: fn(code &Buffer, size u64) {
     if size == 1 { code.raw("\x88\x08") } else {
         if size == 2 { code.put(0x66, 1) }
         if size == 8 { code.put(0x48, 1) }
@@ -829,13 +832,13 @@ write_mem :: fn(code &elf.Buffer, size u64) {
     }
 }
 
-rel32 :: fn(code &elf.Buffer, at, to u64) {
+rel32 :: fn(code &Buffer, at, to u64) {
     distance := to as i64 - (at as i64 + 4)
     if distance < -2147483648 or distance > 2147483647 { fail("branch is out of range") }
     code.patch(at, distance as u64, 4)
 }
 
-memmove :: fn(code &elf.Buffer) {
+memmove :: fn(code &Buffer) {
     code.raw("\x48\x85\xc9\x74\x17\x48\x39\xf7\x76\x10")
     code.raw("\x48\x8d\x74\x0e\xff\x48\x8d\x7c\x0f\xff")
     code.raw("\xfd\xf3\xa4\xfc\xeb\x02\xf3\xa4")
@@ -847,7 +850,7 @@ Fixup :: struct {
 }
 
 Encoder :: struct {
-    image              &elf.Image
+    image              &Image
     air                &Program
     symbols            Slice(u32)
     addresses          Slice(u32)
@@ -871,7 +874,7 @@ Encoder :: struct {
 
     helper :: fn(self &Self, name Str) {
         self.image.text.put(0xe8, 1)
-        self.image.relative(self.image.symbol(name, 0, 0x12), 4)
+        self.image.relative(self.image.symbol(name, Section.external, true), RelocKind.branch32)
     }
 
     convert_float :: fn(self &Self, source, result Ty, value Val) {
@@ -935,7 +938,7 @@ Encoder :: struct {
         }
         if direct {
             code.put(0xe8, 1)
-            self.image.relative(symbol, 4)
+            self.image.relative(symbol, RelocKind.branch32)
         } else {
             self.load_value(code, body.operand(inst, 0), 11)
             code.raw("\x41\xff\xd3")
@@ -1738,7 +1741,10 @@ Encoder :: struct {
                 }
                 address {
                     code.raw("\x48\x8b\x05")
-                    self.image.relative(self.addresses.get(arg0 as u64 - 1), 9)
+                    self.image.relative(
+                        self.addresses.get(arg0 as u64 - 1)
+                        RelocKind.address_cell32
+                    )
                 }
                 offset {
                     disp: i64 = 0
@@ -2044,7 +2050,7 @@ stack_end :: fn(top, size, align u64) u64 {
 }
 
 emit_body :: fn(
-    image &elf.Image
+    image &Image
     air &Program
     symbols, addresses Slice(u32)
     body &ir.Function
@@ -2169,55 +2175,9 @@ emit_body :: fn(
     image.define(index, start, code.len() - start)
 }
 
-emit_entry :: fn(
-    image &elf.Image
-    air &program.Program
-    symbols Slice(u32)
-    index u32
-    hosted bool
-) {
-    code := &image.text
-    start := code.len()
-    if hosted { code.raw("\x55\x48\x89\xe5\x57\x56") } else {
-        code.raw("\x48\x83\xe4\xf0")
-    }
-    if air.initializer != ir.Symbol.none {
-        code.put(0xe8, 1)
-        image.relative(symbols.get(air.initializer as u64 - 1), 4)
-    }
-    if hosted {
-        pos: u64 = 0
-        for decl in air.declarations {
-            if decl.exported and decl.name.eq("abyss_process_set_args") {
-                code.raw("\x48\x8b\x7d\xf8\x48\x8b\x75\xf0\xe8")
-                image.relative(symbols.get(pos), 4)
-            }
-            pos = pos + 1
-        }
-    }
-    code.put(0xe8, 1)
-    image.relative(symbols.get(air.entry as u64 - 1), 4)
-    has_result := air.get(air.entry).result != Ty.void_
-    if hosted {
-        if not has_result { code.raw("\x31\xc0") }
-        code.raw("\xc9\xc3")
-    } else {
-        if has_result { code.raw("\x89\xc7") } else { code.raw("\x31\xff") }
-        code.raw("\xb8\x3c\x00\x00\x00\x0f\x05\x0f\x0b")
-    }
-    image.define(index, start, code.len() - start)
-}
-
-emit :: fn(arena &Arena, air &program.Program, executable, hosted bool) Str {
-    timing := profile.enter(Phase.backend_elf)
-    result := emit_impl(arena, air, executable, hosted)
-    profile.leave(timing)
-    result
-}
-
-emit_impl :: fn(arena &Arena, air &program.Program, executable, hosted bool) Str {
+compile :: fn(arena &Arena, air &Program) Image {
     symbol_span := profile.enter(Phase.backend_elf_symbols)
-    image := elf.Image.new(arena)
+    image := Image.new(arena)
     symbols := Vec(u32).with_cap(air.declarations.len)
     addresses := Vec(u32).with_cap(air.declarations.len)
     for decl in air.declarations {
@@ -2226,27 +2186,24 @@ emit_impl :: fn(arena &Arena, air &program.Program, executable, hosted bool) Str
             function, external {
                 check_signature(air, decl)
                 if (decl.exported and not bridge) or decl.kind == program.Kind.external { 0 } else {
-                    image.symbol(decl.name, elf.text_section(), 2)
+                    image.symbol(decl.name, Section.text, false)
                 }
             }
-            else { image.symbol(decl.name, elf.data_section(), 1) }
+            else { image.symbol(decl.name, Section.data, false) }
         }
         symbols.push(index)
         address := if bridge and not decl.exported {
-            image.symbol(Str.empty(), elf.text_section(), 2)
+            image.symbol(Str.empty(), Section.text, false)
         } else { index }
         addresses.push(address)
     }
     workspace := regalloc.Workspace.new()
-    first_global := image.symbol_count()
+    image.globals = image.symbol_count()
     at: u64 = 0
     for decl in air.declarations {
         if decl.exported or decl.kind == program.Kind.external {
-            if executable and not hosted and decl.name.eq("_start") {
-                fail("'_start' is reserved for the object entry")
-            }
-            section := if decl.exported { elf.text_section() } else { 0 }
-            symbol := image.symbol(decl.name, section, 0x12)
+            section := if decl.exported { Section.text } else { Section.external }
+            symbol := image.symbol(decl.name, section, true)
             addresses.set(at, symbol)
             if symbols.get(at) == 0 { symbols.set(at, symbol) }
         }
@@ -2295,18 +2252,12 @@ emit_impl :: fn(arena &Arena, air &program.Program, executable, hosted bool) Str
         }
         at = at + 1
     }
-    if executable {
-        entry := if hosted { "main" } else { "_start" }
-        index := image.symbol(entry, elf.text_section(), 0x12)
-        emit_entry(&image, air, symbols.as_slice(), index, hosted)
-    } else if air.initializer != ir.Symbol.none {
+    if air.initializer != ir.Symbol.none {
         image.initializer = symbols.get(air.initializer as u64 - 1)
     }
+    if air.entry != ir.Symbol.none { image.entry = symbols.get(air.entry as u64 - 1) }
     workspace.destroy()
     symbols.destroy()
     addresses.destroy()
-    serialization := profile.enter(Phase.backend_elf_write)
-    result := elf.emit(arena, &image, first_global)
-    profile.leave(serialization)
-    result
+    image
 }

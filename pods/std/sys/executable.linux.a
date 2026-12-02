@@ -1,0 +1,21 @@
+map_memory :: extern "mmap" fn(addr &u8, length u64, protection, flags, fd i32, offset i64) &u8
+protect_memory :: extern "mprotect" fn(addr &u8, length u64, protection i32) i32
+unmap_memory :: extern "munmap" fn(addr &u8, length u64) i32
+getpagesize :: extern fn() i32
+
+Mapping :: struct {
+    base &u8
+    size u64
+
+    allocate :: fn(size u64) Maybe(Self) {
+        addr := map_memory(0 as &u8, size, 3, 0x22, -1, 0)
+        if addr as i64 == -1 { ret Maybe(Self).none() }
+        Maybe(Self).some(.{ base: addr, size: size })
+    }
+
+    seal :: fn(self &Self, size u64) bool { protect_memory(self.base, size, 5) == 0 }
+
+    destroy :: fn(self &Self) { unmap_memory(self.base, self.size) }
+}
+
+page_size :: fn() u64 { getpagesize() as u64 }

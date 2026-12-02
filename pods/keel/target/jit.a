@@ -1,0 +1,34 @@
+target :: @import("core/target")
+x86_64 :: @import("./x86_64")
+linker :: @import("./jit_x86_64")
+executable :: @import("./executable")
+Arena :: @import("std/allocator").Arena
+Program :: @import("../program").Program
+profile :: @import("../profile")
+Phase :: profile.Phase
+
+Image :: @import("./image").Image
+Bindings :: @import("./bindings").Bindings
+function :: @import("./bindings").function
+address_of :: @import("./bindings").address_of
+Loaded :: executable.Loaded
+Load :: executable.Load
+
+supported :: fn() bool {
+    target.target_os == target.Os.linux and target.target_arch == target.Arch.x86_64
+}
+
+compile :: fn(arena &Arena, program &Program) Image {
+    timing := profile.enter(Phase.backend_jit_emit)
+    image := x86_64.compile(arena, program)
+    profile.leave(timing)
+    image
+}
+
+load :: fn(image &Image, bindings &Bindings) Load {
+    if not supported() { ret Load.failure("JIT is supported on Linux x86_64", Str.empty()) }
+    timing := profile.enter(Phase.backend_jit_load)
+    result := linker.load(image, bindings)
+    profile.leave(timing)
+    result
+}

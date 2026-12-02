@@ -1,0 +1,113 @@
+machine :: @import("./image")
+Image :: machine.Image
+Section :: machine.Section
+RelocKind :: machine.RelocKind
+Bindings :: @import("./bindings").Bindings
+exec :: @import("std/sys/executable")
+Mapping :: exec.Mapping
+executable :: @import("./executable")
+Loaded :: executable.Loaded
+Load :: executable.Load
+Interner :: @import("std/interner").Interner
+
+Symbols :: struct {
+    names     Interner
+    addresses Vec(u64)
+
+    new :: fn(loaded &Loaded, image &Image) Self {
+        table: Self = .{ names: Interner.new(), addresses: Vec(u64).new() }
+        index := image.globals as u64
+        while index < image.symbols.len {
+            symbol := image.symbols.get(index)
+            if symbol.section != Section.external and symbol.exported {
+                name := Str.of(image.names.bytes.ptr + symbol.name as u64)
+                id := table.names.intern(name) as u64
+                address := loaded.address(image, index as u32)
+                if id == table.addresses.len { table.addresses.push(address) }
+            }
+            index = index + 1
+        }
+        table
+    }
+
+    resolve :: fn(self &Self, bindings &Bindings, name &u8) u64 {
+        index := self.names.intern(Str.of(name)) as u64
+        if index < self.addresses.len { ret self.addresses.get(index) }
+        address := bindings.resolve(name)
+        self.addresses.push(address)
+        address
+    }
+
+    destroy :: fn(self &Self) {
+        self.names.destroy()
+        self.addresses.destroy()
+    }
+}
+
+relative32 :: fn(site &u8, target u64) {
+    word := (target - (site as u64 + 4)) as u32
+    @memcpy(site, &word as &u8, 4)
+}
+
+load :: fn(image &Image, bindings &Bindings) Load {
+    page := exec.page_size()
+    if page == 0 { ret Load.failure("executable memory is unavailable", Str.empty()) }
+    if image.alignment > page { ret Load.failure("unsupported JIT data alignment", Str.empty()) }
+    count := image.symbols.len
+    code_size := machine.aligned(image.text.len() + count * 6, page)
+    data_offset := machine.aligned(code_size + count * 8, image.alignment)
+    size := data_offset + image.data.len()
+    if size > 0x7fffffff {
+        ret Load.failure("JIT image exceeds the x86-64 displacement range", Str.empty())
+    }
+    mapped := Mapping.allocate(size)
+    if mapped.is_none() { ret Load.failure("cannot allocate JIT memory", Str.empty()) }
+    memory := mapped.unwrap()
+    code := memory.base
+    data := code + data_offset
+    loaded: Loaded = .{ mapping: memory, data: data }
+    cells := (code + code_size) as &u64
+    stubs := code + image.text.len()
+    if image.text.len() != 0 { @memcpy(code, image.text.bytes.ptr, image.text.len()) }
+    if image.data.len() != 0 { @memcpy(data, image.data.bytes.ptr, image.data.len()) }
+    symbols := Symbols.new(&loaded, image)
+    for reloc in image.relocs {
+        symbol := image.symbols.get(reloc.symbol as u64)
+        cell := cells + reloc.symbol as u64
+        external := symbol.section == Section.external
+        address: u64 = 0
+        if external {
+            address = *cell
+            if address == 0 {
+                name := image.names.bytes.ptr + symbol.name as u64
+                address = symbols.resolve(bindings, name)
+                if address == 0 {
+                    symbols.destroy()
+                    loaded.destroy()
+                    ret Load.failure("unresolved JIT symbol", Str.of(name))
+                }
+                *cell = address
+                stub := stubs + reloc.symbol as u64 * 6
+                stub[0] = 0xff
+                stub[1] = 0x25
+                relative32(stub + 2, cell as u64)
+            }
+        } else {
+            address = (if symbol.section == Section.text { code } else { data }) as u64 +
+                symbol.offset
+        }
+        target := if reloc.kind == RelocKind.address_cell32 {
+            *cell = address
+            cell as u64
+        } else if external {
+            stubs as u64 + reloc.symbol as u64 * 6
+        } else { address }
+        relative32(code + reloc.offset, target)
+    }
+    symbols.destroy()
+    if not memory.seal(code_size) {
+        loaded.destroy()
+        ret Load.failure("cannot make JIT code executable", Str.empty())
+    }
+    .{ code: Maybe(Loaded).some(loaded), error: Str.empty(), symbol: Str.empty() }
+}
