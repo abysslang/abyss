@@ -8,10 +8,10 @@ slot_none :: @import("compiler/unify").slot_none
 
 parse_builtin_type :: fn(types &type_defs.TypeStorage, name Str) u32 {
     if name.eq("bool") {
-        ret type_defs.TypeStorage.alloc_bool()
+        ret type_defs.ty_id_bool()
     }
     if name.eq("type") {
-        ret type_defs.TypeStorage.alloc_type()
+        ret type_defs.ty_id_type()
     }
     if name.len < 2 {
         ret type_defs.ty_id_none()
@@ -52,7 +52,13 @@ parse_builtin_type :: fn(types &type_defs.TypeStorage, name Str) u32 {
 }
 
 check_value :: fn(db &Nexus, expr u32, expected u32) {
-    db.set_type_error_origin(expr)
+    origin := db.type_error_origin
+    db.type_error_origin = expr
+    check_value_impl(db, expr, expected)
+    db.type_error_origin = origin
+}
+
+check_value_impl :: fn(db &Nexus, expr, expected u32) {
     tbl := &db.hir
     unify_ptr := &db.unify
     types := &db.types
@@ -61,42 +67,29 @@ check_value :: fn(db &Nexus, expr u32, expected u32) {
     if slot == slot_none() {
         ret
     }
-    if tbl.kind(expr) == hir.hir_kind.splice {
-        gen_id := tbl.extra(expr)
-        if gen_id != hir.hir_none() {
-            check_value(db, gen_id, expected)
+    kind := tbl.kind(expr)
+    tail := match kind {
+        splice { tbl.extra(expr) }
+        k_cmpt { tbl.lhs(expr) }
+        k_if { tbl.rhs(expr) }
+        block {
+            items := db.get_list(tbl.lhs(expr))
+            if items.len == 0 { hir.hir_none() } else { items.get(items.len - 1) }
         }
-        result_slot := unify_ptr.new_slot(expr)
-        unify_ptr.bind_type(types, result_slot, expected)
+        else { hir.hir_none() }
+    }
+    if tail != hir.hir_none() or kind == hir.hir_kind.splice {
+        if tail != hir.hir_none() { check_value(db, tail, expected) }
+        if kind == hir.hir_kind.k_if {
+            alternative := tbl.extra(expr)
+            if alternative != hir.hir_none() { check_value(db, alternative, expected) }
+        }
+        db.bind_type(unify_ptr.new_slot(expr), expected)
         ret
     }
-    if tbl.kind(expr) == hir.hir_kind.k_cmpt {
-        check_value(db, tbl.lhs(expr), expected)
-        result_slot := unify_ptr.new_slot(expr)
-        unify_ptr.bind_type(types, result_slot, expected)
-        ret
-    }
-    if tbl.kind(expr) == hir.hir_kind.k_if {
-        check_value(db, tbl.rhs(expr), expected)
-        elseb := tbl.extra(expr)
-        if elseb != hir.hir_none() {
-            check_value(db, elseb, expected)
-        }
-        result_slot := unify_ptr.new_slot(expr)
-        unify_ptr.bind_type(types, result_slot, expected)
-        ret
-    }
-    if tbl.kind(expr) == hir.hir_kind.block {
-        items := db.get_list(tbl.lhs(expr))
-        if items.len > 0 {
-            check_value(db, *(items.ptr + items.len - 1), expected)
-            result_slot := unify_ptr.new_slot(expr)
-            unify_ptr.bind_type(types, result_slot, expected)
-            ret
-        }
-    }
-    kind := types.kind(expected)
-    if kind == type_defs.TyKind.union_ {
+
+    expected_kind := types.kind(expected)
+    if expected_kind == type_defs.TyKind.union_ {
         val_ty := unify_ptr.resolve_type_deep(types, slot)
         if val_ty == expected {
             ret
@@ -147,7 +140,7 @@ check_value :: fn(db &Nexus, expr u32, expected u32) {
         }
 
         if (match_count == 0) and (infer_count == 1) {
-            unify_ptr.bind_type(types, types.infer_slot(infer_member), val_ty)
+            db.bind_type(types.infer_slot(infer_member), val_ty)
             match_count = 1
             match_idx = infer_idx
             match_member_ty = val_ty
@@ -157,10 +150,10 @@ check_value :: fn(db &Nexus, expr u32, expected u32) {
         if match_count == 1 {
             if (val_k == type_defs.TyKind.untyped_int) or
                 (val_k == type_defs.TyKind.untyped_float) {
-                db.unify.bind_type(&db.types, slot, match_member_ty)
+                db.bind_type(slot, match_member_ty)
             }
             result_slot := unify_ptr.new_slot(expr)
-            unify_ptr.bind_type(types, result_slot, expected)
+            db.bind_type(result_slot, expected)
             db.set_union_coerce(expr, expected, match_idx)
             ret
         }
@@ -181,8 +174,8 @@ check_value :: fn(db &Nexus, expr u32, expected u32) {
         print("")
         #fall
     }
-    if (tbl.kind(expr) == hir.hir_kind.struct_init) and
-        ((kind == type_defs.TyKind.nominal) or (kind == type_defs.TyKind.struct_)) {
+    if kind == hir.hir_kind.struct_init and
+        (expected_kind == type_defs.TyKind.nominal or expected_kind == type_defs.TyKind.struct_) {
         if (tbl.extra(expr) == 1) != types.is_tuple(expected) {
             db.type_error(expr, "tuple and struct literals require matching types")
         }
@@ -230,13 +223,13 @@ check_value :: fn(db &Nexus, expr u32, expected u32) {
         root := unify_ptr.find(slot)
         existing := unify_ptr.resolve_type(slot)
         if types.kind(existing) == type_defs.TyKind.nominal {
-            db.unify.bind_type(&db.types, slot, expected)
+            db.bind_type(slot, expected)
             ret
         }
         unify_ptr.set_slot_type(&db.types, slot, root, expected)
         ret
     }
-    db.unify.bind_type(&db.types, slot, expected)
+    db.bind_type(slot, expected)
 }
 
 unescape_splice_str :: fn(s Str) Str {
@@ -289,6 +282,6 @@ check_bool_operand :: fn(db &Nexus, id u32, desc &u8) {
             print("")
             #fall
         }
-        db.unify.bind_type(&db.types, slot, type_defs.ty_id_bool())
+        db.bind_type(slot, type_defs.ty_id_bool())
     }
 }

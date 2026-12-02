@@ -37,7 +37,7 @@ reflection_target :: fn(eng &Engine, node u32) u32 {
     if ty == type_defs.ty_id_type() {
         ty = synth_type_node(eng, node)
     }
-    if tyck.type_has_infer(&db.types, ty) {
+    if db.types.has_infer(ty) {
         reflection_error(db, node, c"reflection requires a fully resolved type")
     }
     ty
@@ -190,11 +190,11 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
         if value >= db.types.len() as u64 {
             reflection_error(db, arg, c"invalid reflected type id")
         }
-        if tyck.type_has_infer(&db.types, value as u32) {
+        if db.types.has_infer(value as u32) {
             reflection_error(db, arg, c"invalid reflected type id")
         }
         slot := db.unify.new_slot(id)
-        db.unify.bind_type(&db.types, slot, type_defs.ty_id_type())
+        db.bind_type(slot, type_defs.ty_id_type())
         db.set_const_type(id, value as u32)
         db.set_is_const(id, true)
         ret true
@@ -219,14 +219,14 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
     if is_info {
         eng.get_str_type()
         info_ty := reflection_core_type(eng, "TypeInfo")
-        db.unify.bind_type(&db.types, slot, db.types.alloc_ptr(info_ty))
+        db.bind_type(slot, db.types.alloc_ptr(info_ty))
         db.set_const_type(id, target)
         db.set_is_const(id, true)
         ret true
     }
     if is_name {
         str_ty := eng.get_str_type()
-        db.unify.bind_type(&db.types, slot, str_ty)
+        db.bind_type(slot, str_ty)
         raw := reflection_name(db, target)
         quoted := String.new(&db.comptime_arena)
         quoted.push_str("\"")
@@ -285,7 +285,7 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
             reflection_error(db, id, c"reflection field does not exist")
         }
     }
-    db.unify.bind_type(&db.types, slot, type_defs.ty_id_type())
+    db.bind_type(slot, type_defs.ty_id_type())
     db.set_const_type(id, result)
     db.set_is_const(id, true)
     true

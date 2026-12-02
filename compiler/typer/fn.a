@@ -319,27 +319,15 @@ register_call_mono_sym :: fn(db &Nexus, id u32, callee u32, mono_func_ty u32) {
     }
 }
 
-unify_call_arg :: fn(eng &Engine, arg_node u32, expected_ty u32) {
-    db := &(*eng).nexus
-    unify_ptr := &(*db).unify
-    arg_slot := unify_ptr.get_slot(arg_node)
-    if arg_slot == slot_none() {
+unify_call_arg :: fn(eng &Engine, arg_node, expected_ty u32) {
+    db := &eng.nexus
+    if db.unify.get_slot(arg_node) == slot_none() {
         synth_node(eng, arg_node)
-        arg_slot = unify_ptr.get_slot(arg_node)
+        if db.unify.get_slot(arg_node) == slot_none() {
+            db.type_error(arg_node, "cannot resolve argument")
+        }
     }
-    if arg_slot != slot_none() {
-        check_value(db, arg_node, expected_ty)
-        arg_slot = unify_ptr.get_slot(arg_node)
-        p_tmp := unify_ptr.tmp_slot()
-        unify_ptr.bind_type(&(*db).types, p_tmp, expected_ty)
-        unify_ptr.union(&(*db).types, arg_slot, p_tmp)
-    }
-    if arg_slot == slot_none() {
-        printf("\n[type error] cannot resolve argument\n       --> ", .())
-        db.print_loc(arg_node)
-        print("")
-        #fall
-    }
+    check_value(db, arg_node, expected_ty)
 }
 
 check_method_receiver :: fn(db &Nexus, callee u32, params &Slice(u32), lhs_is_instance &bool, is_struct_generic &bool) u64 {
@@ -391,10 +379,10 @@ check_method_receiver :: fn(db &Nexus, callee u32, params &Slice(u32), lhs_is_in
         base_lhs := types_ptr.unwrap_ptr(unify_ptr.resolve_type_deep(types_ptr, unify_ptr.get_slot(callee_lhs)))
         base_p0 := types_ptr.unwrap_ptr(*(params.ptr + 0))
         tmp_lhs := unify_ptr.tmp_slot()
-        unify_ptr.bind_type(types_ptr, tmp_lhs, base_lhs)
+        db.bind_type(tmp_lhs, base_lhs)
         tmp_p0 := unify_ptr.tmp_slot()
-        unify_ptr.bind_type(types_ptr, tmp_p0, base_p0)
-        unify_ptr.union(types_ptr, tmp_lhs, tmp_p0)
+        db.bind_type(tmp_p0, base_p0)
+        db.union(tmp_lhs, tmp_p0)
         ret 1
     }
     0
@@ -482,7 +470,7 @@ synth_type_func_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot 
     if cached != types.ty_id_none() {
         concrete_args.destroy()
         db.set_const_type(id, cached)
-        unify_ptr.bind_type(types_ptr, slot, types.ty_id_type())
+        db.bind_type(slot, types.ty_id_type())
         db.set_is_const(id, true)
         ret
     }
@@ -495,7 +483,7 @@ synth_type_func_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot 
         #fall
     }
     db.set_const_type(id, spec_ty)
-    unify_ptr.bind_type(types_ptr, slot, types.ty_id_type())
+    db.bind_type(slot, types.ty_id_type())
     db.set_is_const(id, true)
 }
 
@@ -586,7 +574,7 @@ synth_generic_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot u3
     }
     ret_ty := (&(*types_ptr)).func_return(callee_ty)
     inst_ret := specialize.instantiate_type(eng, ret_ty, &tmpl_slots, &fresh_slots)
-    unify_ptr.bind_type(types_ptr, slot, inst_ret)
+    db.bind_type(slot, inst_ret)
 
     args := args_vec.as_slice()
     tp_seen: u64 = 0
@@ -613,7 +601,7 @@ synth_generic_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot u3
                 }
                 if arg_val != types.ty_id_none() {
                     t_target := fresh_slots.get(tp_seen)
-                    unify_ptr.bind_type(types_ptr, t_target, arg_val)
+                    db.bind_type(t_target, arg_val)
                 }
                 tp_seen = tp_seen + 1
                 arg_idx = arg_idx + 1
@@ -632,10 +620,10 @@ synth_generic_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot u3
         r_ty := (unify_ptr).resolve_type_deep(types_ptr, f_s)
         if r_ty == types.ty_id_untyped_int() {
             r_ty = (&(*types_ptr)).alloc_int(32)
-            unify_ptr.bind_type(types_ptr, f_s, r_ty)
+            db.bind_type(f_s, r_ty)
         } else if r_ty == types.ty_id_untyped_float() {
             r_ty = (&(*types_ptr)).alloc_float(64)
-            unify_ptr.bind_type(types_ptr, f_s, r_ty)
+            db.bind_type(f_s, r_ty)
         }
         tp_i = tp_i + 1
     }
@@ -653,11 +641,11 @@ synth_generic_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot u3
             tp_seen = tp_seen + 1
         } else {
             p_inst := specialize.instantiate_type(eng, *(params.ptr + p_i), &tmpl_slots, &fresh_slots)
-            mono_p_vec.push(specialize.resolve_ty_id(eng, unify_ptr, types_ptr, p_inst))
+            mono_p_vec.push(specialize.resolve_ty_id(eng, p_inst))
         }
         p_i = p_i + 1
     }
-    final_ret := specialize.resolve_ty_id(eng, unify_ptr, types_ptr, inst_ret)
+    final_ret := specialize.resolve_ty_id(eng, inst_ret)
     ret_hir_id := id_none()
     if func_node != id_none() {
         ret_hir_id = tbl.rhs(func_node)
@@ -743,7 +731,7 @@ synth_generic_call :: fn(eng &Engine, id u32, callee u32, callee_ty u32, slot u3
             source_union := db.get_union_coerce_ty(arg_node)
             source_idx := db.get_union_coerce_idx(arg_node)
             source_members := (&(*types_ptr)).union_members(source_union)
-            source_ty := specialize.resolve_ty_id(eng, unify_ptr, types_ptr, *(source_members.ptr + (source_idx as u64)))
+            source_ty := specialize.resolve_ty_id(eng, *(source_members.ptr + (source_idx as u64)))
             param_idx: u64 = 0
             if is_omitted {
                 scan_p: u64 = param_start
@@ -835,7 +823,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         is_struct_generic := false
         param_start := check_method_receiver(db, callee, &p0_slice, &lhs_is_instance, &is_struct_generic)
         ret_ty := types_ptr.func_return(callee_ty)
-        unify_ptr.bind_type(types_ptr, slot, ret_ty)
+        db.bind_type(slot, ret_ty)
         if is_struct_generic {
             register_call_mono_sym(db, id, callee, callee_ty)
         }
@@ -871,7 +859,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         if (&(*types_ptr)).func_has_type_param(callee_ty) {
             synth_generic_call(eng, id, callee, callee_ty, slot, &args_vec, &params, args.len, param_start, lhs_is_instance)
         } else {
-            unify_ptr.bind_type(types_ptr, slot, (&(*types_ptr)).func_return(callee_ty))
+            db.bind_type(slot, (&(*types_ptr)).func_return(callee_ty))
             if is_struct_generic {
                 register_call_mono_sym(db, id, callee, callee_ty)
             }

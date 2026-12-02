@@ -114,6 +114,7 @@ Nexus :: struct {
     interner                  Interner
     types                     type_defs.TypeStorage
     unify                     unification.UnifyStorage
+    type_error_origin         u32
     import_dirs               Vec(Str)
     map_keys                  Vec(Str)
     map_values                Vec(Str)
@@ -123,7 +124,7 @@ Nexus :: struct {
     target_arch               target_info.Arch
     symbols                   Vec(Symbol)
     hir_to_symbol             pool.PoolU32
-    const_types               HashMap(u32, u32)
+    const_types               pool.PoolU32
     method_owner              HashMap(u32, u32)
     module_types              pool.PoolU32
     module_files              HashMap(u32, u32)
@@ -139,6 +140,7 @@ Nexus :: struct {
     splice_scopes             HashMap(u32, u32)
     type_specialization_depth u32
     mono_funcs                Vec(MonoFunc)
+    mono_first_pending        u64
     sym_to_mono               pool.PoolU32
     mono_snapshots            Vec(MonoNodeAttr)
     const_funcs               Vec(ConstFunc)
@@ -165,6 +167,7 @@ Nexus :: struct {
             interner: Interner.new()
             types: type_defs.TypeStorage.new()
             unify: unification.UnifyStorage.new()
+            type_error_origin: ir.hir_none()
             import_dirs: Vec(Str).new()
             map_keys: Vec(Str).new()
             map_values: Vec(Str).new()
@@ -174,7 +177,7 @@ Nexus :: struct {
             target_arch: target_info.Arch.x86_64
             symbols: Vec(Symbol).new()
             hir_to_symbol: pool.PoolU32.new()
-            const_types: HashMap(u32, u32).new()
+            const_types: pool.PoolU32.new()
             method_owner: HashMap(u32, u32).new()
             module_types: pool.PoolU32.new()
             module_files: HashMap(u32, u32).new()
@@ -194,6 +197,7 @@ Nexus :: struct {
             splice_scopes: HashMap(u32, u32).new()
             type_specialization_depth: 0
             mono_funcs: Vec(MonoFunc).new()
+            mono_first_pending: 0
             sym_to_mono: pool.PoolU32.new()
             mono_snapshots: Vec(MonoNodeAttr).new()
             const_funcs: Vec(ConstFunc).new()
@@ -212,6 +216,7 @@ Nexus :: struct {
     }
 
     destroy :: fn(self &Self) {
+        self.const_types.destroy()
         self.splice_scopes.destroy()
         self.module_types.destroy()
         self.module_files.destroy()
@@ -553,18 +558,17 @@ Nexus :: struct {
     }
 
     set_const_type :: fn(self &Self, hir_id u32, ty_id u32) {
-        self.const_types.insert(hir_id, ty_id)
+        if hir_id < self.const_types.count() or ty_id != type_defs.ty_id_none() {
+            self.const_types.set_safe(hir_id, ty_id, type_defs.ty_id_none())
+        }
         if ty_id != type_defs.ty_id_none() and self.types.needs_final(ty_id) {
             self.unify.mark_dirty_node(hir_id)
         }
     }
 
     get_const_type :: fn(self &Self, hir_id u32) u32 {
-        p := self.const_types.get(hir_id)
-        if p == (0 as &u32) {
-            ret type_defs.ty_id_none()
-        }
-        *p
+        if hir_id >= self.const_types.count() { ret type_defs.ty_id_none() }
+        self.const_types.get(hir_id)
     }
 
     set_extern_fn :: fn(self &Self, hir_id u32, custom_name_id u32) {
@@ -643,12 +647,53 @@ Nexus :: struct {
         (&self.unify).resolve_type_deep(&self.types, slot)
     }
 
-    bind_type :: fn(self &Self, slot u32, ty u32) {
-        self.unify.bind_type(&self.types, slot, ty)
+    bind_type :: fn(self &Self, slot, ty u32) {
+        if self.unify.bind_type(&self.types, slot, ty) == type_defs.ty_id_error() {
+            self.report_unify_failure()
+        }
     }
 
-    union :: fn(self &Self, s1 u32, s2 u32) {
-        self.unify.union(&self.types, s1, s2)
+    union :: fn(self &Self, left, right u32) {
+        if self.unify.union(&self.types, left, right) == unification.slot_none() {
+            self.report_unify_failure()
+        }
+    }
+
+    merge_types :: fn(self &Self, left, right u32) u32 {
+        result := self.unify.unify_types(&self.types, left, right)
+        if result == type_defs.ty_id_error() {
+            self.report_unify_failure()
+        }
+        result
+    }
+
+    report_unify_failure :: fn(self &Self) {
+        failure := self.unify.failure
+        if failure == unification.UnifyFailure.none { ret }
+        if failure == unification.UnifyFailure.recursive {
+            print("\n[type error] recursive generic inference would create an infinite type")
+        } else {
+            expected := self.unify.expected
+            actual := self.unify.actual
+            printf("\n\033[1;31m[type error]\033[0m type mismatch: cannot unify '", .())
+            self.types.print_type(expected)
+            printf("' with '", .())
+            self.types.print_type(actual)
+            print("'")
+            if self.types.kind(expected) == type_defs.TyKind.nominal or
+                self.types.kind(actual) == type_defs.TyKind.nominal {
+                print(
+                    "       Named structs require the same declaration; only an anonymous struct literal may initialize one."
+                )
+            }
+        }
+        if self.type_error_origin != ir.hir_none() {
+            printf("       --> ", .())
+            self.print_loc(self.type_error_origin)
+            print("")
+        }
+        print("")
+        #fall
     }
 
     ensure_slot :: fn(self &Self, id u32) u32 {
@@ -937,13 +982,6 @@ Nexus :: struct {
         calc_pos(src, span.start)
     }
 
-    set_type_error_origin :: fn(self &Self, hir_id u32) {
-        file_id := self.get_hir_file(hir_id)
-        self.unify.error_path = self.get_file_path(file_id)
-        self.unify.error_source = self.get_file_source(file_id)
-        self.unify.error_offset = self.get_hir_span(hir_id).start
-    }
-
     print_loc :: fn(self &Self, hir_id u32) {
         fid := self.get_hir_file(hir_id)
         path := self.get_file_path(fid)
@@ -1121,10 +1159,7 @@ Nexus :: struct {
     }
 
     get_mono_orig_sym :: fn(self &Self, sym u32) u32 {
-        if (sym as u64) >= (self.sym_to_mono.count() as u64) {
-            ret pool.id_none()
-        }
-        idx := self.sym_to_mono.get(sym)
+        idx := self.mono_index(sym)
         if idx == pool.id_none() {
             ret pool.id_none()
         }
@@ -1132,10 +1167,7 @@ Nexus :: struct {
     }
 
     get_mono_type :: fn(self &Self, sym u32) u32 {
-        if (sym as u64) >= (self.sym_to_mono.count() as u64) {
-            ret type_defs.ty_id_none()
-        }
-        idx := self.sym_to_mono.get(sym)
+        idx := self.mono_index(sym)
         if idx == pool.id_none() {
             ret type_defs.ty_id_none()
         }
@@ -1167,10 +1199,7 @@ Nexus :: struct {
     }
 
     set_mono_type :: fn(self &Self, sym u32, ty u32) {
-        if (sym as u64) >= (self.sym_to_mono.count() as u64) {
-            ret
-        }
-        idx := self.sym_to_mono.get(sym)
+        idx := self.mono_index(sym)
         if idx == pool.id_none() {
             ret
         }
@@ -1200,35 +1229,20 @@ Nexus :: struct {
         }
     }
 
+    mono_index :: fn(self &Self, sym u32) u32 {
+        if sym >= self.sym_to_mono.count() { ret pool.id_none() }
+        self.sym_to_mono.get(sym)
+    }
+
     is_mono_sym :: fn(self &Self, sym u32) bool {
-        if (sym as u64) >= (self.sym_to_mono.count() as u64) {
-            ret false
-        }
-        self.sym_to_mono.get(sym) != pool.id_none()
+        self.mono_index(sym) != pool.id_none()
     }
 
     find_mono_nominal :: fn(self &Self, sym u32, args Slice(u32)) u32 {
-        i: u64 = 0
-        while i < self.mono_nominals.len {
-            m := self.mono_nominals.get(i)
-            if m.sym == sym {
-                stored_list := self.get_list(m.arg_id)
-                if stored_list.len == args.len {
-                    matched := true
-                    j: u64 = 0
-                    while j < args.len {
-                        if *(stored_list.ptr + j) != *(args.ptr + j) {
-                            matched = false
-                            break
-                        }
-                        j = j + 1
-                    }
-                    if matched {
-                        ret m.res_ty
-                    }
-                }
+        for instance in self.mono_nominals.as_slice() {
+            if instance.sym == sym and self.get_list(instance.arg_id).equals(args) {
+                ret instance.res_ty
             }
-            i = i + 1
         }
         type_defs.ty_id_none()
     }
@@ -1334,10 +1348,7 @@ Nexus :: struct {
     }
 
     has_mono_snapshot :: fn(self &Self, sym_id u32) bool {
-        if (sym_id as u64) >= (self.sym_to_mono.count() as u64) {
-            ret false
-        }
-        idx := self.sym_to_mono.get(sym_id)
+        idx := self.mono_index(sym_id)
         if idx == pool.id_none() {
             ret false
         }
@@ -1345,10 +1356,7 @@ Nexus :: struct {
     }
 
     snapshot_mono_func :: fn(self &Self, sym_id u32) {
-        if (sym_id as u64) >= (self.sym_to_mono.count() as u64) {
-            ret
-        }
-        idx := self.sym_to_mono.get(sym_id)
+        idx := self.mono_index(sym_id)
         if idx == pool.id_none() {
             ret
         }
@@ -1427,10 +1435,7 @@ Nexus :: struct {
     }
 
     restore_mono_func :: fn(self &Self, sym_id u32) {
-        if (sym_id as u64) >= (self.sym_to_mono.count() as u64) {
-            ret
-        }
-        idx := self.sym_to_mono.get(sym_id)
+        idx := self.mono_index(sym_id)
         if idx == pool.id_none() {
             ret
         }
@@ -1447,7 +1452,7 @@ Nexus :: struct {
             self.set_hir_symbol(n, attr.sym)
             if attr.slot_ty != type_defs.ty_id_none() {
                 slot := self.unify.new_slot(n)
-                self.unify.bind_type(&self.types, slot, attr.slot_ty)
+                self.unify.set_slot_type(&self.types, slot, slot, attr.slot_ty)
             } else {
                 self.unify.set_hir_slot(n, unification.slot_none())
             }

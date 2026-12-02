@@ -161,38 +161,6 @@ TypeStorage :: struct {
         start
     }
 
-    alloc_unknown :: fn() u32 {
-        ty_id_unknown()
-    }
-
-    alloc_untyped_int :: fn() u32 {
-        ty_id_untyped_int()
-    }
-
-    alloc_untyped_float :: fn() u32 {
-        ty_id_untyped_float()
-    }
-
-    alloc_bool :: fn() u32 {
-        ty_id_bool()
-    }
-
-    alloc_type :: fn() u32 {
-        ty_id_type()
-    }
-
-    alloc_unit :: fn() u32 {
-        ty_id_unit()
-    }
-
-    alloc_never :: fn() u32 {
-        ty_id_never()
-    }
-
-    alloc_error :: fn() u32 {
-        ty_id_error()
-    }
-
     extra :: fn(self &Self, id u32, offset u64) u32 {
         self.extra_data.get(self.payload(id) as u64 + offset)
     }
@@ -476,6 +444,10 @@ TypeStorage :: struct {
 
     alloc_union :: fn(self &Self, members Slice(u32)) u32 {
         sorting.sort(members)
+        self.intern_union(members)
+    }
+
+    intern_union :: fn(self &Self, members Slice(u32)) u32 {
         f: u8 = 0
         for m in members {
             f = f | (self.type_flags(m) & TY_PROP_MASK)
@@ -518,60 +490,33 @@ TypeStorage :: struct {
         curr
     }
 
-    make_union_2 :: fn(self &Self, a u32, b u32) u32 {
-        if a == b {
-            ret a
-        }
-        len_a := if self.kind(a) == TyKind.union_ { self.union_members_len(a) as u64 } else { 1 }
-        len_b := if self.kind(b) == TyKind.union_ { self.union_members_len(b) as u64 } else { 1 }
-        total := len_a + len_b
-        if total <= 32 {
-            buf: [32]u32
-            pos: u64 = 0
-            if self.kind(a) == TyKind.union_ {
-                items := self.union_members(a)
-                for item in items { buf[pos] = item, pos = pos + 1 }
+    make_union_2 :: fn(self &Self, a, b u32) u32 {
+        if a == b { ret a }
+        left := if self.kind(a) == TyKind.union_ { self.union_members(a) } else { Slice(u32).new(&a, 1) }
+        right := if self.kind(b) == TyKind.union_ { self.union_members(b) } else { Slice(u32).new(&b, 1) }
+        total := left.len + right.len
+        buf: [32]u32
+        heap := if total > 32 { Vec(u32).with_cap(total) } else { Vec(u32).empty() }
+        out := if total > 32 { heap.ptr } else { &buf[0] }
+
+        li: u64 = 0
+        ri: u64 = 0
+        count: u64 = 0
+        while li < left.len or ri < right.len {
+            member := if ri == right.len or (li < left.len and left.get(li) <= right.get(ri)) {
+                li = li + 1
+                left.get(li - 1)
             } else {
-                buf[pos] = a
-                pos = pos + 1
+                ri = ri + 1
+                right.get(ri - 1)
             }
-            if self.kind(b) == TyKind.union_ {
-                items := self.union_members(b)
-                for item in items { buf[pos] = item, pos = pos + 1 }
-            } else {
-                buf[pos] = b
-                pos = pos + 1
+            if count == 0 or *(out + count - 1) != member {
+                *(out + count) = member
+                count = count + 1
             }
-            slice := Slice(u32).new(&buf[0], pos)
-            sorting.sort(slice)
-            write: u64 = 0
-            for item in slice {
-                if write == 0 or buf[write - 1] != item {
-                    buf[write] = item
-                    write = write + 1
-                }
-            }
-            if write == 1 { ret buf[0] }
-            out := Slice(u32).new(&buf[0], write)
-            f: u8 = 0
-            for m in out { f = f | (self.type_flags(m) & TY_PROP_MASK) }
-            count := write as u32
-            ret self.intern_type_flagged(TyKind.union_, f, Slice(u32).new(&count, 1), out)
         }
-        members := Vec(u32).new()
-        self.extend_union(&members, a)
-        self.extend_union(&members, b)
-        sorting.sort(members.as_slice())
-        members.dedup()
-        result := if members.len == 1 {
-            members.get(0)
-        } else {
-            f: u8 = 0
-            for m in members.as_slice() { f = f | (self.type_flags(m) & TY_PROP_MASK) }
-            count := members.len as u32
-            self.intern_type_flagged(TyKind.union_, f, Slice(u32).new(&count, 1), members.as_slice())
-        }
-        members.destroy()
+        result := if count == 1 { *out } else { self.intern_union(Slice(u32).new(out, count)) }
+        heap.destroy()
         result
     }
 

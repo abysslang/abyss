@@ -4,7 +4,6 @@ hir :: @import("compiler/hir")
 Nexus :: @import("compiler/nexus/nexus").Nexus
 id_none :: @import("compiler/nexus/pool").id_none
 type_defs :: @import("compiler/types")
-UnifyStorage :: @import("compiler/unify").UnifyStorage
 type_check :: @import("./tyck").type_check
 synth_type_node :: @import("./var").synth_type_node
 
@@ -485,335 +484,196 @@ specialize_nominal_method :: fn(
     concrete_method_ty
 }
 
-transform_type :: fn(
-    eng &Engine
-    ty u32
-    tmpl_slots &Vec(u32)
-    fresh_slots &Vec(u32)
-    unify_ptr &UnifyStorage
-    types &type_defs.TypeStorage
-    is_instantiate bool
-) u32 {
-    if ty == type_defs.ty_id_none() {
-        ret type_defs.ty_id_none()
-    }
-    if not is_instantiate and not types.needs_final(ty) {
-        ret ty
-    }
-    if is_instantiate and not types.has_infer_slot_flag(ty) {
-        ret ty
-    }
-    db := &eng.nexus
-    tbl := &db.hir
-    kind := types.kind(ty)
+TypeTransform :: struct {
+    eng         &Engine
+    templates   Slice(u32)
+    fresh       Slice(u32)
+    instantiate bool
 
-    if not is_instantiate {
-        if kind == type_defs.TyKind.untyped_int {
-            ret types.alloc_int(32)
-        }
-        if kind == type_defs.TyKind.untyped_float {
-            ret types.alloc_float(64)
-        }
-    }
-    if kind == type_defs.TyKind.infer {
-        if is_instantiate {
-            slot := types.infer_slot(ty)
-            i: u64 = 0
-            while i < tmpl_slots.len {
-                if tmpl_slots.get(i) == slot {
-                    fresh := fresh_slots.get(i)
-                    resolved := db.unify.resolve_type_deep(types, fresh)
-                    if resolved != type_defs.ty_id_none() {
-                        ret resolved
-                    }
-                    ret types.alloc_infer(fresh)
-                }
-                i = i + 1
-            }
+    apply :: fn(self &Self, ty u32) u32 {
+        db := &self.eng.nexus
+        types := &db.types
+        if self.instantiate {
+            if not types.has_infer_slot_flag(ty) { ret ty }
+        } else if not types.needs_final(ty) {
             ret ty
-        } else {
-            s := types.infer_slot(ty)
-            resolved := unify_ptr.resolve_type_deep(types, s)
-            if resolved == type_defs.ty_id_none() {
-                ret ty
+        }
+
+        match types.kind(ty) {
+            untyped_int {
+                types.alloc_int(32)
             }
-            if resolved == type_defs.ty_id_untyped_int() {
-                resolved = types.alloc_int(32)
-                db.bind_type(s, resolved)
-            } else if resolved == type_defs.ty_id_untyped_float() {
-                resolved = types.alloc_float(64)
-                db.bind_type(s, resolved)
+            untyped_float {
+                types.alloc_float(64)
             }
-            ret transform_type(eng, resolved, tmpl_slots, fresh_slots, unify_ptr, types, false)
+            infer {
+                self.resolve_infer(ty)
+            }
+            ptr, array {
+                pointer := types.kind(ty) == type_defs.TyKind.ptr
+                inner := if pointer { types.payload(ty) } else { types.get_array_type(ty) }
+                resolved := self.apply(inner)
+                if inner == resolved { ret ty }
+                if pointer { types.alloc_ptr(resolved) } else {
+                    types.alloc_array(resolved, types.get_array_len(ty))
+                }
+            }
+            struct_, func {
+                self.rebuild_signature(ty)
+            }
+            union_ {
+                result := type_defs.ty_id_none()
+                count := types.union_members_len(ty) as u64
+                index: u64 = 0
+                while index < count {
+                    member := self.apply(types.extra(ty, index + 1))
+                    result = if result == type_defs.ty_id_none() { member } else {
+                        types.make_union_2(result, member)
+                    }
+                    index = index + 1
+                }
+                result
+            }
+            nominal {
+                self.rebuild_nominal(ty)
+            }
+            else {
+                ty
+            }
         }
     }
-    if kind == type_defs.TyKind.ptr {
-        inner := types.payload(ty)
-        res_inner := transform_type(
-            eng
-            inner
-            tmpl_slots
-            fresh_slots
-            unify_ptr
-            types
-            is_instantiate
-        )
-        if res_inner == inner { ret ty }
-        ret types.alloc_ptr(res_inner)
-    }
-    if kind == type_defs.TyKind.array {
-        inner := types.get_array_type(ty)
-        len := types.get_array_len(ty)
-        res_inner := transform_type(
-            eng
-            inner
-            tmpl_slots
-            fresh_slots
-            unify_ptr
-            types
-            is_instantiate
-        )
-        if res_inner == inner { ret ty }
-        ret types.alloc_array(res_inner, len)
-    }
-    if kind == type_defs.TyKind.struct_ {
-        fields := types.get_struct_fields(ty)
-        count := fields.len / 2
-        if count <= 32 {
-            buf: [64]u32
-            changed := false
-            i: u64 = 0
-            while i < count {
-                fields = types.get_struct_fields(ty)
-                f_name := *(fields.ptr + (i * 2))
-                f_ty := *(fields.ptr + (i * 2) + 1)
-                new_f_ty := transform_type(
-                    eng
-                    f_ty
-                    tmpl_slots
-                    fresh_slots
-                    unify_ptr
-                    types
-                    is_instantiate
-                )
-                if new_f_ty != f_ty { changed = true }
-                buf[i * 2] = f_name
-                buf[i * 2 + 1] = new_f_ty
-                i = i + 1
-            }
-            if not changed { ret ty }
-            ret types.alloc_record(Slice(u32).new(&buf[0], count * 2), types.record_flags(ty))
+
+    resolve_infer :: fn(self &Self, ty u32) u32 {
+        db := &self.eng.nexus
+        types := &db.types
+        slot := types.infer_slot(ty)
+        if self.instantiate {
+            index := self.templates.position(slot)
+            if index.is_none() { ret ty }
+            fresh := self.fresh.get(index.unwrap() as u64)
+            resolved := db.unify.resolve_type_deep(types, fresh)
+            if resolved == type_defs.ty_id_none() { ret types.alloc_infer(fresh) }
+            ret resolved
         }
-        fields_vec := Vec(u32).new()
+        resolved := db.unify.resolve_type_deep(types, slot)
+        if resolved == type_defs.ty_id_none() { ret ty }
+        finalized := self.apply(resolved)
+        if resolved == type_defs.ty_id_untyped_int() or
+            resolved == type_defs.ty_id_untyped_float() {
+            db.bind_type(slot, finalized)
+        }
+        finalized
+    }
+
+    rebuild_signature :: fn(self &Self, ty u32) u32 {
+        db := &self.eng.nexus
+        types := &db.types
+        record := types.kind(ty) == type_defs.TyKind.struct_
+        count := if record { types.get_struct_fields(ty).len } else {
+            types.func_params_len(ty) as u64
+        }
+        header: u64 = if record { 1 } else { 2 }
+        result_ty := type_defs.ty_id_none()
         changed := false
-        i: u64 = 0
-        while i < count {
-            fields = types.get_struct_fields(ty)
-            f_name := *(fields.ptr + (i * 2))
-            f_ty := *(fields.ptr + (i * 2) + 1)
-            new_f_ty := transform_type(
-                eng
-                f_ty
-                tmpl_slots
-                fresh_slots
-                unify_ptr
-                types
-                is_instantiate
-            )
-            if new_f_ty != f_ty { changed = true }
-            fields_vec.push(f_name)
-            fields_vec.push(new_f_ty)
-            i = i + 1
+        if not record {
+            if db.is_const_func_type(ty) { ret ty }
+            original := types.func_return(ty)
+            result_ty = self.apply(original)
+            changed = original != result_ty
         }
-        res := if changed {
-            types.alloc_record(fields_vec.as_slice(), types.record_flags(ty))
+
+        buf: [64]u32
+        heap := if count > 64 { Vec(u32).with_cap(count) } else { Vec(u32).empty() }
+        out := if count > 64 { heap.ptr } else { &buf[0] }
+        index: u64 = 0
+        while index < count {
+            old := types.extra(ty, header + index)
+            item := if record and (index & 1) == 0 { old } else { self.apply(old) }
+            changed = changed or old != item
+            *(out + index) = item
+            index = index + 1
+        }
+
+        items := Slice(u32).new(out, count)
+        result := if not changed { ty } else if record {
+            types.alloc_record(items, types.record_flags(ty))
         } else {
-            ty
+            types.alloc_func(items, result_ty, types.func_is_extern(ty))
         }
-        fields_vec.destroy()
-        ret res
+        heap.destroy()
+        result
     }
-    if kind == type_defs.TyKind.func {
-        if db.is_const_func_type(ty) {
-            ret ty
-        }
-        count := types.func_params(ty).len
-        orig_ret := types.func_return(ty)
-        ret_ty := transform_type(
-            eng
-            orig_ret
-            tmpl_slots
-            fresh_slots
-            unify_ptr
-            types
-            is_instantiate
-        )
-        is_ext := types.func_is_extern(ty)
-        if count <= 32 {
-            buf: [32]u32
-            changed := ret_ty != orig_ret
-            i: u64 = 0
-            while i < count {
-                params := types.func_params(ty)
-                p_ty := *(params.ptr + i)
-                new_p_ty := transform_type(
-                    eng
-                    p_ty
-                    tmpl_slots
-                    fresh_slots
-                    unify_ptr
-                    types
-                    is_instantiate
-                )
-                if new_p_ty != p_ty { changed = true }
-                buf[i] = new_p_ty
-                i = i + 1
-            }
-            if not changed { ret ty }
-            ret types.alloc_func(Slice(u32).new(&buf[0], count), ret_ty, is_ext)
-        }
-        params_vec := Vec(u32).new()
-        changed := ret_ty != orig_ret
-        i: u64 = 0
-        while i < count {
-            params := types.func_params(ty)
-            p_ty := *(params.ptr + i)
-            new_p_ty := transform_type(
-                eng
-                p_ty
-                tmpl_slots
-                fresh_slots
-                unify_ptr
-                types
-                is_instantiate
-            )
-            if new_p_ty != p_ty { changed = true }
-            params_vec.push(new_p_ty)
-            i = i + 1
-        }
-        result := if changed {
-            types.alloc_func(params_vec.as_slice(), ret_ty, is_ext)
-        } else {
-            ty
-        }
-        params_vec.destroy()
-        ret result
-    }
-    if kind == type_defs.TyKind.union_ {
-        count := types.union_members(ty).len
-        result := type_defs.ty_id_none()
-        i: u64 = 0
-        while i < count {
-            members := types.union_members(ty)
-            member := transform_type(
-                eng
-                *(members.ptr + i)
-                tmpl_slots
-                fresh_slots
-                unify_ptr
-                types
-                is_instantiate
-            )
-            if result == type_defs.ty_id_none() {
-                result = member
-            } else {
-                result = types.make_union_2(result, member)
-            }
-            i = i + 1
-        }
-        ret result
-    }
-    if kind == type_defs.TyKind.nominal {
+
+    rebuild_nominal :: fn(self &Self, ty u32) u32 {
+        db := &self.eng.nexus
+        types := &db.types
         orig := types.nominal_origin(ty)
-        creator_sym := types.get_nominal_creator_sym(orig)
-        if creator_sym != type_defs.ty_id_none() {
-            creator_args := types.get_nominal_creator_args(orig)
-            creator_fn := db.get_fn_node(creator_sym)
-            fn_params_slice: Slice(u32) = .{ ptr: 0 as &u32, len: 0 }
-            if creator_fn != id_none() {
-                cp_list := tbl.lhs(creator_fn)
-                if cp_list != hir.hir_none() {
-                    fn_params_slice = db.get_list(cp_list)
+        creator := types.get_nominal_creator_sym(orig)
+        if creator == type_defs.ty_id_none() { ret ty }
+
+        creator_fn := db.get_fn_node(creator)
+        params := if creator_fn != id_none() { db.hir.lhs(creator_fn) } else { hir.hir_none() }
+        count := types.get_nominal_creator_args(orig).len
+        args := Vec(u32).with_cap(count)
+        changed := false
+        index: u64 = 0
+        while index < count {
+            original := types.get_nominal_creator_args(orig).get(index)
+            is_type := true
+            if params != hir.hir_none() {
+                source := db.get_list(params)
+                if index < source.len {
+                    is_type = synth_type_node(self.eng, db.hir.rhs(source.get(index))) ==
+                        type_defs.ty_id_type()
                 }
             }
-            res_args := Vec(u32).new()
-            changed := false
-            c_i: u64 = 0
-            while c_i < creator_args.len {
-                creator_args = types.get_nominal_creator_args(orig)
-                c_arg := *(creator_args.ptr + c_i)
-                is_type_arg := true
-                if c_i < fn_params_slice.len {
-                    p_arg := *(fn_params_slice.ptr + c_i)
-                    p_ty_node := tbl.rhs(p_arg)
-                    if synth_type_node(eng, p_ty_node) != type_defs.ty_id_type() {
-                        is_type_arg = false
-                    }
-                }
-                new_arg := c_arg
-                if is_type_arg {
-                    new_arg = transform_type(
-                        eng
-                        c_arg
-                        tmpl_slots
-                        fresh_slots
-                        unify_ptr
-                        types
-                        is_instantiate
-                    )
-                }
-                if new_arg != c_arg {
-                    changed = true
-                }
-                res_args.push(new_arg)
-                c_i = c_i + 1
-            }
-            if changed {
-                cached := db.find_mono_nominal(creator_sym, res_args.as_slice())
-                if cached != type_defs.ty_id_none() {
-                    res_args.destroy()
-                    ret cached
-                }
-                spec_ty := specialize_nominal_from_creator(eng, creator_sym, &res_args)
-                res_args.destroy()
-                ret spec_ty
-            }
-            res_args.destroy()
+            arg := if is_type { self.apply(original) } else { original }
+            changed = changed or arg != original
+            args.push(arg)
+            index = index + 1
         }
-        ret ty
+        result := ty
+        if changed {
+            result = db.find_mono_nominal(creator, args.as_slice())
+            if result == type_defs.ty_id_none() {
+                result = specialize_nominal_from_creator(self.eng, creator, &args)
+            }
+        }
+        args.destroy()
+        result
     }
-    ty
 }
 
 instantiate_type :: fn(eng &Engine, ty u32, tmpl_slots &Vec(u32), fresh_slots &Vec(u32)) u32 {
-    db := &eng.nexus
-    transform_type(eng, ty, tmpl_slots, fresh_slots, &db.unify, &db.types, true)
+    transform: TypeTransform = .{
+        eng: eng
+        templates: tmpl_slots.as_slice()
+        fresh: fresh_slots.as_slice()
+        instantiate: true
+    }
+    transform.apply(ty)
 }
 
-resolve_ty_id :: fn(
-    eng &Engine
-    unify_ptr &UnifyStorage
-    types &type_defs.TypeStorage
-    ty u32
-) u32 {
+resolve_ty_id :: fn(eng &Engine, ty u32) u32 {
+    types := &eng.nexus.types
+    if not types.needs_final(ty) { ret ty }
+    transform: TypeTransform = .{
+        eng: eng
+        templates: Slice(u32).empty()
+        fresh: Slice(u32).empty()
+        instantiate: false
+    }
     if profile.inferring() {
-        kind := types.kind(ty)
-        if kind == type_defs.TyKind.struct_ or kind == type_defs.TyKind.nominal or
-            kind == type_defs.TyKind.func or
-            kind == type_defs.TyKind.union_ {
+        compound := match types.kind(ty) {
+            struct_, nominal, func, union_ { true }
+            else { false }
+        }
+        if compound {
             timing := profile.enter(profile.Phase.type_infer_rebuild)
-            result := transform_type(
-                eng
-                ty
-                0 as &Vec(u32)
-                0 as &Vec(u32)
-                unify_ptr
-                types
-                false
-            )
+            result := transform.apply(ty)
             profile.leave(timing)
             ret result
         }
     }
-    transform_type(eng, ty, 0 as &Vec(u32), 0 as &Vec(u32), unify_ptr, types, false)
+    transform.apply(ty)
 }

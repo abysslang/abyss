@@ -45,7 +45,9 @@ The Abyss compiler stores the program differently:
 - References are compact 32-bit integer IDs (`HirId`, `TyId`, `SymbolId`) instead of 64-bit pointers.
 - Passes sweep those arrays linearly, keeping caches warm.
 
-The payoff is a compiler that parses and type-checks fast enough to be invisible in the edit/run loop.
+The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus stores compile-time type annotations by HIR ID and skips completed specializations when it resumes pending work.
+
+The unifier keeps inference slots in flat arrays and records failures without formatting diagnostics. The typer supplies the active HIR node, and Nexus resolves its source location only when it reports a failure.
 
 ## 3. Direct Execution and Comptime
 
