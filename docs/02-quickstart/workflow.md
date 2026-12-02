@@ -33,7 +33,7 @@ On Linux, run these commands from the repository root:
 export PATH="$HOME/.abyss/bin:$PATH"
 ```
 
-This installs `abyssc`, `sonar`, `abyssfmt`, and their bundled pods from your current checkout, including local changes. Use `ABYSS_INSTALL_DIR=/path/to/prefix ./abyss install` to keep a separate installation. Put that prefix’s `bin` directory on your `PATH` and export `ABYSS_INSTALL_DIR` so the tools can find its bundled pods.
+This builds `abyssc`, `sonar`, and `abyssfmt` from your current checkout, including local changes, with `-O3` in both Abyss and GCC. It installs them with their bundled pods. Use `ABYSS_INSTALL_DIR=/path/to/prefix ./abyss install` to keep a separate installation. Put that prefix’s `bin` directory on your `PATH` and export `ABYSS_INSTALL_DIR` so the tools can find its bundled pods.
 
 ### Verifying the installation
 
@@ -145,7 +145,7 @@ sonar run --backend vm -O0
 sonar run --backend jit -O2 -- "an argument"
 ```
 
-`sonar build` and `sonar run` use C99 by default. Use `--backend elf` to generate an ELF object and link it into an executable on Linux x86-64. Both build backends report the elapsed time and binary path on stderr. Sonar colors its status messages on supported terminals and honors `NO_COLOR`.
+`sonar build` and `sonar run` use C99 by default. Use `--backend elf` to generate an ELF object and link it into an executable on Linux x86-64. Both build backends report the elapsed time and binary path on stderr. Sonar colors its status messages on supported terminals and honors `NO_COLOR`. Run `sonar help` for an overview or `sonar help run` for the options specific to `run`.
 
 `sonar run --backend vm` interprets AIR, and `sonar run --backend jit` executes generated machine code on Linux x86-64. These modes do not produce a binary or link native C dependencies. Pass program arguments after `--`, even when using the entry file from the manifest. Sonar preserves the program's stdout and exit status.
 

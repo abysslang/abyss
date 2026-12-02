@@ -22,8 +22,20 @@ git -C "$remote" -c user.name=Sonar -c user.email=sonar@example.invalid commit -
 cd "$app"
 "$sonar" --help > "$work/help"
 rg -q 'Commands:' "$work/help"
+rg -q 'Command options:' "$work/help"
+rg -Fq -- '--backend <c99|elf|vm|jit>' "$work/help"
+rg -Fq -- '-O <0..3>' "$work/help"
+"$sonar" help > "$work/overview"
+diff -u "$work/help" "$work/overview"
+"$sonar" help run > "$work/topic"
+"$sonar" run --help > "$work/run-help"
+diff -u "$work/run-help" "$work/topic"
+rg -Fq -- '--backend <c99|elf|vm|jit>' "$work/topic"
 "$sonar" build --help > "$work/help"
 rg -q 'Usage: sonar build.*SOURCE.*OUTPUT' "$work/help"
+rg -Fq -- '--backend <c99|elf>' "$work/help"
+"$sonar" help vendor > "$work/topic"
+if rg -Fq -- '--backend' "$work/topic"; then exit 1; fi
 if "$sonar" add > "$work/stdout" 2> "$work/error"; then exit 1; fi
 rg -q 'missing argument: POD' "$work/error"
 if "$sonar" vendor extra > "$work/stdout" 2> "$work/error"; then exit 1; fi
@@ -125,6 +137,7 @@ reject 'invalid value for -O' run -O4
 reject 'unexpected argument: extra' run main.a extra
 reject 'VM and JIT cannot link native C dependencies' run --backend=vm
 reject 'unknown option: --backend' vendor --backend=elf
+reject 'unknown command: unknown' help unknown
 
 if [[ "$(uname -sm)" == 'Linux x86_64' ]]; then
     "$sonar" build --backend=elf -O0 main.a "$work/elf app" > "$work/stdout" 2> "$work/build"

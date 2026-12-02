@@ -251,6 +251,7 @@ Sonar is the official package manager, registry client, and polyglot build orche
 - `sonar run [src] [-- args...]`: Execute a pod, forward arguments after `--`, and propagate its exit status.
 - `sonar test [target]`: Discover and run test suites. Maps the `test` pod and the pod under test.
 - Use `-O0` through `-O3` and `--backend c99|elf` with `build`, `run`, and `test`. Use `--backend vm` or `--backend jit` with `run` and `test` for direct execution without native C dependencies.
+- `sonar help` lists shared build options, and `sonar help <command>` shows the same generated help as `sonar <command> --help`. Use `.in_overview()` for shared options from the CLI schema and `find_command` for name and alias lookup.
 
 ### Pod Manifest (`pod.json`)
 ```json

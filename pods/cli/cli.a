@@ -145,6 +145,7 @@ Option :: fn(T type) type {
         name, alias, label, about Str
         scope                     u32
         required                  bool
+        overview                  bool
         apply                     Apply
         reader                    &u8
         bare                      Str
@@ -163,6 +164,12 @@ Option :: fn(T type) type {
         in_command :: fn(self Self, id u32) Self {
             copy := self
             copy.scope = id
+            copy
+        }
+
+        in_overview :: fn(self Self) Self {
+            copy := self
+            copy.overview = true
             copy
         }
 
@@ -196,6 +203,7 @@ spec :: fn(T type, kind Kind, name, label, about Str, apply Apply, reader &u8, o
         alias: ""
         scope: 0
         required: false
+        overview: false
         bare: ""
         offset: offset
     }
@@ -306,6 +314,15 @@ Parser :: fn(T type) type {
             Command.new(0, "", "", "")
         }
 
+        find_command :: fn(self &Self, name Str) Maybe(Command) {
+            for cmd in self.commands {
+                if name.eq(cmd.name) or (cmd.alias.len != 0 and name.eq(cmd.alias)) {
+                    ret Maybe(Command).some(cmd)
+                }
+            }
+            Maybe(Command).none()
+        }
+
         position :: fn(self &Self, command u32, index u32) Maybe(&Option(T)) {
             remaining := index
             for option in self.options.iter_ref() {
@@ -362,15 +379,11 @@ Parser :: fn(T type) type {
                     cont
                 }
                 if options and not explicit and positional == 0 {
-                    for cmd in self.commands {
-                        if text.eq(cmd.name) or (cmd.alias.len != 0 and text.eq(cmd.alias)) {
-                            selected = cmd
-                            result.command = cmd.id
-                            explicit = true
-                            break
-                        }
-                    }
-                    if explicit {
+                    named := self.find_command(text)
+                    if named.is_some() {
+                        selected = named.unwrap()
+                        result.command = selected.id
+                        explicit = true
                         index = index + 1
                         cont
                     }
@@ -520,6 +533,25 @@ Parser :: fn(T type) type {
             view.entry("--help", "-h", "", false, "Show this help")
             if self.version.len != 0 {
                 view.entry("--version", "", "", false, "Show the version")
+            }
+            if command == 0 {
+                overview := false
+                for option in self.options {
+                    if option.kind == Kind.argument or option.scope == 0 or not option.overview {
+                        cont
+                    }
+                    if not overview {
+                        view.section("Command options:")
+                        overview = true
+                    }
+                    view.entry(
+                        option.name
+                        option.alias
+                        option.label
+                        option.kind == Kind.defaulted
+                        option.about
+                    )
+                }
             }
             out.as_str()
         }

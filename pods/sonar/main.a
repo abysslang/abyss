@@ -472,10 +472,10 @@ main :: fn() {
             "Run with C99, ELF, VM, or JIT"
         ).forwarding_after_separator()
         cli.Command.new(TEST, "test", "", "Discover and run pod tests")
-        cli.Command.new(HELP, "help", "", "Show this help")
+        cli.Command.new(HELP, "help", "", "Show help for a command: sonar help <command>")
     ]
     Option :: cli.Option(Options)
-    positional: [7]Option = .[
+    positional: [8]Option = .[
         cli.arg(Options, "name", "NAME", "Pod name (default: my-pod)").in_command(INIT)
         cli.arg(Options, "name", "POD", "Pod name in the package index").in_command(ADD).require()
         cli.arg(
@@ -497,33 +497,32 @@ main :: fn() {
             "Binary path (default: .abyss/sonar/bin/<pod>)"
         ).in_command(BUILD)
         cli.arg(Options, "test", "TARGET", "Test file or pod directory").in_command(TEST)
+        cli.arg(Options, "name", "COMMAND", "Command to show help for").in_command(HELP)
     ]
     options := Vec(Option).new()
     for option in positional { options.push(option) }
     for id in .[ BUILD, RUN, TEST ] {
         backends := if id == BUILD { "c99|elf" } else { "c99|elf|vm|jit" }
-        options.push(
-            cli.value(
-                Options
-                Backend
-                "backend"
-                "--backend"
-                backends
-                "Select a backend (default: c99)"
-                build.read_backend
-            ).in_command(id)
-        )
-        options.push(
-            cli.optional(
-                Options
-                Str
-                "level"
-                "-O"
-                "0..3"
-                "Set the optimization level"
-                build.read_level
-            ).in_command(id)
-        )
+        backend := cli.value(
+            Options
+            Backend
+            "backend"
+            "--backend"
+            backends
+            "Select a backend (default: c99; VM and JIT for run and test)"
+            build.read_backend
+        ).in_command(id)
+        level := cli.optional(
+            Options
+            Str
+            "level"
+            "-O"
+            "0..3"
+            "Set the optimization level for build, run, or test"
+            build.read_level
+        ).in_command(id)
+        options.push(if id == RUN { backend.in_overview() } else { backend })
+        options.push(if id == RUN { level.in_overview() } else { level })
     }
     parser := cli.Parser(Options).new(
         "sonar"
@@ -571,7 +570,15 @@ main :: fn() {
         if code != 0 { status.error(fmt(&arena, "run exited with status {}", .(code)).as_str()) }
         sys.exit_process(code)
     } else if command == TEST { cmd_test(&arena, &config) } else {
-        write(parser.terminal_help(&arena, 0))
+        help_id: u32 = 0
+        if config.name.index != 0 {
+            named := parser.find_command(config.name.text)
+            if named.is_none() {
+                fail(fmt(&arena, "unknown command: {}", .(config.name.text)).as_str())
+            }
+            help_id = named.unwrap().id
+        }
+        write(parser.terminal_help(&arena, help_id))
     }
     options.destroy()
     arena.destroy()

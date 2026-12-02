@@ -187,6 +187,7 @@ main :: fn() i32 {
 - `--` ends option parsing. Commands using `.forwarding()` record the separator index in `Result.tail` after at least one positional. Use `.forwarding_after_separator()` to forward only arguments after `--`, even when the caller uses a default positional value. Forward the remaining arguments unchanged.
 - The parser borrows the argument strings and schema slices. Keep them alive while using the parsed strings or generating help. Parsing mutates the supplied settings as it goes, so discard them on an error. The caller decides how to print help, version text, and diagnostics and which status to exit with.
 - Use `terminal_help` when writing help to standard output. It adds color on supported terminals and respects `NO_COLOR` and `TERM=dumb`. Use `help` for plain text regardless of the destination.
+- Use `.in_overview()` on a command option to list it in root help without making it valid outside that command. Use `find_command(name)` to look up a command by name or alias when adding a help subcommand.
 
 ## 4. The `json` Pod
 
