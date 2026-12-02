@@ -1,49 +1,39 @@
 hir :: @import("compiler/hir")
 nexus :: @import("compiler/nexus/nexus")
 id_none :: @import("compiler/nexus/pool").id_none
-parse :: @import("compiler/parser/core")
+Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
-prec :: @import("compiler/parser/prec").prec
+Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 
-span_of_hir :: fn(p &parse.Parser, hir_id u32) nexus.Span {
+span_of_hir :: fn(p &Parser, hir_id u32) nexus.Span {
     p.db.get_hir_span(hir_id)
 }
 
-set_span :: fn(p &parse.Parser, hir_id u32, sp nexus.Span) u32 {
+set_span :: fn(p &Parser, hir_id u32, sp nexus.Span) u32 {
     p.db.set_node_loc(hir_id, p.file_id, sp.start, sp.end)
     hir_id
 }
 
-add_list :: fn(p &parse.Parser, v &Vec(u32)) u32 {
+add_list :: fn(p &Parser, v &Vec(u32)) u32 {
     slice: Slice(u32) = .{ ptr: v.ptr, len: v.len }
     p.db.add_list(slice)
 }
 
-check_separator :: fn(p &parse.Parser, end Token, msg &u8) {
-    if parse.optional(p, Token.comma) {
-        ret
-    }
-    next := parse.peek(p)
-    if (next != end) and (next != Token.eof) and (not parse.peek_preceded_by_newline(p)) {
-        parse.parse_error_at(p, msg, parse.curr_span(p))
-    }
-}
-
-parse_method :: fn(p &parse.Parser, name u32, methods &Vec(u32)) {
+parse_method :: fn(p &Parser, name u32, methods &Vec(u32)) {
     k := hir.hir_kind
-    parse.bump(p)
+    p.bump()
     name_id := p.hir.lhs(name)
     method_sym := p.db.alloc_local_symbol(p.file_id, name_id, name)
     p.toplv_sym = method_sym
-    func := parse_expr(p, prec().const_def)
+    func := parse_expr(p, Precedence.const_def as u8)
     p.toplv_sym = id_none()
     if func == hir.hir_none() {
-        parse.parse_error_at(p, c"expected a declaration after '::'", parse.curr_span(p))
+        p.error("expected a declaration after '::'")
     }
     if p.hir.kind(func) == k.function {
         if p.hir.extra(func) == hir.hir_none() {
-            parse.parse_error_at(p, c"method requires a body", span_of_hir(p, func))
+            p.error_at("method requires a body", span_of_hir(p, func))
         }
     }
     p.db.set_sym_hir(method_sym, func)
@@ -53,17 +43,17 @@ parse_method :: fn(p &parse.Parser, name u32, methods &Vec(u32)) {
     set_span(p, method, nexus.span_merge(span_of_hir(p, name), span_of_hir(p, func)))
     p.db.set_hir_symbol(method, method_sym)
     methods.push(method)
-    check_separator(p, Token.c_brace, c"expected ',' or newline after method")
+    p.separator(Token.c_brace, "expected ',' or newline after method")
 }
 
-add_methods_id :: fn(p &parse.Parser, methods &Vec(u32)) u32 {
+add_methods_id :: fn(p &Parser, methods &Vec(u32)) u32 {
     if methods.len == 0 {
         ret hir.hir_none()
     }
     add_list(p, methods)
 }
 
-bind_method_owners :: fn(p &parse.Parser, owner u32, methods &Vec(u32)) {
+bind_method_owners :: fn(p &Parser, owner u32, methods &Vec(u32)) {
     i: u64 = 0
     while i < methods.len {
         method := methods.get(i)
@@ -77,7 +67,7 @@ bind_method_owners :: fn(p &parse.Parser, owner u32, methods &Vec(u32)) {
     methods.destroy()
 }
 
-ensure_type_node :: fn(p &parse.Parser, node &u32, kind hir.HirExprKind, toplv u32) {
+ensure_type_node :: fn(p &Parser, node &u32, kind hir.HirExprKind, toplv u32) {
     if *node == id_none() {
         *node = p.hir.push(kind, hir.hir_none(), hir.hir_none(), hir.hir_none())
         if toplv != id_none() {
@@ -87,7 +77,7 @@ ensure_type_node :: fn(p &parse.Parser, node &u32, kind hir.HirExprKind, toplv u
 }
 
 finish_type_node :: fn(
-    p &parse.Parser
+    p &Parser
     node &u32
     kind hir.HirExprKind
     lhs u32

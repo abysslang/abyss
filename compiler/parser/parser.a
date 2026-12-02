@@ -3,30 +3,31 @@ span_merge :: @import("compiler/nexus/nexus").span_merge
 id_none :: @import("compiler/nexus/pool").id_none
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
-parse :: @import("./core")
+Parser :: @import("./core").Parser
 decl :: @import("./decl")
 expressions :: @import("./expr")
 precedence :: @import("./prec")
+Precedence :: precedence.Precedence
 stmt :: @import("./stmt")
 
-parse_file :: fn(p &parse.Parser) {
-    p.file_scope = true
-    db := p.db
-    while not parse.is_eof(p) {
-        if parse.peek(p) == Token.comma {
-            parse.parse_error_at(p, c"expected declaration before ','", parse.curr_span(p))
+parse_file :: fn(parser &Parser) {
+    parser.file_scope = true
+    db := parser.db
+    while not parser.is_eof() {
+        if parser.peek() == Token.comma {
+            parser.error("expected declaration before ','")
         }
-        if not parse.begins_declaration(p) {
-            parse.parse_error_at(p, c"expected a top-level declaration", parse.curr_span(p))
+        if not parser.begins_declaration() {
+            parser.error("expected a top-level declaration")
         }
-        name := db.interner.intern(parse.curr_text(p))
-        if db.find_local_symbol(p.file_id, name) != id_none() {
-            parse.parse_error_at(p, c"duplicate declaration", parse.curr_span(p))
+        name := db.interner.intern(parser.text())
+        if db.find_local_symbol(parser.file_id, name) != id_none() {
+            parser.error("duplicate declaration")
         }
-        sym := db.alloc_symbol(p.file_id, name, p.cursor)
-        p.toplv_sym = sym
+        sym := db.alloc_symbol(parser.file_id, name, parser.cursor)
+        parser.toplv_sym = sym
         start := db.hir.len()
-        root := parse_expr(p, 0)
+        root := parse_expr(parser, 0)
         db.set_sym_hir_range(sym, start, db.hir.len())
         if db.hir.kind(root) == hir.hir_kind.binding {
             db.set_sym_is_const(sym, true)
@@ -37,218 +38,138 @@ parse_file :: fn(p &parse.Parser) {
                 db.hir.set_extra(value, sym)
             }
         }
-        parse_common.check_separator(
-            p
+        parser.separator(
             Token.eof
-            c"expected ',' or newline between top-level declarations"
+            "expected ',' or newline between top-level declarations"
         )
     }
 }
 
-parse_expr :: fn(p &parse.Parser, min_bp u8) u32 {
-    lhs := dispatch_prefix(p, min_bp)
-
-    while not parse.is_eof(p) {
-        tk := parse.peek(p)
-
-        if parse.peek_preceded_by_newline(p) {
-            soft := precedence.is_soft(tk)
-            if not soft {
-                break
-            }
-        }
-        bp := precedence.bp_from_infix(tk)
-        if (not bp.is_some) or (bp.left < min_bp) {
+parse_expr :: fn(parser &Parser, min_bp u8) u32 {
+    lhs := dispatch_prefix(parser, min_bp)
+    while not parser.is_eof() {
+        operator := parser.peek()
+        power := precedence.BindingPower.infix(operator)
+        if power.left == 0 or power.left < min_bp or
+            (not power.across_line and parser.at_line_break()) {
             break
         }
-        parse.bump(p)
-        lhs = dispatch_infix(p, tk, lhs, bp.right)
+        parser.bump()
+        lhs = dispatch_infix(parser, operator, lhs, power.right)
     }
-
     lhs
 }
 
-dispatch_prefix :: fn(p &parse.Parser, min_bp u8) u32 {
-    t := Token
-    tk := parse.peek(p)
-
-    if tk == t.eof {
-        ret hir.hir_none()
-    }
-    if tk == t.lit_int {
-        ret expressions.parse_lit_int(p)
-    }
-    if tk == t.lit_float {
-        ret expressions.parse_float(p)
-    }
-    if tk == t.lit_str {
-        ret expressions.parse_str(p)
-    }
-    if tk == t.lit_char {
-        ret expressions.parse_char(p)
-    }
-    if tk == t.lit_cstr {
-        ret expressions.parse_cstr(p)
-    }
-    if tk == t.kw_true {
-        ret expressions.parse_true(p)
-    }
-    if tk == t.kw_false {
-        ret expressions.parse_false(p)
-    }
-    if tk == t.ident {
-        ret expressions.parse_ident(p)
-    }
-    if tk == t.o_paren {
-        ret decl.parse_paren(p)
-    }
-    if tk == t.o_brace {
-        ret stmt.parse_block(p)
-    }
-    if tk == t.kw_if {
-        ret stmt.parse_if(p)
-    }
-    if tk == t.kw_while {
-        ret stmt.parse_while(p)
-    }
-    if tk == t.kw_for {
-        ret stmt.parse_for(p)
-    }
-    if tk == t.kw_break {
-        ret stmt.parse_break(p)
-    }
-    if tk == t.kw_cont {
-        ret stmt.parse_cont(p)
-    }
-    if tk == t.kw_ret {
-        ret stmt.parse_return(p)
-    }
-    if tk == t.kw_match {
-        ret stmt.parse_match(p)
-    }
-    if tk == t.kw_struct {
-        if parse.peek_n(p, 1) == t.o_paren {
-            ret decl.parse_tuple(p, hir.hir_kind.nominal_tuple)
+dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
+    kind := parser.peek()
+    match kind {
+        eof { hir.hir_none() }
+        lit_int { expressions.parse_lit_int(parser) }
+        lit_float { expressions.parse_float(parser) }
+        lit_str { expressions.parse_str(parser) }
+        lit_char { expressions.parse_char(parser) }
+        lit_cstr { expressions.parse_cstr(parser) }
+        kw_true { expressions.parse_bool(parser, true) }
+        kw_false { expressions.parse_bool(parser, false) }
+        ident { expressions.parse_ident(parser) }
+        o_paren { decl.parse_paren(parser) }
+        o_brace { stmt.parse_block(parser) }
+        o_bracket { expressions.parse_array_type(parser) }
+        kw_if { stmt.parse_if(parser) }
+        kw_while { stmt.parse_while(parser) }
+        kw_for { stmt.parse_for(parser) }
+        kw_break { stmt.parse_break(parser) }
+        kw_cont { stmt.parse_cont(parser) }
+        kw_ret { stmt.parse_return(parser) }
+        kw_match { stmt.parse_match(parser) }
+        kw_struct {
+            if parser.peek_at(1) == Token.o_paren {
+                decl.parse_tuple(parser, hir.hir_kind.nominal_tuple)
+            } else {
+                decl.parse_struct(parser)
+            }
         }
-        ret decl.parse_struct(p)
+        kw_enum { decl.parse_enum(parser) }
+        kw_fn { decl.parse_fn(parser) }
+        kw_extern { decl.parse_extern(parser) }
+        amp {
+            if parser.peek_at(1) == Token.kw_fn {
+                decl.parse_callable_type(parser)
+            } else {
+                expressions.parse_unary(parser, kind)
+            }
+        }
+        at { expressions.parse_builtin(parser) }
+        dot {
+            match parser.peek_at(1) {
+                o_paren { decl.parse_tuple(parser, hir.hir_kind.struct_init) }
+                o_brace { decl.parse_struct_init(parser) }
+                o_bracket { expressions.parse_array_lit(parser) }
+                else { unexpected_prefix(parser) }
+            }
+        }
+        kw_cmpt { parse_cmpt(parser, min_bp) }
+        hash { parse_splice(parser, min_bp) }
+        minus, kw_not, tilde, star { expressions.parse_unary(parser, kind) }
+        else { unexpected_prefix(parser) }
     }
-    if tk == t.kw_enum {
-        ret decl.parse_enum(p)
-    }
-    if tk == t.kw_fn {
-        ret decl.parse_fn(p)
-    }
-    if tk == t.kw_extern {
-        ret decl.parse_extern(p)
-    }
-    if tk == t.amp and parse.peek_n(p, 1) == t.kw_fn {
-        ret decl.parse_callable_type(p)
-    }
-    if tk == t.at {
-        ret expressions.parse_builtin(p)
-    }
-    if (tk == t.dot) and (parse.peek_n(p, 1) == t.o_paren) {
-        ret decl.parse_tuple(p, hir.hir_kind.struct_init)
-    }
-    if (tk == t.dot) and (parse.peek_n(p, 1) == t.o_brace) {
-        ret decl.parse_struct_init(p)
-    }
-    if (tk == t.dot) and (parse.peek_n(p, 1) == t.o_bracket) {
-        ret expressions.parse_array_lit(p)
-    }
-    if tk == t.o_bracket {
-        ret expressions.parse_array_type(p, min_bp)
-    }
-    if tk == t.kw_cmpt {
-        ret parse_cmpt(p, min_bp)
-    }
-    if tk == t.hash {
-        ret parse_splice(p, min_bp)
-    }
-    if (tk == t.minus) or (tk == t.kw_not) or (tk == t.tilde) or (tk == t.amp) or (tk == t.star) {
-        ret expressions.parse_unary(p, tk)
-    }
-    parse.parse_error_at(p, c"unexpected token in expression", parse.curr_span(p))
+}
+
+unexpected_prefix :: fn(parser &Parser) u32 {
+    parser.error("unexpected token in expression")
     hir.hir_none()
 }
 
-parse_cmpt :: fn(p &parse.Parser, min_bp u8) u32 {
-    k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
-    min := min_bp
-    pr := precedence.prec().assignment + (1 as u8)
-    if min < pr {
-        min = pr
-    }
-    body := parse_expr(p, min)
-    sp_end := parse_common.span_of_hir(p, body)
-    node := p.hir.push(k.k_cmpt, body, hir.hir_none(), hir.hir_none())
-    parse_common.set_span(p, node, span_merge(sp_start, sp_end))
+comptime_bp :: fn(min_bp u8) u8 {
+    floor := Precedence.above_assignment as u8
+    if min_bp < floor { floor } else { min_bp }
 }
 
-parse_splice :: fn(p &parse.Parser, min_bp u8) u32 {
-    k := hir.hir_kind
-    t := Token
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
+parse_cmpt :: fn(parser &Parser, min_bp u8) u32 {
+    start := parser.span()
+    parser.bump()
+    body := parse_expr(parser, comptime_bp(min_bp))
+    node := parser.hir.push(hir.hir_kind.k_cmpt, body, hir.hir_none(), hir.hir_none())
+    parse_common.set_span(parser, node, span_merge(start, parse_common.span_of_hir(parser, body)))
+}
 
-    has_paren := false
-    if parse.peek(p) == t.o_paren {
-        has_paren = true
-        parse.bump(p)
+parse_splice_operand :: fn(parser &Parser, min_bp u8, missing_close Str) u32 {
+    parser.bump()
+    parenthesized := parser.consume(Token.o_paren)
+    body := parse_expr(parser, if parenthesized { 0 } else { comptime_bp(min_bp) })
+    if parenthesized and not parser.consume(Token.c_paren) {
+        parser.error(missing_close)
     }
-    min := min_bp
-    pr := precedence.prec().assignment + (1 as u8)
-    if min < pr {
-        min = pr
-    }
-    expr := parse_expr(
-        p
-        if has_paren {
-            0 as u8
-        } else {
-            min
-        }
-    )
-    if has_paren {
-        if not parse.expect(p, t.c_paren) {
-            parse.parse_error_at(p, c"expected ')' after '#' expression", parse.curr_span(p))
-        }
-    }
-    sp_end := parse_common.span_of_hir(p, expr)
-    node := p.hir.push(k.splice, expr, hir.hir_none(), hir.hir_none())
-    parse.capture_splice_scope(p, node)
-    parse_common.set_span(p, node, span_merge(sp_start, sp_end))
-    if p.toplv_sym != id_none() {
-        p.db.set_hir_symbol(node, p.toplv_sym)
+    body
+}
+
+parse_splice :: fn(parser &Parser, min_bp u8) u32 {
+    start := parser.span()
+    body := parse_splice_operand(parser, min_bp, "expected ')' after '#' expression")
+    end := parse_common.span_of_hir(parser, body)
+    node := parser.hir.push(hir.hir_kind.splice, body, hir.hir_none(), hir.hir_none())
+    parser.capture_splice_scope(node)
+    parse_common.set_span(parser, node, span_merge(start, end))
+    if parser.toplv_sym != id_none() {
+        parser.db.set_hir_symbol(node, parser.toplv_sym)
     }
     node
 }
 
-dispatch_infix :: fn(p &parse.Parser, op Token, lhs u32, right_bp u8) u32 {
-    t := Token
-
-    if op == t.colon_colon {
-        ret decl.parse_binding(p, lhs, right_bp)
-    }
-    if op == t.colon {
-        if p.hir.kind(lhs) == hir.hir_kind.tuple_type and parse.peek(p) == t.eq {
-            ret decl.parse_tuple_binding(p, lhs)
+dispatch_infix :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
+    match operator {
+        colon_colon { decl.parse_binding(parser, lhs, right_bp) }
+        colon {
+            if parser.hir.kind(lhs) == hir.hir_kind.tuple_type and parser.peek() == Token.eq {
+                decl.parse_tuple_binding(parser, lhs)
+            } else {
+                decl.parse_var_decl(parser, lhs)
+            }
         }
-        ret decl.parse_var_decl(p, lhs, right_bp)
+        eq { expressions.parse_assign(parser, lhs, right_bp) }
+        o_paren { decl.parse_call(parser, lhs) }
+        o_bracket { expressions.parse_index(parser, lhs) }
+        dot { decl.parse_member(parser, lhs, right_bp) }
+        else { expressions.parse_binary(parser, operator, lhs, right_bp) }
     }
-    if op == t.eq {
-        ret expressions.parse_assign(p, lhs, right_bp)
-    }
-    if op == t.o_paren {
-        ret decl.parse_call(p, lhs, right_bp)
-    }
-    if op == t.o_bracket {
-        ret expressions.parse_index(p, lhs, right_bp)
-    }
-    if op == t.dot {
-        ret decl.parse_member(p, lhs, right_bp)
-    }
-    expressions.parse_binary(p, op, lhs, right_bp)
 }

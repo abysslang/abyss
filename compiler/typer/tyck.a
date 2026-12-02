@@ -7,8 +7,7 @@ hir :: @import("compiler/hir")
 lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
 id_none :: @import("compiler/nexus/pool").id_none
-check_separator :: @import("compiler/parser/common").check_separator
-parse :: @import("compiler/parser/core")
+Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
 token :: @import("compiler/token")
 type_defs :: @import("compiler/types")
@@ -233,22 +232,21 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     }
     fid := db.get_hir_file(id)
     macro_sym := db.get_hir_symbol(id)
-    sub_p := parse.Parser.new(db, tokens, tbl, fid, macro_sym, 0, tok_count)
-    parse.restore_splice_scope(&sub_p, id)
+    sub_p := Parser.new(db, tokens, tbl, fid, macro_sym, 0, tok_count)
+    sub_p.restore_splice_scope(id)
 
     node_start := tbl.len()
     first_node := parse_expr(&sub_p, 0 as u8)
-    check_separator(&sub_p, token.Token.eof, c"expected ',' or newline between macro expressions")
-    if not parse.is_eof(&sub_p) {
+    sub_p.separator(token.Token.eof, "expected ',' or newline between macro expressions")
+    if not sub_p.is_eof() {
         glob_stack := &db.glob_stack
         mark := glob_stack.mark()
         glob_stack.push(first_node)
-        while not parse.is_eof(&sub_p) {
+        while not sub_p.is_eof() {
             glob_stack.push(parse_expr(&sub_p, 0 as u8))
-            check_separator(
-                &sub_p
+            sub_p.separator(
                 token.Token.eof
-                c"expected ',' or newline between macro expressions"
+                "expected ',' or newline between macro expressions"
             )
         }
         slice: Slice(u32) = .{ ptr: glob_stack.ptr_at(mark), len: glob_stack.len - mark }

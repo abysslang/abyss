@@ -1,162 +1,66 @@
 Token :: @import("compiler/token").Token
 
-Precedence :: struct {
-    none       u8
-    const_def  u8
-    assignment u8
-    var_def    u8
-    logic_or   u8
-    logic_and  u8
-    comparison u8
-    bit_or     u8
-    bit_xor    u8
-    bit_and    u8
-    shift      u8
-    term       u8
-    factor     u8
-    cast       u8
-    unary      u8
-    call       u8
-    member     u8
-}
-
-prec :: fn() Precedence {
-    .{
-        none: 0
-        const_def: 5
-        assignment: 10
-        var_def: 15
-        logic_or: 30
-        logic_and: 40
-        comparison: 60
-        bit_or: 70
-        bit_xor: 80
-        bit_and: 90
-        shift: 100
-        term: 110
-        factor: 120
-        cast: 130
-        unary: 140
-        call: 150
-        member: 160
-    }
+Precedence :: enum u8 {
+    const_def = 5
+    assignment = 10
+    above_assignment = 11
+    var_def = 15
+    above_var_def = 16
+    logic_or = 30
+    logic_and = 40
+    comparison = 60
+    bit_or = 70
+    bit_xor = 80
+    bit_and = 90
+    shift = 100
+    term = 110
+    factor = 120
+    cast = 130
+    unary = 140
+    call = 150
+    member = 160
 }
 
 BindingPower :: struct {
-    left    u8
-    right   u8
-    is_some bool
-}
+    left        u8
+    right       u8
+    across_line bool
 
-bp_left :: fn(val u8) BindingPower {
-    .{ left: val, right: val + 1, is_some: true }
-}
+    left_assoc :: fn(level Precedence, across_line bool) Self {
+        power := level as u8
+        .{ left: power, right: power + 1, across_line: across_line }
+    }
 
-bp_right :: fn(val u8) BindingPower {
-    r := val
-    if val > 0 {
-        r = val - 1
+    right_assoc :: fn(level Precedence) Self {
+        power := level as u8
+        .{ left: power, right: power - 1, across_line: true }
     }
-    .{ left: val, right: r, is_some: true }
-}
 
-bp_none :: fn() BindingPower {
-    .{ left: 0, right: 0, is_some: false }
-}
-
-bp_from_infix :: fn(kind Token) BindingPower {
-    t := Token
-    pr := prec()
-
-    if kind == t.colon {
-        ret bp_right(pr.var_def)
+    infix :: fn(kind Token) Self {
+        match kind {
+            colon { Self.right_assoc(Precedence.var_def) }
+            colon_colon { Self.right_assoc(Precedence.const_def) }
+            eq, plus_eq, minus_eq, star_eq, slash_eq, percent_eq, amp_eq, pipe_eq, caret_eq, left_shift_eq, right_shift_eq {
+                Self.right_assoc(Precedence.assignment)
+            }
+            plus { Self.left_assoc(Precedence.term, true) }
+            minus { Self.left_assoc(Precedence.term, false) }
+            slash, percent { Self.left_assoc(Precedence.factor, true) }
+            star { Self.left_assoc(Precedence.factor, false) }
+            amp { Self.left_assoc(Precedence.bit_and, false) }
+            pipe { Self.left_assoc(Precedence.bit_or, true) }
+            caret { Self.left_assoc(Precedence.bit_xor, true) }
+            left_shift, right_shift { Self.left_assoc(Precedence.shift, true) }
+            kw_and { Self.left_assoc(Precedence.logic_and, true) }
+            kw_or { Self.left_assoc(Precedence.logic_or, true) }
+            gt, gt_eq, lt, lt_eq, eq_eq, bang_eq { Self.left_assoc(Precedence.comparison, true) }
+            o_paren, o_bracket { Self.left_assoc(Precedence.call, false) }
+            kw_as { Self.left_assoc(Precedence.cast, true) }
+            dot { Self.left_assoc(Precedence.member, false) }
+            else {
+                undispatched: Self = .{ left: 0, right: 0, across_line: false }
+                undispatched
+            }
+        }
     }
-    if kind == t.colon_colon {
-        ret bp_right(pr.const_def)
-    }
-    if kind == t.eq {
-        ret bp_right(pr.assignment)
-    }
-    if kind == t.plus_eq or kind == t.minus_eq or kind == t.star_eq or kind == t.slash_eq or
-        kind == t.percent_eq {
-        ret bp_right(pr.assignment)
-    }
-    if kind == t.amp_eq or kind == t.pipe_eq or kind == t.caret_eq or kind == t.left_shift_eq or
-        kind == t.right_shift_eq {
-        ret bp_right(pr.assignment)
-    }
-    if kind == t.plus or kind == t.minus {
-        ret bp_left(pr.term)
-    }
-    if kind == t.star or kind == t.slash or kind == t.percent {
-        ret bp_left(pr.factor)
-    }
-    if kind == t.amp {
-        ret bp_left(pr.bit_and)
-    }
-    if kind == t.pipe {
-        ret bp_left(pr.bit_or)
-    }
-    if kind == t.caret {
-        ret bp_left(pr.bit_xor)
-    }
-    if kind == t.left_shift or kind == t.right_shift {
-        ret bp_left(pr.shift)
-    }
-    if kind == t.kw_and {
-        ret bp_left(pr.logic_and)
-    }
-    if kind == t.kw_or {
-        ret bp_left(pr.logic_or)
-    }
-    if kind == t.gt or kind == t.gt_eq or kind == t.lt or kind == t.lt_eq or kind == t.eq_eq or
-        kind == t.bang_eq {
-        ret bp_left(pr.comparison)
-    }
-    if kind == t.o_paren or kind == t.o_bracket {
-        ret bp_left(pr.call)
-    }
-    if kind == t.kw_as {
-        ret bp_left(pr.cast)
-    }
-    if kind == t.dot {
-        ret bp_left(pr.member)
-    }
-    bp_none()
-}
-
-is_soft :: fn(kind Token) bool {
-    t := Token
-
-    if kind == t.plus or kind == t.slash or kind == t.percent {
-        ret true
-    }
-    if kind == t.colon or kind == t.colon_colon {
-        ret true
-    }
-    if kind == t.eq_eq or kind == t.bang_eq {
-        ret true
-    }
-    if kind == t.lt or kind == t.gt or kind == t.lt_eq or kind == t.gt_eq {
-        ret true
-    }
-    if kind == t.kw_and or kind == t.kw_or {
-        ret true
-    }
-    if kind == t.pipe or kind == t.caret or kind == t.left_shift or kind == t.right_shift {
-        ret true
-    }
-    if kind == t.eq or kind == t.plus_eq or kind == t.minus_eq or kind == t.star_eq or
-        kind == t.slash_eq or
-        kind == t.percent_eq {
-        ret true
-    }
-    if kind == t.amp_eq or kind == t.pipe_eq or kind == t.caret_eq or kind == t.left_shift_eq or
-        kind == t.right_shift_eq {
-        ret true
-    }
-    if kind == t.kw_as {
-        ret true
-    }
-    false
 }

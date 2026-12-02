@@ -7,7 +7,7 @@ eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
 id_none :: @import("compiler/nexus/pool").id_none
 parse_common :: @import("compiler/parser/common")
-parse :: @import("compiler/parser/core")
+Parser :: @import("compiler/parser/core").Parser
 parse_ident :: @import("compiler/parser/expr").parse_ident
 token :: @import("compiler/token")
 reflection_read :: @import("compiler/typer/reflection").reflection_read
@@ -61,17 +61,17 @@ process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id u32) u32 {
                     tok_count = tok_count - 1
                 }
                 fid := db.get_hir_file(id)
-                sub_p := parse.Parser.new(db, &tokens, tbl, fid, sym_id, 0, tok_count)
-                parse.restore_splice_scope(&sub_p, method)
+                sub_p := Parser.new(db, &tokens, tbl, fid, sym_id, 0, tok_count)
+                sub_p.restore_splice_scope(method)
                 expanded_methods := Vec(u32).new()
                 t := token.Token
                 node_start := tbl.len()
-                while (not parse.is_eof(&sub_p)) and (parse.peek(&sub_p) != t.eof) {
+                while (not sub_p.is_eof()) and (sub_p.peek() != t.eof) {
                     m_name := parse_ident(&sub_p)
-                    if parse.peek(&sub_p) == t.colon_colon {
+                    if sub_p.peek() == t.colon_colon {
                         parse_common.parse_method(&sub_p, m_name, &expanded_methods)
                     }
-                    parse_common.check_separator(&sub_p, t.eof, c"expected separator")
+                    sub_p.separator(t.eof, "expected separator")
                 }
                 db.set_expansion_loc(node_start, tbl.len(), method)
                 sub_p.env.destroy()

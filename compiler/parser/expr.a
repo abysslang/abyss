@@ -3,47 +3,47 @@ parse_u32 :: @import("std/string").parse_u32
 hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
 id_none :: @import("compiler/nexus/pool").id_none
-parse :: @import("compiler/parser/core")
+Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
-prec :: @import("compiler/parser/prec").prec
+Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
 
-parse_ident :: fn(p &parse.Parser) u32 {
+parse_ident :: fn(p &Parser) u32 {
     k := hir.hir_kind
     t := Token
 
-    if parse.peek(p) != t.ident {
-        parse.parse_error_at(p, c"expected identifier", parse.curr_span(p))
+    if p.peek() != t.ident {
+        p.error("expected identifier")
     }
-    sp := parse.curr_span(p)
-    name := parse.curr_text(p)
+    sp := p.span()
+    name := p.text()
     name_id := p.db.interner.intern(name)
-    parse.bump(p)
+    p.bump()
 
     ident_hir := p.hir.push(k.ident, name_id, hir.hir_none(), 0)
     parse_common.set_span(p, ident_hir, sp)
 
-    sym_id := parse.lookup_sym(p, name_id)
+    sym_id := p.env.lookup(name_id)
     if sym_id != id_none() {
         p.db.set_hir_symbol(ident_hir, sym_id)
     }
     ident_hir
 }
 
-parse_lit_int :: fn(p &parse.Parser) u32 {
+parse_lit_int :: fn(p &Parser) u32 {
     k := hir.hir_kind
-    sp := parse.curr_span(p)
-    val := parse_u32(parse.curr_text(p)).unwrap_or(0)
-    parse.bump(p)
+    sp := p.span()
+    val := parse_u32(p.text()).unwrap_or(0)
+    p.bump()
     node := p.hir.push(k.lit_int, val, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, sp)
 }
 
-parse_float :: fn(p &parse.Parser) u32 {
+parse_float :: fn(p &Parser) u32 {
     k := hir.hir_kind
-    sp := parse.curr_span(p)
-    raw := parse.curr_text(p)
+    sp := p.span()
+    raw := p.text()
     has_underscore := false
     i: u64 = 0
     while i < raw.len {
@@ -68,160 +68,103 @@ parse_float :: fn(p &parse.Parser) u32 {
         clean = Str.new(buf, c_len)
     }
     name_id := p.db.interner.intern(clean)
-    parse.bump(p)
+    p.bump()
     node := p.hir.push(k.lit_float, name_id, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, sp)
 }
 
-parse_str :: fn(p &parse.Parser) u32 {
+parse_str :: fn(p &Parser) u32 {
     k := hir.hir_kind
-    sp := parse.curr_span(p)
-    raw := parse.curr_text(p)
-    parse.bump(p)
+    sp := p.span()
+    raw := p.text()
+    p.bump()
     name_id := p.db.interner.intern(raw)
     node := p.hir.push(k.lit_str, name_id, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, sp)
 }
 
-parse_char :: fn(p &parse.Parser) u32 {
+parse_char :: fn(p &Parser) u32 {
     k := hir.hir_kind
-    sp := parse.curr_span(p)
-    raw := parse.curr_text(p)
-    parse.bump(p)
+    sp := p.span()
+    raw := p.text()
+    p.bump()
     name_id := p.db.interner.intern(raw)
     node := p.hir.push(k.lit_char, name_id, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, sp)
 }
 
-parse_cstr :: fn(p &parse.Parser) u32 {
+parse_cstr :: fn(p &Parser) u32 {
     k := hir.hir_kind
-    sp := parse.curr_span(p)
-    raw := parse.curr_text(p)
-    parse.bump(p)
+    sp := p.span()
+    raw := p.text()
+    p.bump()
     name_id := p.db.interner.intern(raw)
     node := p.hir.push(k.lit_cstr, name_id, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, sp)
 }
 
-parse_true :: fn(p &parse.Parser) u32 {
-    k := hir.hir_kind
-    sp := parse.curr_span(p)
-    parse.bump(p)
-    node := p.hir.push(k.lit_bool_true, hir.hir_none(), hir.hir_none(), hir.hir_none())
-    parse_common.set_span(p, node, sp)
+parse_bool :: fn(parser &Parser, value bool) u32 {
+    kinds := hir.hir_kind
+    span := parser.span()
+    parser.bump()
+    kind := if value { kinds.lit_bool_true } else { kinds.lit_bool_false }
+    node := parser.hir.push(kind, hir.hir_none(), hir.hir_none(), hir.hir_none())
+    parse_common.set_span(parser, node, span)
 }
 
-parse_false :: fn(p &parse.Parser) u32 {
-    k := hir.hir_kind
-    sp := parse.curr_span(p)
-    parse.bump(p)
-    node := p.hir.push(k.lit_bool_false, hir.hir_none(), hir.hir_none(), hir.hir_none())
-    parse_common.set_span(p, node, sp)
+parse_unary :: fn(parser &Parser, operator Token) u32 {
+    kinds := hir.hir_kind
+    start := parser.span()
+    parser.bump()
+    body := parse_expr(parser, Precedence.unary as u8)
+    end := parse_common.span_of_hir(parser, body)
+    kind := match operator {
+        minus { kinds.unary_neg }
+        kw_not { kinds.unary_not }
+        tilde { kinds.unary_bit_not }
+        amp { kinds.unary_addr_of }
+        star { kinds.unary_deref }
+        else { kinds.empty }
+    }
+    node := parser.hir.push(kind, body, hir.hir_none(), hir.hir_none())
+    parse_common.set_span(parser, node, span_merge(start, end))
 }
 
-parse_unary :: fn(p &parse.Parser, op Token) u32 {
-    t := Token
-    k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
-
-    body := parse_expr(p, prec().unary)
-    sp_end := parse_common.span_of_hir(p, body)
-
-    op_kind := k.empty
-    if op == t.minus {
-        op_kind = k.unary_neg
+parse_binary :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
+    kinds := hir.hir_kind
+    start := parse_common.span_of_hir(parser, lhs)
+    rhs := parse_expr(parser, right_bp)
+    end := parse_common.span_of_hir(parser, rhs)
+    kind := match operator {
+        plus { kinds.binary_add }
+        minus { kinds.binary_sub }
+        star { kinds.binary_mul }
+        slash { kinds.binary_div }
+        percent { kinds.binary_mod }
+        amp { kinds.binary_bit_and }
+        pipe { kinds.binary_bit_or }
+        caret { kinds.binary_bit_xor }
+        left_shift { kinds.binary_shl }
+        right_shift { kinds.binary_shr }
+        eq_eq { kinds.binary_eq_eq }
+        bang_eq { kinds.binary_neq }
+        lt { kinds.binary_lt }
+        lt_eq { kinds.binary_lt_eq }
+        gt { kinds.binary_gt }
+        gt_eq { kinds.binary_gt_eq }
+        kw_and { kinds.binary_and }
+        kw_or { kinds.binary_or }
+        kw_as { kinds.cast }
+        else {
+            parser.error("unsupported binary operator")
+            kinds.empty
+        }
     }
-    if op == t.kw_not {
-        op_kind = k.unary_not
-    }
-    if op == t.tilde {
-        op_kind = k.unary_bit_not
-    }
-    if op == t.amp {
-        op_kind = k.unary_addr_of
-    }
-    if op == t.star {
-        op_kind = k.unary_deref
-    }
-    node := p.hir.push(op_kind, body, hir.hir_none(), hir.hir_none())
-    parse_common.set_span(p, node, span_merge(sp_start, sp_end))
+    node := parser.hir.push(kind, lhs, rhs, hir.hir_none())
+    parse_common.set_span(parser, node, span_merge(start, end))
 }
 
-parse_binary :: fn(p &parse.Parser, op Token, lhs u32, right_bp u8) u32 {
-    t := Token
-    k := hir.hir_kind
-
-    sp_lhs := parse_common.span_of_hir(p, lhs)
-    rhs := parse_expr(p, right_bp)
-    sp_rhs := parse_common.span_of_hir(p, rhs)
-
-    op_kind := k.empty
-    if op == t.plus {
-        op_kind = k.binary_add
-    }
-    if op == t.minus {
-        op_kind = k.binary_sub
-    }
-    if op == t.star {
-        op_kind = k.binary_mul
-    }
-    if op == t.slash {
-        op_kind = k.binary_div
-    }
-    if op == t.percent {
-        op_kind = k.binary_mod
-    }
-    if op == t.amp {
-        op_kind = k.binary_bit_and
-    }
-    if op == t.pipe {
-        op_kind = k.binary_bit_or
-    }
-    if op == t.caret {
-        op_kind = k.binary_bit_xor
-    }
-    if op == t.left_shift {
-        op_kind = k.binary_shl
-    }
-    if op == t.right_shift {
-        op_kind = k.binary_shr
-    }
-    if op == t.eq_eq {
-        op_kind = k.binary_eq_eq
-    }
-    if op == t.bang_eq {
-        op_kind = k.binary_neq
-    }
-    if op == t.lt {
-        op_kind = k.binary_lt
-    }
-    if op == t.lt_eq {
-        op_kind = k.binary_lt_eq
-    }
-    if op == t.gt {
-        op_kind = k.binary_gt
-    }
-    if op == t.gt_eq {
-        op_kind = k.binary_gt_eq
-    }
-    if op == t.kw_and {
-        op_kind = k.binary_and
-    }
-    if op == t.kw_or {
-        op_kind = k.binary_or
-    }
-    if op == t.kw_as {
-        op_kind = k.cast
-    }
-    if op_kind == k.empty {
-        parse.parse_error_at(p, c"unsupported binary operator", parse.curr_span(p))
-    }
-    node := p.hir.push(op_kind, lhs, rhs, hir.hir_none())
-    parse_common.set_span(p, node, span_merge(sp_lhs, sp_rhs))
-}
-
-parse_assign :: fn(p &parse.Parser, lhs u32, right_bp u8) u32 {
+parse_assign :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
     rhs := parse_expr(p, right_bp)
@@ -231,48 +174,47 @@ parse_assign :: fn(p &parse.Parser, lhs u32, right_bp u8) u32 {
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_rhs))
 }
 
-parse_builtin :: fn(p &parse.Parser) u32 {
+parse_builtin :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
+    sp_start := p.span()
+    p.bump()
 
-    if parse.peek(p) != t.ident {
-        parse.parse_error_at(p, c"expected identifier after '@'", parse.curr_span(p))
+    if p.peek() != t.ident {
+        p.error("expected identifier after '@'")
     }
-    name_id := p.db.interner.intern(parse.curr_text(p))
-    parse.bump(p)
+    name_id := p.db.interner.intern(p.text())
+    p.bump()
 
-    if not parse.expect(p, t.o_paren) {
-        parse.parse_error_at(p, c"expected '(' after builtin name", parse.curr_span(p))
+    if not p.consume(t.o_paren) {
+        p.error("expected '(' after builtin name")
     }
     args := Vec(u32).new()
-    if not parse.optional(p, t.c_paren) {
+    if not p.consume(t.c_paren) {
         while true {
-            if parse.peek(p) == t.c_paren {
+            if p.peek() == t.c_paren {
                 break
             }
-            if parse.is_eof(p) {
-                parse.parse_error_at(p, c"unclosed builtin call, expected ')'", sp_start)
+            if p.is_eof() {
+                p.error_at("unclosed builtin call, expected ')'", sp_start)
             }
             arg := parse_expr(p, 0 as u8)
             if arg == hir.hir_none() {
-                parse.parse_error_at(p, c"expected argument in builtin call", parse.curr_span(p))
+                p.error("expected argument in builtin call")
             }
             args.push(arg)
 
-            if parse.peek(p) == t.c_paren {
+            if p.peek() == t.c_paren {
                 break
             }
-            parse_common.check_separator(
-                p
+            p.separator(
                 t.c_paren
-                c"expected ',' or newline after builtin argument"
+                "expected ',' or newline after builtin argument"
             )
         }
-        parse.expect(p, t.c_paren)
+        p.consume(t.c_paren)
     }
-    sp_end := parse.prev_span(p)
+    sp_end := p.previous_span()
     args_list := parse_common.add_list(p, &args)
     args.destroy()
 
@@ -280,23 +222,23 @@ parse_builtin :: fn(p &parse.Parser) u32 {
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
-parse_array_type :: fn(p &parse.Parser, min_bp u8) u32 {
+parse_array_type :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
+    sp_start := p.span()
+    p.bump()
 
-    if parse.peek(p) == t.c_bracket {
-        parse.bump(p)
-        elem_ty := parse_expr(p, prec().var_def + (1 as u8))
+    if p.peek() == t.c_bracket {
+        p.bump()
+        elem_ty := parse_expr(p, Precedence.above_var_def as u8)
         if elem_ty == hir.hir_none() {
-            parse.parse_error_at(p, c"expected element type after '[]'", parse.curr_span(p))
+            p.error("expected element type after '[]'")
         }
         sp_end := parse_common.span_of_hir(p, elem_ty)
         slice_name := p.db.interner.intern(Str.of("Slice"))
         slice_ident := p.hir.push(k.ident, slice_name, hir.hir_none(), 0)
         parse_common.set_span(p, slice_ident, sp_start)
-        sym_id := parse.lookup_sym(p, slice_name)
+        sym_id := p.env.lookup(slice_name)
         if sym_id != id_none() {
             p.db.set_hir_symbol(slice_ident, sym_id)
         }
@@ -310,43 +252,42 @@ parse_array_type :: fn(p &parse.Parser, min_bp u8) u32 {
         ret node
     }
     len_expr := parse_expr(p, 0 as u8)
-    if not parse.expect(p, t.c_bracket) {
-        parse.parse_error_at(p, c"expected ']' after array length", parse.curr_span(p))
+    if not p.consume(t.c_bracket) {
+        p.error("expected ']' after array length")
     }
-    elem_ty := parse_expr(p, prec().var_def + (1 as u8))
+    elem_ty := parse_expr(p, Precedence.above_var_def as u8)
     if elem_ty == hir.hir_none() {
-        parse.parse_error_at(p, c"expected element type after array length", parse.curr_span(p))
+        p.error("expected element type after array length")
     }
     sp_end := parse_common.span_of_hir(p, elem_ty)
     node := p.hir.push(k.array, len_expr, elem_ty, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
-parse_array_lit :: fn(p &parse.Parser) u32 {
+parse_array_lit :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
-    sp_start := parse.curr_span(p)
-    parse.bump(p)
-    parse.expect(p, t.o_bracket)
+    sp_start := p.span()
+    p.bump()
+    p.consume(t.o_bracket)
 
     elements := Vec(u32).new()
 
-    while (parse.peek(p) != t.c_bracket) and (not parse.is_eof(p)) {
+    while (p.peek() != t.c_bracket) and (not p.is_eof()) {
         elem := parse_expr(p, 0 as u8)
         elements.push(elem)
 
-        parse_common.check_separator(
-            p
+        p.separator(
             t.c_bracket
-            c"expected ',' or newline between array elements"
+            "expected ',' or newline between array elements"
         )
     }
 
-    if parse.is_eof(p) and (parse.peek(p) != t.c_bracket) {
-        parse.parse_error_at(p, c"unclosed array literal, expected ']'", sp_start)
+    if p.is_eof() and (p.peek() != t.c_bracket) {
+        p.error_at("unclosed array literal, expected ']'", sp_start)
     }
-    parse.expect(p, t.c_bracket)
-    sp_end := parse.prev_span(p)
+    p.consume(t.c_bracket)
+    sp_end := p.previous_span()
 
     list_id := parse_common.add_list(p, &elements)
     elements.destroy()
@@ -355,15 +296,15 @@ parse_array_lit :: fn(p &parse.Parser) u32 {
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
-parse_index :: fn(p &parse.Parser, lhs u32, right_bp u8) u32 {
+parse_index :: fn(p &Parser, lhs u32) u32 {
     t := Token
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
     idx := parse_expr(p, 0 as u8)
-    if not parse.expect(p, t.c_bracket) {
-        parse.parse_error_at(p, c"expected ']' after index expression", parse.curr_span(p))
+    if not p.consume(t.c_bracket) {
+        p.error("expected ']' after index expression")
     }
-    sp_end := parse.prev_span(p)
+    sp_end := p.previous_span()
 
     node := p.hir.push(k.index, lhs, idx, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_end))
