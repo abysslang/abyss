@@ -5,7 +5,7 @@ sys :: @import("std/sys")
 FfiKind :: @import("./ffi").FfiKind
 loader :: @import("./loader")
 
-VmCallback :: fn(&&u8, &u8, u32, &u64, u32) u64
+Callback :: fn(&&u8, &u8, u32, &u64, u32) u64
 FfiFunction :: fn()
 FfiTrampoline :: fn(&u8, &u8, &&u8, &u8)
 FfiPrepare :: fn(&u8, u32, u32, &FfiType, &&FfiType) u32
@@ -45,7 +45,7 @@ FfiClosure :: struct {
     address   &u8
     scope     &&u8
     chunk     &u8
-    invoke    VmCallback
+    invoke    Callback
     entry     u32
 }
 
@@ -251,7 +251,7 @@ ffi_read :: fn(slot &&u8, kind FfiKind, data &u8, size u64) u64 {
 
 ffi_write :: fn(
     slot &&u8
-    invoke VmCallback
+    invoke Callback
     chunk &u8
     descriptor &u32
     dest &u8
@@ -285,6 +285,48 @@ ffi_is_narrow_integer :: fn(kind FfiKind) bool {
     code >= (FfiKind.i8_ as u32) and code <= (FfiKind.u32_ as u32)
 }
 
+ffi_fix_record :: fn(
+    slot &&u8
+    invoke Callback
+    context &u8
+    descriptor &u32
+    ty &FfiType
+    record &u8
+) {
+    count := descriptor[1]
+    child := descriptor + 2
+    offset: u64 = 0
+    for index in Range.new(0, count as i32) {
+        field := ty.elements[index]
+        align := field.alignment as u64
+        offset = (offset + align - 1) & (0 - align)
+        kind := *child as FfiKind
+        if kind == FfiKind.callback {
+            value := *((record + offset) as &&u8) as u64
+            ffi_write(slot, invoke, context, child, record + offset, value, field.size)
+        } else if kind == FfiKind.record {
+            ffi_fix_record(slot, invoke, context, child, field, record + offset)
+        }
+        ffi_skip(&child)
+        offset = offset + field.size
+    }
+}
+
+ffi_record_has_callbacks :: fn(cursor &&u32) bool {
+    kind := **cursor as FfiKind
+    if kind == FfiKind.callback { ret true }
+    if kind != FfiKind.record {
+        ffi_skip(cursor)
+        ret false
+    }
+    count := (*cursor)[1]
+    *cursor = *cursor + 2
+    for index in Range.new(0, count as i32) {
+        if ffi_record_has_callbacks(cursor) { ret true }
+    }
+    false
+}
+
 ffi_invoke :: fn(cif, out &u8, args &&u8, data &u8) {
     closure := data as &FfiClosure
     sig := closure.signature
@@ -311,10 +353,20 @@ ffi_invoke :: fn(cif, out &u8, args &&u8, data &u8) {
             result
             sig.result_type.size
         )
+        if kind == FfiKind.record {
+            ffi_fix_record(
+                closure.scope
+                closure.invoke
+                closure.chunk
+                sig.result
+                sig.result_type
+                out
+            )
+        }
     }
 }
 
-ffi_callback :: fn(slot &&u8, invoke VmCallback, chunk &u8, entry u32, key &u32) u64 {
+ffi_callback :: fn(slot &&u8, invoke Callback, chunk &u8, entry u32, key &u32) u64 {
     sig := ffi_signature(slot, key)
     scope := ffi_scope(slot)
     cached := scope.closures
@@ -351,7 +403,7 @@ ffi_callback :: fn(slot &&u8, invoke VmCallback, chunk &u8, entry u32, key &u32)
 
 ffi_call :: fn(
     slot &&u8
-    invoke VmCallback
+    invoke Callback
     chunk &u8
     name &u8
     address u64
@@ -375,7 +427,16 @@ ffi_call :: fn(
     for index in Range.new(0, sig.arity as i32) {
         descriptor := sig.params[index]
         if (*descriptor as FfiKind) == FfiKind.record {
-            values[index] = args[index] as &u8
+            cursor := descriptor
+            if ffi_record_has_callbacks(&cursor) {
+                ty := sig.param_types[index]
+                copy := ffi_alloc(slot, ty.size)
+                @memcpy(copy, args[index] as &u8, ty.size)
+                ffi_fix_record(slot, invoke, chunk, descriptor, ty, copy)
+                values[index] = copy
+            } else {
+                values[index] = args[index] as &u8
+            }
         } else {
             values[index] = &slots[index] as &u8
             ffi_write(

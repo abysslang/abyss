@@ -30,13 +30,14 @@ Record :: struct {
 }
 
 LayoutCache :: struct {
+    pointer_bytes u32
     shapes        Vec(Shape)
     union_offsets Vec(u32)
     records       Vec(u32)
     record_pool   Vec(Record)
     record_fields Vec(RecordField)
 
-    new :: fn(type_count u64) Self {
+    new :: fn(type_count u64, arch Arch) Self {
         cap := type_count + 16
         shapes := Vec(Shape).with_cap(cap)
         shapes.len = cap
@@ -48,6 +49,7 @@ LayoutCache :: struct {
         records.len = cap
         mem.mem_set(records.ptr as &u8, 0, cap * @sizeof(u32))
         .{
+            pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
             shapes: shapes
             union_offsets: union_offsets
             records: records
@@ -144,7 +146,7 @@ LayoutCache :: struct {
                     i32_, u32_, f32_ { 4 as u32 }
                     i64_, u64_, f64_ { 8 as u32 }
                     i128_, u128_ { 16 as u32 }
-                    ptr { if db.target_arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 } }
+                    ptr { self.pointer_bytes }
                 }
                 Shape.new(size, if size == 0 { 1 as u32 } else { size })
             }
@@ -239,6 +241,7 @@ scalar :: fn(db &Nexus, ty, node u32) Ty {
     match table.kind(ty) {
         unit, never { ret Ty.void_ }
         bool { ret Ty.i1 }
+        type_ { ret Ty.u32_ }
         untyped_int { ret Ty.i32_ }
         untyped_float { ret Ty.f64_ }
         ptr, func, array, struct_, nominal, union_ { ret Ty.ptr }
@@ -260,6 +263,21 @@ scalar :: fn(db &Nexus, ty, node u32) Ty {
             ret Ty.void_
         }
     }
+}
+
+constant_stride :: fn(db &Nexus, ty, node u32) u64 {
+    if aggregate(db, ty) { ret 8 }
+    if ty == types.ty_id_untyped_int() { ret 8 }
+    result := scalar(db, ty, node)
+    size := @import("pods/keel/ops").bytes(result, @sizeof(&u8) as u32) as u64
+    if size > 8 { ret 8 }
+    size
+}
+
+read_constant :: fn(address &u8, size u64) u64 {
+    value: u64 = 0
+    @memcpy(&value as &u8, address, size)
+    value
 }
 
 align_up :: fn(size, align u32) u32 {

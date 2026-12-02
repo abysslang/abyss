@@ -1,0 +1,202 @@
+interp :: @import("./interp")
+native :: @import("./native")
+host :: @import("./host")
+ffi :: @import("./ffi")
+abi :: @import("pods/keel/abi_types")
+air :: @import("pods/keel/program")
+Ty :: @import("pods/keel/ops").Ty
+Symbol :: interp.Symbol
+FfiKind :: ffi.FfiKind
+Program :: air.Program
+mem :: @import("std/mem")
+sys :: @import("std/sys")
+env :: @import("std/env")
+
+Host :: struct {
+    scope      &u8
+    dirs       Vec(host.HostDirSlot)
+    signatures Vec(&u32)
+    names      Vec(&u8)
+
+    new :: fn() Self {
+        .{
+            scope: 0 as &u8
+            dirs: Vec(host.HostDirSlot).new()
+            signatures: Vec(&u32).new()
+            names: Vec(&u8).new()
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        for slot in self.dirs.iter_ref() {
+            if slot.active { slot.dir.close() }
+        }
+        for signature in self.signatures { mem.free(signature as &u8) }
+        self.signatures.destroy()
+        for name in self.names { mem.free(name) }
+        self.names.destroy()
+        self.dirs.destroy()
+        native.ffi_destroy(self.scope)
+    }
+
+    c_name :: fn(self &Self, symbol Symbol, name Str) &u8 {
+        if symbol == Symbol.none { ret 0 as &u8 }
+        index := symbol as u64
+        while self.names.len <= index { self.names.push(0 as &u8) }
+        value := self.names.get(index)
+        if value != (0 as &u8) { ret value }
+        value = mem.malloc(name.len + 1)
+        @memcpy(value, name.ptr, name.len)
+        value[name.len] = 0
+        self.names.set(index, value)
+        value
+    }
+
+    signature :: fn(self &Self, program &Program, key u32) &u32 {
+        if key == 0 { interp.fail("missing C function signature") }
+        while self.signatures.len <= key as u64 { self.signatures.push(0 as &u32) }
+        value := self.signatures.get(key as u64)
+        if value != (0 as &u32) { ret value }
+        words := Vec(u32).new()
+        append_signature(program, &words, program.abi_type(key))
+        self.signatures.set(key as u64, words.ptr)
+        words.ptr
+    }
+}
+
+append_signature :: fn(program &air.Program, words &Vec(u32), signature abi.Type) {
+    words.push(signature.count)
+    append_type(program, words, signature.inner)
+    for index in Range.new(0, signature.count as i32) {
+        append_type(program, words, program.abi_field(signature, index as u32).ty)
+    }
+}
+
+append_type :: fn(program &air.Program, words &Vec(u32), key u32) {
+    ty := program.abi_type(key)
+    kind := match ty.kind {
+        pointer { FfiKind.pointer }
+        function { FfiKind.callback }
+        record { FfiKind.record }
+        scalar {
+            match ty.scalar {
+                void_ { FfiKind.unit }
+                i1, u8_ { FfiKind.u8_ }
+                i8_ { FfiKind.i8_ }
+                i16_ { FfiKind.i16_ }
+                u16_ { FfiKind.u16_ }
+                i32_ { FfiKind.i32_ }
+                u32_ { FfiKind.u32_ }
+                i64_ { FfiKind.i64_ }
+                u64_ { FfiKind.u64_ }
+                f32_ { FfiKind.f32_ }
+                f64_ { FfiKind.f64_ }
+                ptr { FfiKind.pointer }
+                else { FfiKind.invalid }
+            }
+        }
+        else { FfiKind.invalid }
+    }
+    words.push(kind as u32)
+    if kind == FfiKind.callback {
+        append_signature(program, words, ty)
+    } else if kind == FfiKind.record {
+        words.push(ty.count)
+        for index in Range.new(0, ty.count as i32) {
+            append_type(program, words, program.abi_field(ty, index as u32).ty)
+        }
+    }
+}
+
+callback :: fn(scope &&u8, context &u8, entry u32, args &u64, count u32) u64 {
+    machine := context as &interp.Machine
+    symbol := entry as Symbol
+    signature := machine.program.abi_type(machine.program.get(symbol).abi_signature)
+    result := machine.program.abi_type(signature.inner)
+    words: [256]u128
+    start: u64 = 0
+    if result.indirect() {
+        words[0] = (
+            native.ffi_alloc(scope, interp.abi_size(machine.program, signature.inner) as u64) as u64
+        ) as u128
+        start = 1
+    }
+    for index in Range.new(0, count as i32) {
+        words[start + index as u64] = args[index as u64] as u128
+    }
+    value := machine.run(symbol, Slice(u128).new(&words[0], start + count as u64))
+    if start == 1 { words[0] as u64 } else { value as u64 }
+}
+
+dispatch :: fn(
+    context &u8
+    state &u8
+    symbol Symbol
+    address u64
+    key u32
+    args Slice(u128)
+) u128 {
+    runtime := context as &Host
+    machine := state as &interp.Machine
+    program := machine.program
+    name := if symbol == Symbol.none { Str.empty() } else { program.get(symbol).name }
+    if symbol != Symbol.none and program.get(symbol).header.len != 0 {
+        interp.fail("C headers are unavailable during interpretation")
+    }
+    if key == 0 {
+        if symbol == Symbol.none { interp.fail("missing C function signature") }
+        ret native.ffi_symbol_address(runtime.c_name(symbol, name)) as u128
+    }
+    signature := program.abi_type(key)
+    result := program.abi_type(signature.inner)
+    start: u64 = if result.indirect() { 1 } else { 0 }
+    if args.len != signature.count as u64 + start or signature.count > 255 {
+        interp.fail("invalid foreign call")
+    }
+    words: [255]u64
+    for index in Range.new(0, signature.count as i32) {
+        position := index as u64
+        raw := args.ptr[position + start] as u64
+        param := program.abi_type(program.abi_field(signature, index as u32).ty)
+        if param.kind == abi.Kind.function and raw & interp.tag_mask() != 0 {
+            raw = (raw & ~interp.tag_mask()) | ((1 as u64) << 63)
+        }
+        words[position] = raw
+    }
+    raw_args := &words[0]
+    if symbol != Symbol.none {
+        if name.eq("malloc") { ret (mem.malloc(words[0]) as u64) as u128 }
+        if name.eq("realloc") { ret (mem.realloc(words[0] as &u8, words[1]) as u64) as u128 }
+        if name.eq("free") {
+            mem.free(words[0] as &u8)
+            ret 0
+        }
+        if name.eq("abyss_process_arg_count") { ret env.Env.args_len() as u128 }
+        if name.eq("abyss_process_arg") { ret (env.Env.arg(words[0] as i32) as u64) as u128 }
+        if name.eq("abyss_process_args") { ret (env.abyss_process_args() as u64) as u128 }
+        if name.eq("abyss_process_set_args") {
+            env.abyss_process_set_args(words[0] as i32, words[1] as &&u8)
+            ret 0
+        }
+        value := sys.host_call(name, raw_args)
+        if value.is_some() { ret value.value as u128 }
+        value = host.dispatch_host_call(&runtime.dirs, name, raw_args)
+        if value.is_some() { ret value.value as u128 }
+    }
+    cname := runtime.c_name(symbol, name)
+    invoke: native.Callback = callback
+    value := native.ffi_call(
+        &runtime.scope
+        invoke
+        machine as &u8
+        cname
+        address
+        runtime.signature(program, key)
+        raw_args
+    )
+    if start == 1 {
+        @memcpy(args.ptr[0] as &u8, value as &u8, interp.abi_size(program, signature.inner) as u64)
+        ret 0
+    }
+    value as u128
+}

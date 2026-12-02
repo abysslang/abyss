@@ -70,6 +70,7 @@ lower :: fn(
     cache &Vec(u32)
     scratch &Vec(abi.Field)
     ty, node u32
+    interpreted bool
 ) u32 {
     ensure_u32(cache, ty as u64)
     found := cache.get(ty as u64)
@@ -82,6 +83,7 @@ lower :: fn(
     start_mark := scratch.len
     native := storage.native(db, ty)
     if native != storage.hir_none() {
+        if interpreted { db.type_error(node, "C headers require a hosted native target") }
         require_headers(db, node)
         value.kind = abi.Kind.header
         value.name = db.native_type_name(native)
@@ -90,13 +92,13 @@ lower :: fn(
         match table.kind(ty) {
             ptr {
                 value.kind = abi.Kind.pointer
-                value.inner = lower(db, air, cache, scratch, table.payload(ty), node)
+                value.inner = lower(db, air, cache, scratch, table.payload(ty), node, interpreted)
                 {}
             }
             struct_, nominal {
                 value.kind = abi.Kind.record
                 for pair in table.get_struct_fields(ty).chunks(2) {
-                    child := lower(db, air, cache, scratch, pair.get(1), node)
+                    child := lower(db, air, cache, scratch, pair.get(1), node, interpreted)
                     scratch.push(.{ ty: child, name: Str.empty() })
                 }
             }
@@ -104,22 +106,41 @@ lower :: fn(
                 value.kind = abi.Kind.union_
                 for item in table.union_members(ty) {
                     scratch.push(
-                        .{ ty: lower(db, air, cache, scratch, item, node), name: Str.empty() }
+                        .{
+                            ty: lower(db, air, cache, scratch, item, node, interpreted)
+                            name: Str.empty()
+                        }
                     )
                 }
             }
             array {
                 value.kind = abi.Kind.array
-                value.inner = lower(db, air, cache, scratch, table.get_array_type(ty), node)
+                value.inner = lower(
+                    db
+                    air
+                    cache
+                    scratch
+                    table.get_array_type(ty)
+                    node
+                    interpreted
+                )
                 value.count = table.get_array_len(ty)
                 {}
             }
             func {
                 value.kind = abi.Kind.function
-                value.inner = lower(db, air, cache, scratch, table.func_return(ty), node)
+                value.inner = lower(
+                    db
+                    air
+                    cache
+                    scratch
+                    table.func_return(ty)
+                    node
+                    interpreted
+                )
                 for param in table.func_params(ty) {
                     if param == types.ty_id_type() { cont }
-                    child := lower(db, air, cache, scratch, param, node)
+                    child := lower(db, air, cache, scratch, param, node, interpreted)
                     if child == 0 { cont }
                     scratch.push(.{ ty: child, name: Str.empty() })
                 }

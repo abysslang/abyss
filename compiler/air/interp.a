@@ -1,0 +1,520 @@
+ops :: @import("pods/keel/ops")
+id :: @import("pods/keel/id")
+air :: @import("pods/keel/program")
+Function :: @import("pods/keel/ir").Function
+abi :: @import("pods/keel/abi_types")
+mem :: @import("std/mem")
+sys :: @import("std/sys")
+
+Ty :: ops.Ty
+Op :: ops.Op
+Val :: id.Val
+Inst :: id.Inst
+Symbol :: id.Symbol
+Edge :: id.Edge
+Program :: air.Program
+
+fail :: fn(message Str) {
+    sys.write_stderr("AIR interpreter: ")
+    sys.write_stderr(message)
+    sys.write_stderr("\n")
+    #sys.fall
+}
+
+bits :: fn(T type, value T) u128 {
+    word: u128 = 0
+    @memcpy(&word as &u8, &value as &u8, @sizeof(T))
+    word
+}
+
+decode :: fn(T type, word u128) T {
+    value: T
+    @memcpy(&value as &u8, &word as &u8, @sizeof(T))
+    value
+}
+
+width :: fn(ty Ty) u32 {
+    if ty == Ty.ptr { @sizeof(&u8) as u32 * 8 } else { ops.bits(ty) }
+}
+
+mask :: fn(count u32) u128 {
+    if count == 128 { ret ~(0 as u128) }
+    if count == 64 { ret (~(0 as u64)) as u128 }
+    if count < 64 { ret (((1 as u64) << count as u64) - 1) as u128 }
+    ((1 as u128) << count as u128) - 1
+}
+
+signed :: fn(word u128, count u32) i128 {
+    shift := (128 - count) as u128
+    ((word << shift) as i128) >> shift as i128
+}
+
+float_op :: fn(T type, op Op, left, right T) u128 {
+    match op {
+        iadd { bits(T, left + right) }
+        sub { bits(T, left - right) }
+        mul { bits(T, left * right) }
+        div { bits(T, left / right) }
+        neg { bits(T, -left) }
+        eq { (left == right) as u128 }
+        ne { (left != right) as u128 }
+        lt { (left < right) as u128 }
+        le { (left <= right) as u128 }
+        gt { (left > right) as u128 }
+        ge { (left >= right) as u128 }
+        else { fail("invalid floating point operation"), 0 as u128 }
+    }
+}
+
+from_float :: fn(T type, value T, target Ty) u128 {
+    if target == Ty.f64_ { ret bits(f64, value as f64) }
+    if target == Ty.f32_ { ret bits(f32, value as f32) }
+    if target == Ty.i1 { ret (value != (0 as T)) as u128 }
+    word := if ops.signed(target) { (value as i128) as u128 } else { value as u128 }
+    word & mask(width(target))
+}
+
+cast :: fn(source, target Ty, word u128) u128 {
+    if target == source { ret word }
+    if source == Ty.f32_ { ret from_float(f32, decode(f32, word), target) }
+    if source == Ty.f64_ { ret from_float(f64, decode(f64, word), target) }
+    if target == Ty.i1 { ret (word != 0) as u128 }
+    is_signed := ops.signed(source)
+    if target == Ty.f32_ {
+        ret bits(f32, if is_signed { signed(word, width(source)) as f32 } else { word as f32 })
+    }
+    if target == Ty.f64_ {
+        ret bits(f64, if is_signed { signed(word, width(source)) as f64 } else { word as f64 })
+    }
+    value := if is_signed { signed(word, width(source)) as u128 } else { word }
+    value & mask(width(target))
+}
+
+arithmetic :: fn(op Op, ty Ty, left, right u128) u128 {
+    if ty == Ty.f32_ { ret float_op(f32, op, decode(f32, left), decode(f32, right)) }
+    if ty == Ty.f64_ { ret float_op(f64, op, decode(f64, left), decode(f64, right)) }
+    count := width(ty)
+    is_signed := ops.signed(ty)
+    shift := right & (count - 1) as u128
+    result := match op {
+        iadd { left + right }
+        sub { left - right }
+        mul { left * right }
+        eq { (left == right) as u128 }
+        ne { (left != right) as u128 }
+        lt {
+            (
+                if is_signed { signed(left, count) < signed(right, count) } else { left < right }
+            ) as u128
+        }
+        le {
+            (
+                if is_signed { signed(left, count) <= signed(right, count) } else { left <= right }
+            ) as u128
+        }
+        gt {
+            (
+                if is_signed { signed(left, count) > signed(right, count) } else { left > right }
+            ) as u128
+        }
+        ge {
+            (
+                if is_signed { signed(left, count) >= signed(right, count) } else { left >= right }
+            ) as u128
+        }
+        band { left & right }
+        bor { ~(~left & ~right) }
+        bxor { left ^ right }
+        shl { left << shift }
+        shr {
+            if is_signed { (signed(left, count) >> shift as i128) as u128 } else { left >> shift }
+        }
+        neg { 0 - left }
+        invert { ~left }
+        rol { if shift == 0 { left } else { (left << shift) ^ (left >> (count as u128 - shift)) } }
+        div, rem {
+            if right == 0 { fail("integer division by zero") }
+            if is_signed {
+                if left == ((1 as u128) << (count - 1) as u128) and right == mask(count) {
+                    fail("signed division overflow")
+                }
+                dividend := signed(left, count)
+                divisor := signed(right, count)
+                if op == Op.div { (dividend / divisor) as u128 } else {
+                    (dividend % divisor) as u128
+                }
+            } else if op == Op.div { left / right } else { left % right }
+        }
+        else { fail("invalid arithmetic operation"), 0 as u128 }
+    }
+    result & mask(count)
+}
+
+Foreign :: fn(context, state &u8, symbol Symbol, address u64, key u32, args Slice(u128)) u128
+
+Machine :: struct {
+    program   &Program
+    addresses Vec(u64)
+    ext       &u8
+    foreign   Foreign
+    frames    Vec(&Frame)
+    depth     u64
+
+    new :: fn(program &Program, ext &u8, foreign Foreign) Self {
+        .{
+            program: program
+            addresses: Vec(u64).empty()
+            ext: ext
+            foreign: foreign
+            frames: Vec(&Frame).empty()
+            depth: 0
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        for symbol in Range.new(1, self.addresses.len as i32) {
+            if self.program.get(symbol as Symbol).kind == air.Kind.global {
+                mem.free(self.addresses.get(symbol as u64) as &u8)
+            }
+        }
+        self.addresses.destroy()
+        for frame in self.frames {
+            frame.destroy()
+            mem.free(frame as &u8)
+        }
+        self.frames.destroy()
+    }
+
+    address :: fn(self &Self, symbol Symbol) u64 {
+        index := symbol as u64
+        while self.addresses.len <= index { self.addresses.push(0) }
+        cached := self.addresses.get(index)
+        if cached != 0 { ret cached }
+        decl := self.program.get(symbol)
+        result := match decl.kind {
+            function { tag(symbol) }
+            external {
+                self.foreign(self.ext, self as &u8, symbol, 0, 0, Slice(u128).empty()) as u64
+            }
+            data { decl.bytes.ptr as u64 }
+            global {
+                size := if decl.layout == 0 { decl.size } else {
+                    abi_size(self.program, decl.layout)
+                }
+                pointer := mem.malloc(if size == 0 { 1 as u64 } else { size as u64 })
+                mem.mem_set(pointer, 0, size as u64)
+                pointer as u64
+            }
+        }
+        self.addresses.set(index, result)
+        result
+    }
+
+    run :: fn(self &Self, symbol Symbol, args Slice(u128)) u128 {
+        decl := self.program.get(symbol)
+        if decl.kind == air.Kind.external {
+            ret self.foreign(self.ext, self as &u8, symbol, 0, decl.abi_signature, args)
+        }
+        if decl.body == 0 or decl.count as u64 != args.len { fail("invalid call") }
+        if self.depth == self.frames.len {
+            frame := mem.malloc(@sizeof(Frame)) as &Frame
+            *frame = Frame.new()
+            self.frames.push(frame)
+        }
+        frame := self.frames.get(self.depth)
+        self.depth = self.depth + 1
+        body := self.program.functions.ptr_at((decl.body - 1) as u64)
+        frame.prepare(body.value_count() + 1)
+        for position in Range.new(0, decl.count as i32) {
+            param := body.parameter(id.Block.entry, position as u32)
+            frame.regs.ptr[param as u64] = normalize(
+                body.value_type(param)
+                args.ptr[position as u64]
+            )
+        }
+        result := execute(self, body, frame)
+        self.depth = self.depth - 1
+        result
+    }
+}
+
+normalize :: fn(ty Ty, value u128) u128 {
+    count := width(ty)
+    if count == 0 { ret value }
+    value & mask(count)
+}
+
+Shape :: struct {
+    size, align, offset u32
+    new :: fn(size, align, offset u32) Self { .{ size: size, align: align, offset: offset } }
+}
+
+aligned :: fn(size, align u32) u32 {
+    (size + align - 1) & (0 - align)
+}
+
+abi_shape :: fn(program &air.Program, key, field u32) Shape {
+    ty := program.abi_type(key)
+    match ty.kind {
+        scalar {
+            size := ops.bytes(ty.scalar, @sizeof(&u8) as u32)
+            Shape.new(size, if size == 0 { 1 as u32 } else { size }, 0)
+        }
+        pointer, function {
+            size := @sizeof(&u8) as u32
+            Shape.new(size, size, 0)
+        }
+        array {
+            item := abi_shape(program, ty.inner, 0)
+            Shape.new(item.size * ty.count, item.align, 0)
+        }
+        record, union_ {
+            size: u32 = 0
+            align: u32 = 1
+            offset: u32 = 0
+            for position in Range.new(0, ty.count as i32) {
+                item := abi_shape(program, program.abi_field(ty, position as u32).ty, 0)
+                if ty.kind == abi.Kind.record {
+                    size = aligned(size, item.align)
+                    if position as u32 == field { offset = size }
+                    size = size + item.size
+                } else if item.size > size {
+                    size = item.size
+                }
+                if item.align > align { align = item.align }
+            }
+            if ty.kind == abi.Kind.union_ {
+                offset = aligned(4, align)
+                size = aligned(size, align) + offset
+                if align < 4 { align = 4 }
+            }
+            Shape.new(aligned(size, align), align, offset)
+        }
+        header {
+            fail("C headers are unavailable during interpretation")
+            Shape.new(0, 1, 0)
+        }
+    }
+}
+
+abi_size :: fn(program &air.Program, key u32) u32 {
+    abi_shape(program, key, 0).size
+}
+
+tag :: fn(symbol Symbol) u64 {
+    tag_mask() | symbol as u64
+}
+
+tag_mask :: fn() u64 {
+    (1 as u64) << ((@sizeof(&u8) * 8) - 1)
+}
+
+Allocation :: struct {
+    address  &u8
+    capacity u64
+}
+
+Frame :: struct {
+    regs    Vec(u128)
+    storage Vec(Allocation)
+    scratch Vec(u128)
+
+    new :: fn() Self {
+        .{ regs: Vec(u128).empty(), storage: Vec(Allocation).empty(), scratch: Vec(u128).empty() }
+    }
+
+    prepare :: fn(self &Self, count u64) {
+        self.regs.reserve(count)
+        self.regs.ptr[0] = 0
+    }
+
+    stack :: fn(self &Self, value Val, size, align u32) &u8 {
+        index := value as u64
+        if index >= self.storage.len {
+            prev := self.storage.len
+            count := index + 1 - prev
+            self.storage.reserve(count)
+            mem.mem_set((self.storage.ptr + prev) as &u8, 0, count * @sizeof(Allocation))
+            self.storage.len = index + 1
+        }
+        needed := size as u64 + align as u64
+        slot := self.storage.ptr_at(index)
+        if slot.capacity < needed {
+            slot.address = mem.realloc(slot.address, needed)
+            slot.capacity = needed
+        }
+        ((slot.address as u64 + align as u64 - 1) & (0 - align as u64)) as &u8
+    }
+
+    destroy :: fn(self &Self) {
+        for slot in self.storage {
+            if slot.capacity != 0 { mem.free(slot.address) }
+        }
+        self.storage.destroy()
+        self.scratch.destroy()
+        self.regs.destroy()
+    }
+
+    grow :: fn(self &Self, count u64) {
+        if count > self.scratch.len {
+            self.scratch.reserve(count - self.scratch.len)
+            self.scratch.len = count
+        }
+    }
+
+    transfer :: fn(self &Self, body &Function, edge Edge) Inst {
+        target := body.edge_target(edge)
+        count := body.argument_count(edge)
+        regs := self.regs.ptr
+        if count == 1 {
+            regs[body.parameter(target, 0) as u64] = regs[body.argument(edge, 0) as u64]
+        } else if count != 0 {
+            self.grow(count as u64)
+            for position in Range.new(0, count as i32) {
+                self.scratch.ptr[position as u64] = regs[body.argument(
+                    edge
+                    position as u32
+                ) as u64]
+            }
+            for position in Range.new(0, count as i32) {
+                regs[body.parameter(
+                    target
+                    position as u32
+                ) as u64] = self.scratch.ptr[position as u64]
+            }
+        }
+        body.first_inst(target)
+    }
+}
+
+execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
+    regs := frame.regs.ptr
+    inst := body.first_inst(id.Block.entry)
+    while inst != Inst.none {
+        op := body.opcode(inst)
+        result := body.result(inst)
+        first := if body.operand_count(inst, op) != 0 {
+            body.operand_at(inst, op, 0)
+        } else { Val.none }
+        left := regs[first as u64]
+        if op == Op.jump or op == Op.branch {
+            edge: u64 = if op == Op.branch and left == 0 { 1 } else { 0 }
+            inst = frame.transfer(body, body.successor(inst, edge))
+            cont
+        }
+        if op == Op.ret_ { ret left }
+        value := match op {
+            constant { normalize(body.value_type(result), body.constant_bits(inst) as u128) }
+            iadd, sub, mul, div, rem, eq, ne, lt, le, gt, ge, band, bor, bxor, shl, shr {
+                arithmetic(
+                    op
+                    body.value_type(first)
+                    left
+                    regs[body.operand_at(inst, op, 1) as u64]
+                )
+            }
+            neg, invert { arithmetic(op, body.value_type(first), left, 0) }
+            rol { arithmetic(op, body.value_type(first), left, body.payload(inst, 1) as u128) }
+            cast { cast(body.value_type(first), body.value_type(result), left) }
+            select {
+                pos: u64 = if left != 0 { 1 } else { 2 }
+                regs[body.operand_at(inst, op, pos) as u64]
+            }
+            address { machine.address(body.payload(inst, 0) as Symbol) as u128 }
+            offset {
+                index := body.operand_at(inst, op, 1)
+                step := cast(body.value_type(index), Ty.u64_, regs[index as u64]) as u64
+                (((left as u64 + step * body.payload(inst, 2) as u64) as &u8) as u64) as u128
+            }
+            stack {
+                raw := body.payload(inst, 0)
+                shape := if body.payload(inst, 2) != 0 { abi_shape(machine.program, raw, 0) } else {
+                    Shape.new(raw, body.payload(inst, 1), 0)
+                }
+                pointer := frame.stack(result, shape.size, shape.align)
+                (pointer as u64) as u128
+            }
+            load {
+                word: u128 = 0
+                size := ops.bytes(body.value_type(result), @sizeof(&u8) as u32) as u64
+                @memcpy(&word as &u8, left as &u8, size)
+                word
+            }
+            store {
+                src := body.operand_at(inst, op, 1)
+                size := ops.bytes(body.value_type(src), @sizeof(&u8) as u32) as u64
+                @memcpy(left as &u8, &regs[src as u64] as &u8, size)
+                0 as u128
+            }
+            copy, copy_bytes {
+                source := regs[body.operand_at(inst, op, 1) as u64] as &u8
+                size := if op == Op.copy { body.payload(inst, 2) as u64 } else {
+                    regs[body.operand_at(inst, op, 2) as u64] as u64
+                }
+                if size != 0 { @memcpy(left as &u8, source, size) }
+                0 as u128
+            }
+            zero {
+                raw := body.payload(inst, 1)
+                size := if body.payload(inst, 2) != 0 {
+                    abi_size(machine.program, raw) as u64
+                } else {
+                    raw as u64
+                }
+                if size != 0 { mem.mem_set(left as &u8, 0, size) }
+                0 as u128
+            }
+            call, call_indirect {
+                key := body.payload(inst, 0)
+                start: u64 = if op == Op.call { 0 } else { 1 }
+                count := body.operand_count(inst, op) - start
+                frame.grow(count)
+                cursor: u64 = 0
+                while cursor < count {
+                    frame.scratch.ptr[cursor] = regs[body.operand_at(
+                        inst
+                        op
+                        start + cursor
+                    ) as u64]
+                    cursor = cursor + 1
+                }
+                args := Slice(u128).new(frame.scratch.ptr, count)
+                if op == Op.call {
+                    normalize(body.value_type(result), machine.run(key as Symbol, args))
+                } else if (left as u64 & tag_mask()) != 0 {
+                    machine.run((left as u64 & ~tag_mask()) as Symbol, args)
+                } else {
+                    normalize(
+                        body.value_type(result)
+                        machine.foreign(
+                            machine.ext
+                            machine as &u8
+                            Symbol.none
+                            left as u64
+                            key
+                            args
+                        )
+                    )
+                }
+            }
+            jump, branch, ret_ { 0 as u128 }
+            trap { fail("trap"), 0 as u128 }
+            abi_size { abi_size(machine.program, body.payload(inst, 0)) as u128 }
+            abi_field {
+                abi_shape(
+                    machine.program
+                    body.payload(inst, 0)
+                    body.payload(inst, 1)
+                ).offset as u128
+            }
+            c_value {
+                fail("C headers are unavailable during interpretation")
+                0 as u128
+            }
+        }
+        if result != Val.none { regs[result as u64] = value }
+        inst = body.next_inst(inst)
+    }
+    fail("unterminated basic block")
+    0
+}

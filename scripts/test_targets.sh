@@ -45,6 +45,19 @@ printf 'linux\nfalse\nfalse\n64\n' > "${WORK_DIR}/expected"
 "${WORK_DIR}/linux" > "${WORK_DIR}/actual"
 cmp "${WORK_DIR}/expected" "${WORK_DIR}/actual"
 
+cat > "${WORK_DIR}/host_comptime.a" <<'ABYSS'
+host_length :: extern "strlen" fn(text &u8) u64
+
+length :: cmpt { host_length(c"host binding") }
+
+main :: fn() i32 {
+    buffer: [(length == 12) as u32]u8 = .[42]
+    buffer[0] as i32 - 42
+}
+ABYSS
+"${COMPILER}" r "${WORK_DIR}/host_comptime.a"
+"${COMPILER}" b --target wasi -O0 "${WORK_DIR}/host_comptime.a" "${WORK_DIR}/host_wasi.c"
+
 cat > "${WORK_DIR}/args.a" <<'ABYSS'
 Env :: @import("std/env").Env
 

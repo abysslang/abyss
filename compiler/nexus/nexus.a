@@ -6,8 +6,6 @@ fall :: @import("std/sys").fall
 ir :: @import("compiler/hir")
 type_defs :: @import("compiler/types")
 unification :: @import("compiler/unify")
-VmCodeGen :: @import("compiler/vm/codegen").VmCodeGen
-Vm :: @import("compiler/vm/vm").Vm
 pool :: @import("./pool")
 
 MonoFunc :: struct {
@@ -157,9 +155,8 @@ Nexus :: struct {
     const_status              pool.PoolU32
     const_vals                pool.PoolU64
     comptime_depth            u32
+    comptime_air              &u8
     comptime_arena            Arena
-    comptime_cg               &VmCodeGen
-    comptime_vm               &Vm
     new :: fn() Self {
         .{
             hir: ir.HirTable.new()
@@ -209,9 +206,8 @@ Nexus :: struct {
             const_status: pool.PoolU32.new()
             const_vals: pool.PoolU64.new()
             comptime_depth: 0
+            comptime_air: 0 as &u8
             comptime_arena: Arena.new(65536)
-            comptime_cg: 0 as &VmCodeGen
-            comptime_vm: 0 as &Vm
         }
     }
 
@@ -843,20 +839,6 @@ Nexus :: struct {
             ret 0
         }
         self.const_vals.get(hir_id)
-    }
-
-    init_comptime :: fn(self &Self) {
-        if self.comptime_cg != (0 as &VmCodeGen) {
-            ret
-        }
-        cg_mem := self.comptime_arena.alloc(@sizeof(VmCodeGen)) as &VmCodeGen
-        *cg_mem = VmCodeGen.new(&self.comptime_arena)
-        cg_mem.init_types(&self.types, &self.comptime_arena)
-        self.comptime_cg = cg_mem
-
-        vm_mem := self.comptime_arena.alloc(@sizeof(Vm)) as &Vm
-        *vm_mem = Vm.new()
-        self.comptime_vm = vm_mem
     }
 
     add_file_source :: fn(self &Self, source Str) u32 {

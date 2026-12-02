@@ -7,7 +7,10 @@ sys :: @import("std/sys")
 c99 :: @import("pods/keel/target/c99")
 x86_64 :: @import("pods/keel/target/x86_64")
 air :: @import("compiler/air/lower")
+interp :: @import("compiler/air/interp")
+foreign :: @import("compiler/air/foreign")
 profile :: @import("pods/keel/profile")
+opt :: @import("pods/keel/opt/pipeline")
 Phase :: profile.Phase
 
 system_malloc :: extern "malloc" fn(size u64) &u8
@@ -28,8 +31,6 @@ Engine :: @import("compiler/engine").Engine
 id_none :: @import("compiler/nexus/pool").id_none
 platform :: @import("compiler/platform")
 TyKind :: @import("compiler/types").TyKind
-vm_codegen :: @import("compiler/vm/codegen")
-Vm :: @import("compiler/vm/vm").Vm
 
 CompilerConfig :: struct {
     src_path     &u8
@@ -45,6 +46,7 @@ CompilerConfig :: struct {
     is_library   bool
     source_index i32
     profiling    profile.Mode
+    optimization opt.Level
     from_env :: fn() Self {
         argc := Env.args_len()
         src := Env.get_or(c"ABYSS_SRC", c"main.a")
@@ -59,6 +61,8 @@ CompilerConfig :: struct {
         arch := Maybe(target.Arch).none()
         library := false
         profiling := profile.Mode.off
+        optimization := opt.Level.o2
+        explicit_optimization := false
 
         pos_idx: i32 = 0
         source_index: i32 = 0
@@ -94,6 +98,13 @@ CompilerConfig :: struct {
                 hosted_obj = true
             } else if arg_str.eq("--library") {
                 library = true
+            } else if arg_str.len == 3 and arg_str.starts_with("-O") and arg_str.ptr[2] >= '0' and
+                arg_str.ptr[2] <= '3' {
+                optimization = (arg_str.ptr[2] - '0') as opt.Level
+                explicit_optimization = true
+            } else if arg_str.starts_with("-O") {
+                sys.write_stderr("expected -O0, -O1, -O2, or -O3\n")
+                #sys.fall
             } else if arg_str.eq("--profile") {
                 profiling = profile.Mode.text
             } else if arg_str.eq("--profile=tsv") {
@@ -189,6 +200,9 @@ CompilerConfig :: struct {
             is_library: library
             source_index: source_index
             profiling: profiling
+            optimization: if vm_run and not explicit_optimization { opt.Level.o0 } else {
+                optimization
+            }
         }
     }
 }
@@ -235,34 +249,35 @@ Driver :: struct {
         )
         sym_id := eng.build_entry(fid, executable)
 
+        program := air.lower_level(
+            &eng.nexus
+            self.arena
+            fid
+            sym_id
+            id_none()
+            self.config.optimization
+            self.config.is_vm_run
+        )
         if self.config.is_vm_run {
-            lower := profile.enter(Phase.backend_vm_lower)
-            vcg := vm_codegen.VmCodeGen.new(self.arena)
-            vcg.init_types(&eng.nexus.types, self.arena)
-            vbuilder := vm_codegen.VmCodeBuilder.new(&vcg)
-            vcg.abyss_main(sym_id)
-            eng.compile_vm(&vcg, &vbuilder, sym_id)
-            profile.leave(lower)
-            link := profile.enter(Phase.backend_vm_link)
-            vcg.finish_linking()
-            profile.leave(link)
             profile.stop()
             profile.report(self.arena)
-            vm := Vm.new()
+            runtime := foreign.Host.new()
+            dispatch: interp.Foreign = foreign.dispatch
+            machine := interp.Machine.new(&program, &runtime as &u8, dispatch)
             Env.shift_args(self.config.source_index)
-            if vcg.globals_entry != id_none() {
-                vm.run(&vcg.chunk, vcg.globals_entry)
-            }
-            status := vm.run(&vcg.chunk, vcg.main_entry)
-            vm.destroy()
-            vcg.destroy()
+            args := Slice(u128).empty()
+            if program.initializer != interp.Symbol.none { machine.run(program.initializer, args) }
+            status := machine.run(program.entry, args)
+            machine.destroy()
+            runtime.destroy()
+            program.destroy()
             if eng.nexus.types.kind(eng.nexus.types.func_return(eng.type_of(sym_id))) !=
                 TyKind.unit {
                 sys.exit_process(status as i32)
             }
             ret
         }
-        program := air.lower(&eng.nexus, self.arena, fid, sym_id, id_none())
+
         output := if self.config.emit_object {
             x86_64.emit(self.arena, &program, executable, self.config.hosted_obj)
         } else {

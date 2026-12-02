@@ -1,0 +1,351 @@
+lower :: @import("./lower")
+interp :: @import("./interp")
+foreign :: @import("./foreign")
+storage :: @import("./layout")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+platform :: @import("compiler/platform")
+profile :: @import("pods/keel/profile")
+opt :: @import("pods/keel/opt/pipeline")
+Ty :: @import("pods/keel/ops").Ty
+types :: @import("compiler/types")
+Phase :: profile.Phase
+hir :: @import("compiler/hir")
+id_none :: hir.hir_none
+decode_char_lit :: @import("compiler/lexer").decode_char_lit
+
+eval_const :: fn(db &Nexus, id u32) u64 {
+    timing := profile.enter(Phase.comptime_evaluate)
+    result := eval_const_impl(db, id)
+    profile.leave(timing)
+    result
+}
+
+eval_const_impl :: fn(db &Nexus, id u32) u64 {
+    if id == hir.hir_none() {
+        ret 0
+    }
+    if db.has_const_val(id) {
+        ret db.get_const_val(id)
+    }
+    k := db.hir.kind(id)
+    if k == hir.hir_kind.lit_int {
+        val := db.hir.lhs(id) as u64
+        db.set_const_val(id, val)
+        ret val
+    }
+    if k == hir.hir_kind.lit_bool_true {
+        db.set_const_val(id, 1)
+        ret 1
+    }
+    if k == hir.hir_kind.lit_bool_false {
+        db.set_const_val(id, 0)
+        ret 0
+    }
+    if k == hir.hir_kind.lit_char {
+        raw := db.interner.get(db.hir.lhs(id))
+        val: u64 = decode_char_lit(raw) as u64
+        db.set_const_val(id, val)
+        ret val
+    }
+    if db.get_node_type(id) == types.ty_id_type() {
+        c_ty := db.get_const_type(id)
+        if c_ty != types.ty_id_none() {
+            val := c_ty as u64
+            db.set_const_val(id, val)
+            ret val
+        }
+    }
+    if k == hir.hir_kind.k_cmpt {
+        child := db.hir.lhs(id)
+        val := eval_const(db, child)
+        db.set_const_val(id, val)
+        ret val
+    }
+    if k == hir.hir_kind.splice {
+        gen_id := db.hir.extra(id)
+        if gen_id != hir.hir_none() {
+            val := eval_const(db, gen_id)
+            db.set_const_val(id, val)
+            ret val
+        }
+    }
+    if k == hir.hir_kind.index {
+        lhs := db.hir.lhs(id)
+        idx := db.hir.rhs(id)
+        idx_val := eval_const(db, idx)
+        if db.hir.kind(lhs) == hir.hir_kind.array_init {
+            list_id := db.hir.lhs(lhs)
+            if list_id != hir.hir_none() {
+                elems := db.get_list(list_id)
+                if idx_val < (elems.len as u64) {
+                    elem_node := *(elems.ptr + idx_val)
+                    val := eval_const(db, elem_node)
+                    db.set_const_val(id, val)
+                    ret val
+                }
+            }
+        }
+        if db.hir.kind(lhs) == hir.hir_kind.ident {
+            sym_id := db.get_hir_symbol(lhs)
+            if sym_id != id_none() {
+                real_s := db.resolve_sym(sym_id)
+                hir_node := db.get_sym_hir(real_s)
+                if (hir_node != id_none()) and (db.hir.kind(hir_node) == hir.hir_kind.binding) {
+                    rhs := db.hir.extra(hir_node)
+                    if (rhs != hir.hir_none()) and (db.hir.kind(rhs) == hir.hir_kind.array_init) {
+                        list_id := db.hir.lhs(rhs)
+                        if list_id != hir.hir_none() {
+                            elems := db.get_list(list_id)
+                            if idx_val < (elems.len as u64) {
+                                elem_node := *(elems.ptr + idx_val)
+                                val := eval_const(db, elem_node)
+                                db.set_const_val(id, val)
+                                ret val
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if k == hir.hir_kind.ident {
+        sym_id := db.get_hir_symbol(id)
+        if sym_id != id_none() {
+            real_s := db.resolve_sym(sym_id)
+            hir_node := db.get_sym_hir(real_s)
+            if (hir_node != id_none()) and (hir_node != id) {
+                if db.has_const_val(hir_node) {
+                    val := db.get_const_val(hir_node)
+                    db.set_const_val(id, val)
+                    ret val
+                }
+                if db.hir.kind(hir_node) == hir.hir_kind.binding {
+                    rhs := db.hir.extra(hir_node)
+                    if rhs != hir.hir_none() {
+                        val := eval_const(db, rhs)
+                        db.set_const_val(id, val)
+                        ret val
+                    }
+                }
+            }
+            if db.get_node_type(id) == types.ty_id_type() {
+                c_type := db.get_const_type(id)
+                if c_type != types.ty_id_none() {
+                    val := c_type as u64
+                    db.set_const_val(id, val)
+                    ret val
+                }
+                if (hir_node != id_none()) and (hir_node != id) {
+                    c_ty := db.get_const_type(hir_node)
+                    if c_ty != types.ty_id_none() {
+                        val := c_ty as u64
+                        db.set_const_val(id, val)
+                        ret val
+                    }
+                }
+            }
+            hir_end := db.sym_hir_end(real_s)
+            if (hir_end != 0) and (hir_end != id_none()) {
+                b_id := hir_end - 1
+                if db.hir.kind(b_id) == hir.hir_kind.binding {
+                    rhs := db.hir.extra(b_id)
+                    if rhs != hir.hir_none() {
+                        val := eval_const(db, rhs)
+                        db.set_const_val(id, val)
+                        ret val
+                    }
+                }
+            }
+            if (real_s & 2147483648) != 0 {
+                b_id := real_s & 2147483647
+                if db.hir.kind(b_id) == hir.hir_kind.binding {
+                    rhs := db.hir.extra(b_id)
+                    if rhs != hir.hir_none() {
+                        val := eval_const(db, rhs)
+                        db.set_const_val(id, val)
+                        ret val
+                    }
+                }
+            }
+        }
+    }
+    folded := fold_hir(db, id, 12)
+    value := if folded.is_some() { folded.value } else { run(db, id) }
+    db.set_const_val(id, value)
+    value
+}
+
+opcodes :: @import("pods/keel/ops")
+Op :: opcodes.Op
+fold :: @import("pods/keel/opt/fold")
+k :: hir.hir_kind
+
+fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
+    if depth == 0 or node == id_none() { ret Maybe(u64).none() }
+    if db.has_const_val(node) { ret Maybe(u64).some(db.get_const_val(node)) }
+    table := &db.hir
+    kind := table.kind(node)
+    left := table.lhs(node)
+    right := table.rhs(node)
+    if kind == k.lit_int { ret Maybe(u64).some(left as u64) }
+    if kind == k.lit_char { ret Maybe(u64).some(decode_char_lit(db.interner.get(left)) as u64) }
+    if kind == k.lit_bool_true { ret Maybe(u64).some(1) }
+    if kind == k.lit_bool_false { ret Maybe(u64).some(0) }
+    if kind == k.unary_neg or kind == k.unary_not or kind == k.unary_bit_not or kind == k.cast {
+        source := db.get_node_type(left)
+        target := db.get_node_type(node)
+        if not integer(db, source) or not integer(db, target) { ret Maybe(u64).none() }
+        value := fold_hir(db, left, depth - 1)
+        if value.is_none() { ret value }
+        op := if kind == k.cast { Op.cast } else if kind == k.unary_neg { Op.neg } else {
+            Op.invert
+        }
+        input := if kind == k.cast and source == types.ty_id_untyped_int() and
+            (table.kind(left) == k.lit_int or table.kind(left) == k.lit_char) {
+            Ty.u64_
+        } else { storage.scalar(db, source, left) }
+        ret fold.unary(op, input, storage.scalar(db, target, node), value.value)
+    }
+    if kind == k.binary_and or kind == k.binary_or {
+        lhs := fold_hir(db, left, depth - 1)
+        if lhs.is_none() { ret lhs }
+        if (lhs.value == 0) == (kind == k.binary_and) { ret lhs }
+        ret fold_hir(db, right, depth - 1)
+    }
+    op := lower.binary_op(kind)
+    if op == Op.trap { ret Maybe(u64).none() }
+    source := db.get_node_type(left)
+    if not integer(db, source) or not integer(db, db.get_node_type(right)) {
+        ret Maybe(u64).none()
+    }
+    lhs := fold_hir(db, left, depth - 1)
+    if lhs.is_none() { ret lhs }
+    rhs := fold_hir(db, right, depth - 1)
+    if rhs.is_none() { ret rhs }
+    fold.binary(op, storage.scalar(db, source, left), lhs.value, rhs.value)
+}
+
+integer :: fn(db &Nexus, ty u32) bool {
+    kind := db.types.kind(ty)
+    kind == types.TyKind.int or kind == types.TyKind.uint or kind == types.TyKind.untyped_int or
+        kind == types.TyKind.bool or
+        kind == types.TyKind.enum_
+}
+
+Session :: struct {
+    module lower.Module
+    host foreign.Host
+    machine interp.Machine
+    lowered, global_count, metadata_count u64
+
+    create :: fn(db &Nexus) &Self {
+        arena := &db.comptime_arena
+        state := arena.alloc(@sizeof(Self)) as &Self
+        state.module = lower.Module.new(db, arena, platform.host_arch())
+        state.module.level = opt.Level.o0
+        state.module.comptime = true
+        state.module.interpreted = true
+        state.host = foreign.Host.new()
+        dispatch: interp.Foreign = foreign.dispatch
+        state.machine = interp.Machine.new(&state.module.air, &state.host as &u8, dispatch)
+        state.lowered = 0
+        state.global_count = 0
+        state.metadata_count = 0
+        state
+    }
+}
+
+run :: fn(db &Nexus, node u32) u64 {
+    lowering := profile.enter(profile.Phase.comptime_lower)
+    nested := db.comptime_depth != 0
+    state := db.comptime_air as &Session
+    if nested or state == (0 as &Session) {
+        state = Session.create(db)
+        if not nested { db.comptime_air = state as &u8 }
+    }
+    db.comptime_depth = db.comptime_depth + 1
+    module := &state.module
+    ty := db.get_node_type(node)
+    aggregate := storage.aggregate(db, ty)
+    if module.native_layout(ty) { db.type_error(node, "C headers require a hosted native target") }
+    scalar := if aggregate { Ty.void_ } else { storage.scalar(db, ty, node) }
+    pointer := Ty.ptr
+    signature := if aggregate { Slice(Ty).new(&pointer, 1) } else { Slice(Ty).empty() }
+    symbol := module.air.declare("$eval", signature, scalar, false)
+    ctx := lower.Context.new(module, ty, &module.locals, &module.local_kinds, &module.local_dirty)
+    entry := ctx.out.block_with_params(signature)
+    ctx.out.begin(entry)
+    if aggregate { ctx.return_slot = ctx.out.parameter(entry, 0) }
+    lower.mark_addressed(&ctx, node)
+    lower.returning(&ctx, node)
+    module.air.define(symbol, ctx.out)
+    while state.lowered < module.pending.len {
+        lower.lower_body(module, module.pending.get(state.lowered))
+        state.lowered = state.lowered + 1
+    }
+    init := lower.lower_initializers(
+        module
+        &state.lowered
+        &state.global_count
+        &state.metadata_count
+    )
+    profile.leave(lowering)
+    execution := profile.enter(profile.Phase.comptime_air)
+    empty := Slice(u128).empty()
+    if init != interp.Symbol.none { state.machine.run(init, empty) }
+    value := if aggregate {
+        address := db.comptime_arena.alloc(module.shape(ty, node).size as u64)
+        arg := (address as u64) as u128
+        state.machine.run(symbol, Slice(u128).new(&arg, 1))
+        pack(module, ty, node, address)
+    } else {
+        state.machine.run(symbol, empty) as u64
+    }
+    profile.leave(execution)
+    db.comptime_depth = db.comptime_depth - 1
+    value
+}
+
+pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
+    db := module.db
+    if not storage.aggregate(db, ty) {
+        result: u64 = 0
+        size := module.shape(ty, node).size as u64
+        if size > 8 { db.type_error(node, "compile-time result exceeds 64 bits") }
+        @memcpy(&result as &u8, address, size)
+        ret result
+    }
+    kind := db.types.kind(ty)
+    if kind == types.TyKind.array {
+        item := db.types.get_array_type(ty)
+        count := db.types.get_array_len(ty) as u64
+        stride := storage.constant_stride(db, item, node)
+        item_size := module.shape(item, node).size as u64
+        dest := module.arena.alloc(count * stride)
+        index: u64 = 0
+        while index < count {
+            value := pack(module, item, node, address + index * item_size)
+            @memcpy(dest + index * stride, &value as &u8, stride)
+            index = index + 1
+        }
+        ret dest as u64
+    }
+    if kind == types.TyKind.union_ {
+        tag: u32 = 0
+        @memcpy(&tag as &u8, address, 4)
+        member := db.types.union_members(ty).get(tag as u64)
+        result := module.arena.alloc(16) as &u64
+        result[0] = tag as u64
+        result[1] = pack(module, member, node, address + module.union_offset(ty, node) as u64)
+        ret result as u64
+    }
+    fields := db.types.get_struct_fields(ty)
+    result := module.arena.alloc(fields.len * 4) as &u64
+    index: u64 = 0
+    while index < fields.len {
+        field := module.field(ty, fields.get(index), node)
+        result[index / 2] = pack(module, field.ty, node, address + field.offset as u64)
+        index = index + 2
+    }
+    result as u64
+}

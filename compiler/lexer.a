@@ -585,6 +585,79 @@ lex_impl :: fn(stream &TokenStream, source Str, path Str) {
     stream.push(Tk.eof, lexer.cursor as u32, 0, Str.empty(), lexer.had_newline)
 }
 
+parse_float :: fn(s Str) f64 {
+    neg := false
+    idx: u64 = 0
+    if (s.len > 0) and (*(s.ptr) == '-') {
+        neg = true
+        idx = 1
+    }
+    int_part: f64 = 0.0
+    while idx < s.len {
+        c := *(s.ptr + idx)
+        if (c == '.') or (c == 'e') or (c == 'E') {
+            break
+        }
+        if (c >= '0') and (c <= '9') {
+            int_part = int_part * 10.0 + ((c - '0') as f64)
+        }
+        idx = idx + 1
+    }
+    frac_part: f64 = 0.0
+    frac_div: f64 = 1.0
+    if (idx < s.len) and (*(s.ptr + idx) == '.') {
+        idx = idx + 1
+        while idx < s.len {
+            c := *(s.ptr + idx)
+            if (c == 'e') or (c == 'E') {
+                break
+            }
+            if (c >= '0') and (c <= '9') {
+                frac_div = frac_div * 10.0
+                frac_part = frac_part + (((c - '0') as f64) / frac_div)
+            }
+            idx = idx + 1
+        }
+    }
+    res := int_part + frac_part
+    if (idx < s.len) and ((*(s.ptr + idx) == 'e') or (*(s.ptr + idx) == 'E')) {
+        idx = idx + 1
+        exp_neg := false
+        if idx < s.len {
+            if *(s.ptr + idx) == '-' {
+                exp_neg = true
+                idx = idx + 1
+            } else if *(s.ptr + idx) == '+' {
+                idx = idx + 1
+            }
+        }
+        exp_val: u64 = 0
+        while idx < s.len {
+            c := *(s.ptr + idx)
+            if (c >= '0') and (c <= '9') {
+                exp_val = exp_val * 10 + ((c - '0') as u64)
+            }
+            idx = idx + 1
+        }
+        if exp_val > 400 {
+            exp_val = 400
+        }
+        e_i: u64 = 0
+        while e_i < exp_val {
+            if exp_neg {
+                res = res / 10.0
+            } else {
+                res = res * 10.0
+            }
+            e_i = e_i + 1
+        }
+    }
+    if neg {
+        ret -res
+    }
+    res
+}
+
 decode_char_lit :: fn(raw Str) u32 {
     if raw.len < 3 {
         ret 0

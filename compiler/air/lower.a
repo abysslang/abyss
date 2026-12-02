@@ -17,9 +17,7 @@ Nexus :: @import("compiler/nexus/nexus").Nexus
 String :: @import("std/string").String
 Arena :: @import("std/allocator").Arena
 mem :: @import("std/mem")
-legacy :: @import("compiler/lower")
-parse_float :: @import("compiler/vm/codegen").parse_float
-vm :: @import("compiler/vm/codegen")
+parse_float :: @import("compiler/lexer").parse_float
 func_has_self :: @import("compiler/typer/fn").func_has_self
 reflection :: @import("compiler/typer/reflection")
 k :: hir.hir_kind
@@ -48,6 +46,9 @@ Lit :: struct {
 }
 
 Module :: struct {
+    level            opt.Level
+    comptime         bool
+    interpreted      bool
     db               &Nexus
     arena            &Arena
     air              Program
@@ -77,7 +78,7 @@ Module :: struct {
     sym_fields_name  u32
     sym_members_name u32
     sym_params_name  u32
-    new :: fn(db &Nexus, arena &Arena) Self {
+    new :: fn(db &Nexus, arena &Arena, arch Arch) Self {
         sym_cap := db.sym_count() as u64 + 16
         ty_cap := db.types.kinds.len + 16
         str_cap := db.interner.strings.len + 64
@@ -104,6 +105,9 @@ Module :: struct {
         local_kinds.len = sym_cap
         mem.mem_set(local_kinds.ptr as &u8, 0, sym_cap)
         .{
+            level: opt.Level.o2
+            comptime: false
+            interpreted: false
             db: db
             arena: arena
             air: Program.new()
@@ -114,7 +118,7 @@ Module :: struct {
             globals: Vec(Pending).new()
             metadata: Vec(Metadata).new()
             reflected: HashMap(u64, Symbol).new()
-            layout: LayoutCache.new(db.types.kinds.len)
+            layout: LayoutCache.new(db.types.kinds.len, arch)
             abi_types: abi_types
             abi_layouts: abi_layouts
             abi_scratch: Vec(AbiField).new()
@@ -196,7 +200,15 @@ Module :: struct {
     }
 
     abi_type :: fn(self &Self, ty, node u32) u32 {
-        abi.lower(self.db, &self.air, &self.abi_types, &self.abi_scratch, ty, node)
+        abi.lower(
+            self.db
+            &self.air
+            &self.abi_types
+            &self.abi_scratch
+            ty
+            node
+            self.interpreted
+        )
     }
 
     native_layout :: fn(self &Self, ty u32) bool {
@@ -256,6 +268,9 @@ Module :: struct {
         }
         global := db.global_var(real)
         if global != none() {
+            if self.comptime {
+                db.type_error(node, "mutable global cannot be accessed at compile time")
+            }
             ty := db.get_node_type(db.hir.lhs(global))
             name := db.interner.get(db.sym_name(real))
             key := if self.native_layout(ty) {
@@ -327,7 +342,10 @@ Module :: struct {
         decl.exported = db.is_extern_fn(func) and not external
         decl.foreign_module = db.extern_module(func)
         decl.header = db.extern_header(func)
-        if decl.header.len != 0 { abi.require_headers(db, func) }
+        if decl.header.len != 0 {
+            if self.interpreted { db.type_error(node, "C headers require a hosted native target") }
+            abi.require_headers(db, func)
+        }
         if external or decl.exported { decl.abi_signature = self.abi_type(signature, func) }
         self.symbols.set(real as u64, key)
         if not external { self.pending.push(.{ source: real, target: key }) }
@@ -411,10 +429,12 @@ Context :: struct {
             local_kinds.set(sym as u64, 0)
         }
         local_dirty.clear()
+        out := keel.Function.new()
+        out.fold_on_emit = module.level != opt.Level.o0
         .{
             module: module
             db: module.db
-            out: keel.Function.new()
+            out: out
             locals: locals
             local_kinds: local_kinds
             local_dirty: local_dirty
@@ -1152,9 +1172,9 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
         if kind == Kind.array {
             elem := db.types.get_array_type(ty)
             source_elem := db.types.get_array_type(source)
-            stride := vm.vm_element_size(&db.types, source_elem)
+            stride := storage.constant_stride(db, source_elem, node)
             for index in Range.new(0, db.types.get_array_len(ty) as i32) {
-                raw := legacy.read_vm_constant((bits + index as u64 * stride) as &u8, stride)
+                raw := storage.read_constant((bits + index as u64 * stride) as &u8, stride)
                 address := ctx.element(target, ctx.out.constant(Ty.u32_, index as u64), elem, node)
                 if storage.aggregate(db, elem) {
                     convert_constant(ctx, node, source_elem, elem, raw, address)
@@ -1280,6 +1300,9 @@ builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
     if name.eq("type_info") { ret reflection_address(ctx, node) }
     args := items(db, table.rhs(node))
     if name.eq("c_value") {
+        if ctx.module.interpreted {
+            db.type_error(node, "C headers require a hosted native target")
+        }
         abi.require_headers(db, node)
         header := ctx.module.air.text(db.interner.get(table.lhs(args.get(0))).trim_quotes())
         key := ctx.module.air.text(db.interner.get(table.lhs(args.get(1))).trim_quotes())
@@ -1319,7 +1342,13 @@ expr_into :: fn(ctx &Context, node u32, dest Val) Val {
     if node == none() or not ctx.open() { ret Val.none }
     db := ctx.db
     ty := db.get_node_type(node)
-    if ty == types.ty_id_type() and not db.has_const_val(node) { ret Val.none }
+    if ty == types.ty_id_type() {
+        if not ctx.module.comptime { ret Val.none }
+        target := db.get_const_type(node)
+        if target != types.ty_id_none() and db.hir.kind(node) != k.call {
+            ret ctx.out.constant(Ty.u32_, target as u64)
+        }
+    }
     if db.has_union_coerce(node) {
         target := db.get_union_coerce_ty(node)
         index := db.get_union_coerce_idx(node)
@@ -1777,14 +1806,14 @@ lower_globals :: fn(module &Module, lowered &u64) {
 
 lower_globals_impl :: fn(module &Module, lowered &u64) {
     if module.globals.len == 0 and module.metadata.len == 0 { ret }
-    module.air.initializer = module.air.declare("$init", Slice(Ty).empty(), Ty.void_, false)
-    sym_cap := module.db.sym_count() as u64 + 16
-    module.init_locals.reserve(sym_cap)
-    module.init_locals.len = sym_cap
-    mem.mem_set(module.init_locals.ptr as &u8, 0, sym_cap * @sizeof(Val))
-    module.init_kinds.reserve(sym_cap)
-    module.init_kinds.len = sym_cap
-    mem.mem_set(module.init_kinds.ptr as &u8, 0, sym_cap)
+    index: u64 = 0
+    prepared: u64 = 0
+    module.air.initializer = lower_initializers(module, lowered, &index, &prepared)
+}
+
+lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
+    if *index == module.globals.len and *prepared == module.metadata.len { ret Symbol.none }
+    target := module.air.declare("$init", Slice(Ty).empty(), Ty.void_, false)
     ctx := Context.new(
         module
         types.ty_id_unit()
@@ -1793,21 +1822,19 @@ lower_globals_impl :: fn(module &Module, lowered &u64) {
         &module.init_dirty
     )
     ctx.out.begin(ctx.out.block())
-    index: u64 = 0
-    prepared: u64 = 0
-    while index < module.globals.len or prepared < module.metadata.len or
+    while *index < module.globals.len or *prepared < module.metadata.len or
         *lowered < module.pending.len {
         if *lowered < module.pending.len {
             lower_body(module, module.pending.get(*lowered))
             *lowered = *lowered + 1
             cont
         }
-        if prepared < module.metadata.len {
-            lower_metadata(&ctx, module.metadata.get(prepared))
-            prepared = prepared + 1
+        if *prepared < module.metadata.len {
+            lower_metadata(&ctx, module.metadata.get(*prepared))
+            *prepared = *prepared + 1
             cont
         }
-        init := module.globals.get(index)
+        init := module.globals.get(*index)
         name := module.db.hir.lhs(init.source)
         node := module.db.hir.extra(init.source)
         mark_addressed(&ctx, node)
@@ -1815,21 +1842,40 @@ lower_globals_impl :: fn(module &Module, lowered &u64) {
         value := expr(&ctx, node)
         if not ctx.open() { storage.error(module.db, node, "global initializer cannot terminate") }
         ctx.write(module.db.get_node_type(name), node, address, value)
-        index = index + 1
+        *index = *index + 1
     }
     ctx.out.ret_void()
-    module.air.define(module.air.initializer, ctx.out)
+    module.air.define(target, ctx.out)
+    target
 }
 
 lower :: fn(db &Nexus, arena &Arena, file, entry, selected u32) Program {
+    lower_level(db, arena, file, entry, selected, opt.Level.o2, false)
+}
+
+lower_level :: fn(
+    db &Nexus
+    arena &Arena
+    file, entry, selected u32
+    level opt.Level
+    interpreted bool
+) Program {
     timing := profile.enter(Phase.backend_lower)
-    result := lower_impl(db, arena, file, entry, selected)
+    result := lower_impl(db, arena, file, entry, selected, level, interpreted)
     profile.leave(timing)
     result
 }
 
-lower_impl :: fn(db &Nexus, arena &Arena, file, entry, selected u32) Program {
-    module := Module.new(db, arena)
+lower_impl :: fn(
+    db &Nexus
+    arena &Arena
+    file, entry, selected u32
+    level opt.Level
+    interpreted bool
+) Program {
+    module := Module.new(db, arena, db.target_arch)
+    module.level = level
+    module.interpreted = interpreted
     if selected != none() {
         module.air.entry = module.register(selected, db.get_fn_node(selected))
     } else {
@@ -1862,8 +1908,22 @@ lower_impl :: fn(db &Nexus, arena &Arena, file, entry, selected u32) Program {
     }
     lower_globals(&module, &index)
     module.destroy_scratch()
-    opt.run(&module.air, if db.target_arch == Arch.wasm32 { 4 } else { 8 })
+    opt.run_level(&module.air, if db.target_arch == Arch.wasm32 { 4 } else { 8 }, level)
     module.air
+}
+
+iterator_is_ref :: fn(db &Nexus, ty_id u32) bool {
+    if ty_id == types.ty_id_none() or db.types.kind(ty_id) != Kind.nominal {
+        ret false
+    }
+    name_id := db.interner.intern(Str.of("RefIterator"))
+    ref_sym := db.find_symbol(db.core_prelude, name_id)
+    origin := db.types.nominal_origin(ty_id)
+    creator := db.types.get_nominal_creator_sym(origin)
+    if ref_sym == none() {
+        ret false
+    }
+    db.resolve_sym(creator) == db.resolve_sym(ref_sym)
 }
 
 for_loop :: fn(ctx &Context, node u32) {
@@ -1929,7 +1989,7 @@ for_loop :: fn(ctx &Context, node u32) {
             element := db.types.payload(ptr_type)
             address := ctx.element(pointer, offset, element, iter)
             item_ty := db.get_node_type(variables.get(position))
-            s_vals[val_count] = if legacy.iterator_is_ref(db, ty) { address } else {
+            s_vals[val_count] = if iterator_is_ref(db, ty) { address } else {
                 ctx.read(item_ty, iter, address, Val.none)
             }
             val_count = val_count + 1
@@ -2006,7 +2066,7 @@ for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
             element := db.types.payload(ptr_type)
             address := ctx.element(pointer, offset, element, iter)
             item_ty := db.get_node_type(variables.get(position))
-            value := if legacy.iterator_is_ref(db, ty) { address } else {
+            value := if iterator_is_ref(db, ty) { address } else {
                 ctx.read(item_ty, iter, address, Val.none)
             }
             h_vals.push(value)

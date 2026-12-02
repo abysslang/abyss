@@ -4,7 +4,7 @@ Engine :: @import("compiler/engine").Engine
 c_abi :: @import("compiler/c_abi")
 hir :: @import("compiler/hir")
 decode_char_lit :: @import("compiler/lexer").decode_char_lit
-eval_const :: @import("compiler/lower").eval_const
+eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
 id_none :: @import("compiler/nexus/pool").id_none
 reflection :: @import("compiler/typer/reflection")
@@ -725,22 +725,22 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
         #fall
     }
     tyck.synth_node(eng, len_node)
-    len_val := eval_const(db, len_node)
-    if len_val == 0 {
-        if tbl.kind(len_node) == hir.hir_kind.ident {
-            sym := db.get_hir_symbol(len_node)
-            if sym != id_none() {
-                real_s := db.resolve_sym(sym)
-                s_hir := db.get_sym_hir(real_s)
-                if (db.sym_tok_start(real_s) == id_none()) or
-                    ((s_hir != id_none()) and (tbl.kind(s_hir) == hir.hir_kind.arg)) {
-                    s := unify_ptr.tmp_slot()
-                    inf_ty := types_ptr.alloc_infer(s)
-                    db.set_const_type(id, inf_ty)
-                    ret inf_ty
-                }
+    if not db.is_const(len_node) and tbl.kind(len_node) == hir.hir_kind.ident {
+        sym := db.get_hir_symbol(len_node)
+        if sym != id_none() and db.binding_value(sym) == hir.hir_none() {
+            real_s := db.resolve_sym(sym)
+            s_hir := db.get_sym_hir(real_s)
+            if (db.sym_tok_start(real_s) == id_none()) or
+                ((s_hir != id_none()) and (tbl.kind(s_hir) == hir.hir_kind.arg)) {
+                s := unify_ptr.tmp_slot()
+                inf_ty := types_ptr.alloc_infer(s)
+                db.set_const_type(id, inf_ty)
+                ret inf_ty
             }
         }
+    }
+    len_val := eval_const(db, len_node)
+    if len_val == 0 {
         printf("\n[type error] array length must be a constant integer > 0\n       --> ", .())
         db.print_loc(len_node)
         print("")

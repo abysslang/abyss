@@ -43,6 +43,16 @@ if [[ ${ABYSS_TEST_OBJECT:-false} == true ]]; then
     cmp "$work/plain.o" "$work/detailed.o"
 fi
 
+for level in 0 1 2 3; do
+    "$compiler" b "-O$level" --profile=tsv "$work/main.a" "$work/level-$level.c" \
+        2>"$work/level-$level.tsv"
+    [[ $("$compiler" r "-O$level" "$work/main.a") == 22 ]]
+done
+if "$compiler" b -O4 "$work/main.a" "$work/invalid.c" 2>"$work/invalid.txt"; then
+    exit 1
+fi
+rg -q -- 'expected -O0, -O1, -O2, or -O3' "$work/invalid.txt"
+
 cat > "$work/clock.a" <<'ABYSS'
 time :: @import("std/time")
 
@@ -94,7 +104,7 @@ assert set(profile["phases"]) >= {
     "frontend/lex", "frontend/parse", "frontend/modules", "type/check",
     "type/check_match", "type/check_synth", "type/check_globals",
     "type/infer_templates", "type/infer_apply", "type/infer_rebuild",
-    "type/specialize", "comptime/vm", "backend/lower",
+    "type/specialize", "comptime/air", "backend/lower",
     "backend/mem2reg", "backend/fold", "backend/dce", "backend/cfg", "backend/c99_body",
 }
 assert all(row["inclusive_ns"] >= row["self_ns"] for row in profile["phases"].values())
@@ -102,8 +112,12 @@ assert not any(name.startswith("type/unify_") for name in profile["phases"])
 assert profile["phases"]["frontend/parse"]["allocated_bytes"] > 0
 assert parse_profile("abyss-profile\t1\nsummary\t1\t1\t1\t1\t0\n", False)["compile_ns"] == 1
 vm = parse_profile((work / "vm.tsv").read_text(), True)
-assert set(vm["phases"]) >= {"backend/vm_lower", "backend/vm_link"}
-assert "backend/c99" not in vm["phases"]
+assert set(vm["phases"]) >= {"backend/lower", "backend/functions", "comptime/air"}
+assert not {"backend/c99", "backend/optimize"} & set(vm["phases"])
+for level in range(4):
+    phases = parse_profile((work / f"level-{level}.tsv").read_text(), True)["phases"]
+    assert ("backend/optimize" in phases) == (level != 0)
+    assert phases["comptime/air"]["spans"] == profile["phases"]["comptime/air"]["spans"]
 elf = work / "elf.tsv"
 if elf.exists():
     native = parse_profile(elf.read_text(), True)
