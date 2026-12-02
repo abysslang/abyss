@@ -1,0 +1,42 @@
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+fs :: @import("std/fs")
+fall :: @import("std/sys").fall
+Engine :: @import("compiler/engine").Engine
+id_none :: @import("compiler/nexus/pool").id_none
+lower :: @import("compiler/air/lower").lower
+keel :: @import("pods/keel")
+process_mono_funcs :: @import("compiler/typer/tyck").process_mono_funcs
+
+main :: fn() {
+    if Env.args_len() < 2 { #fall }
+    arena := Arena.new(1024 * 1024 * 16)
+    engine := Engine.new(&arena)
+    path := Str.of(Env.arg(1))
+    file := engine.add_file(path, fs.read_file(&arena, path.ptr))
+    db := &engine.nexus
+    name := if Env.args_len() > 2 { Str.of(Env.arg(2)) } else { Str.empty() }
+    symbol := id_none()
+    entry := id_none()
+    if name.len != 0 {
+        symbol = db.find_local_symbol(file, db.interner.intern(name))
+        engine.ensure_resolved(symbol)
+        if db.get_fn_node(symbol) == id_none() {
+            printf("[air error] function '{}' not found\n", .(name))
+            #fall
+        }
+        process_mono_funcs(&engine)
+    } else {
+        root := db.find_local_symbol(file, db.interner.intern("main"))
+        entry = engine.build_entry(file, root != id_none())
+    }
+    program := lower(db, &arena, file, entry, symbol)
+    if name.len != 0 and program.air_single() {
+        keel.dump(name, program.functions.ptr_at(0))
+    } else {
+        keel.dump_program(&program)
+    }
+    program.destroy()
+    engine.destroy()
+    arena.destroy()
+}

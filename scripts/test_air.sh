@@ -6,7 +6,11 @@ work=$2
 source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "$work"
 
-"$compiler" --dump-air > "$work/demo.out"
+dump="$work/air_dump"
+"$compiler" b "$PWD/scripts/air_dump.a" "$dump.c"
+"${CC:-gcc}" -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 "$dump.c" -o "$dump"
+printf '%s\n' 'add :: fn(a, b i32) i32 { a + b }' > "$work/demo.a"
+"$dump" "$work/demo.a" add > "$work/demo.out"
 diff -u - "$work/demo.out" <<'AIR'
 air add
 b0(v0: i32, v1: i32):
@@ -20,7 +24,7 @@ sub :: fn(left, right i32) i32 { left - right }
 select :: fn(flag bool, left, right i32) i32 { if flag { left + right } else { right } }
 ABYSS
 
-"$compiler" --dump-air "$work/functions.a" sum > "$work/custom.out"
+"$dump" "$work/functions.a" sum > "$work/custom.out"
 diff -u - "$work/custom.out" <<'AIR'
 air sum
 b0(v0: i32, v1: i32, v2: i32):
@@ -29,7 +33,7 @@ b0(v0: i32, v1: i32, v2: i32):
   ret v4
 AIR
 
-"$compiler" --dump-air "$work/functions.a" select > "$work/select.out"
+"$dump" "$work/functions.a" select > "$work/select.out"
 diff -u - "$work/select.out" <<'AIR'
 air select
 b0(v0: i1, v1: i32, v2: i32):
@@ -41,19 +45,19 @@ b2:
   ret v2
 AIR
 
-"$compiler" --dump-air "$work/functions.a" > "$work/module.out"
+"$dump" "$work/functions.a" > "$work/module.out"
 grep -Fq 'air @1 sum(i32, i32, i32) -> i32' "$work/module.out"
 grep -Fq 'air @2 sub(i32, i32) -> i32' "$work/module.out"
 grep -Fq 'sub i32' "$work/module.out"
 grep -Fq 'air @3 select(i1, i32, i32) -> i32' "$work/module.out"
 
-if "$compiler" --dump-air "$work/functions.a" missing > "$work/missing.log" 2>&1; then
+if "$dump" "$work/functions.a" missing > "$work/missing.log" 2>&1; then
     exit 1
 fi
 grep -Fq "function 'missing' not found" "$work/missing.log"
 
 for name in diamond swap_loop folded; do
-    "$compiler" --dump-air "$PWD/tests/air_optimizations.a" "$name" > "$work/$name.air"
+    "$dump" "$PWD/tests/air_optimizations.a" "$name" > "$work/$name.air"
     if grep -Eq ' = (stack|load) |^  store ' "$work/$name.air"; then
         cat "$work/$name.air"
         exit 1
@@ -66,11 +70,11 @@ if grep -Eq ' = (iadd|mul|shr|cast) ' "$work/folded.air"; then
     cat "$work/folded.air"
     exit 1
 fi
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" escaped > "$work/escaped.air"
+"$dump" "$PWD/tests/air_optimizations.a" escaped > "$work/escaped.air"
 grep -Fq '= stack 4, align 4' "$work/escaped.air"
 grep -Fq '= load i32' "$work/escaped.air"
 
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" dce_chain > "$work/dce_chain.air"
+"$dump" "$PWD/tests/air_optimizations.a" dce_chain > "$work/dce_chain.air"
 if grep -Eq ' = (mul|xor|stack|load) |^  store ' "$work/dce_chain.air"; then
     cat "$work/dce_chain.air"
     exit 1
@@ -80,19 +84,19 @@ if [ "$(grep -cE '^b[0-9]+' "$work/dce_chain.air")" -ne 1 ]; then
     exit 1
 fi
 
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" dead_loop_var > "$work/dead_loop_var.air"
+"$dump" "$PWD/tests/air_optimizations.a" dead_loop_var > "$work/dead_loop_var.air"
 if ! grep -Eq '^b[1-9][0-9]*\(v[0-9]+: i32, v[0-9]+: i32\):$' "$work/dead_loop_var.air"; then
     cat "$work/dead_loop_var.air"
     exit 1
 fi
 
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" cfg_simplify > "$work/cfg_simplify.air"
+"$dump" "$PWD/tests/air_optimizations.a" cfg_simplify > "$work/cfg_simplify.air"
 if grep -Eq 'mul|invert|99' "$work/cfg_simplify.air"; then
     cat "$work/cfg_simplify.air"
     exit 1
 fi
 
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" keep_effects > "$work/keep_effects.air"
+"$dump" "$PWD/tests/air_optimizations.a" keep_effects > "$work/keep_effects.air"
 grep -Fq 'div i32' "$work/keep_effects.air"
 
 cat > "$work/prune.a" <<'ABYSS'
@@ -106,21 +110,21 @@ main :: fn() {
     print(a)
 }
 ABYSS
-"$compiler" --dump-air "$work/prune.a" > "$work/prune.air"
+"$dump" "$work/prune.a" > "$work/prune.air"
 if grep -Fq 'dead_helper' "$work/prune.air"; then
     cat "$work/prune.air"
     exit 1
 fi
 grep -Fq '= const i32 5' "$work/prune.air"
 
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" bounded_rotate > "$work/bounded_rotate.air"
+"$dump" "$PWD/tests/air_optimizations.a" bounded_rotate > "$work/bounded_rotate.air"
 grep -Fq '= select ' "$work/bounded_rotate.air"
 grep -Fq '= rol ' "$work/bounded_rotate.air"
 if grep -Eq '= (call|shl|shr) ' "$work/bounded_rotate.air"; then
     cat "$work/bounded_rotate.air"
     exit 1
 fi
-"$compiler" --dump-air "$PWD/tests/air_optimizations.a" quotient_pair > "$work/quotient_pair.air"
+"$dump" "$PWD/tests/air_optimizations.a" quotient_pair > "$work/quotient_pair.air"
 grep -Fq '= call ' "$work/quotient_pair.air"
 
 mkdir -p "$work/keel"

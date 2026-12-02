@@ -11,12 +11,11 @@ jit :: @import("pods/keel/target/jit")
 
 BUILD :: 1 as u32
 RUN :: 2 as u32
-DUMP :: 3 as u32
 Map :: (Str, Str)
 
 Config :: struct {
     command u32
-    source, output, symbol cli.Token
+    source, output cli.Token
     tail i32
     jit, interp, emit_object, hosted, library bool
     imports Vec(Str)
@@ -109,13 +108,11 @@ ARCH_NAMES :: "x86_64|aarch64|wasm32"
 PROFILE_NAMES :: "text|tsv|summary"
 
 parse :: fn(arena &Arena) Config {
-    commands: [3]Command = .[
+    commands: [2]Command = .[
         cli.Command.new(BUILD, "build", "b", "Compile source to C99 or an ELF object")
         cli.Command.new(RUN, "run", "r", "Run an Abyss program on the host").forwarding()
-        cli.Command.new(DUMP, "dump-air", "--dump-air", "Print the lowered AIR")
     ]
     output := cli.arg(Config, "output", "OUTPUT", "Output file (default: out.c or out.o)")
-    symbol := cli.arg(Config, "symbol", "SYMBOL", "Function to dump (default: entire module)")
     profiling := cli.value(
         Config
         Mode
@@ -125,7 +122,7 @@ parse :: fn(arena &Arena) Config {
         "Time phases"
         read_profile
     )
-    options: [14]Option = .[
+    options: [13]Option = .[
         cli.flag(Config, "jit", "--jit", "Run using the native JIT")
         cli.flag(Config, "interp", "--interp", "Run using the AIR interpreter (default)")
         cli.flag(Config, "emit_object", "--emit-obj", "Emit a Linux x86-64 ELF object")
@@ -139,14 +136,13 @@ parse :: fn(arena &Arena) Config {
         cli.repeated(Config, Map, "maps", "--map", "PREFIX=PATH", "Remap imports", read_map)
         cli.arg(Config, "source", "SOURCE", "Abyss source file (default: main.a)")
         output.in_command(BUILD)
-        symbol.in_command(DUMP)
     ]
     parser := Schema.new(
         "abyssc"
         "Compile and run Abyss programs"
         "abyssc target-aware"
-        Slice(Command).new(&commands[0], 3)
-        Slice(Option).new(&options[0], 14)
+        Slice(Command).new(&commands[0], 2)
+        Slice(Option).new(&options[0], 13)
     )
     config: Config = .{
         command: 0
@@ -158,7 +154,6 @@ parse :: fn(arena &Arena) Config {
         library: false
         source: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_SRC", c"main.a")))
         output: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_OUT", c"out.c")))
-        symbol: cli.Token.defaulted("")
         imports: Vec(Str).empty()
         maps: Vec(Map).empty()
         os: Maybe(target.Os).none()

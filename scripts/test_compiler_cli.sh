@@ -8,7 +8,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 
 "$compiler" --help > "$work/help"
 grep -Fq 'Usage: abyssc [COMMAND] [OPTIONS] [SOURCE]' "$work/help"
-grep -Fq 'dump-air, --dump-air' "$work/help"
 "$compiler" r -h > "$work/run-help"
 grep -Fq 'Usage: abyssc run [OPTIONS] [SOURCE] [-- ARGS...]' "$work/run-help"
 "$compiler" b --help > "$work/build-help"
@@ -46,6 +45,7 @@ reject() {
 }
 
 reject 'unknown option: --typo' b --typo
+reject 'unknown option: --dump-air' --dump-air
 reject 'unknown option: --guest' r "$source_file" --guest
 reject 'unexpected argument: extra' b "$source_file" "$work/no.c" extra
 reject 'missing value for --target' b --target

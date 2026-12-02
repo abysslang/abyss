@@ -89,10 +89,9 @@ branches can inline as value selections.
 
 Use `-O0` to skip builder folding and optimization passes, `-O1` for local and CFG optimizations without inlining, `-O2` for the default native pipeline, and `-O3` for larger inlining budgets. Direct runs default to `-O0`. Comptime always uses unoptimized AIR when it needs the interpreter. Use `./abyss bench --target elf -O0` to measure native emission at that level.
 
-To inspect Abyss IR (AIR), run `abyssc --dump-air main.a`. The compiler
-finishes type checking and AIR optimization, then prints function bodies as basic blocks and SSA values, along
-with globals and external declarations. Pass a function name after the path to inspect
-one function and its dependencies. AIR dumping does not execute the program.
+Keel's AIR dump functions print function bodies as basic blocks and SSA values,
+along with globals and external declarations. The compiler's AIR regression
+tests use these functions to inspect optimized programs.
 
 On Linux x86-64, Keel can also write a relocatable ELF object directly. Try it
 with this `main.a`:
