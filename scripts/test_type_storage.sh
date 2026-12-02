@@ -6,6 +6,7 @@ COMPILER="${1:-${ROOT_DIR}/abyssc}"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/type_storage.XXXXXX")
 SOURCE="${ROOT_DIR}/tests/compiler/type_storage.a"
 EXPECTED="${SOURCE%.a}.out"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 C_COMPILER="${ABYSS_C_COMPILER:-}"
 if [[ -z "${C_COMPILER}" ]]; then
     if command -v tcc >/dev/null 2>&1; then
@@ -30,6 +31,12 @@ timeout 10s "${WORK_DIR}/program" > "${WORK_DIR}/c.out"
 diff -u "${EXPECTED}" "${WORK_DIR}/c.out"
 timeout 30s "${COMPILER}" r "${SOURCE}" > "${WORK_DIR}/vm.out"
 diff -u "${EXPECTED}" "${WORK_DIR}/vm.out"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    for level in -O0 -O2; do
+        jit_run "${COMPILER}" "${level}" "${SOURCE}" > "${WORK_DIR}/jit-${level#-}.out"
+        diff -u "${EXPECTED}" "${WORK_DIR}/jit-${level#-}.out"
+    done
+fi
 if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then
     timeout 30s "${COMPILER}" b --emit-obj --hosted "${SOURCE}" "${WORK_DIR}/out.o"
     bash "${ROOT_DIR}/scripts/link_object.sh" "${WORK_DIR}/out.o" -o "${WORK_DIR}/elf-program"

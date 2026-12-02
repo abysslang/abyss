@@ -16,6 +16,7 @@ RESET='\033[0m'
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SEED_COMPILER="${ABYSS_COMPILER:-${ROOT_DIR}/abyssc}"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 
 GCC_FLAGS="-std=gnu99 -D_POSIX_C_SOURCE=200809L -O2"
 
@@ -126,6 +127,17 @@ if [[ "$(uname -sm)" == "Linux x86_64" ]]; then
     cmp "${PREV_OBJECT}" "${WORK_DIR}/final.o"
     TEST_COMPILER="${NATIVE_COMPILER}"
     echo "ELF fixed point verified."
+fi
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    for level in -O0 -O2; do
+        jit_run "${TEST_COMPILER}" "${level}" "${ROOT_DIR}/compiler/main.a" -- b \
+            "${ROOT_DIR}/compiler/main.a" "${WORK_DIR}/jit-${level#-}.c"
+        cmp "${WORK_DIR}/final.c" "${WORK_DIR}/jit-${level#-}.c"
+        jit_run "${TEST_COMPILER}" "${level}" "${ROOT_DIR}/compiler/main.a" -- b --emit-obj --hosted \
+            "${ROOT_DIR}/compiler/main.a" "${WORK_DIR}/jit-${level#-}.o"
+        cmp "${WORK_DIR}/final.o" "${WORK_DIR}/jit-${level#-}.o"
+    done
+    echo "JIT self-hosting verified against the C and ELF fixed points."
 fi
 bash "${ROOT_DIR}/scripts/test_compiler.sh" "${TEST_COMPILER}"
 

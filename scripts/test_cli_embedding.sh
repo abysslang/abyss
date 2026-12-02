@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="${1:-${ABYSS_COMPILER:-${ROOT_DIR}/abyssc}}"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/cli_embedding_test.XXXXXX")
 cp -r "${ROOT_DIR}/compiler" "${ROOT_DIR}/pods" "${WORK_DIR}/"
 mkdir "${WORK_DIR}/scripts"
@@ -21,6 +22,10 @@ cp "${COMPILER}" "${WORK_DIR}/abyssc"
     BEFORE=$(stat -c '%y' tmp/abyssc-current)
     timeout 30s ./abyss r program.a > actual.out
     diff -u expected.out actual.out
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        timeout -k 5s 30s ./abyss r --jit program.a > jit.out
+        diff -u expected.out jit.out
+    fi
     timeout 30s ./abyss br program.a > actual.out
     diff -u expected.out actual.out
     [[ "${BEFORE}" == "$(stat -c '%y' tmp/abyssc-current)" ]]

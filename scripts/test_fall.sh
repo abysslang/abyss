@@ -4,6 +4,7 @@ COMPILER="$1"
 C_COMPILER="$2"
 WORK_DIR="$3"
 SOURCE=tests/runtime/fall.a
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "${WORK_DIR}"
 printf '\n[fall] unfathomable.\n       at %s:8:5\n\n' "${SOURCE}" > "${WORK_DIR}/expected"
 
@@ -31,6 +32,10 @@ expect_failure() {
 
 expect_failure "${WORK_DIR}/fall"
 expect_failure "${COMPILER}" r "${SOURCE}"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    expect_failure "${COMPILER}" r --jit -O0 "${SOURCE}"
+    expect_failure "${COMPILER}" r --jit -O3 "${SOURCE}"
+fi
 if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then
     "${COMPILER}" b --emit-obj --hosted "${SOURCE}" "${WORK_DIR}/fall.o"
     bash scripts/link_object.sh "${WORK_DIR}/fall.o" -o "${WORK_DIR}/fall-elf"

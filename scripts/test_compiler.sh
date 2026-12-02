@@ -57,17 +57,39 @@ else
 fi
 
 SUITE_START=$(date +%s%3N)
-OBJECT_TEST=false
-if [[ "${ABYSS_TEST_WINE:-false}" != true && "$(uname -sm)" == "Linux x86_64" ]]; then
-    OBJECT_TEST=true
-fi
-export ABYSS_TEST_OBJECT="${OBJECT_TEST}"
+source "${ROOT_DIR}/scripts/test_backends.sh"
+OBJECT_TEST="${ABYSS_TEST_OBJECT}"
 SHARED_BACKENDS=C+VM
 NATIVE_BACKENDS=C
 if [[ "${OBJECT_TEST}" == true ]]; then
     SHARED_BACKENDS+=+ELF
     NATIVE_BACKENDS+=+ELF
 fi
+JIT_LEVELS=(-O0 -O2)
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    SHARED_BACKENDS+=+JIT
+    NATIVE_BACKENDS+=+JIT
+    if [[ "${FULL_TEST}" == true ]]; then JIT_LEVELS=(-O0 -O1 -O2 -O3); fi
+else
+    printf '  SKIP JIT (requires a native Linux x86-64 compiler)\n'
+fi
+
+match_diagnostic() {
+    local log=$1
+    local expected=$2
+    shift 2
+    [[ -s "${expected}" ]] || return 1
+    local status=0
+    "$@" > "${log}" 2>&1 || status=$?
+    if [[ ${status} -ne 1 ]]; then
+        printf 'Expected exit status 1, got %s\n' "${status}"
+        return 1
+    fi
+    local pattern
+    while IFS= read -r pattern || [[ -n "${pattern}" ]]; do
+        grep -Fq -- "${pattern}" "${log}" || return 1
+    done < "${expected}"
+}
 
 echo -e "${CYAN}========================================================================${RESET}"
 echo -e "${BOLD}   ABYSS TEST RUNNER${RESET}  ${DIM}(Backend: ${C_COMPILER} | Target: $(basename "${COMPILER}"))${RESET}"
@@ -197,6 +219,15 @@ while IFS= read -r TEST_FILE; do
                 continue
             fi
         fi
+        if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+            JIT_LOG="${CASE_DIR}/jit_compile.log"
+            if ! match_diagnostic "${JIT_LOG}" "${TEST_FILE%.a}.err" jit_run "${COMPILER}" "${TEST_FILE}"; then
+                printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[JIT] diagnostic mismatch${RESET}\n" "${TEST_NAME}"
+                cat "${JIT_LOG}"
+                FAILED=$((FAILED + 1))
+                continue
+            fi
+        fi
         CASE_END=$(date +%s%3N)
         CASE_MS=$((CASE_END - CASE_START))
         printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[Errors: %s]${RESET} ${DIM}(%sms)${RESET}\n" "${TEST_NAME}" "${SHARED_BACKENDS}" "${CASE_MS}"
@@ -273,6 +304,19 @@ while IFS= read -r TEST_FILE; do
                 continue
             fi
         fi
+        if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+            for level in "${JIT_LEVELS[@]}"; do
+                JIT_OUT="${CASE_DIR}/jit_${level#-}.out"
+                JIT_LOG="${CASE_DIR}/jit_${level#-}.log"
+                if ! jit_run "${COMPILER}" "${level}" "${TEST_FILE}" > "${JIT_OUT}" 2> "${JIT_LOG}" ||
+                    ! diff --strip-trailing-cr -u "${TEST_FILE%.a}.out" "${JIT_OUT}" >> "${JIT_LOG}"; then
+                    printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[JIT %s] execution or output mismatch${RESET}\n" "${TEST_NAME}" "${level}"
+                    cat "${JIT_LOG}" "${JIT_OUT}"
+                    FAILED=$((FAILED + 1))
+                    continue 2
+                fi
+            done
+        fi
         CASE_END=$(date +%s%3N)
         CASE_MS=$((CASE_END - CASE_START))
         printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[%s]${RESET} ${DIM}(%sms)${RESET}\n" "${TEST_NAME}" "${SHARED_BACKENDS}" "${CASE_MS}"
@@ -333,6 +377,18 @@ if [[ "${OBJECT_TEST}" == true && ( -z "${FILTER}" || object == *"${FILTER}"* ) 
     fi
 fi
 
+if [[ "${ABYSS_TEST_JIT}" == true && ( -z "${FILTER}" || jit == *"${FILTER}"* ) ]]; then
+    TOTAL=$((TOTAL + 1))
+    if bash "${ROOT_DIR}/scripts/test_jit.sh" "${COMPILER}" "${WORK_DIR}/jit"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[JIT]${RESET}\n" "jit_backend"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[JIT]${RESET}\n" "jit_backend"
+        printf '  JIT artifacts: %s\n' "${WORK_DIR}/jit"
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ "${ABYSS_TEST_WINE:-false}" != true && ( -z "${FILTER}" || profile == *"${FILTER}"* ) ]] &&
     command -v python3 >/dev/null; then
     TOTAL=$((TOTAL + 1))
@@ -355,6 +411,9 @@ if [[ -z "${FILTER}" ]]; then
     bash "${ROOT_DIR}/scripts/test_lexer.sh" "${COMPILER}"
     bash "${ROOT_DIR}/scripts/test_pods.sh" "${COMPILER}"
     if [[ "${FULL_TEST}" == true ]]; then
+        if [[ "${ABYSS_TEST_WINE:-false}" != true ]]; then
+            bash "${ROOT_DIR}/scripts/test_sonar.sh" "${COMPILER}"
+        fi
         bash "${ROOT_DIR}/scripts/test_reflection_codegen.sh" "${COMPILER}"
         bash "${ROOT_DIR}/scripts/test_targets.sh" "${COMPILER}"
         bash "${ROOT_DIR}/scripts/test_standalone.sh" "${COMPILER}"

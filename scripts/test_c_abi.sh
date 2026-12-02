@@ -9,6 +9,7 @@ mkdir -p "${ROOT_DIR}/tmp"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/extern_test.XXXXXX")
 export ABYSS_DEV="${ROOT_DIR}"
 CC="${ABYSS_FFI_CC:-gcc}"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 
 trap 'if [[ $? -ne 0 ]]; then printf "C ABI test artifacts: %s\n" "${WORK_DIR}" >&2; fi' EXIT
 
@@ -65,6 +66,13 @@ if [[ "${ABYSS_TEST_WINE:-false}" != true ]]; then
     python3 "${FIXTURES}/check_native.py" "${WORK_DIR}/exports.so" "${WORK_DIR}/fixture.so"
     timeout 10s env LD_PRELOAD="${WORK_DIR}/fixture.so" "${COMPILER}" r "${FIXTURES}/interop.a" > "${WORK_DIR}/vm.out"
     diff -u "${WORK_DIR}/expected" "${WORK_DIR}/vm.out"
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        for level in -O0 -O3; do
+            timeout -k 5s 30s env LD_PRELOAD="${WORK_DIR}/fixture.so" "${COMPILER}" r --jit "${level}" "${FIXTURES}/interop.a" > "${WORK_DIR}/jit.out"
+            diff -u "${WORK_DIR}/expected" "${WORK_DIR}/jit.out"
+            jit_run "${COMPILER}" "${level}" "${FIXTURES}/headers.a"
+        done
+    fi
 fi
 
 count=0
@@ -74,9 +82,11 @@ while IFS=$'\t' read -r name line message source; do
     printf '%s\n' "${source//|/$'\n'}" > "${case_file}"
     modes=(b r)
     if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then modes+=(elf); fi
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then modes+=(jit); fi
     for mode in "${modes[@]}"; do
         args=("${mode}")
         if [[ "${mode}" == elf ]]; then args=(b --emit-obj --hosted); fi
+        if [[ "${mode}" == jit ]]; then args=(r --jit); fi
         log="${WORK_DIR}/${name}.${mode}.log"
         status=0
         timeout 10s "${COMPILER}" "${args[@]}" "${case_file}" "${output}" > "${log}" 2>&1 || status=$?
@@ -106,4 +116,13 @@ fi
 
 backends=C+VM
 if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then backends+=+ELF; fi
-printf '  ✔ PASS  %-36s [%s; %s compile diagnostics per backend and one VM runtime diagnostic]\n' "extern_abi" "${backends}" "${count}"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    backends+=+JIT
+    status=0
+    jit_run "${COMPILER}" "${WORK_DIR}/missing.a" > "${WORK_DIR}/missing-jit.log" 2>&1 || status=$?
+    if [[ ${status} -ne 1 ]] || ! grep -Fq 'unresolved JIT symbol: abyss_no_such_test_symbol' "${WORK_DIR}/missing-jit.log"; then
+        cat "${WORK_DIR}/missing-jit.log" >&2
+        exit 1
+    fi
+fi
+printf '  ✔ PASS  %-36s [%s; %s compile diagnostics per backend]\n' "extern_abi" "${backends}" "${count}"

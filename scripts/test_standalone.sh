@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="${1:-${ABYSS_COMPILER:-${ROOT_DIR}/abyssc}}"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/standalone_test.XXXXXX")
 C_COMPILER="${ABYSS_C_COMPILER:-}"
 if [[ -z "${C_COMPILER}" ]]; then
@@ -36,6 +37,10 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
         "${C_COMPILER}" ${C_FLAGS} relocated.c -o relocated
         timeout 5s ./relocated > relocated.out
         diff -u "${TEST_FILE%.a}.out" relocated.out
+        if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+            env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit main.a > jit.out
+            diff -u "${TEST_FILE%.a}.out" jit.out
+        fi
     done
     cp "${ROOT_DIR}/tests/23_embedded_core.a" main.a
     mkdir -p std/collections core
@@ -43,6 +48,10 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
     printf 'this is invalid Abyss\n' > core/prelude.a
     timeout 30s ./abyssc main.a shadow.c
     cmp out.c shadow.c
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit main.a > shadow.out
+        diff -u "${ROOT_DIR}/tests/23_embedded_core.out" shadow.out
+    fi
     printf 'main :: fn() { @import("std/missing").Missing() }\n' > missing.a
     printf 'Missing :: fn() u32 { 99 }\n' > std/missing.a
     if timeout 30s ./abyssc missing.a missing.c > missing.log 2>&1; then
@@ -53,5 +62,11 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
     fi
     [[ ${STATUS} -eq 1 && ! -e missing.c ]]
     grep -q 'embedded module not found' missing.log
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        STATUS=0
+        env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit missing.a > missing-jit.log 2>&1 || STATUS=$?
+        [[ ${STATUS} -eq 1 ]]
+        grep -q 'embedded module not found' missing-jit.log
+    fi
 )
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Isolation]\033[0m\n" "standalone_compiler_isolation"

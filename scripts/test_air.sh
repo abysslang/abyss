@@ -3,6 +3,7 @@ set -euo pipefail
 
 compiler=$1
 work=$2
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "$work"
 
 "$compiler" --dump-air > "$work/demo.out"
@@ -122,16 +123,36 @@ fi
 "$compiler" --dump-air "$PWD/tests/air_optimizations.a" quotient_pair > "$work/quotient_pair.air"
 grep -Fq '= call ' "$work/quotient_pair.air"
 
+mkdir -p "$work/keel"
+cp -R "$PWD/pods/keel/." "$work/keel/"
 cat > "$work/edges.a" <<'ABYSS'
-keel :: @import("pods/keel")
-c99 :: @import("pods/keel/target/c99")
-mem2reg :: @import("pods/keel/opt/mem2reg")
+keel :: @import("./keel")
+c99 :: @import("./keel/target/c99")
+interp :: @import("./keel/target/interp")
+mem2reg :: @import("./keel/opt/mem2reg")
 fall :: @import("std/sys").fall
-abi :: @import("pods/keel/abi_types")
+abi :: @import("./keel/abi_types")
 Arena :: @import("std/allocator").Arena
 Os :: @import("core/target").Os
 Ty :: keel.Ty
 Val :: keel.Val
+Symbol :: keel.Symbol
+
+foreign_add :: fn(context, state &u8, symbol Symbol, address u64, key u32, args Slice(u128)) u128 {
+    *(context as &u128) + args.ptr[0]
+}
+
+check_binding :: fn() {
+    air := keel.Program.new()
+    ty := Ty.u64_
+    symbol := air.declare("add", Slice(Ty).new(&ty, 1), ty, true)
+    input: u128 = 17
+    offset: u128 = 25
+    machine := interp.Machine.with_foreign(&air, &offset as &u8, foreign_add)
+    if machine.run(symbol, Slice(u128).new(&input, 1)) != 42 { #fall }
+    machine.destroy()
+    air.destroy()
+}
 
 preserve :: fn() i32 {
     body := keel.Function.new()
@@ -148,6 +169,7 @@ preserve :: fn() i32 {
 
 main :: fn() {
     if preserve() != 0 { #fall }
+    check_binding()
     air := keel.Program.new()
     body := keel.Function.new()
     ty := Ty.i32_
@@ -174,6 +196,11 @@ main :: fn() {
     body.ret_value(body.binary(keel.Op.sub, left, right))
     symbol := air.declare("swap", Slice(Ty).empty(), ty, false)
     air.define(symbol, body)
+    air.entry = symbol
+    machine := interp.Machine.new(&air)
+    if machine.run_program(Slice(u128).empty()) != 1 { #fall }
+    machine.destroy()
+    air.entry = Symbol.none
     air.declarations.ptr_at(0).exported = true
     result := abi.Type.new(abi.Kind.scalar)
     result.scalar = ty
@@ -191,6 +218,10 @@ ABYSS
 "$compiler" b "$work/edges.a" "$work/emit_edges.c"
 "${CC:-gcc}" -std=gnu99 -O2 "$work/emit_edges.c" -o "$work/emit_edges"
 "$work/emit_edges" > "$work/edges.c"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "$compiler" -O2 "$work/edges.a" > "$work/edges-jit.c"
+    cmp "$work/edges.c" "$work/edges-jit.c"
+fi
 printf 'int main(void) { return swap() != 1; }\n' >> "$work/edges.c"
 "${CC:-gcc}" -std=gnu99 -O2 "$work/edges.c" -o "$work/edges"
 timeout 5s "$work/edges"

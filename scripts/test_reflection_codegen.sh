@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="${1:-${ROOT_DIR}/abyssc}"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/reflection_codegen.XXXXXX")
 cat > "${WORK_DIR}/format.a" <<'ABYSS'
 format :: @import("std/fmt")
@@ -64,6 +65,10 @@ gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 -Werror=implicit-function-declarati
 "${WORK_DIR}/program" > "${WORK_DIR}/actual.out"
 printf '__FMT_STATIC_OPEN__ [\n    7,\n    8,\n    9,\n] true __FMT_STATIC_CLOSE__ __FMT_APPEND_STATIC__ 7\n' > "${WORK_DIR}/expected.out"
 cmp "${WORK_DIR}/expected.out" "${WORK_DIR}/actual.out"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "${COMPILER}" -O3 "${WORK_DIR}/format.a" > "${WORK_DIR}/format.jit.out"
+    cmp "${WORK_DIR}/expected.out" "${WORK_DIR}/format.jit.out"
+fi
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Comptime]\033[0m\n" "format_and_reflection_metadata"
 cat > "${WORK_DIR}/wide.a" <<'ABYSS'
 print :: @import("std/io").print
@@ -79,6 +84,10 @@ gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 -Werror=implicit-function-declarati
 "${WORK_DIR}/wide" > "${WORK_DIR}/wide.out"
 printf '340282366920938463463374607431768211455\n-170141183460469231731687303715884105728\n' > "${WORK_DIR}/wide.expected"
 cmp "${WORK_DIR}/wide.expected" "${WORK_DIR}/wide.out"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "${COMPILER}" "${WORK_DIR}/wide.a" > "${WORK_DIR}/wide.jit.out"
+    cmp "${WORK_DIR}/wide.expected" "${WORK_DIR}/wide.jit.out"
+fi
 if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then
     "${COMPILER}" b --emit-obj --hosted "${WORK_DIR}/wide.a" "${WORK_DIR}/wide.o"
     bash "${ROOT_DIR}/scripts/link_object.sh" "${WORK_DIR}/wide.o" -o "${WORK_DIR}/wide-elf"
@@ -124,4 +133,26 @@ ABYSS
 "${COMPILER}" b "${WORK_DIR}/balance.a" "${WORK_DIR}/balance_program.c"
 gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 "${WORK_DIR}/balance_program.c" "${WORK_DIR}/allocator.c" -Wl,--wrap=malloc,--wrap=free -o "${WORK_DIR}/balance"
 "${WORK_DIR}/balance" > "${WORK_DIR}/balance.out"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    cat > "${WORK_DIR}/allocator_host.c" <<'C'
+#include <stdint.h>
+#include <stdlib.h>
+
+uint8_t *__real_malloc(uint64_t size) { return malloc(size); }
+void __real_free(uint8_t *ptr) { free(ptr); }
+C
+    gcc -std=gnu99 -fPIC -shared -Wl,--no-undefined "${WORK_DIR}/allocator.c" \
+        "${WORK_DIR}/allocator_host.c" -o "${WORK_DIR}/allocator.so"
+    cp "${WORK_DIR}/balance.a" "${WORK_DIR}/balance-jit.a"
+    cat >> "${WORK_DIR}/balance-jit.a" <<'ABYSS'
+
+counted_malloc :: extern "__wrap_malloc" fn(size u64) &u8
+counted_free :: extern "__wrap_free" fn(ptr &u8)
+guest_malloc :: extern "malloc" fn(size u64) &u8 { counted_malloc(size) }
+guest_free :: extern "free" fn(ptr &u8) { counted_free(ptr) }
+ABYSS
+    timeout -k 5s 30s env LD_PRELOAD="${WORK_DIR}/allocator.so" "${COMPILER}" r --jit -O3 \
+        "${WORK_DIR}/balance-jit.a" > "${WORK_DIR}/balance.jit.out"
+    cmp "${WORK_DIR}/balance.out" "${WORK_DIR}/balance.jit.out"
+fi
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Memory]\033[0m\n" "temporary_arena_allocation_balance"

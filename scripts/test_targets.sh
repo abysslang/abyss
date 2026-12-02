@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="$(realpath "$1")"
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 export ABYSS_DEV="${ABYSS_DEV:-${ROOT_DIR}}"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/target_test.XXXXXX")
 mkdir -p "${WORK_DIR}/platform" "${WORK_DIR}/sdk/pods/core"
@@ -44,6 +45,10 @@ if grep -q '^int main(' "${WORK_DIR}/wasi.c"; then exit 1; fi
 printf 'linux\nfalse\nfalse\n64\n' > "${WORK_DIR}/expected"
 "${WORK_DIR}/linux" > "${WORK_DIR}/actual"
 cmp "${WORK_DIR}/expected" "${WORK_DIR}/actual"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "${COMPILER}" "${WORK_DIR}/main.a" > "${WORK_DIR}/jit.out"
+    cmp "${WORK_DIR}/expected" "${WORK_DIR}/jit.out"
+fi
 
 cat > "${WORK_DIR}/host_comptime.a" <<'ABYSS'
 host_length :: extern "strlen" fn(text &u8) u64
@@ -56,6 +61,9 @@ main :: fn() i32 {
 }
 ABYSS
 "${COMPILER}" r "${WORK_DIR}/host_comptime.a"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "${COMPILER}" "${WORK_DIR}/host_comptime.a"
+fi
 "${COMPILER}" b --target wasi -O0 "${WORK_DIR}/host_comptime.a" "${WORK_DIR}/host_wasi.c"
 
 cat > "${WORK_DIR}/args.a" <<'ABYSS'
@@ -75,6 +83,11 @@ ABYSS
 status=0
 "${WORK_DIR}/args" first second || status=$?
 [[ "${status}" == 42 ]]
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    status=0
+    jit_run "${COMPILER}" "${WORK_DIR}/args.a" -- first second || status=$?
+    [[ "${status}" == 42 ]]
+fi
 
 cat > "${WORK_DIR}/library.a" <<'ABYSS'
 Env :: @import("std/env").Env
@@ -140,6 +153,10 @@ ABYSS
     "${COMPILER}" r --map alias=deps/probe/probe -I deps main.a > vm.out
     cmp expected native.out
     cmp expected vm.out
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        jit_run "${COMPILER}" --map alias=deps/probe/probe -I deps main.a > jit.out
+        cmp expected jit.out
+    fi
 )
 cat > "${WORK_DIR}/imports/relative.a" <<'ABYSS'
 main :: fn() {

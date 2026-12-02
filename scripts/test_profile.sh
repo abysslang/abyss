@@ -3,6 +3,7 @@ set -euo pipefail
 
 compiler=$1
 work=$2
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$work"
 
@@ -42,11 +43,18 @@ if [[ ${ABYSS_TEST_OBJECT:-false} == true ]]; then
     "$compiler" b --emit-obj --hosted --profile=tsv "$work/main.a" "$work/detailed.o" 2>"$work/elf.tsv"
     cmp "$work/plain.o" "$work/detailed.o"
 fi
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    [[ $(jit_run "$compiler" --profile=tsv "$work/main.a" 2>"$work/jit.tsv") == 22 ]]
+    [[ $(jit_run "$compiler" --profile=summary "$work/main.a" 2>"$work/jit-summary.tsv") == 22 ]]
+fi
 
 for level in 0 1 2 3; do
     "$compiler" b "-O$level" --profile=tsv "$work/main.a" "$work/level-$level.c" \
         2>"$work/level-$level.tsv"
     [[ $("$compiler" r "-O$level" "$work/main.a") == 22 ]]
+    if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+        [[ $(jit_run "$compiler" "-O$level" --profile=tsv "$work/main.a" 2>"$work/jit-$level.tsv") == 22 ]]
+    fi
 done
 if "$compiler" b -O4 "$work/main.a" "$work/invalid.c" 2>"$work/invalid.txt"; then
     exit 1
@@ -77,6 +85,9 @@ ABYSS
 "$compiler" b "$work/clock.a" "$work/clock.c"
 "${CC:-cc}" -std=gnu99 -D_POSIX_C_SOURCE=200809L "$work/clock.c" -o "$work/clock"
 "$work/clock"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    jit_run "$compiler" "$work/clock.a"
+fi
 
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root/scripts" python3 - "$work" <<'PY'
 from pathlib import Path
@@ -123,6 +134,19 @@ if elf.exists():
     native = parse_profile(elf.read_text(), True)
     assert set(native["phases"]) >= {"backend/elf_body", "backend/regalloc", "backend/elf_write"}
     assert native["allocated_bytes"] > 0
+jit = work / "jit.tsv"
+if jit.exists():
+    jit_default = parse_profile(jit.read_text(), True)
+    summary = parse_profile((work / "jit-summary.tsv").read_text(), False)
+    assert not summary["phases"]
+    for key in ("lines", "files", "source_bytes"):
+        assert jit_default[key] == summary[key] and summary[key] > 0
+    for level in range(4):
+        phases = parse_profile((work / f"jit-{level}.tsv").read_text(), True)["phases"]
+        assert {"backend/jit_emit", "backend/jit_load", "comptime/air"} <= set(phases)
+        assert ("backend/optimize" in phases) == (level != 0)
+        assert not {"backend/elf_write", "backend/c99"} & set(phases)
+    assert "backend/optimize" not in jit_default["phases"]
 PY
 
 for _ in 1 2; do

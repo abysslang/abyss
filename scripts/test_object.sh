@@ -3,10 +3,11 @@ set -euo pipefail
 
 compiler=$1
 work=$2
+source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "$work"
 
 cat > "$work/helper.a" <<'ABYSS'
-combine :: extern fn(a, b, c, d, e, f i32) i32 {
+combine_impl :: extern "combine" fn(a, b, c, d, e, f i32) i32 {
     a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6
 }
 ABYSS
@@ -46,6 +47,12 @@ ld -o "$work/main" "$work/main.o" "$work/helper.o"
 status=0
 timeout 5s "$work/main" || status=$?
 [[ "$status" == 42 ]]
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    cat "$work/main.a" "$work/helper.a" > "$work/linked-jit.a"
+    status=0
+    jit_run "$compiler" "$work/linked-jit.a" || status=$?
+    [[ "$status" == 42 ]]
+fi
 
 cat > "$work/float.a" <<'ABYSS'
 scale :: fn(x f64) f64 { x + 0.5 }
@@ -56,6 +63,11 @@ ld -o "$work/float" "$work/float.o"
 status=0
 timeout 5s "$work/float" || status=$?
 [[ "$status" == 1 ]]
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    status=0
+    jit_run "$compiler" "$work/float.a" || status=$?
+    [[ "$status" == 1 ]]
+fi
 
 cat > "$work/registers.a" <<'ABYSS'
 add :: extern fn(left, right i64) i64 { left + right }
@@ -94,6 +106,11 @@ ABYSS
 "$compiler" "${options[@]}" "$work/registers.a" "$work/registers.o"
 ld -o "$work/registers" "$work/registers.o"
 timeout 5s "$work/registers"
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    for level in -O0 -O1 -O2 -O3; do
+        jit_run "$compiler" "$level" "$work/registers.a"
+    done
+fi
 if command -v objdump > /dev/null; then
     add_code=$(objdump -d --disassemble=add "$work/registers.o")
     [[ "$add_code" == *addq* || "$add_code" == *$'\tadd '* ]]
@@ -102,7 +119,7 @@ fi
 
 cat > "$work/initialized.a" <<'ABYSS'
 value: i32 = 42
-stored :: extern fn() i32 { value }
+stored_impl :: extern "stored" fn() i32 { value }
 ABYSS
 cat > "$work/hosted.a" <<'ABYSS'
 stored :: extern fn() i32
@@ -125,3 +142,9 @@ bash "$(dirname "${BASH_SOURCE[0]}")/link_object.sh" "$work/hosted.o" "$work/ini
 status=0
 timeout 5s "$work/hosted" || status=$?
 [[ "$status" == 42 ]]
+if [[ "${ABYSS_TEST_JIT}" == true ]]; then
+    cat "$work/hosted.a" "$work/initialized.a" > "$work/hosted-jit.a"
+    status=0
+    jit_run "$compiler" "$work/hosted-jit.a" || status=$?
+    [[ "$status" == 42 ]]
+fi
