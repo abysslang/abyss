@@ -24,6 +24,17 @@ The installer downloads the latest release archive, extracts `abyssc`, `sonar`, 
 irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 | iex
 ```
 
+### From a local checkout
+
+On Linux, run these commands from the repository root:
+
+```sh
+./abyss install
+export PATH="$HOME/.abyss/bin:$PATH"
+```
+
+This installs `abyssc`, `sonar`, `abyssfmt`, and their bundled pods from your current checkout, including local changes. Use `ABYSS_INSTALL_DIR=/path/to/prefix ./abyss install` to keep a separate installation. Put that prefix’s `bin` directory on your `PATH` and export `ABYSS_INSTALL_DIR` so the tools can find its bundled pods.
+
 ### Verifying the installation
 
 Open a new terminal session and check that the tools respond:

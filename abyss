@@ -102,7 +102,43 @@ build_host_tool() {
         -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${output}.c" -o "${output}"
 }
 
+install_local() (
+    local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work
+    [[ "${prefix}" = /* ]] || prefix="${ORIG_PWD}/${prefix}"
+    prepare_compiler
+    work="$(mktemp -d "${ROOT_DIR}/tmp/install.XXXXXX")"
+    trap 'rm -rf -- "${work}"' EXIT
+
+    build_host_tool "${ROOT_DIR}/pods/sonar/main.a" "${work}/sonar" -O2 --map "json=${ROOT_DIR}/pods/json/json"
+    build_host_tool "${ROOT_DIR}/pods/fmt/main.a" "${work}/abyssfmt" -O3
+    tar --exclude=.abyss --exclude=.vendor -cf "${work}/pods.tar" pods
+
+    mkdir -p -- "${prefix}/bin"
+    tar -xf "${work}/pods.tar" -C "${prefix}"
+    install -m 755 -- "${COMPILER_BIN}" "${prefix}/bin/abyssc"
+    install -m 755 -- "${work}/sonar" "${work}/abyssfmt" "${prefix}/bin/"
+    printf 'Installed abyssc, sonar, and abyssfmt in %s/bin\n' "${prefix}"
+    case ":${PATH}:" in
+        *":${prefix}/bin:"*) ;;
+        *) printf 'For this shell: export PATH=%q:"$PATH"\n' "${prefix}/bin" ;;
+    esac
+)
+
 case "${CMD}" in
+    install)
+        case "${1:-}" in
+            -h|--help)
+                printf 'Usage: ./abyss install\nBuild from this checkout and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\n'
+                ;;
+            *)
+                if [ "$#" -ne 0 ]; then
+                    printf 'Usage: ./abyss install\n' >&2
+                    exit 1
+                fi
+                install_local
+                ;;
+        esac
+        ;;
     bench)
         export ABYSS_BENCH_CWD="${ORIG_PWD}"
         custom_compiler=false
@@ -414,6 +450,7 @@ EOF
         echo "  b [file]          Build in release mode (auto-rebuilds compiler if sources changed)"
         echo "  br [file]         Build and run in release mode"
         echo "  emit [args]       Run the compiler directly (supports --target, --arch and --library)"
+        echo "  install           Build and install the local toolchain (default: ~/.abyss)"
         echo "  fmt [--width N] [path]...  Format Abyss files or directories"
         echo "  b-fmt             Build standalone native abyssfmt binary"
         echo "  sonar             Run Sonar package manager (init, vendor, build, run)"
