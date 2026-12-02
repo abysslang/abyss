@@ -14,8 +14,8 @@ import tempfile
 import time
 import uuid
 
+from repo_history import HISTORY, ROOT, write_json
 
-ROOT = Path(__file__).resolve().parent.parent
 NS_PER_MS = 1_000_000
 NS_PER_SECOND = 1_000_000_000
 BYTES_PER_MIB = 1_048_576
@@ -155,21 +155,6 @@ def aggregate(runs, detailed_runs):
                 if allocation_available:
                     total["allocated_bytes"] = total.get("allocated_bytes", 0) + item["allocated_bytes"]
     return totals, phases, groups
-
-
-def write_json(path, value):
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(value, stream, indent=2, sort_keys=True, allow_nan=False)
-            stream.write("\n")
-        except BaseException:
-            temporary.unlink()
-            raise
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def daily_record(directory, day):
@@ -335,7 +320,8 @@ def main():
     parser.add_argument("--profile-runs", type=nonnegative, default=3, metavar="COUNT")
     parser.add_argument("--elf", action="store_true", help="benchmark a compiler built and linked from its own ELF output")
     parser.add_argument("--target", choices=("c99", "elf"), help="emission target; defaults to ELF with --elf and C99 otherwise")
-    parser.add_argument("--records", type=Path, default=ROOT / "benchmarks")
+    parser.add_argument("--records", type=Path, default=HISTORY / "benchmarks",
+                        help="record directory (default: .history/benchmarks)")
     parser.add_argument("--compiler", type=Path, default=os.environ.get("ABYSS_COMPILER") or ROOT / "tmp/abyssc-current")
     parser.add_argument("--library", action="store_true", help="compile a library instead of an executable")
     parser.add_argument("-O", dest="optimization", choices=("0", "1", "2", "3"), help="Keel optimization level")

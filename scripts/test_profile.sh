@@ -153,6 +153,11 @@ for _ in 1 2; do
     python3 "$root/scripts/bench.py" "$work/main.a" --runs 2 --warmup 1 --profile-runs 1 \
         --compiler "$compiler" --records "$work/records" >"$work/bench.log"
 done
+if git -C "$root" rev-parse --verify HEAD >/dev/null 2>&1; then
+    for _ in 1 2; do
+        "$root/abyss" overview --top 1 --records "$work/overview" >"$work/overview.log"
+    done
+fi
 if [[ ${ABYSS_TEST_OBJECT:-false} == true ]]; then
     python3 "$root/scripts/bench.py" "$work/main.a" --runs 2 --warmup 0 --profile-runs 0 --target elf \
         --compiler "$compiler" --records "$work/elf-records" >"$work/elf-bench.log"
@@ -167,6 +172,17 @@ from bench import archive
 
 work = Path(sys.argv[1])
 records = work / "records"
+overview = work / "overview"
+if overview.exists():
+    first, second = [json.loads(path.read_text()) for path in sorted(overview.glob("*/*.json"))]
+    assert first["total"] == second["total"]
+    assert second["total"]["lines"] == sum(row["lines"] for row in second["sections"].values())
+    assert second["sections"]["Compiler"]["lines"] > 0
+    assert any(row["path"] == "compiler/main.a" for row in second["files"])
+    output = (work / "overview.log").read_text()
+    largest = max(row["lines"] for row in second["files"] if row["section"] != "Docs")
+    assert sum(" lines " in line and f"{largest:,}" in line for line in output.splitlines()) == 1
+    assert f"Compared with {first['captured_at']}" in output
 display = (work / "bench.log").read_text()
 assert "\x1b" not in display
 assert all(title in display for title in ("ABYSS BENCHMARK", "DETAILED PROFILE", "GROUP TOTALS"))

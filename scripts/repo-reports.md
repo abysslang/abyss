@@ -1,4 +1,16 @@
-# Compiler benchmarks
+# Local repository reports
+
+Run `./abyss overview` to see file counts, physical lines, nonblank lines, and
+size for each part of the repository. The report counts source files, the root
+wrapper, and Markdown from the working tree. It skips ignored untracked files,
+deleted files, symlinks, and fixtures such as expected test output.
+
+The report ranks the largest source files by line count. Use `--top N` to change
+the number shown. Each run saves per-file metrics, totals, and the Git revision
+in `.history/overview/YYYY-MM-DD/` and compares line counts with the previous
+local snapshot.
+
+## Compiler benchmarks
 
 ```sh
 ./abyss bench
@@ -46,12 +58,16 @@ To profile a standalone compilation, use `abyssc b --profile main.a main.c`.
 and bytes. `--profile=summary` skips phase timers. In VM mode the report
 covers compilation and linking and excludes the program's execution.
 
-Every successful benchmark is saved to `benchmarks/runs/YYYY-MM-DD/<run-id>.json`.
-`benchmarks/YYYY-MM-DD.json` keeps the lowest mean compile time for each
+Every successful benchmark is saved to `.history/benchmarks/runs/YYYY-MM-DD/<run-id>.json`.
+`.history/benchmarks/YYYY-MM-DD.json` keeps the lowest mean compile time for each
 combination of source, host, compiler producer, and emission options. Dates are
 UTC. Each run compares its mean compile time with the existing best for today
 and the previous three UTC days when a matching record exists. A lower
 percentage means less wall time for the same workload. The records contain raw
 samples, phase totals, the Git revision, and the
-compiler's SHA-256. These machine-specific files are ignored by Git. Pass
-`--records DIR` to use another location.
+compiler's SHA-256.
+
+Git ignores the entire `.history/` directory. Both commands accept `--records DIR`
+to use another location. If an older checkout has records in `benchmarks/` and
+`.history/benchmarks/` does not yet exist, move the old directory there to keep
+the daily records and their run archives together.
