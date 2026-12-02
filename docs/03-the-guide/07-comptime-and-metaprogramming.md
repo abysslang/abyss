@@ -1,6 +1,6 @@
 # Comptime & Metaprogramming
 
-Metaprogramming in Abyss is ordinary Abyss code. The compiler contains a bytecode VM that runs `cmpt` expressions while type-checking, and a `#` operator that turns a compile-time `Str` into code at the exact point it appears.
+Metaprogramming in Abyss is ordinary Abyss code. The compiler folds simple `cmpt` expressions during type checking and interprets AIR for expressions that need execution. The `#` operator turns a compile-time `Str` into code at the exact point it appears.
 
 ```abyss
 SUM_TO_100 :: cmpt {

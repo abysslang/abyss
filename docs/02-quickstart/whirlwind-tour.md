@@ -308,7 +308,7 @@ Paths without a leading `./` or `../` resolve against the working directory and 
 ## 10. Running It
 
 ```sh
-# run instantly on the bytecode VM
+# interpret AIR directly
 abyssc r tour.a
 
 # emit C99 and build a native binary

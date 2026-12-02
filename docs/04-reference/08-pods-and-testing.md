@@ -176,7 +176,7 @@ main :: fn() {
 
 ## 5. The `simd` Pod
 
-`@import("simd")` provides fixed-width vectors and lane operations. `Simd(T, N)` is a generic vector with `N` compile-time lanes. The lane operations lower to native vector instructions, so emit C with `abyssc b` and link with `-lm`; the bytecode VM does not execute them:
+`@import("simd")` provides fixed-width vectors and lane operations. `Simd(T, N)` is a generic vector with `N` compile-time lanes. To use native vector instructions, emit C with `abyssc b` and link with `-lm`:
 
 ```abyss
 simd :: @import("simd")

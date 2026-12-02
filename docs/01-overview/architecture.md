@@ -1,6 +1,6 @@
 # Architecture
 
-Abyss is a self-hosted compiler with a bytecode VM for direct runs and compile-time evaluation, and a C99 backend for native output. Both paths start from typed HIR.
+Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for direct execution, C99 emission, and native ELF object emission.
 
 ---
 
@@ -18,18 +18,17 @@ Abyss is a self-hosted compiler with a bytecode VM for direct runs and compile-t
               ▼
    modules + symbols + type unification
               │
-      ┌───────┴────────┐
-      ▼                ▼
-     Bytecode        Keel AIR
-      │                │
-      ▼                ▼
-      VM            C99 output
+          Keel AIR (SSA)
+              │
+      ┌───────┼────────┐
+      ▼       ▼        ▼
+   interpret  C99      ELF
 ```
 
 1. **Lex and parse.** Each resolved file is tokenized and parsed into HIR nodes. Modules are parsed on demand, so a program only pays for what it imports.
 2. **Resolve modules and symbols.** `@import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
 3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. Errors point at the offending source location.
-4. **Execute or emit.** The VM path lowers typed HIR directly to bytecode. The native path lowers typed HIR to AIR, which Keel translates into a C99 translation unit.
+4. **Execute or emit.** One lowering builds AIR basic blocks and SSA values. The interpreter executes those blocks directly; Keel emits them as C99 or ELF.
 
 The runtime entry point is emitted by the compiler, not written by hand: hosted native builds route through `std/sys/process`, standalone WASI builds through `std/sys/start`, and both are ordinary Abyss source in `pods/std`.
 
@@ -45,11 +44,11 @@ The Abyss compiler stores the program differently:
 
 The payoff is a compiler that parses and type-checks fast enough to be invisible in the edit/run loop.
 
-## 3. The Bytecode VM
+## 3. Direct Execution and Comptime
 
-`abyssc r main.a` parses, type-checks, compiles to bytecode, and runs in one process. The same VM executes `cmpt` blocks and splices during type checking. Both paths emit bytecode directly, without building AIR or running optimization passes.
+`abyssc r main.a` parses, type-checks, lowers to AIR, and runs in one process. The register file is indexed by SSA value. Branches copy incoming block arguments in parallel, and repeated calls reuse frame storage.
 
-Native calls from the VM go through a runtime binding layer built on the platform's foreign-function interface, so `extern` declarations work under `abyssc r` as well as in emitted binaries.
+During type checking, simple scalar expressions fold directly from HIR. Other compile-time expressions lower to unoptimized AIR, share the functions already lowered in that compilation, and execute with host layout and foreign calls. Native emission uses the selected target layout. Supported `extern` declarations call into the host through the runtime binding layer; C header expressions require native emission.
 
 ## 4. Keel Backends
 
@@ -78,6 +77,8 @@ arguments. Slots with escaping addresses or incompatible memory accesses stay in
 memory. Keel revisits the CFG when these changes expose new simplifications and
 limits the amount of code copied by inlining. Short, side-effect-free integer
 branches can inline as value selections.
+
+Use `-O0` to skip builder folding and optimization passes, `-O1` for local and CFG optimizations without inlining, `-O2` for the default native pipeline, and `-O3` for larger inlining budgets. Direct runs default to `-O0`. Comptime always uses unoptimized AIR when it needs the interpreter. Use `./abyss bench --target elf -O0` to measure native emission at that level.
 
 To inspect Abyss IR (AIR), run `abyssc --dump-air main.a`. The compiler
 finishes type checking and AIR optimization, then prints function bodies as basic blocks and SSA values, along
@@ -131,7 +132,7 @@ Bootstrap verification checks that generation two and generation three
 produce byte-identical C source. On Linux x86-64 it then runs an ELF bootstrap,
 starting with the C-built compiler and checking that the ELF-built compilers
 emit byte-identical objects. The compiler suite compares shared runtime
-fixtures across the VM, C99, and ELF on that platform.
+fixtures across direct AIR execution, C99, and ELF on that platform.
 
 ## 6. Zero-Dependency Bootstrap
 

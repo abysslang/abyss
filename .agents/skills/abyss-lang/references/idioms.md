@@ -334,4 +334,4 @@ Metaprogramming can be staged through multiple levels:
 - `#code`: Level 1 splice (string -> AST).
 - `##code`: Level 2 splice (unquotes string -> compiles string -> AST).
 - `###code`, `####code`: Arbitrary-depth compile-time code synthesis.
-- Use `cmpt` to force compile-time evaluation on the bytecode VM before codegen.
+- Use `cmpt` to force compile-time evaluation before code generation.

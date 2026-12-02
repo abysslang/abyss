@@ -178,7 +178,7 @@ Integers and floats are fixed width:
 
 Integer and float literals start untyped and adopt a concrete type from context; when nothing constrains them, integers default to `i32` and floats to `f64`. `@type_name(@typeof(42))` reports the untyped kind `UtInt`, while `x: i32 = 42` fixes the type at `i32`.
 
-`u128` and `i128` are 16 bytes in native builds. The bytecode VM currently models them as 64-bit, so run 128-bit arithmetic through a compiled binary.
+`u128` and `i128` occupy 16 bytes in AIR and native builds.
 
 ## 6. Characters
 

@@ -2,7 +2,7 @@
 
 `std/sys` exposes host process and stream primitives, and `std/thread` layers native 1:1 threads on top. There is no scheduler, green-thread runtime, or hidden thread pool: a spawn maps directly onto an OS thread through the target's threading API.
 
-Every example in this chapter targets a **native build**. The bytecode VM has no thread, mutex, or host-stream runtime, so emit C with `abyssc b` and link the result with `-pthread`; `abyssc r` cannot run them.
+Every example in this chapter targets a **native build**. Emit C with `abyssc b` and link the result with `-pthread`.
 
 ```abyss
 thread :: @import("std/thread")

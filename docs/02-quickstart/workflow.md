@@ -2,7 +2,7 @@
 
 The Abyss toolchain is three programs:
 
-1. **`abyssc`** — the compiler. It runs programs immediately on its bytecode VM or emits C99 for native builds.
+1. **`abyssc`** — the compiler. It interprets AIR directly or emits C99 and native ELF objects.
 2. **`sonar`** — the package manager and build driver for pods.
 3. **`abyssfmt`** — the canonical source formatter.
 
@@ -42,7 +42,7 @@ During development, run source directly:
 abyssc r main.a
 ```
 
-The compiler parses, type-checks, lowers to bytecode, and executes in one process. Nothing is written to disk, so there is no linker latency. The VM also evaluates `cmpt` blocks and `#` splices while type-checking.
+The compiler parses, type-checks, lowers to AIR, and executes in one process. The AIR interpreter also handles `cmpt` blocks and `#` splices that need execution during type checking.
 
 `abyssc r` is the right loop for tests, prototypes, and tools. Switch to a native build when you need peak throughput.
 

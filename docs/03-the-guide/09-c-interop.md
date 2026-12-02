@@ -231,7 +231,7 @@ run :: fn(job &Void) {
 
 ### VM
 
-The bytecode VM dispatches foreign calls through `libffi` at runtime, so `abyssc r` can call C functions in a linked shared library for supported scalar, pointer, and record types. Compiler builds never include the `libffi` headers; the bridge is requested only by the VM.
+The AIR interpreter dispatches foreign calls through `libffi` at runtime, so `abyssc r` can call C functions in a loaded shared library for supported scalar, pointer, and record types. Compiler builds do not need the `libffi` headers.
 
 ## Idiomatic Summary
 

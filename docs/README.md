@@ -2,7 +2,7 @@
 
 *The Official Guide to the Abyss Programming Language*
 
-Abyss is a statically typed, expression-oriented systems language. Programs run immediately on the compiler's bytecode VM, or compile to C99 and run natively. Types, compile-time evaluation, reflection, and modules are ordinary language features rather than bolt-on tooling.
+Abyss is a statically typed, expression-oriented systems language. Programs can run directly on the compiler's AIR interpreter or compile natively through C99 or ELF. Types, compile-time evaluation, reflection, and modules are ordinary language features rather than bolt-on tooling.
 
 Every chapter is code-first. Examples use the same syntax the compiler accepts; most are complete programs, and short fragments are marked by context.
 

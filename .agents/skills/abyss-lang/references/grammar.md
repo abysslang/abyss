@@ -30,7 +30,7 @@ This reference details the grammar, tokenization, type system, and AST/HIR rules
   - `@type_from_id(id)`: Reconstructs a `type` from a compile-time integer type ID.
   - `@element_type(ArrayOrPtr)`: Extracts the underlying element type from an array `[N]T` or pointer `&T`.
   - `@field_type(StructOrTuple, name_or_index)`: Extracts the type of a struct field by name string or tuple field by index.
-- Comptime keyword: `cmpt` (forces compile-time constant evaluation via bytecode VM for expressions, variables, or function parameters)
+- Comptime keyword: `cmpt` (forces compile-time constant evaluation for expressions, variables, or function parameters)
 
 ---
 

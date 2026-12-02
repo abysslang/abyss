@@ -34,13 +34,13 @@ Low level does not have to mean archaic:
 
 - Type inference with `:=` and bidirectional unification.
 - First-class types that can be passed to and returned from functions.
-- Compile-time evaluation with `cmpt`, executed on an integrated bytecode VM.
+- Compile-time evaluation with `cmpt`, using the same AIR as native compilation.
 - Functions without boilerplate: no return type means no return value.
 - Exhaustive `match` over enums and tagged unions instead of unchecked fallthrough.
 
 ## 5. Portability Through C99
 
-Instead of dragging a multi-gigabyte backend into every installation, the Abyss compiler emits portable C99 that any mainstream C compiler can build at maximum optimization. The same compiler runs your program directly on its bytecode VM during development.
+Abyss emits portable C99 that mainstream C compilers can optimize. During development the same compiler can run your program directly on AIR.
 
 The language, the compiler, the standard library, and the package manager are all written in Abyss. The compiler bootstraps itself: given a C compiler, a single generated C file is enough to produce a working `abyssc`, which then rebuilds the compiler from its own sources.
 

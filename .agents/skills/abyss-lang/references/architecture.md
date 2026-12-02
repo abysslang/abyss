@@ -18,9 +18,7 @@ abyss/
 │   ├── hir.a           # High-Level Intermediate Representation (HIR) nodes
 │   ├── parser/         # Recursive-descent parser producing HIR
 │   ├── typer/          # Type synthesis, unification, comptime & reflection
-│   ├── lower.a         # Direct HIR to bytecode lowering
-│   ├── air/            # Typed HIR to Keel AIR and ABI metadata
-│   └── vm/             # Native bytecode VM (vm.a) & VM codegen (codegen.a)
+│   └── air/            # HIR lowering, ABI metadata, and direct AIR interpretation
 ├── pods/               # Standard, library, and tool pods (managed by Sonar & toolchain)
 │   ├── keel/           # AIR, CFG editing, and native targets
 │   ├── core/           # Fundamental language primitives, slices, and reflection
@@ -55,12 +53,11 @@ On-demand module loading, type checking, unification, comptime and splices
        │
        ▼
     Typed HIR
-       ├───────────────────────────────┐
-       ▼ [AIR lowering]                ▼ [Bytecode lowering]
-   Keel AIR                         Bytecode Instructions
-       │                               │
-       ▼ [Keel C99]                    ▼ [Abyss VM]
-   out.c                            Execution
+       ▼ [Shared AIR lowering]
+   Keel AIR
+       ├── Direct interpretation (cmpt and ./abyss r)
+       ├── C99 emission
+       └── Native object emission
 ```
 
 ---
@@ -88,7 +85,7 @@ The single source of truth for the compilation session:
 ### 4. Backends
 - **Keel C99** (`pods/keel/target/c99.a`): Emits C99 directly from AIR, using labels, SSA temporaries, and parallel copies for block arguments.
 - **Keel x86-64 object** (`pods/keel/target/x86_64.a`): Encodes machine instructions into relocatable Linux ELF64 with `--emit-obj`. A bounded scan of AIR assigns registers to scalar values and stack slots to spills and wide values. The emitter implements System V calls and callbacks. The default entry stub runs initializers, calls `main`, and exits via a system call. Use `--hosted` to link with system startup and libc. Header-derived layouts and constants come from Keel's Linux glibc metadata.
-- **Bytecode VM** (`compiler/lower.a`, `compiler/vm/`): Emits and executes bytecode directly for `cmpt` and `./abyss r`. It does not build AIR or run optimization passes.
+- **AIR interpreter** (`compiler/air/interp.a`): Executes AIR directly for `cmpt` and `./abyss r`. It stores values by SSA ID and transfers block arguments together on each edge. Compile-time calls use host bindings and always run at `-O0`; simple HIR expressions fold before interpretation.
 
 Keel (`pods/keel`) owns AIR storage, construction, dumping, and native emission. It has no compiler imports. The frontend adapter in `compiler/air/lower.a` builds functions through the Keel entry module. Call `block()` for an empty signature, `block_with_params(types)` for a typed signature, and `begin(block)` to emit its body. Use `jump` and `branch` for edges without arguments, or their `_with_args` variants for slices of values. The caller destroys the finished function.
 
@@ -113,7 +110,9 @@ stores, adding parameters where incoming values meet while keeping existing
 instruction and value handles stable. The builder and `fold.a` fold integer
 constants through 64 bits, integer casts, and floating-point negation. `dce.a`
 eliminates dead instructions via mark-sweep, removes write-only stack slots,
-and prunes unreachable program declarations. The bytecode path stays separate.
+and prunes unreachable program declarations. `-O0` skips builder folding and all
+optimization passes. `-O1` adds local optimization without inlining; `-O2` enables
+inlining, and `-O3` increases the inlining budget.
 
 Use `abyssc b --profile main.a main.c` for phase timings. `pods/keel/profile.a`
 records wall time in flat counters shared by the compiler and Keel. Exclusive
