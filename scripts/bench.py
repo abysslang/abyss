@@ -338,6 +338,7 @@ def main():
     parser.add_argument("--records", type=Path, default=ROOT / "benchmarks")
     parser.add_argument("--compiler", type=Path, default=os.environ.get("ABYSS_COMPILER") or ROOT / "tmp/abyssc-current")
     parser.add_argument("--library", action="store_true", help="compile a library instead of an executable")
+    parser.add_argument("-O", dest="optimization", choices=("0", "1", "2", "3"), help="Keel optimization level")
     args = parser.parse_args()
     original = Path(os.environ.get("ABYSS_BENCH_CWD", os.getcwd()))
     source = (original / args.source).resolve()
@@ -353,6 +354,8 @@ def main():
     flags = (["--emit-obj"] + ([] if args.library else ["--hosted"])) if target == "elf" else []
     if args.library:
         flags.append("--library")
+    if args.optimization is not None:
+        flags.append(f"-O{args.optimization}")
     os.environ["ABYSS_DEV"] = str(ROOT)
     (ROOT / "tmp").mkdir(exist_ok=True)
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
@@ -407,6 +410,8 @@ def main():
         }
         if elf_producer is not None:
             record["elf_producer"] = elf_producer
+        if args.optimization not in (None, "2"):
+            record["workload"]["optimization"] = args.optimization
     run_path, daily, improved = archive(records, record)
     display(record)
     print(f"\nRun: {run_path}\nDaily record: {daily} ({'new best' if improved else 'best unchanged'})")
