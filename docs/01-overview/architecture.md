@@ -1,6 +1,6 @@
 # Architecture
 
-Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for direct execution, C99 emission, and native ELF object emission.
+Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for interpretation, JIT execution, C99 emission, and ELF object emission.
 
 ---
 
@@ -20,15 +20,18 @@ Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for direct exec
               │
           Keel AIR (SSA)
               │
-      ┌───────┼────────┐
-      ▼       ▼        ▼
-   interpret  C99      ELF
+      ┌───────┼───────────┐
+      ▼       ▼           ▼
+   interpret  C99    machine image
+                     ┌────┴────┐
+                     ▼         ▼
+                    ELF       JIT
 ```
 
 1. **Lex and parse.** Each resolved file is tokenized and parsed into HIR nodes. Modules are parsed on demand, so a program only pays for what it imports.
 2. **Resolve modules and symbols.** `@import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
 3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. Errors point at the offending source location.
-4. **Execute or emit.** One lowering builds AIR basic blocks and SSA values. The interpreter executes those blocks directly; Keel emits them as C99 or ELF.
+4. **Execute or emit.** One lowering builds AIR basic blocks and SSA values. Keel interprets those blocks, emits C99, or encodes machine code for an object file or in-process execution.
 
 The runtime entry point is emitted by the compiler, not written by hand: hosted native builds route through `std/sys/process`, standalone WASI builds through `std/sys/start`, and both are ordinary Abyss source in `pods/std`.
 
@@ -50,6 +53,12 @@ The payoff is a compiler that parses and type-checks fast enough to be invisible
 
 During type checking, simple scalar expressions fold directly from HIR. Other compile-time expressions lower to unoptimized AIR, share the functions already lowered in that compilation, and execute with host layout and foreign calls. Native emission uses the selected target layout. Supported `extern` declarations call into the host through the runtime binding layer; C header expressions require native emission.
 
+Programs that build AIR directly can import `pods/keel/target/interp` and create a `Machine.new(&program)` without the Abyss frontend. Call `run(symbol, args)` for a function or `run_program(args)` to run the initializer followed by the entry point. Use `Machine.with_foreign` to supply a host callback. Destroy the machine before destroying its program. The ABI and pointer layout of interpreted AIR must match the host.
+
+On Linux x86-64, `abyssc r --jit main.a` emits machine code, resolves symbols, and calls the entry point in process. `--profile` reports emission and loading separately; guest execution is outside the compiler timing. The default `--interp` remains available on all supported run hosts.
+
+For embedding, use `jit.compile(&arena, &program)` to build an image, then `jit.load(&image, &bindings)`. Register host function addresses by symbol name with `jit.Bindings` or supply a resolver. Use the loaded code's `lookup(&image, name)` to get an exported function address and `jit.function(Signature, address as &u8)` to call it with the matching native ABI. An embedder runs the initializer, if present, before calling guest functions. Keep the mapping alive while any function pointer can still be called, and keep the image alive while looking up symbols. Each load has its own writable globals.
+
 ## 4. Keel Backends
 
 `abyssc b main.a out.c` emits one portable C99 translation unit. Compile it with any supported C compiler:
@@ -65,7 +74,7 @@ Keel emits labels and jumps for basic blocks and uses C temporaries for SSA valu
 On each edge, it saves incoming arguments before assigning block parameters so
 that a loop can safely swap two values.
 
-Both native backends use the same AIR optimizations. Keel simplifies control flow
+Both native output paths and the JIT use the same AIR optimizations. Keel simplifies control flow
 (pruning unreachable blocks, collapsing trivial branches, simplifying invariant
 block parameters, threading jumps, and merging straight-line blocks), promotes
 local scalar stack slots to SSA values (carrying changing values through branches
@@ -122,6 +131,8 @@ to emit exported functions without a program entry point. The ELF backend
 knows the glibc layouts and constants used by the standard library. Use C99
 for arbitrary C header layouts and constants, or for other platforms.
 
+The CPU emitter produces a flat machine image containing text, data, symbols, and relocations. The ELF writer serializes that image, while the JIT applies relocations directly in memory. For calls beyond x86-64's relative branch range, it uses short stubs with full-width targets. The Linux memory layer makes text read and execute only after linking; writable globals remain in non-executable pages. CPU encoding and calling conventions, the object format, and OS memory allocation are separate parts of the backend. A new platform needs its own ABI or loader where those contracts differ; Windows JIT and other CPU targets are not implemented.
+
 ## 5. Self-Hosting and Fixed-Point Determinism
 
 The compiler compiles itself:
@@ -131,8 +142,15 @@ $$\text{abyssc}_{G_1}(\text{main.a}) \rightarrow G_2 \qquad \text{abyssc}_{G_2}(
 Bootstrap verification checks that generation two and generation three
 produce byte-identical C source. On Linux x86-64 it then runs an ELF bootstrap,
 starting with the C-built compiler and checking that the ELF-built compilers
-emit byte-identical objects. The compiler suite compares shared runtime
-fixtures across direct AIR execution, C99, and ELF on that platform.
+emit byte-identical objects. It then runs the compiler under the JIT at
+`-O0` and `-O2` and requires the same C and ELF outputs.
+
+On Linux x86-64, the test runner compares shared output and diagnostics
+across the interpreter, C99, ELF, and JIT. The quick suite runs JIT
+output fixtures at `-O0` and `-O2`; the full suite runs them at every
+optimization level. Native integration tests also cover foreign calls,
+thread failures, and JIT mapping lifetime and page permissions. Other
+hosts and Windows under Wine report JIT as skipped.
 
 ## 6. Zero-Dependency Bootstrap
 

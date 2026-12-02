@@ -481,7 +481,9 @@ apply :: fn(cb Callback, val i32) bool {
 
 - Use `extern "module" "name" fn(...)` for a WASI import. Define platform entry points and ABI shims with exported Abyss functions. Only `extern` definitions are public in emitted native objects.
 - Keep hosted process argument state in `std.sys.process`. The C backend emits the hosted entry adapter; WASI startup and freestanding memory routines are in `std.sys.start.wasi` and `std.sys.memory.wasi`.
-- The AIR interpreter's host binding code is in `compiler/air/native.a`. It loads libffi at runtime on native targets. Compiler builds do not use libffi headers.
+- Keel's interpreter accepts an optional host callback. Abyss supplies its own bindings in `compiler/air/host`, where the native bridge loads libffi at runtime without using libffi headers.
+- On Linux x86-64, `abyssc r --jit` executes AIR as machine code, with `-O0` by default. Use `--interp` to select interpretation explicitly. Both honor `-O0` through `-O3`; compile-time execution still uses the interpreter.
+- Test shared fixtures through C99, the interpreter, ELF, and JIT on Linux x86-64. `./abyss test` checks JIT output at `-O0` and `-O2`; `./abyss test-all` covers every preset. Use `./abyss test jit` for loader and ABI regressions. Bootstrap compares C and ELF output from the JIT against the fixed points.
 - Use `@memcpy` to copy the bits of an ABI pointer or scalar between equal-size storage types when a numeric cast would change its value.
 
 ### 7.6 Strict FFI Constraints & Type Diagnostics

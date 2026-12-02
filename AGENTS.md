@@ -28,7 +28,7 @@ Run commands from the repository root. Choose the checks that cover the change:
 | `./abyss sonar-test` | Check package manager changes. |
 | `./abyss bootstrap [n]` | Verify across compiler generations when changing self-hosting or determinism. |
 
-Cover edge cases and invalid inputs for behavior changes. Pair rejected syntax or type cases in [`tests/errors/`](tests/errors/) with an expected `.err` file. Exercise both VM and native execution when the behavior is shared; use [`tests/native/`](tests/native/) for native-only behavior.
+Cover edge cases and invalid inputs for behavior changes. Pair rejected syntax or type cases in [`tests/errors/`](tests/errors/) with an expected `.err` file. Exercise the interpreter, C99, ELF, and JIT for shared behavior on Linux x86-64; use [`tests/native/`](tests/native/) for native-only behavior. Run `./abyss test jit` for loader regressions.
 
 ## Git
 

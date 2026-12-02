@@ -2,7 +2,7 @@
 
 The Abyss toolchain is three programs:
 
-1. **`abyssc`** — the compiler. It interprets AIR directly or emits C99 and native ELF objects.
+1. **`abyssc`** — the compiler. It interprets AIR, runs native code through its JIT, or emits C99 and ELF objects.
 2. **`sonar`** — the package manager and build driver for pods.
 3. **`abyssfmt`** — the canonical source formatter.
 
@@ -34,7 +34,7 @@ sonar help
 abyssfmt --help
 ```
 
-## 2. The Fast Loop: Run on the VM
+## 2. Run Source Directly
 
 During development, run source directly:
 
@@ -42,11 +42,17 @@ During development, run source directly:
 abyssc r main.a
 ```
 
-The compiler parses, type-checks, lowers to AIR, and executes in one process. The AIR interpreter also handles `cmpt` blocks and `#` splices that need execution during type checking.
+On Linux x86-64, use `--jit` to run native code in the same process:
 
-`abyssc r` is the right loop for tests, prototypes, and tools. Switch to a native build when you need peak throughput.
+```sh
+abyssc r --jit main.a
+abyssc r --jit -O2 --profile main.a -- --guest-option
+abyssc r --interp main.a
+```
 
-The VM is not a full native target. `std/thread` and `std/sys` thread primitives need a native build, C header bindings (`extern ["header.h"]`, `@c_value`) require a hosted native target, SIMD lane operations lower to native vector instructions, and `u128`/`i128` are modeled as 64-bit. `\xNN` and `\u{...}` escapes are decoded by native builds; the VM decodes only `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, and `\'`. Emit C with `abyssc b` for those features.
+Both modes parse, type-check, and lower to AIR. Interpretation is the default and also handles `cmpt` blocks and `#` splices during type checking. Both run modes default to `-O0`; use `-O1` through `-O3` to trade compilation time for optimization. Put compiler flags before the source and use `--` to pass flags to the program. The source path becomes the guest's argument zero. Features such as native threads and C header expressions require native execution or a build.
+
+The JIT needs no C compiler, assembler, or linker on the host. It can call symbols from the host C runtime and reports a missing symbol before running the program. It shares the ELF backend's System V ABI and its supported C header layouts and constants. Some wide arithmetic operations use compiler runtime helpers. For other platforms, cross-compiling, or arbitrary C headers and libraries, use a C99 build.
 
 ## 3. The Native Loop: Emit C99
 
