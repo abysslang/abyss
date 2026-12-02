@@ -37,7 +37,40 @@ Abyss is built upon five inviolable design principles:
 
 ---
 
-## 3. Standard Release Artifacts Catalog
+## 3. Standard Release Procedure & Artifacts Catalog
+
+### Automated Release Workflow
+
+Releases are built and published automatically by `.github/workflows/release.yml` whenever a `v*` tag is pushed:
+
+1. **Inspect & Verify Locally**:
+   - Review all commits since the previous tag (`git log <PREV_TAG>..HEAD --oneline --stat`) and ensure a clean working tree (`git status --short`).
+   - Run the verification gates locally before tagging: `./abyss test-all`, `./abyss sonar-test`, and `./abyss wasm` (verifies freestanding `wasm32-wasi` linking with `-nostdlib`).
+   - Choose the next semantic tag (`vX.Y.Z`, bumping minor for architectural/language milestones and patch for targeted fixes).
+
+2. **Push & Trigger GitHub Actions**:
+   - Commit any pending changes on `main`, then push `main` and the new tag:
+     ```bash
+     git push origin main
+     git tag vX.Y.Z
+     git push origin vX.Y.Z
+     ```
+   - Wait for the `Release` workflow (triggered on `'v*'`) to finish building Linux/Windows/WASI/bootstrap-C artifacts and running `./abyss release 3`:
+     ```bash
+     RUN_ID=$(gh run list --workflow=release.yml --limit 1 --json databaseId,headBranch -q '.[] | select(.headBranch=="vX.Y.Z") | .databaseId')
+     gh run watch "$RUN_ID" --exit-status
+     ```
+   - Do not update release notes until the workflow completes with `success`. If CI fails, fix the issue on `main`, re-verify locally, update or bump the tag cleanly, and confirm a green workflow run.
+
+3. **Update GitHub Release Notes**:
+   - Read exact published asset sizes/digests via `gh release view vX.Y.Z --json assets` and extract the observed C/ELF fixed-point hashes and test counts from `gh run view "$RUN_ID" --log`.
+   - Write the structured release notes following Section 4 (omitting any duplicate `# Abyss vX.Y.Z` heading), then apply and verify with:
+     ```bash
+     gh release edit vX.Y.Z --notes-file <FILE>
+     gh release view vX.Y.Z
+     ```
+
+### Artifacts Catalog
 
 Every formal release publishes a deterministic, curated set of artifacts:
 
