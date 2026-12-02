@@ -248,8 +248,9 @@ Sonar is the official package manager, registry client, and polyglot build orche
 - `sonar update`: Pull latest pod definitions from the central `abyss-index` repository.
 - `sonar vendor`: Resolve dependencies and vendor them into `.abyss/sonar/vendor/`.
 - `sonar build [src] [out]`: Build into `.abyss/sonar/bin/<pod>` by default and report the time and path on stderr.
-- `sonar run [src]`: Build with the same report, execute the binary, and propagate its exit status.
-- `sonar test [target]`: Auto-discover and run all unit test suites in `tests/` or a specified test target with ANSI color formatting. Auto-maps `test` pod and pod under test.
+- `sonar run [src] [-- args...]`: Execute a pod, forward arguments after `--`, and propagate its exit status.
+- `sonar test [target]`: Discover and run test suites. Maps the `test` pod and the pod under test.
+- Use `-O0` through `-O3` and `--backend c99|elf` with `build`, `run`, and `test`. Use `--backend vm` or `--backend jit` with `run` and `test` for direct execution without native C dependencies.
 
 ### Pod Manifest (`pod.json`)
 ```json

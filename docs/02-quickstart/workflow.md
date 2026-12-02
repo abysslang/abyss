@@ -141,10 +141,13 @@ This writes a manifest:
 
 ```sh
 sonar build
-sonar run
+sonar run --backend vm -O0
+sonar run --backend jit -O2 -- "an argument"
 ```
 
-`sonar build` compiles the entry file and any native sources. `sonar run` builds the same way and then executes the binary. Both report the elapsed build time and binary path on stderr, leaving stdout available for program output. A successful direct `abyssc build` is silent unless you request output such as profiling.
+`sonar build` and `sonar run` use C99 by default. Use `--backend elf` to generate an ELF object and link it into an executable on Linux x86-64. Both build backends report the elapsed time and binary path on stderr. Sonar colors its status messages on supported terminals and honors `NO_COLOR`.
+
+`sonar run --backend vm` interprets AIR, and `sonar run --backend jit` executes generated machine code on Linux x86-64. These modes do not produce a binary or link native C dependencies. Pass program arguments after `--`, even when using the entry file from the manifest. Sonar preserves the program's stdout and exit status.
 
 By default, Sonar writes the binary to `.abyss/sonar/bin/<pod>` and keeps its dependencies and build files under `.abyss/sonar/`. Use `sonar build SOURCE OUTPUT` to choose a different binary path, and `sonar build --help` for available arguments. Add `.abyss/` to your project's ignore file.
 

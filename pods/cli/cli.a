@@ -16,18 +16,30 @@ Token :: struct {
     defaulted :: fn(text Str) Self { .{ text: text, index: 0 } }
 }
 
+Forward :: enum {
+    none
+    positional
+    separator
+}
+
 Command :: struct {
     id                 u32
     name, alias, about Str
-    forward            bool
+    forward            Forward
 
     new :: fn(id u32, name, alias, about Str) Self {
-        .{ id: id, name: name, alias: alias, about: about, forward: false }
+        .{ id: id, name: name, alias: alias, about: about, forward: Forward.none }
     }
 
     forwarding :: fn(self Self) Self {
         copy := self
-        copy.forward = true
+        copy.forward = Forward.positional
+        copy
+    }
+
+    forwarding_after_separator :: fn(self Self) Self {
+        copy := self
+        copy.forward = Forward.separator
         copy
     }
 }
@@ -341,7 +353,8 @@ Parser :: fn(T type) type {
                 text := Str.of(args.get(index))
                 if options and text.eq("--") {
                     options = false
-                    if selected.forward and positional != 0 {
+                    if selected.forward == Forward.separator or
+                        (selected.forward == Forward.positional and positional != 0) {
                         result.tail = index as i32
                         break
                     }
@@ -423,7 +436,7 @@ Parser :: fn(T type) type {
                             ret result
                         }
                         positional = positional + 1
-                    } else if not selected.forward {
+                    } else if selected.forward != Forward.positional {
                         result.status = Status.unexpected_argument
                         result.arg = text
                         result.expected = ""
@@ -476,7 +489,7 @@ Parser :: fn(T type) type {
                 out.push_str(option.name)
                 out.push_char(if option.required { '>' } else { ']' })
             }
-            if selected.forward { out.push_str(" [-- ARGS...]") }
+            if selected.forward != Forward.none { out.push_str(" [-- ARGS...]") }
             out.push_char('\n')
             if command == 0 and self.commands.len != 0 {
                 view.section("Commands:")

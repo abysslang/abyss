@@ -11,7 +11,10 @@ String :: @import("std/string").String
 
 parse_json :: @import("json").parse_json
 
-Builder :: @import("./builder").Builder
+build :: @import("./builder")
+Builder :: build.Builder
+Backend :: build.Backend
+target :: @import("core/target")
 shell :: @import("./workspace")
 cli :: @import("../cli")
 fmt :: @import("std/fmt").fmt
@@ -241,6 +244,13 @@ prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) Ve
     if not shell.valid_name(manifest.name) { fail("invalid name in pod.json") }
     pods := resolve(arena, builder.layout, root, manifest)
     maps := vendor(arena, builder.layout, pods)
+    if builder.backend.direct() {
+        if native_sources(manifest.c_build) { fail("VM and JIT cannot link native C dependencies") }
+        for pod in pods {
+            if native_sources(pod.c_build) { fail("VM and JIT cannot link native C dependencies") }
+        }
+        ret maps
+    }
     if not builder.compile_c_sources(pods) or
         not builder.compile_manifest_c_sources(root, manifest.name, manifest.c_build) {
         builder.layout.clean(arena)
@@ -249,15 +259,28 @@ prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) Ve
     maps
 }
 
-cmd_build :: fn(arena &Arena, target_arg, out_arg Str) Str {
+native_sources :: fn(info @import("./manifest").CBuildInfo) bool {
+    info.sources.len != 0 or info.ld_flags.len != 0
+}
+
+cmd_launch :: fn(arena &Arena, config &Options, run bool, args Slice(&u8)) i32 {
     start := time.Instant.try_now()
     layout := shell.Layout.new(arena, ".")
     manifest := load_manifest(arena, "pod.json")
-    source := if target_arg.len > 0 { target_arg } else { manifest.entry }
-    output := if out_arg.len > 0 { out_arg } else { Path.join(arena, layout.bin, manifest.name) }
-    builder := Builder.new(arena, layout)
+    source := if config.source.text.len > 0 { config.source.text } else { manifest.entry }
+    builder := Builder.new(arena, layout, config.backend, config.level.unwrap_or(""))
     maps := prepare(arena, &builder, ".", manifest)
-    built := builder.build_target(find_abyssc(), source, output, maps)
+    compiler := find_abyssc()
+    if config.backend.direct() {
+        mode := if config.backend == Backend.jit { "JIT" } else { "VM" }
+        status.step("Running", fmt(arena, "{} ({})", .(source, mode)).as_str())
+        ret builder.execute(compiler, source, maps, args)
+    }
+
+    output := if config.output.text.len > 0 { config.output.text } else {
+        Path.join(arena, layout.bin, manifest.name)
+    }
+    built := builder.build_target(compiler, source, output, maps)
     layout.clean(arena)
     if not built { fail("build failed") }
     end := time.Instant.try_now()
@@ -268,14 +291,17 @@ cmd_build :: fn(arena &Arena, target_arg, out_arg Str) Str {
         status.done("Finished", "")
     }
     status.step("  Binary:", output)
-    output
+    if not run { ret 0 }
+    status.step("Running", output)
+    run_binary(arena, output, args)
 }
 
-run_binary :: fn(arena &Arena, output Str) i32 {
+run_binary :: fn(arena &Arena, output Str, args Slice(&u8)) i32 {
     path := if Path.is_absolute(output) or output.starts_with("./") { output } else {
         Path.join(arena, ".", output)
     }
     cmd := shell.Process.new(arena, path)
+    for arg in args { cmd.args.push(arg) }
     cmd.run()
 }
 
@@ -309,7 +335,8 @@ find_test_pod_path :: fn(arena &Arena) Str {
     "pods/test"
 }
 
-cmd_test :: fn(arena &Arena, target_arg Str) {
+cmd_test :: fn(arena &Arena, config &Options) {
+    target_arg := config.test.text
     test_files := Vec(Str).new()
     pod_root := Str.empty()
 
@@ -348,7 +375,7 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
     }
     root := if pod_root.len > 0 { pod_root } else { "." }
     layout := shell.Layout.new(arena, root)
-    builder := Builder.new(arena, layout)
+    builder := Builder.new(arena, layout, config.backend, config.level.unwrap_or(""))
     map_args := Vec(Str).new()
     pod_json_path := Path.join(arena, root, "pod.json")
     if File.exists(pod_json_path) {
@@ -386,9 +413,15 @@ cmd_test :: fn(arena &Arena, target_arg Str) {
     failed_count: u32 = 0
 
     output := Path.join(arena, layout.temp, "suite")
+    args := Slice(&u8).empty()
     for test_file in test_files {
-        if builder.build_target(abyssc_bin, test_file, output, map_args) and
-            run_binary(arena, output) == 0 {
+        passed := if config.backend.direct() {
+            builder.execute(abyssc_bin, test_file, map_args, args) == 0
+        } else {
+            builder.build_target(abyssc_bin, test_file, output, map_args) and
+                run_binary(arena, output, args) == 0
+        }
+        if passed {
             passed_count = passed_count + 1
         } else {
             failed_count = failed_count + 1
@@ -420,6 +453,8 @@ HELP :: 8 as u32
 
 Options :: struct {
     name, version, source, output, test cli.Token
+    backend Backend
+    level Maybe(Str)
 }
 
 main :: fn() {
@@ -430,12 +465,17 @@ main :: fn() {
         cli.Command.new(UPDATE, "update", "", "Update the package index")
         cli.Command.new(VENDOR, "vendor", "", "Vendor dependencies into .abyss/sonar/vendor")
         cli.Command.new(BUILD, "build", "", "Build the pod and its native dependencies")
-        cli.Command.new(RUN, "run", "", "Build and run the pod")
+        cli.Command.new(
+            RUN
+            "run"
+            ""
+            "Run with C99, ELF, VM, or JIT"
+        ).forwarding_after_separator()
         cli.Command.new(TEST, "test", "", "Discover and run pod tests")
         cli.Command.new(HELP, "help", "", "Show this help")
     ]
     Option :: cli.Option(Options)
-    options: [7]Option = .[
+    positional: [7]Option = .[
         cli.arg(Options, "name", "NAME", "Pod name (default: my-pod)").in_command(INIT)
         cli.arg(Options, "name", "POD", "Pod name in the package index").in_command(ADD).require()
         cli.arg(
@@ -458,31 +498,81 @@ main :: fn() {
         ).in_command(BUILD)
         cli.arg(Options, "test", "TARGET", "Test file or pod directory").in_command(TEST)
     ]
+    options := Vec(Option).new()
+    for option in positional { options.push(option) }
+    for id in .[ BUILD, RUN, TEST ] {
+        backends := if id == BUILD { "c99|elf" } else { "c99|elf|vm|jit" }
+        options.push(
+            cli.value(
+                Options
+                Backend
+                "backend"
+                "--backend"
+                backends
+                "Select a backend (default: c99)"
+                build.read_backend
+            ).in_command(id)
+        )
+        options.push(
+            cli.optional(
+                Options
+                Str
+                "level"
+                "-O"
+                "0..3"
+                "Set the optimization level"
+                build.read_level
+            ).in_command(id)
+        )
+    }
     parser := cli.Parser(Options).new(
         "sonar"
         "The Abyss package manager"
         ""
         Slice(cli.Command).new(&commands[0], 8)
-        Slice(Option).new(&options[0], 7)
+        options.as_slice()
     )
     empty := cli.Token.defaulted("")
-    config: Options = .{ name: empty, version: empty, source: empty, output: empty, test: empty }
-    result := parser.parse(cli.process_args(), HELP, &config)
+    config: Options = .{
+        name: empty
+        version: empty
+        source: empty
+        output: empty
+        test: empty
+        backend: Backend.c99
+        level: Maybe(Str).none()
+    }
+    argv := cli.process_args()
+    result := parser.parse(argv, HELP, &config)
     if result.status == cli.Status.help {
         write(parser.terminal_help(&arena, result.command))
+        options.destroy()
+        arena.destroy()
         ret
     }
     if result.status != cli.Status.ok { fail(result.message(&arena)) }
     command := result.command
+    if command == BUILD and config.backend.direct() {
+        fail("build requires the c99 or elf backend")
+    }
+    if (config.backend == Backend.elf or config.backend == Backend.jit) and
+        (target.target_os != target.Os.linux or target.target_arch != target.Arch.x86_64) {
+        fail("ELF and JIT require a Linux x86_64 host")
+    }
     if command == INIT { cmd_init(&arena, config.name.text) } else if command == ADD {
         cmd_add(&arena, config.name.text, config.version.text)
     } else if command == UPDATE { cmd_update(&arena) } else if command == VENDOR {
         cmd_vendor(&arena)
     } else if command == BUILD {
-        cmd_build(&arena, config.source.text, config.output.text)
+        cmd_launch(&arena, &config, false, Slice(&u8).empty())
     } else if command == RUN {
-        sys.exit_process(run_binary(&arena, cmd_build(&arena, config.source.text, "")))
-    } else if command == TEST { cmd_test(&arena, config.test.text) } else {
+        first := if result.tail == 0 { argv.len } else { result.tail as u64 + 1 }
+        code := cmd_launch(&arena, &config, true, argv.sub(first, argv.len - first))
+        if code != 0 { status.error(fmt(&arena, "run exited with status {}", .(code)).as_str()) }
+        sys.exit_process(code)
+    } else if command == TEST { cmd_test(&arena, &config) } else {
         write(parser.terminal_help(&arena, 0))
     }
+    options.destroy()
+    arena.destroy()
 }

@@ -108,4 +108,83 @@ assert b"\x1b" not in capture(["add"], NO_COLOR="1")[1]
 assert b"\x1b" not in capture(["add"], TERM="dumb")[1]
 PY
 fi
-printf '%s\n' '  PASS  sonar CLI, build output, layout, and shared partial Git cache'
+
+reject() {
+    local message=$1
+    shift
+    local code=0
+    "$sonar" "$@" > "$work/stdout" 2> "$work/error" || code=$?
+    test "$code" -eq 1
+    rg -Fq -- "$message" "$work/error"
+}
+
+reject 'build requires the c99 or elf backend' build --backend=vm
+reject 'build requires the c99 or elf backend' build --backend=jit
+reject 'invalid value for --backend' run --backend=unknown
+reject 'invalid value for -O' run -O4
+reject 'unexpected argument: extra' run main.a extra
+reject 'VM and JIT cannot link native C dependencies' run --backend=vm
+reject 'unknown option: --backend' vendor --backend=elf
+
+if [[ "$(uname -sm)" == 'Linux x86_64' ]]; then
+    "$sonar" build --backend=elf -O0 main.a "$work/elf app" > "$work/stdout" 2> "$work/build"
+    test "$("$work/elf app")" = 84
+fi
+
+mkdir -p "$work/runner/tests"
+cd "$work/runner"
+printf '{"name":"runner","dependencies":{"first":{"path":"%s/offline/pods/first"}}}\n' "$work" > pod.json
+cat > main.a <<'EOF'
+first :: @import("first")
+Env :: @import("std/env").Env
+main :: fn() i32 {
+    print(first.value())
+    print(Env.args_len())
+    print(Str.of(Env.arg(1)))
+    print(Str.of(Env.arg(2)))
+    print(Str.of(Env.arg(3)))
+    7
+}
+EOF
+cat > tests/suite.a <<'EOF'
+first :: @import("first")
+main :: fn() i32 { if first.value() == 21 { 0 } else { 1 } }
+EOF
+
+export SONAR_TEST_COMPILER="$ABYSS_COMPILER"
+export SONAR_TEST_TRACE="$work/compiler.args"
+cat > "$work/compiler-wrapper" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$SONAR_TEST_TRACE"
+exec "$SONAR_TEST_COMPILER" "$@"
+EOF
+chmod +x "$work/compiler-wrapper"
+export ABYSS_COMPILER="$work/compiler-wrapper"
+
+printf '%s\n' 21 4 'two words' '' --help > "$work/expected"
+modes=(c99 vm)
+if [[ "$(uname -sm)" == 'Linux x86_64' ]]; then modes+=(elf jit); fi
+index=0
+for mode in "${modes[@]}"; do
+    code=0
+    source=()
+    if [[ "$mode" == c99 || "$mode" == jit ]]; then source=(main.a); fi
+    "$sonar" run --backend "$mode" "-O$index" "${source[@]}" -- 'two words' '' --help \
+        > "$work/stdout" 2> "$work/run" || code=$?
+    test "$code" -eq 7
+    diff -u "$work/expected" "$work/stdout"
+    rg -Fxq -- "-O$index" "$SONAR_TEST_TRACE"
+    case "$mode" in
+        elf) rg -Fxq -- '--emit-obj' "$SONAR_TEST_TRACE" ;;
+        jit|vm)
+            flag=--jit
+            if [[ "$mode" == vm ]]; then flag=--interp; fi
+            rg -Fxq -- "$flag" "$SONAR_TEST_TRACE"
+            if rg -q '(Binary:|Finished)' "$work/run"; then exit 1; fi
+            ;;
+    esac
+    "$sonar" test --backend="$mode" "-O$index" > "$work/stdout" 2> "$work/test"
+    rg -q '^Passed 1 test suite' "$work/test"
+    index=$((index + 1))
+done
+printf '%s\n' '  PASS  Sonar CLI, backend selection, program arguments, and shared Git cache'

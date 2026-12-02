@@ -7,14 +7,46 @@ CBuildInfo :: @import("./manifest").CBuildInfo
 ResolvedPod :: @import("./resolver").ResolvedPod
 shell :: @import("./workspace")
 
+Backend :: enum {
+    c99
+    elf
+    vm
+    jit
+
+    direct :: fn(self Self) bool { self == Self.vm or self == Self.jit }
+}
+
+read_backend :: fn(text Str) Maybe(Backend) {
+    if text.eq("c99") { ret Maybe(Backend).some(Backend.c99) }
+    if text.eq("elf") { ret Maybe(Backend).some(Backend.elf) }
+    if text.eq("vm") { ret Maybe(Backend).some(Backend.vm) }
+    if text.eq("jit") { ret Maybe(Backend).some(Backend.jit) }
+    Maybe(Backend).none()
+}
+
+read_level :: fn(text Str) Maybe(Str) {
+    if text.len != 1 or text.ptr[0] < '0' or text.ptr[0] > '3' { ret Maybe(Str).none() }
+    levels := .[ "-O0", "-O1", "-O2", "-O3" ]
+    Maybe(Str).some(levels[(text.ptr[0] - '0') as u64])
+}
+
 Builder :: struct {
     arena    &Arena
     layout   shell.Layout
     objects  Vec(Str)
     ld_flags Vec(Str)
+    backend  Backend
+    level    Str
 
-    new :: fn(arena &Arena, layout shell.Layout) Self {
-        .{ arena: arena, layout: layout, objects: Vec(Str).new(), ld_flags: Vec(Str).new() }
+    new :: fn(arena &Arena, layout shell.Layout, backend Backend, level Str) Self {
+        .{
+            arena: arena
+            layout: layout
+            objects: Vec(Str).new()
+            ld_flags: Vec(Str).new()
+            backend: backend
+            level: level
+        }
     }
 
     compile_manifest_c_sources :: fn(
@@ -57,32 +89,56 @@ Builder :: struct {
         true
     }
 
-    build_target :: fn(self &Self, compiler Str, source Str, output Str, maps Vec(Str)) bool {
-        if not shell.ensure_dir_all(self.arena, Path.dir(output)) or
-            not shell.ensure_dir_all(self.arena, self.layout.temp) { ret false }
-        generated := Path.join(self.arena, self.layout.temp, "build.c")
-        compile := shell.Process.new(self.arena, compiler)
-        compile.add("b")
-        compile.add(source)
-        compile.add(generated)
-        compile.add("-I")
-        compile.add(self.layout.vendor)
+    command :: fn(self &Self, compiler Str, maps Vec(Str)) shell.Process {
+        cmd := shell.Process.new(self.arena, compiler)
+        cmd.add("-I")
+        cmd.add(self.layout.vendor)
+        if self.level.len != 0 { cmd.add(self.level) }
         for mapping in maps {
             if mapping.starts_with("core=") or mapping.starts_with("std=") { cont }
-            compile.add("--map")
-            compile.add(mapping)
+            cmd.add("--map")
+            cmd.add(mapping)
         }
+        cmd
+    }
+
+    execute :: fn(self &Self, compiler, source Str, maps Vec(Str), args Slice(&u8)) i32 {
+        cmd := self.command(compiler, maps)
+        cmd.add("run")
+        cmd.add(if self.backend == Backend.jit { "--jit" } else { "--interp" })
+        cmd.add(source)
+        cmd.forward(args)
+        cmd.run()
+    }
+
+    build_target :: fn(self &Self, compiler, source, output Str, maps Vec(Str)) bool {
+        if not shell.ensure_dir_all(self.arena, Path.dir(output)) or
+            not shell.ensure_dir_all(self.arena, self.layout.temp) { ret false }
+        elf := self.backend == Backend.elf
+        generated := Path.join(
+            self.arena
+            self.layout.temp
+            if elf { "build.o" } else { "build.c" }
+        )
+        compile := self.command(compiler, maps)
+        compile.add("build")
+        if elf {
+            compile.add("--emit-obj")
+            compile.add("--hosted")
+        }
+        compile.add(source)
+        compile.add(generated)
         if compile.run() != 0 { ret false }
         link := shell.Process.new(self.arena, "gcc")
         if target.target_os != target.Os.windows { link.add("-pthread") }
-        for option in .[
-            "-std=gnu99"
-            "-D_POSIX_C_SOURCE=200809L"
-            "-Wno-implicit-function-declaration"
-            "-Wno-error=incompatible-pointer-types"
-            "-O2"
-        ] {
-            link.add(option)
+        if not elf {
+            for option in .[
+                "-std=gnu99"
+                "-D_POSIX_C_SOURCE=200809L"
+                "-Wno-implicit-function-declaration"
+                "-Wno-error=incompatible-pointer-types"
+            ] { link.add(option) }
+            link.add(if self.level.len != 0 { self.level } else { "-O2" })
         }
         link.add(generated)
         for obj in self.objects { link.add(obj) }

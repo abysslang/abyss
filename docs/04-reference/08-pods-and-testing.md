@@ -64,8 +64,10 @@ A dependency may be remote or local:
 | `sonar update` | Refresh the local package index. |
 | `sonar vendor` | Resolve dependencies and vendor them into `.abyss/sonar/vendor/`. |
 | `sonar build [src] [out]` | Compile the pod (and native sources) into a binary. |
-| `sonar run [src]` | Build and run. |
+| `sonar run [src] [-- args...]` | Run a pod and forward arguments to it. |
 | `sonar test [target]` | Discover and run unit suites under `tests/`. |
+
+Pass `-O0` through `-O3` to `build`, `run`, or `test` to select the compiler's optimization level. With C99, the same level applies to the generated C. `--backend` accepts `c99` (the default) or `elf` for all three commands. `run` and `test` also accept `vm` and `jit` for direct execution. ELF and JIT require a Linux x86-64 host; VM and JIT cannot link native C dependencies.
 
 Resolution walks the dependency graph, keeps one entry per pod name, and prefers the highest version seen as long as every requirement is satisfied. A requirement that cannot be satisfied is reported as a version mismatch, and two different majors for the same pod are rejected instead of silently unified. A dependency cycle is detected during traversal and resolved once, so mutual dependencies do not loop.
 
@@ -182,7 +184,7 @@ main :: fn() i32 {
 
 - `flag` sets a `bool`. `value` uses a reader of type `fn(Str) Maybe(T)`, `optional` stores a successful read in a `Maybe(T)`, and `repeated` appends to a caller-owned `Vec(T)`. Initialize fields with your defaults before parsing. Use `.with_default("text")` on a value option to allow the bare spelling; explicit overrides use `--name=value`.
 - `arg` stores a positional value in a `cli.Token`, which retains its original argument index. Use `.require()` for a required positional. Name commands with `cli.Command.new`; scope an option with `.in_command(id)`. Use nonzero command IDs. An unscoped option is global; a scoped option uses the command selected at that point in parsing.
-- `--` ends option parsing. For a forwarding command, it records the separator index in `Result.tail` once at least one positional was read. The caller can forward the remaining arguments unchanged.
+- `--` ends option parsing. Commands using `.forwarding()` record the separator index in `Result.tail` after at least one positional. Use `.forwarding_after_separator()` to forward only arguments after `--`, even when the caller uses a default positional value. Forward the remaining arguments unchanged.
 - The parser borrows the argument strings and schema slices. Keep them alive while using the parsed strings or generating help. Parsing mutates the supplied settings as it goes, so discard them on an error. The caller decides how to print help, version text, and diagnostics and which status to exit with.
 - Use `terminal_help` when writing help to standard output. It adds color on supported terminals and respects `NO_COLOR` and `TERM=dumb`. Use `help` for plain text regardless of the destination.
 
