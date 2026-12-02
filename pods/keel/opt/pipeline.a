@@ -15,6 +15,13 @@ Op :: ops.Op
 Val :: id.Val
 Inst :: id.Inst
 
+Level :: enum u8 {
+    o0
+    o1
+    o2
+    o3
+}
+
 ValueKey :: struct {
     left, right u32
     op          Op
@@ -144,8 +151,13 @@ is_straight_entry :: fn(body &ir.Function) bool {
 }
 
 run :: fn(program &Program, pointer_bytes u32) {
+    run_level(program, pointer_bytes, Level.o2)
+}
+
+run_level :: fn(program &Program, pointer_bytes u32, level Level) {
+    if level == Level.o0 { ret }
     timing := profile.enter(Phase.backend_optimize)
-    run_impl(program, pointer_bytes)
+    run_impl(program, pointer_bytes, level)
     profile.leave(timing)
 }
 
@@ -165,13 +177,13 @@ optimize_body :: fn(body &ir.Function, pointer_bytes u32, ws &Workspace, do_mem2
     }
 }
 
-run_impl :: fn(program &Program, pointer_bytes u32) {
+run_impl :: fn(program &Program, pointer_bytes u32, level Level) {
     ws := Workspace.new()
     for body in program.functions.iter_ref() {
         optimize_body(body, pointer_bytes, &ws, true)
     }
     inlined := Vec(bool).new()
-    if inline.run_program(program, &inlined) {
+    if level != Level.o1 and inline.run_program(program, &inlined, level == Level.o3) {
         fi: u64 = 0
         while fi < program.functions.len {
             if inlined.get(fi) {

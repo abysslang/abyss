@@ -186,12 +186,13 @@ Graph :: struct {
 }
 
 Function :: struct {
-    graph   Graph
-    layout  Layout
-    current Block
+    graph        Graph
+    layout       Layout
+    current      Block
+    fold_on_emit bool
 
     new :: fn() Self {
-        .{ graph: Graph.new(), layout: Layout.new(), current: Block.none }
+        .{ graph: Graph.new(), layout: Layout.new(), current: Block.none, fold_on_emit: true }
     }
 
     destroy :: fn(self &Self) {
@@ -417,23 +418,29 @@ Function :: struct {
             ty
         }
         if not binary(op) { #fall }
-        folded := self.fold_values(op, value, lhs, rhs)
-        if folded.is_some() { ret self.constant(value, folded.value) }
+        if self.fold_on_emit {
+            folded := self.fold_values(op, value, lhs, rhs)
+            if folded.is_some() { ret self.constant(value, folded.value) }
+        }
         self.emit(op, value, self.graph.uses.add(lhs), self.graph.uses.add(rhs), 0)
     }
 
     unary :: fn(self &Self, op Op, value Val) Val {
         if op != Op.neg and op != Op.invert { #fall }
         ty := self.value_type(value)
-        folded := self.fold_values(op, ty, value, Val.none)
-        if folded.is_some() { ret self.constant(ty, folded.value) }
+        if self.fold_on_emit {
+            folded := self.fold_values(op, ty, value, Val.none)
+            if folded.is_some() { ret self.constant(ty, folded.value) }
+        }
         self.emit(op, ty, self.graph.uses.add(value), 0, 0)
     }
 
     cast :: fn(self &Self, ty Ty, value Val) Val {
         if self.value_type(value) == ty { ret value }
-        folded := self.fold_values(Op.cast, ty, value, Val.none)
-        if folded.is_some() { ret self.constant(ty, folded.value) }
+        if self.fold_on_emit {
+            folded := self.fold_values(Op.cast, ty, value, Val.none)
+            if folded.is_some() { ret self.constant(ty, folded.value) }
+        }
         self.emit(Op.cast, ty, self.graph.uses.add(value), 0, 0)
     }
 

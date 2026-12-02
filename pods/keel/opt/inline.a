@@ -58,14 +58,14 @@ visit :: fn(callee &Function, block Block, budget &u32, depth u32, speculative b
     false
 }
 
-eligible_callee :: fn(callee &Function) u8 {
+eligible_callee :: fn(callee &Function, limit u32) u8 {
     if callee.block_count() == 0 { ret 0 }
     last := callee.last_inst(Block.entry)
     if last == Inst.none { ret 0 }
     op := callee.opcode(last)
     if op != Op.ret_ and op != Op.branch { ret 0 }
-    budget: u32 = 24
-    if visit(callee, Block.entry, &budget, 4, op == Op.branch) { (24 - budget) as u8 } else { 0 }
+    budget := limit
+    if visit(callee, Block.entry, &budget, 4, op == Op.branch) { (limit - budget) as u8 } else { 0 }
 }
 
 Clone :: struct {
@@ -152,13 +152,14 @@ inline_call :: fn(caller &Function, call_inst Inst, callee &Function, vmap &Vec(
     true
 }
 
-run_program :: fn(module &Program, changed &Vec(bool)) bool {
+run_program :: fn(module &Program, changed &Vec(bool), aggressive bool) bool {
     decl_count := module.declarations.len
     func_count := module.functions.len
     if decl_count == 0 or func_count == 0 { ret false }
+    limit: u32 = if aggressive { 48 } else { 24 }
     eligible := Vec(u8).with_cap(func_count)
     for body in module.functions.iter_ref() {
-        eligible.push(eligible_callee(body))
+        eligible.push(eligible_callee(body, limit))
     }
     vmap := Vec(Val).new()
     any_inlined := false
@@ -171,7 +172,7 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
         fi = fi - 1
         caller := module.functions.ptr_at(fi)
         if caller.graph.ops.len > 4096 { cont }
-        budget: u64 = 128
+        budget: u64 = if aggressive { 256 } else { 128 }
         inlined_here := false
         bcount := caller.block_count()
         for b in Range.new(1, ((bcount + 1) as i32)) {
@@ -201,7 +202,7 @@ run_program :: fn(module &Program, changed &Vec(bool)) bool {
         }
         if inlined_here {
             changed.set(fi, true)
-            eligible.set(fi, eligible_callee(caller))
+            eligible.set(fi, eligible_callee(caller, limit))
         }
     }
     vmap.destroy()
