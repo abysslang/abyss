@@ -1,0 +1,54 @@
+Resolve :: fn(context &u8, name &u8) u64
+unresolved :: fn(context, name &u8) u64 { 0 }
+
+function :: fn(T type, address &u8) T {
+    result: T
+    @memcpy(&result as &u8, &address as &u8, @sizeof(&u8))
+    result
+}
+
+address_of :: fn(T type, value T) u64 {
+    address: &u8
+    @memcpy(&address as &u8, &value as &u8, @sizeof(&u8))
+    address as u64
+}
+
+Binding :: struct {
+    name    Str
+    address u64
+}
+
+Bindings :: struct {
+    entries  Vec(Binding)
+    fallback Resolve
+    context  &u8
+
+    new :: fn() Self { .{ entries: Vec(Binding).empty(), fallback: unresolved, context: 0 as &u8 } }
+
+    destroy :: fn(self &Self) { self.entries.destroy() }
+
+    register :: fn(self &Self, name Str, address u64) {
+        for item in self.entries.iter_ref() {
+            if item.name.eq(name) {
+                item.address = address
+                ret
+            }
+        }
+        self.entries.push(.{ name: name, address: address })
+    }
+
+    lookup :: fn(self &Self, name Str) u64 {
+        for item in self.entries {
+            if item.name.eq(name) { ret item.address }
+        }
+        0
+    }
+
+    resolve :: fn(self &Self, name &u8) u64 {
+        if self.entries.len != 0 {
+            address := self.lookup(Str.of(name))
+            if address != 0 { ret address }
+        }
+        self.fallback(self.context, name)
+    }
+}

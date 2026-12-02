@@ -1,8 +1,8 @@
-ops :: @import("pods/keel/ops")
-id :: @import("pods/keel/id")
-air :: @import("pods/keel/program")
-Function :: @import("pods/keel/ir").Function
-abi :: @import("pods/keel/abi_types")
+ops :: @import("../ops")
+id :: @import("../id")
+air :: @import("../program")
+Function :: @import("../ir").Function
+abi :: @import("../abi_types")
 mem :: @import("std/mem")
 sys :: @import("std/sys")
 
@@ -152,19 +152,28 @@ arithmetic :: fn(op Op, ty Ty, left, right u128) u128 {
 
 Foreign :: fn(context, state &u8, symbol Symbol, address u64, key u32, args Slice(u128)) u128
 
+no_foreign :: fn(context, state &u8, symbol Symbol, address u64, key u32, args Slice(u128)) u128 {
+    fail("external calls require a host binding")
+    0
+}
+
 Machine :: struct {
     program   &Program
     addresses Vec(u64)
-    ext       &u8
+    context   &u8
     foreign   Foreign
     frames    Vec(&Frame)
     depth     u64
 
-    new :: fn(program &Program, ext &u8, foreign Foreign) Self {
+    new :: fn(program &Program) Self {
+        Self.with_foreign(program, 0 as &u8, no_foreign)
+    }
+
+    with_foreign :: fn(program &Program, context &u8, foreign Foreign) Self {
         .{
             program: program
             addresses: Vec(u64).empty()
-            ext: ext
+            context: context
             foreign: foreign
             frames: Vec(&Frame).empty()
             depth: 0
@@ -194,7 +203,7 @@ Machine :: struct {
         result := match decl.kind {
             function { tag(symbol) }
             external {
-                self.foreign(self.ext, self as &u8, symbol, 0, 0, Slice(u128).empty()) as u64
+                self.foreign(self.context, self as &u8, symbol, 0, 0, Slice(u128).empty()) as u64
             }
             data { decl.bytes.ptr as u64 }
             global {
@@ -210,10 +219,17 @@ Machine :: struct {
         result
     }
 
+    run_program :: fn(self &Self, args Slice(u128)) u128 {
+        if self.program.initializer != Symbol.none {
+            self.run(self.program.initializer, Slice(u128).empty())
+        }
+        self.run(self.program.entry, args)
+    }
+
     run :: fn(self &Self, symbol Symbol, args Slice(u128)) u128 {
         decl := self.program.get(symbol)
         if decl.kind == air.Kind.external {
-            ret self.foreign(self.ext, self as &u8, symbol, 0, decl.abi_signature, args)
+            ret self.foreign(self.context, self as &u8, symbol, 0, decl.abi_signature, args)
         }
         if decl.body == 0 or decl.count as u64 != args.len { fail("invalid call") }
         if self.depth == self.frames.len {
@@ -487,7 +503,7 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
                     normalize(
                         body.value_type(result)
                         machine.foreign(
-                            machine.ext
+                            machine.context
                             machine as &u8
                             Symbol.none
                             left as u64

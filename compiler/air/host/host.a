@@ -1,30 +1,42 @@
-interp :: @import("./interp")
+interp :: @import("pods/keel/target/interp")
 native :: @import("./native")
-host :: @import("./host")
-ffi :: @import("./ffi")
+platform :: @import("./platform")
 abi :: @import("pods/keel/abi_types")
-air :: @import("pods/keel/program")
-Ty :: @import("pods/keel/ops").Ty
-Symbol :: interp.Symbol
-FfiKind :: ffi.FfiKind
-Program :: air.Program
+keel :: @import("pods/keel")
+Symbol :: keel.Symbol
+FfiKind :: native.FfiKind
+Program :: keel.Program
+Machine :: interp.Machine
 mem :: @import("std/mem")
 sys :: @import("std/sys")
 env :: @import("std/env")
+Bindings :: @import("pods/keel/target/bindings").Bindings
 
 Host :: struct {
     scope      &u8
-    dirs       Vec(host.HostDirSlot)
+    dirs       Vec(platform.HostDirSlot)
     signatures Vec(&u32)
     names      Vec(&u8)
+    bindings   &Bindings
 
     new :: fn() Self {
         .{
             scope: 0 as &u8
-            dirs: Vec(host.HostDirSlot).new()
+            dirs: Vec(platform.HostDirSlot).new()
             signatures: Vec(&u32).new()
             names: Vec(&u8).new()
+            bindings: 0 as &Bindings
         }
+    }
+
+    machine :: fn(self &Self, program &Program) Machine {
+        Machine.with_foreign(program, self as &u8, dispatch)
+    }
+
+    callback_address :: fn(self &Self, machine &Machine, symbol Symbol) u64 {
+        entry := machine.program.get(symbol)
+        signature := self.signature(machine.program, entry.abi_signature)
+        native.ffi_callback(&self.scope, callback, machine as &u8, symbol as u32, signature)
     }
 
     destroy :: fn(self &Self) {
@@ -64,7 +76,7 @@ Host :: struct {
     }
 }
 
-append_signature :: fn(program &air.Program, words &Vec(u32), signature abi.Type) {
+append_signature :: fn(program &Program, words &Vec(u32), signature abi.Type) {
     words.push(signature.count)
     append_type(program, words, signature.inner)
     for index in Range.new(0, signature.count as i32) {
@@ -72,7 +84,7 @@ append_signature :: fn(program &air.Program, words &Vec(u32), signature abi.Type
     }
 }
 
-append_type :: fn(program &air.Program, words &Vec(u32), key u32) {
+append_type :: fn(program &Program, words &Vec(u32), key u32) {
     ty := program.abi_type(key)
     kind := match ty.kind {
         pointer { FfiKind.pointer }
@@ -143,8 +155,13 @@ dispatch :: fn(
     if symbol != Symbol.none and program.get(symbol).header.len != 0 {
         interp.fail("C headers are unavailable during interpretation")
     }
+    bound: u64 = 0
+    if symbol != Symbol.none and runtime.bindings != (0 as &Bindings) {
+        bound = runtime.bindings.resolve(runtime.c_name(symbol, name))
+    }
     if key == 0 {
         if symbol == Symbol.none { interp.fail("missing C function signature") }
+        if bound != 0 { ret bound as u128 }
         ret native.ffi_symbol_address(runtime.c_name(symbol, name)) as u128
     }
     signature := program.abi_type(key)
@@ -164,7 +181,7 @@ dispatch :: fn(
         words[position] = raw
     }
     raw_args := &words[0]
-    if symbol != Symbol.none {
+    if symbol != Symbol.none and bound == 0 {
         if name.eq("malloc") { ret (mem.malloc(words[0]) as u64) as u128 }
         if name.eq("realloc") { ret (mem.realloc(words[0] as &u8, words[1]) as u64) as u128 }
         if name.eq("free") {
@@ -180,17 +197,17 @@ dispatch :: fn(
         }
         value := sys.host_call(name, raw_args)
         if value.is_some() { ret value.value as u128 }
-        value = host.dispatch_host_call(&runtime.dirs, name, raw_args)
+        value = platform.dispatch_host_call(&runtime.dirs, name, raw_args)
         if value.is_some() { ret value.value as u128 }
     }
-    cname := runtime.c_name(symbol, name)
+    cname := if bound == 0 { runtime.c_name(symbol, name) } else { 0 as &u8 }
     invoke: native.Callback = callback
     value := native.ffi_call(
         &runtime.scope
         invoke
         machine as &u8
         cname
-        address
+        if bound == 0 { address } else { bound }
         runtime.signature(program, key)
         raw_args
     )
