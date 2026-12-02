@@ -1,6 +1,6 @@
 # Pods & Testing
 
-A **pod** is an Abyss package: a directory with a `pod.json` manifest and one or more `.a` files. The `sonar` tool resolves, vendors, builds, and tests pods. Alongside `core` and `std`, the toolchain ships the `test`, `json`, and `simd` pods.
+A **pod** is an Abyss package: a directory with a `pod.json` manifest and one or more `.a` files. The `sonar` tool resolves, vendors, builds, and tests pods. Alongside `core` and `std`, the toolchain ships pods including `cli`, `test`, `json`, and `simd`.
 
 ```sh
 sonar init my-app
@@ -138,6 +138,50 @@ main :: fn() {
 ```
 
 `Color` in the `test` pod exposes the ANSI helpers used by the reporters.
+
+## 4. The `cli` Pod
+
+Declare options once to parse into a struct and generate help. Each field name is checked at compile time against the type selected by its declaration.
+
+```abyss
+cli :: @import("cli")
+Arena :: @import("std/allocator").Arena
+io :: @import("std/io")
+sys :: @import("std/sys")
+
+Settings :: struct { verbose bool, count u64 }
+Parser :: cli.Parser(Settings)
+Option :: cli.Option(Settings)
+
+main :: fn() i32 {
+    arena := Arena.new(4096)
+    options: [2]Option = .[
+        cli.flag(Settings, "verbose", "--verbose", "Show details").with_alias("-v")
+        cli.value(Settings, u64, "count", "-n", "N", "Number of items", cli.unsigned)
+    ]
+    app := Parser.new(
+        "demo"
+        "Process some items"
+        ""
+        Slice(cli.Command).empty()
+        Slice(Option).new(&options[0], 2)
+    )
+    settings: Settings = .{ verbose: false, count: 1 }
+    result := app.parse(cli.process_args(), 0, &settings)
+    status := match result.status {
+        cli.Status.ok { print(settings.count), 0 }
+        cli.Status.help { io.write(app.help(&arena, result.command)), 0 }
+        else { sys.write_stderr(result.message(&arena)), sys.write_stderr("\n"), 1 }
+    }
+    arena.destroy()
+    status
+}
+```
+
+- `flag` sets a `bool`. `value` uses a reader of type `fn(Str) Maybe(T)`, `optional` stores a successful read in a `Maybe(T)`, and `repeated` appends to a caller-owned `Vec(T)`. Initialize fields with your defaults before parsing. Use `.with_default("text")` on a value option to allow the bare spelling; explicit overrides use `--name=value`.
+- `arg` stores a positional value in a `cli.Token`, which retains its original argument index. Use `.require()` for a required positional. Name commands with `cli.Command.new`; scope an option with `.in_command(id)`. Use nonzero command IDs. An unscoped option is global; a scoped option uses the command selected at that point in parsing.
+- `--` ends option parsing. For a forwarding command, it records the separator index in `Result.tail` once at least one positional was read. The caller can forward the remaining arguments unchanged.
+- The parser borrows the argument strings and schema slices. Keep them alive while using the parsed strings or generating help. Parsing mutates the supplied settings as it goes, so discard them on an error. The caller decides how to print help, version text, and diagnostics and which status to exit with.
 
 ## 4. The `json` Pod
 

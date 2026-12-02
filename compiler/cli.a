@@ -1,0 +1,190 @@
+cli :: @import("pods/cli")
+target :: @import("core/target")
+profile :: @import("pods/keel/profile")
+opt :: @import("pods/keel/opt/pipeline")
+platform :: @import("./platform")
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+io :: @import("std/io")
+sys :: @import("std/sys")
+jit :: @import("pods/keel/target/jit")
+
+BUILD :: 1 as u32
+RUN :: 2 as u32
+DUMP :: 3 as u32
+Map :: (Str, Str)
+
+Config :: struct {
+    command u32
+    source, output, symbol cli.Token
+    tail i32
+    jit, interp, emit_object, hosted, library bool
+    imports Vec(Str)
+    maps Vec(Map)
+    os Maybe(target.Os)
+    arch Maybe(target.Arch)
+    optimization Maybe(opt.Level)
+    profiling profile.Mode
+
+    target_os :: fn(self &Self) target.Os {
+        self.os.unwrap_or(platform.host_os())
+    }
+
+    target_arch :: fn(self &Self) target.Arch {
+        if self.arch.is_some() { ret self.arch.unwrap() }
+        if self.target_os() == target.Os.wasi { ret target.Arch.wasm32 }
+        host := platform.host_arch()
+        if host == target.Arch.wasm32 and self.target_os() != target.Os.freestanding {
+            ret target.Arch.x86_64
+        }
+        host
+    }
+
+    level :: fn(self &Self) opt.Level {
+        self.optimization.unwrap_or(if self.command == RUN { opt.Level.o0 } else { opt.Level.o2 })
+    }
+
+    validate :: fn(self &Self) {
+        os := self.target_os()
+        arch := self.target_arch()
+        host := os == platform.host_os() and arch == platform.host_arch()
+        if (os == target.Os.wasi and arch != target.Arch.wasm32) or
+            (arch == target.Arch.wasm32 and os != target.Os.wasi and os != target.Os.freestanding) {
+            fail("unsupported target OS and architecture combination")
+        }
+        if self.jit and self.interp { fail("--jit and --interp cannot be combined") }
+        if self.command != RUN and (self.jit or self.interp) {
+            fail("--jit and --interp are only available with run")
+        }
+        if self.command == RUN and (self.library or not host) {
+            fail("run requires a program for the host target")
+        }
+        if self.jit and not jit.supported() { fail("--jit requires a Linux x86_64 host") }
+        if self.emit_object and
+            (self.command != BUILD or os != target.Os.linux or arch != target.Arch.x86_64) {
+            fail("--emit-obj requires a Linux x86_64 build")
+        }
+        if self.hosted and not self.emit_object { fail("--hosted requires --emit-obj") }
+        if self.emit_object and self.output.index == 0 {
+            self.output = cli.Token.defaulted("out.o")
+        }
+    }
+}
+
+fail :: fn(message Str) {
+    sys.write_stderr(message)
+    sys.write_stderr("\n")
+    #sys.fall
+}
+
+read_level :: fn(text Str) Maybe(opt.Level) {
+    if text.len == 1 and text.ptr[0] >= '0' and text.ptr[0] <= '3' {
+        ret Maybe(opt.Level).some((text.ptr[0] - '0') as opt.Level)
+    }
+    Maybe(opt.Level).none()
+}
+
+read_profile :: fn(text Str) Maybe(profile.Mode) {
+    if text.eq("text") { ret Maybe(profile.Mode).some(profile.Mode.text) }
+    if text.eq("tsv") { ret Maybe(profile.Mode).some(profile.Mode.tsv) }
+    if text.eq("summary") { ret Maybe(profile.Mode).some(profile.Mode.summary) }
+    Maybe(profile.Mode).none()
+}
+
+read_map :: fn(text Str) Maybe(Map) {
+    value := cli.split(text, '=')
+    if value.is_some() and value.unwrap().0.len != 0 and value.unwrap().1.len != 0 { ret value }
+    Maybe(Map).none()
+}
+
+Schema :: cli.Parser(Config)
+Option :: cli.Option(Config)
+Command :: cli.Command
+Os :: target.Os
+Arch :: target.Arch
+Level :: opt.Level
+Mode :: profile.Mode
+OS_NAMES :: "linux|windows|darwin|wasi|freestanding"
+ARCH_NAMES :: "x86_64|aarch64|wasm32"
+PROFILE_NAMES :: "text|tsv|summary"
+
+parse :: fn(arena &Arena) Config {
+    commands: [3]Command = .[
+        cli.Command.new(BUILD, "build", "b", "Compile source to C99 or an ELF object")
+        cli.Command.new(RUN, "run", "r", "Run an Abyss program on the host").forwarding()
+        cli.Command.new(DUMP, "dump-air", "--dump-air", "Print the lowered AIR")
+    ]
+    output := cli.arg(Config, "output", "OUTPUT", "Output file (default: out.c or out.o)")
+    symbol := cli.arg(Config, "symbol", "SYMBOL", "Function to dump (default: entire module)")
+    profiling := cli.value(
+        Config
+        Mode
+        "profiling"
+        "--profile"
+        PROFILE_NAMES
+        "Time phases"
+        read_profile
+    )
+    options: [14]Option = .[
+        cli.flag(Config, "jit", "--jit", "Run using the native JIT")
+        cli.flag(Config, "interp", "--interp", "Run using the AIR interpreter (default)")
+        cli.flag(Config, "emit_object", "--emit-obj", "Emit a Linux x86-64 ELF object")
+        cli.flag(Config, "hosted", "--hosted", "Emit an object for linking with libc")
+        cli.flag(Config, "library", "--library", "Build without a program entry point")
+        cli.optional(Config, Os, "os", "--target", OS_NAMES, "Target OS", platform.parse_os)
+        cli.optional(Config, Arch, "arch", "--arch", ARCH_NAMES, "Target CPU", platform.parse_arch)
+        cli.optional(Config, Level, "optimization", "-O", "0..3", "Optimize code", read_level)
+        profiling.with_default("text")
+        cli.repeated(Config, Str, "imports", "-I", "DIR", "Add import path", cli.text_value)
+        cli.repeated(Config, Map, "maps", "--map", "PREFIX=PATH", "Remap imports", read_map)
+        cli.arg(Config, "source", "SOURCE", "Abyss source file (default: main.a)")
+        output.in_command(BUILD)
+        symbol.in_command(DUMP)
+    ]
+    parser := Schema.new(
+        "abyssc"
+        "Compile and run Abyss programs"
+        "abyssc target-aware"
+        Slice(Command).new(&commands[0], 3)
+        Slice(Option).new(&options[0], 14)
+    )
+    config: Config = .{
+        command: 0
+        tail: 0
+        jit: false
+        interp: false
+        emit_object: false
+        hosted: false
+        library: false
+        source: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_SRC", c"main.a")))
+        output: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_OUT", c"out.c")))
+        symbol: cli.Token.defaulted("")
+        imports: Vec(Str).empty()
+        maps: Vec(Map).empty()
+        os: Maybe(target.Os).none()
+        arch: Maybe(target.Arch).none()
+        optimization: Maybe(opt.Level).none()
+        profiling: profile.Mode.off
+    }
+    result := parser.parse(
+        cli.process_args()
+        if Env.has(c"ABYSS_VM") { RUN } else { BUILD }
+        &config
+    )
+    match result.status {
+        cli.Status.ok {}
+        cli.Status.help {
+            io.write(parser.help(arena, result.command))
+            sys.exit_process(0)
+        }
+        cli.Status.version {
+            print(parser.version)
+            sys.exit_process(0)
+        }
+        else { fail(result.message(arena)) }
+    }
+    config.command = result.command
+    config.tail = result.tail
+    config.validate()
+    config
+}

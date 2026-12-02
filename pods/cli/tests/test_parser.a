@@ -1,0 +1,180 @@
+cli :: @import("cli")
+testing :: @import("test")
+Arena :: @import("std/allocator").Arena
+
+RUN :: 1 as u32
+SHOW :: 2 as u32
+
+Settings :: struct {
+    verbose bool
+    file    cli.Token
+    mode    Str
+    limit   Maybe(u64)
+    include Vec(Str)
+
+    new :: fn() Self {
+        .{
+            verbose: false
+            file: cli.Token.defaulted("")
+            mode: "auto"
+            limit: Maybe(u64).none()
+            include: Vec(Str).empty()
+        }
+    }
+}
+
+Parser :: cli.Parser(Settings)
+Option :: cli.Option(Settings)
+Command :: cli.Command
+
+exercise :: fn(arena &Arena, argv cli.Args, config &Settings) cli.Result {
+    commands: [2]Command = .[
+        Command.new(RUN, "run", "r", "Run a task").forwarding()
+        Command.new(SHOW, "show", "s", "Show a task")
+    ]
+    options: [5]Option = .[
+        cli.flag(Settings, "verbose", "--verbose", "Show details").with_alias("-v")
+        cli.arg(Settings, "file", "FILE", "Input path").require()
+        cli.value(
+            Settings
+            Str
+            "mode"
+            "--mode"
+            "MODE"
+            "Select mode"
+            cli.text_value
+        ).with_default("text")
+        cli.optional(
+            Settings
+            u64
+            "limit"
+            "--limit"
+            "N"
+            "Maximum items"
+            cli.unsigned
+        ).in_command(RUN)
+        cli.repeated(Settings, Str, "include", "-I", "DIR", "Search path", cli.text_value)
+    ]
+    app := Parser.new(
+        "demo"
+        "Run or show a task"
+        "demo 1"
+        Slice(Command).new(&commands[0], 2)
+        Slice(Option).new(&options[0], 5)
+    )
+    result := app.parse(argv, SHOW, config)
+    if result.status == cli.Status.help { config.mode = app.help(arena, result.command) }
+    result
+}
+
+test_arguments :: fn(test &testing.Test) {
+    arena := Arena.new(4096)
+    config := Settings.new()
+    argv: [11]&u8 = .[
+        c"demo"
+        c"-v"
+        c"r"
+        c"--limit=18446744073709551615"
+        c"-Ia=b"
+        c"-I"
+        c"two words"
+        c"--mode"
+        c"file name"
+        c"--"
+        c"-v"
+    ]
+    result := exercise(&arena, Slice(&u8).new(&argv[0], 11), &config)
+    test.assert_true(
+        result.status == cli.Status.ok and result.command == RUN
+        result.message(&arena)
+    )
+    test.assert_true(config.verbose, "flag")
+    test.assert_true(config.limit.is_some() and config.limit.unwrap() == ~(0 as u64), "typed value")
+    test.assert_str_eq(config.mode, "text", "bare optional value")
+    test.assert_str_eq(config.file.text, "file name", "positional")
+    test.assert_eq(i32, config.file.index, 8, "source index")
+    test.assert_eq(i32, result.tail, 9, "forwarding delimiter index")
+    test.assert_eq(u64, config.include.len, 2, "repeat count")
+    if config.include.len == 2 {
+        test.assert_str_eq(config.include.get(0), "a=b", "short attached value with equals")
+        test.assert_str_eq(config.include.get(1), "two words", "separate value")
+    }
+    config.include.destroy()
+    arena.destroy()
+}
+
+test_delimiters :: fn(test &testing.Test) {
+    arena := Arena.new(4096)
+    config := Settings.new()
+    args: [4]&u8 = .[ c"demo", c"--mode=", c"--", c"-dash" ]
+    parsed := exercise(&arena, Slice(&u8).new(&args[0], 4), &config)
+    test.assert_true(parsed.status == cli.Status.ok and parsed.command == SHOW, "default command")
+    test.assert_str_eq(config.mode, "", "explicit empty differs from bare")
+    test.assert_str_eq(config.file.text, "-dash", "literal after separator")
+    arena.destroy()
+}
+
+test_errors :: fn(test &testing.Test) {
+    arena := Arena.new(4096)
+    config := Settings.new()
+    missing: [4]&u8 = .[ c"demo", c"run", c"--limit", c"--" ]
+    failure := exercise(&arena, Slice(&u8).new(&missing[0], 4), &config)
+    test.assert_true(
+        failure.status == cli.Status.missing_value
+        "separator does not satisfy option"
+    )
+    test.assert_str_eq(
+        failure.message(&arena)
+        "missing value for --limit (expected N)"
+        "diagnostic"
+    )
+    overflow: [3]&u8 = .[ c"demo", c"run", c"--limit=18446744073709551616" ]
+    failure = exercise(&arena, Slice(&u8).new(&overflow[0], 3), &config)
+    test.assert_true(
+        failure.status == cli.Status.invalid_value and config.limit.is_none()
+        "overflow"
+    )
+    foreign: [3]&u8 = .[ c"demo", c"show", c"--limit=10" ]
+    failure = exercise(&arena, Slice(&u8).new(&foreign[0], 3), &config)
+    test.assert_true(failure.status == cli.Status.unknown_option, "options stay scoped")
+    extras: [3]&u8 = .[ c"demo", c"first", c"second" ]
+    failure = exercise(&arena, Slice(&u8).new(&extras[0], 3), &config)
+    test.assert_true(failure.status == cli.Status.unexpected_argument, "extra positional")
+    absent: [1]&u8 = .[ c"demo" ]
+    failure = exercise(&arena, Slice(&u8).new(&absent[0], 1), &config)
+    test.assert_true(failure.status == cli.Status.missing_argument, "required positional")
+    flag_value: [2]&u8 = .[ c"demo", c"--verbose=1" ]
+    failure = exercise(&arena, Slice(&u8).new(&flag_value[0], 2), &config)
+    test.assert_true(failure.status == cli.Status.invalid_value, "flag does not take a value")
+    arena.destroy()
+}
+
+test_help :: fn(test &testing.Test) {
+    arena := Arena.new(4096)
+    config := Settings.new()
+    args: [3]&u8 = .[ c"demo", c"r", c"-h" ]
+    result := exercise(&arena, Slice(&u8).new(&args[0], 3), &config)
+    test.assert_true(
+        result.status == cli.Status.help and result.command == RUN
+        "help skips required arguments"
+    )
+    test.assert_true(
+        config.mode.starts_with("Run a task\n\nUsage: demo run [OPTIONS] <FILE> [-- ARGS...]")
+        "generated usage"
+    )
+    version: [2]&u8 = .[ c"demo", c"--version" ]
+    result = exercise(&arena, Slice(&u8).new(&version[0], 2), &config)
+    test.assert_true(result.status == cli.Status.version, "version skips required arguments")
+    arena.destroy()
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := testing.Suite.new(&arena, "CLI")
+    suite.add("typed arguments", test_arguments)
+    suite.add("delimiters", test_delimiters)
+    suite.add("errors", test_errors)
+    suite.add("help and version", test_help)
+    suite.run_and_exit()
+    arena.destroy()
+}

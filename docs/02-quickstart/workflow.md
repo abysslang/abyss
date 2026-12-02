@@ -30,6 +30,7 @@ Open a new terminal session and check that the tools respond:
 
 ```sh
 abyssc --version
+abyssc --help
 sonar help
 abyssfmt --help
 ```
@@ -51,6 +52,8 @@ abyssc r --interp main.a
 ```
 
 Both modes parse, type-check, and lower to AIR. Interpretation is the default and also handles `cmpt` blocks and `#` splices during type checking. Both run modes default to `-O0`; use `-O1` through `-O3` to trade compilation time for optimization. Put compiler flags before the source and use `--` to pass flags to the program. The source path becomes the guest's argument zero. Features such as native threads and C header expressions require native execution or a build.
+
+Use `abyssc run --help` or `abyssc build --help` for command usage. Long options that take values accept both `--target linux` and `--target=linux`. Repeat `-I` or `--map` to add multiple import search paths or mappings. Unknown options and missing or invalid values are reported before compilation.
 
 The JIT needs no C compiler, assembler, or linker on the host. It can call symbols from the host C runtime and reports a missing symbol before running the program. It shares the ELF backend's System V ABI and its supported C header layouts and constants. Some wide arithmetic operations use compiler runtime helpers. For other platforms, cross-compiling, or arbitrary C headers and libraries, use a C99 build.
 

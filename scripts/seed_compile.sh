@@ -49,6 +49,9 @@ STAGE="${WORK_DIR}/legacy"
 mkdir -p "${STAGE}/pods"
 cp -R compiler "${STAGE}/compiler"
 cp -R pods/core pods/std pods/keel "${STAGE}/pods/"
+if [ -d pods/cli ]; then
+    cp -R pods/cli "${STAGE}/pods/"
+fi
 while IFS= read -r -d '' source; do
     awk -f "${ROOT_DIR}/scripts/seed_tuples.awk" "${source}" > "${source}.seed"
     if "${legacy_imports}"; then

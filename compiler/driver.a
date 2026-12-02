@@ -12,7 +12,7 @@ host :: @import("compiler/air/host")
 jit_symbols :: @import("compiler/air/host/jit_symbols")
 jit :: @import("pods/keel/target/jit")
 profile :: @import("pods/keel/profile")
-opt :: @import("pods/keel/opt/pipeline")
+cli :: @import("./cli")
 Phase :: profile.Phase
 
 system_malloc :: extern "malloc" fn(size u64) &u8
@@ -31,207 +31,7 @@ profile_realloc :: extern "abyss_compiler_profile_realloc" fn(ptr &u8, size u64)
 }
 Engine :: @import("compiler/engine").Engine
 id_none :: @import("compiler/nexus/pool").id_none
-platform :: @import("compiler/platform")
 TyKind :: @import("compiler/types").TyKind
-
-CompilerConfig :: struct {
-    src_path     &u8
-    out_path     &u8
-    is_vm_run    bool
-    jit_run      bool
-    emit_object  bool
-    hosted_obj   bool
-    import_dirs  Vec(Str)
-    map_keys     Vec(Str)
-    map_values   Vec(Str)
-    target_os    target.Os
-    target_arch  target.Arch
-    is_library   bool
-    source_index i32
-    args_index   i32
-    profiling    profile.Mode
-    optimization opt.Level
-    from_env :: fn() Self {
-        argc := Env.args_len()
-        src := Env.get_or(c"ABYSS_SRC", c"main.a")
-        out := Env.get_or(c"ABYSS_OUT", c"out.c")
-        vm_run := Env.has(c"ABYSS_VM")
-        jit_run := Maybe(bool).none()
-        emit_object := false
-        hosted_obj := false
-        import_dirs := Vec(Str).new()
-        map_keys := Vec(Str).new()
-        map_values := Vec(Str).new()
-        target_os := platform.host_os()
-        arch := Maybe(target.Arch).none()
-        library := false
-        profiling := profile.Mode.off
-        optimization := opt.Level.o2
-        explicit_optimization := false
-
-        pos_idx: i32 = 0
-        source_index: i32 = 0
-        args_index: i32 = 0
-        i: i32 = 1
-        while i < argc {
-            arg_cstr := Env.arg(i)
-            arg_str := Str.of(arg_cstr)
-            if arg_str.eq("r") or arg_str.eq("run") {
-                vm_run = true
-            } else if arg_str.eq("b") or arg_str.eq("build") {
-                vm_run = false
-            } else if vm_run and pos_idx != 0 and arg_str.eq("--") {
-                args_index = i
-                break
-            } else if arg_str.eq("--jit") or arg_str.eq("--interp") {
-                enabled := arg_str.eq("--jit")
-                if jit_run.is_some() and jit_run.unwrap() != enabled {
-                    sys.write_stderr("--jit and --interp cannot be combined\n")
-                    #sys.fall
-                }
-                jit_run = Maybe(bool).some(enabled)
-            } else if arg_str.eq("--version") {
-                print("abyssc target-aware")
-                sys.exit_process(0)
-            } else if arg_str.eq("--target") {
-                i = i + 1
-                os := platform.parse_os(Str.of(Env.arg(i)))
-                if os.is_none() {
-                    print("--target expects linux, windows, darwin, wasi, or freestanding")
-                    #sys.fall
-                }
-                target_os = os.unwrap()
-            } else if arg_str.eq("--arch") {
-                i = i + 1
-                arch = platform.parse_arch(Str.of(Env.arg(i)))
-                if arch.is_none() {
-                    print("--arch expects x86_64, aarch64, or wasm32")
-                    #sys.fall
-                }
-            } else if arg_str.eq("--emit-obj") {
-                emit_object = true
-            } else if arg_str.eq("--hosted") {
-                hosted_obj = true
-            } else if arg_str.eq("--library") {
-                library = true
-            } else if arg_str.len == 3 and arg_str.starts_with("-O") and arg_str.ptr[2] >= '0' and
-                arg_str.ptr[2] <= '3' {
-                optimization = (arg_str.ptr[2] - '0') as opt.Level
-                explicit_optimization = true
-            } else if arg_str.starts_with("-O") {
-                sys.write_stderr("expected -O0, -O1, -O2, or -O3\n")
-                #sys.fall
-            } else if arg_str.eq("--profile") {
-                profiling = profile.Mode.text
-            } else if arg_str.eq("--profile=tsv") {
-                profiling = profile.Mode.tsv
-            } else if arg_str.eq("--profile=summary") {
-                profiling = profile.Mode.summary
-            } else if arg_str.starts_with("--profile=") {
-                sys.write_stderr("--profile expects tsv or summary (omit the value for text)\n")
-                #sys.fall
-            } else if arg_str.eq("-I") {
-                if (i + 1) < argc {
-                    i = i + 1
-                    import_dirs.push(Str.of(Env.arg(i)))
-                }
-            } else if arg_str.starts_with("-I") and (arg_str.len > 2) {
-                import_dirs.push(arg_str.sub(2, arg_str.len - 2))
-            } else if arg_str.eq("--map") {
-                if (i + 1) < argc {
-                    i = i + 1
-                    map_arg := Str.of(Env.arg(i))
-                    eq_idx: u64 = 0
-                    found_eq := false
-                    while eq_idx < map_arg.len {
-                        if *(map_arg.ptr + eq_idx) == ('=' as u8) {
-                            found_eq = true
-                            break
-                        }
-                        eq_idx = eq_idx + 1
-                    }
-                    if found_eq {
-                        map_keys.push(map_arg.sub(0, eq_idx))
-                        map_values.push(map_arg.sub(eq_idx + 1, map_arg.len - eq_idx - 1))
-                    }
-                }
-            } else {
-                if pos_idx == 0 {
-                    src = arg_cstr
-                    source_index = i
-                    pos_idx = 1
-                } else if pos_idx == 1 {
-                    out = arg_cstr
-                    pos_idx = 2
-                }
-            }
-            i = i + 1
-        }
-
-        target_arch := arch.unwrap_or(
-            if target_os == target.Os.wasi {
-                target.Arch.wasm32
-            } else if platform.host_arch() == target.Arch.wasm32 and
-                target_os != target.Os.freestanding {
-                target.Arch.x86_64
-            } else {
-                platform.host_arch()
-            }
-        )
-        if (target_os == target.Os.wasi and target_arch != target.Arch.wasm32) or
-            (
-                target_arch == target.Arch.wasm32 and target_os != target.Os.wasi and
-                    target_os != target.Os.freestanding
-            ) {
-            print("unsupported target OS and architecture combination")
-            #sys.fall
-        }
-        if vm_run and
-            (library or target_os != platform.host_os() or target_arch != platform.host_arch()) {
-            sys.write_stderr("run requires a program for the host target\n")
-            #sys.fall
-        }
-        if jit_run.is_some() and not vm_run {
-            sys.write_stderr("--jit and --interp are only available with run\n")
-            #sys.fall
-        }
-        if jit_run.unwrap_or(false) and not jit.supported() {
-            sys.write_stderr("--jit requires a Linux x86_64 host\n")
-            #sys.fall
-        }
-        if emit_object {
-            if vm_run or target_os != target.Os.linux or target_arch != target.Arch.x86_64 {
-                sys.write_stderr("--emit-obj requires a Linux x86_64 build\n")
-                #sys.fall
-            }
-            if pos_idx < 2 { out = c"out.o" }
-        }
-        if hosted_obj and not emit_object {
-            sys.write_stderr("--hosted requires --emit-obj\n")
-            #sys.fall
-        }
-        .{
-            src_path: src
-            out_path: out
-            is_vm_run: vm_run
-            jit_run: jit_run.unwrap_or(false)
-            emit_object: emit_object
-            hosted_obj: hosted_obj
-            import_dirs: import_dirs
-            map_keys: map_keys
-            map_values: map_values
-            target_os: target_os
-            target_arch: target_arch
-            is_library: library
-            source_index: source_index
-            args_index: args_index
-            profiling: profiling
-            optimization: if vm_run and not explicit_optimization { opt.Level.o0 } else {
-                optimization
-            }
-        }
-    }
-}
 
 Program :: @import("pods/keel").Program
 SetArgs :: fn(i32, &&u8)
@@ -287,44 +87,38 @@ run_jit :: fn(arena &Arena, program &Program, has_result bool) i32 {
 
 Driver :: struct {
     arena  &Arena
-    config CompilerConfig
-    new :: fn(arena &Arena) Self {
-        .{ arena: arena, config: CompilerConfig.from_env() }
-    }
-
-    with_config :: fn(arena &Arena, config CompilerConfig) Self {
+    config cli.Config
+    new :: fn(arena &Arena, config cli.Config) Self {
         .{ arena: arena, config: config }
     }
 
     run :: fn(self &Self) {
         profile.start(self.config.profiling)
         read := profile.enter(Phase.driver_read)
-        source := fs.read_file(self.arena, self.config.src_path)
+        path := self.config.source.text
+        source := fs.read_file(self.arena, path.ptr)
         profile.leave(read)
         setup := profile.enter(Phase.driver_setup)
         eng := Engine.new(self.arena)
-        eng.nexus.target_os = self.config.target_os
-        eng.nexus.target_arch = self.config.target_arch
-        i: u64 = 0
-        while i < self.config.import_dirs.len {
-            eng.nexus.import_dirs.push(self.config.import_dirs.get(i))
-            i = i + 1
+        eng.nexus.target_os = self.config.target_os()
+        eng.nexus.target_arch = self.config.target_arch()
+        for dir in self.config.imports { eng.nexus.import_dirs.push(dir) }
+        for mapping in self.config.maps {
+            eng.nexus.map_keys.push(mapping.0)
+            eng.nexus.map_values.push(mapping.1)
         }
-        j: u64 = 0
-        while j < self.config.map_keys.len {
-            eng.nexus.map_keys.push(self.config.map_keys.get(j))
-            eng.nexus.map_values.push(self.config.map_values.get(j))
-            j = j + 1
-        }
-        executable := not self.config.is_library and self.config.target_os != target.Os.freestanding
-        interpreted := self.config.is_vm_run and not self.config.jit_run
+        self.config.imports.destroy()
+        self.config.maps.destroy()
+        executable := not self.config.library and eng.nexus.target_os != target.Os.freestanding
+        running := self.config.command == cli.RUN
+        interpreted := running and not self.config.jit
         eng.nexus.native_output = not interpreted
         eng.nexus.native_executable = executable and eng.nexus.native_output
         profile.leave(setup)
         fid := eng.add_file_with_runtime(
-            Str.of(self.config.src_path)
+            path
             source
-            not self.config.emit_object or (executable and self.config.hosted_obj)
+            not self.config.emit_object or (executable and self.config.hosted)
         )
         sym_id := eng.build_entry(fid, executable)
 
@@ -334,21 +128,21 @@ Driver :: struct {
             fid
             sym_id
             id_none()
-            self.config.optimization
+            self.config.level()
             interpreted
         )
-        if self.config.is_vm_run {
-            shift := self.config.source_index
-            if self.config.args_index != 0 {
-                shift = self.config.args_index
-                env.abyss_process_args()[shift as u64] = self.config.src_path
+        if running {
+            shift := self.config.source.index
+            if self.config.tail != 0 {
+                shift = self.config.tail
+                env.abyss_process_args()[shift as u64] = path.ptr
             }
             Env.shift_args(shift)
             has_result := eng.nexus.types.kind(
                 eng.nexus.types.func_return(eng.type_of(sym_id))
             ) !=
                 TyKind.unit
-            if self.config.jit_run {
+            if self.config.jit {
                 status := run_jit(self.arena, &program, has_result)
                 program.destroy()
                 sys.exit_process(status)
@@ -367,12 +161,12 @@ Driver :: struct {
         }
 
         output := if self.config.emit_object {
-            native.emit_object(self.arena, &program, executable, self.config.hosted_obj)
+            native.emit_object(self.arena, &program, executable, self.config.hosted)
         } else {
-            c99.emit(self.arena, &program, self.config.target_os, executable)
+            c99.emit(self.arena, &program, eng.nexus.target_os, executable)
         }
         write := profile.enter(Phase.driver_write)
-        fs.write_file(self.config.out_path, output)
+        fs.write_file(self.config.output.text.ptr, output)
         profile.leave(write)
         cleanup := profile.enter(Phase.driver_cleanup)
         program.destroy()

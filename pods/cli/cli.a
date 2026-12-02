@@ -1,0 +1,520 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+env :: @import("std/env")
+
+Args :: Slice(&u8)
+
+process_args :: fn() Args {
+    Args.new(env.abyss_process_args(), env.Env.args_len() as u64)
+}
+
+Token :: struct {
+    text  Str
+    index i32
+
+    defaulted :: fn(text Str) Self { .{ text: text, index: 0 } }
+}
+
+Command :: struct {
+    id                 u32
+    name, alias, about Str
+    forward            bool
+
+    new :: fn(id u32, name, alias, about Str) Self {
+        .{ id: id, name: name, alias: alias, about: about, forward: false }
+    }
+
+    forwarding :: fn(self Self) Self {
+        copy := self
+        copy.forward = true
+        copy
+    }
+}
+
+Status :: enum {
+    ok
+    help
+    version
+    unknown_option
+    unexpected_argument
+    missing_argument
+    missing_value
+    invalid_value
+}
+
+Result :: struct {
+    status        Status
+    command       u32
+    tail          i32
+    arg, expected Str
+
+    message :: fn(self &Self, arena &Arena) Str {
+        prefix := match self.status {
+            Status.unknown_option { "unknown option: " }
+            Status.unexpected_argument { "unexpected argument: " }
+            Status.missing_argument { "missing argument: " }
+            Status.missing_value { "missing value for " }
+            Status.invalid_value { "invalid value for " }
+            else { "" }
+        }
+        if prefix.len == 0 { ret prefix }
+        out := String.new(arena)
+        out.push_str(prefix)
+        out.push_str(self.arg)
+        if self.expected.len != 0 {
+            out.push_str(" (expected ")
+            out.push_str(self.expected)
+            out.push_char(')')
+        }
+        out.as_str()
+    }
+}
+
+split :: fn(text Str, byte u8) Maybe((Str, Str)) {
+    index: u64 = 0
+    while index < text.len {
+        if text.ptr[index] == byte {
+            ret Maybe((Str, Str)).some(
+                .(text.sub(0, index), text.sub(index + 1, text.len - index - 1))
+            )
+        }
+        index = index + 1
+    }
+    Maybe((Str, Str)).none()
+}
+
+text_value :: fn(text Str) Maybe(Str) { Maybe(Str).some(text) }
+
+unsigned :: fn(text Str) Maybe(u64) {
+    number: u64 = 0
+    if text.len == 0 { ret Maybe(u64).none() }
+    for char in text.chars() {
+        if char < '0' or char > '9' { ret Maybe(u64).none() }
+        digit := (char - '0') as u64
+        if number > (~(0 as u64) - digit) / 10 { ret Maybe(u64).none() }
+        number = number * 10 + digit
+    }
+    Maybe(u64).some(number)
+}
+
+Kind :: enum {
+    switch_
+    takes_value
+    defaulted
+    argument
+}
+Apply :: fn(&u8, Token, &u8) bool
+Read :: fn(T type) type { fn(Str) Maybe(T) }
+
+address :: fn(V type, read Read(V)) &u8 {
+    ptr: &u8
+    @memcpy(&ptr as &u8, &read as &u8, @sizeof(&u8))
+    ptr
+}
+
+decode :: fn(V type, ptr &u8, text Str) Maybe(V) {
+    read: Read(V)
+    @memcpy(&read as &u8, &ptr as &u8, @sizeof(&u8))
+    read(text)
+}
+
+field_ref :: fn(field Str) Str {
+    arena := Arena.new(256)
+    out := String.new(&arena)
+    out.push_str("&target.")
+    out.push_str(field)
+    out.as_str()
+}
+
+Option :: fn(T type) type {
+    struct {
+        kind                      Kind
+        name, alias, label, about Str
+        scope                     u32
+        required                  bool
+        apply                     Apply
+        reader                    &u8
+        bare                      Str
+        offset                    u64
+
+        set :: fn(self &Self, target &T, token Token) bool {
+            self.apply((target as &u8) + self.offset, token, self.reader)
+        }
+
+        with_alias :: fn(self Self, alias Str) Self {
+            copy := self
+            copy.alias = alias
+            copy
+        }
+
+        in_command :: fn(self Self, id u32) Self {
+            copy := self
+            copy.scope = id
+            copy
+        }
+
+        require :: fn(self Self) Self {
+            copy := self
+            copy.required = true
+            copy
+        }
+
+        with_default :: fn(self Self, value Str) Self {
+            copy := self
+            copy.kind = Kind.defaulted
+            copy.bare = value
+            copy
+        }
+    }
+}
+
+active :: fn(scope, command u32) bool { scope == 0 or scope == command }
+
+spec :: fn(T type, kind Kind, name, label, about Str, apply Apply, reader &u8, offset u64) Option(
+    T
+) {
+    .{
+        kind: kind
+        name: name
+        label: label
+        about: about
+        apply: apply
+        reader: reader
+        alias: ""
+        scope: 0
+        required: false
+        bare: ""
+        offset: offset
+    }
+}
+
+flag :: fn(T type, cmpt field Str, name, about Str) Option(T) {
+    target: T
+    member: &bool = #field_ref(field)
+    apply := fn(dest &u8, token Token, reader &u8) bool {
+        *(dest as &bool) = true
+        true
+    }
+    spec(T, Kind.switch_, name, "", about, apply, 0 as &u8, member as u64 - &target as u64)
+}
+
+value :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
+    target: T
+    member: &V = #field_ref(field)
+    apply := fn(dest &u8, token Token, reader &u8) bool {
+        item := decode(V, reader, token.text)
+        if item.is_none() { ret false }
+        *(dest as &V) = item.unwrap()
+        true
+    }
+    spec(
+        T
+        Kind.takes_value
+        name
+        label
+        about
+        apply
+        address(V, read)
+        member as u64 - &target as u64
+    )
+}
+
+optional :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
+    target: T
+    member: &Maybe(V) = #field_ref(field)
+    apply := fn(dest &u8, token Token, reader &u8) bool {
+        item := decode(V, reader, token.text)
+        if item.is_none() { ret false }
+        *(dest as &Maybe(V)) = item
+        true
+    }
+    spec(
+        T
+        Kind.takes_value
+        name
+        label
+        about
+        apply
+        address(V, read)
+        member as u64 - &target as u64
+    )
+}
+
+repeated :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
+    target: T
+    member: &Vec(V) = #field_ref(field)
+    apply := fn(dest &u8, token Token, reader &u8) bool {
+        item := decode(V, reader, token.text)
+        if item.is_none() { ret false }
+        values := dest as &Vec(V)
+        values.push(item.unwrap())
+        true
+    }
+    spec(
+        T
+        Kind.takes_value
+        name
+        label
+        about
+        apply
+        address(V, read)
+        member as u64 - &target as u64
+    )
+}
+
+arg :: fn(T type, cmpt field Str, label, about Str) Option(T) {
+    target: T
+    member: &Token = #field_ref(field)
+    apply := fn(dest &u8, token Token, reader &u8) bool {
+        *(dest as &Token) = token
+        true
+    }
+    spec(T, Kind.argument, label, "", about, apply, 0 as &u8, member as u64 - &target as u64)
+}
+
+Parser :: fn(T type) type {
+    struct {
+        name, about, version Str
+        commands             Slice(Command)
+        options              Slice(Option(T))
+
+        new :: fn(
+            name, about, version Str
+            commands Slice(Command)
+            options Slice(Option(T))
+        ) Self {
+            .{ name: name, about: about, version: version, commands: commands, options: options }
+        }
+
+        command :: fn(self &Self, id u32) Command {
+            for cmd in self.commands {
+                if cmd.id == id { ret cmd }
+            }
+            Command.new(0, "", "", "")
+        }
+
+        position :: fn(self &Self, command u32, index u32) Maybe(&Option(T)) {
+            remaining := index
+            for option in self.options.iter_ref() {
+                if option.kind == Kind.argument and active(option.scope, command) {
+                    if remaining == 0 { ret Maybe(&Option(T)).some(option) }
+                    remaining = remaining - 1
+                }
+            }
+            Maybe(&Option(T)).none()
+        }
+
+        find :: fn(self &Self, key, text Str, command u32) Maybe((&Option(T), u64)) {
+            attached := Maybe((&Option(T), u64)).none()
+            for option in self.options.iter_ref() {
+                if option.kind == Kind.argument or not active(option.scope, command) { cont }
+                if key.eq(option.name) or (option.alias.len != 0 and key.eq(option.alias)) {
+                    ret Maybe((&Option(T), u64)).some(.(option, 0))
+                }
+                if option.kind == Kind.takes_value or option.kind == Kind.defaulted {
+                    for name in .[ option.name, option.alias ] {
+                        if name.len == 2 and name.ptr[1] != '-' and text.len > 2 and
+                            text.starts_with(name) {
+                            attached = Maybe((&Option(T), u64)).some(.(option, 2))
+                        }
+                    }
+                }
+            }
+            attached
+        }
+
+        parse :: fn(self &Self, args Args, default_command u32, target &T) Result {
+            selected := self.command(default_command)
+            explicit := false
+            positional: u32 = 0
+            options := true
+            index: u64 = 1
+            result: Result = .{
+                status: Status.ok
+                command: default_command
+                tail: 0
+                arg: ""
+                expected: ""
+            }
+            while index < args.len {
+                text := Str.of(args.get(index))
+                if options and text.eq("--") {
+                    options = false
+                    if selected.forward and positional != 0 {
+                        result.tail = index as i32
+                        break
+                    }
+                    index = index + 1
+                    cont
+                }
+                if options and not explicit and positional == 0 {
+                    for cmd in self.commands {
+                        if text.eq(cmd.name) or (cmd.alias.len != 0 and text.eq(cmd.alias)) {
+                            selected = cmd
+                            result.command = cmd.id
+                            explicit = true
+                            break
+                        }
+                    }
+                    if explicit {
+                        index = index + 1
+                        cont
+                    }
+                }
+                if options and (text.eq("--help") or text.eq("-h")) {
+                    result.status = Status.help
+                    if not explicit { result.command = 0 }
+                    ret result
+                }
+                if options and self.version.len != 0 and text.eq("--version") {
+                    result.status = Status.version
+                    ret result
+                }
+                token: Token = .{ text: text, index: index as i32 }
+                if options and text.len > 1 and text.ptr[0] == '-' {
+                    parts := split(text, '=')
+                    key := if parts.is_some() { parts.unwrap().0 } else { text }
+                    found := self.find(key, text, selected.id)
+                    result.arg = key
+                    if found.is_none() {
+                        result.status = Status.unknown_option
+                        ret result
+                    }
+                    (option, prefix) := found.unwrap()
+                    if prefix != 0 { result.arg = text.sub(0, prefix) }
+                    result.expected = option.label
+                    inline_value := prefix != 0 or parts.is_some()
+                    if option.kind == Kind.switch_ and inline_value {
+                        result.status = Status.invalid_value
+                        ret result
+                    }
+                    if prefix != 0 {
+                        token.text = text.sub(prefix, text.len - prefix)
+                    } else if parts.is_some() {
+                        token.text = parts.unwrap().1
+                    } else if option.kind == Kind.takes_value {
+                        index = index + 1
+                        if index >= args.len {
+                            result.status = Status.missing_value
+                            ret result
+                        }
+                        value := Str.of(args.get(index))
+                        if value.len > 1 and value.ptr[0] == '-' and
+                            (value.ptr[1] < '0' or value.ptr[1] > '9') {
+                            result.status = Status.missing_value
+                            ret result
+                        }
+                        token = .{ text: value, index: index as i32 }
+                    } else {
+                        token = Token.defaulted(option.bare)
+                    }
+                    if not option.set(target, token) {
+                        result.status = Status.invalid_value
+                        ret result
+                    }
+                } else {
+                    arg := self.position(selected.id, positional)
+                    if arg.is_some() {
+                        option := arg.unwrap()
+                        if not option.set(target, token) {
+                            result.status = Status.invalid_value
+                            result.arg = option.name
+                            ret result
+                        }
+                        positional = positional + 1
+                    } else if not selected.forward {
+                        result.status = Status.unexpected_argument
+                        result.arg = text
+                        result.expected = ""
+                        ret result
+                    }
+                }
+                index = index + 1
+            }
+            while true {
+                arg := self.position(selected.id, positional)
+                if arg.is_none() { break }
+                if arg.unwrap().required {
+                    result.status = Status.missing_argument
+                    result.arg = arg.unwrap().name
+                    result.expected = ""
+                    ret result
+                }
+                positional = positional + 1
+            }
+            result
+        }
+
+        help :: fn(self &Self, arena &Arena, command u32) Str {
+            selected := self.command(command)
+            out := String.new(arena)
+            out.push_str(if command == 0 { self.about } else { selected.about })
+            out.push_str("\n\nUsage: ")
+            out.push_str(self.name)
+            if command != 0 {
+                out.push_char(' ')
+                out.push_str(selected.name)
+            } else if self.commands.len != 0 {
+                out.push_str(" [COMMAND]")
+            }
+            out.push_str(" [OPTIONS]")
+            for option in self.options {
+                if option.kind != Kind.argument or not active(option.scope, command) { cont }
+                out.push_str(if option.required { " <" } else { " [" })
+                out.push_str(option.name)
+                out.push_char(if option.required { '>' } else { ']' })
+            }
+            if selected.forward { out.push_str(" [-- ARGS...]") }
+            out.push_char('\n')
+            if command == 0 and self.commands.len != 0 {
+                out.push_str("\nCommands:\n")
+                for cmd in self.commands {
+                    entry(&out, cmd.name, cmd.alias, "", false, cmd.about)
+                }
+            }
+            arguments := false
+            for option in self.options {
+                if option.kind != Kind.argument or not active(option.scope, command) { cont }
+                if not arguments {
+                    out.push_str("\nArguments:\n")
+                    arguments = true
+                }
+                entry(&out, option.name, "", "", false, option.about)
+            }
+            out.push_str("\nOptions:\n")
+            for option in self.options {
+                if option.kind == Kind.argument or not active(option.scope, command) { cont }
+                entry(
+                    &out
+                    option.name
+                    option.alias
+                    option.label
+                    option.kind == Kind.defaulted
+                    option.about
+                )
+            }
+            entry(&out, "--help", "-h", "", false, "Show this help")
+            if self.version.len != 0 {
+                entry(&out, "--version", "", "", false, "Show the version")
+            }
+            out.as_str()
+        }
+    }
+}
+
+entry :: fn(out &String, name, alias, label Str, optional bool, about Str) {
+    out.push_str("  ")
+    out.push_str(name)
+    if alias.len != 0 {
+        out.push_str(", ")
+        out.push_str(alias)
+    }
+    if label.len != 0 {
+        out.push_str(if optional { "[=" } else { " <" })
+        out.push_str(label)
+        out.push_char(if optional { ']' } else { '>' })
+    }
+    out.push_str("\n      ")
+    out.push_str(about)
+    out.push_char('\n')
+}

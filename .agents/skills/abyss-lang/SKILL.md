@@ -53,6 +53,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - **Run native threads with `std/thread`**: Pass pointer-free captures by value with `spawn_with`. Use `spawn_shared` for explicit borrows, `Mutex(T)` to synchronize mutable state, and `join()` to collect a typed result.
    - **Measure elapsed time with `std/time`**: Capture `Instant.now()` and call `.elapsed().as_nanos()` or `.as_millis()`. Use `Instant.try_now()` if the host may lack a monotonic clock.
    - **Check terminal color with `std/sys/terminal`**: Call `supports_color(fd)` with the output descriptor (1 for stdout, 2 for stderr). It respects `NO_COLOR` and `TERM=dumb`.
+   - **Parse command lines with the `cli` pod**: Declare typed options with `cli.flag`, `cli.value`, `cli.optional`, `cli.repeated`, and `cli.arg`. Use the same schema with `cli.Parser(Settings).parse` and `.help`. Keep target checks and other application policy in the caller; see `docs/04-reference/08-pods-and-testing.md`.
    - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `HashMap`, `HashSet`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe` (Abyss's `Option`)**: Use `Maybe` for any optional or fallible value instead of sentinel values (`-1`, null pointers). Use `.is_some()`, `.is_none()`, `.unwrap()`, and `.unwrap_or(default)`.
 

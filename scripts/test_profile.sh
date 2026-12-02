@@ -36,7 +36,7 @@ rg -q 'inference \(subset of type\)' "$work/human.txt"
 if "$compiler" b --profile=unknown "$work/main.a" "$work/invalid.c" 2>"$work/invalid.txt"; then
     exit 1
 fi
-rg -q -- '--profile expects' "$work/invalid.txt"
+rg -qF -- 'invalid value for --profile (expected text|tsv|summary)' "$work/invalid.txt"
 
 if [[ ${ABYSS_TEST_OBJECT:-false} == true ]]; then
     "$compiler" b --emit-obj --hosted "$work/main.a" "$work/plain.o"
@@ -59,7 +59,7 @@ done
 if "$compiler" b -O4 "$work/main.a" "$work/invalid.c" 2>"$work/invalid.txt"; then
     exit 1
 fi
-rg -q -- 'expected -O0, -O1, -O2, or -O3' "$work/invalid.txt"
+rg -qF -- 'invalid value for -O (expected 0..3)' "$work/invalid.txt"
 
 cat > "$work/clock.a" <<'ABYSS'
 time :: @import("std/time")

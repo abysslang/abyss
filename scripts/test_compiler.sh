@@ -401,6 +401,18 @@ if [[ "${ABYSS_TEST_WINE:-false}" != true && ( -z "${FILTER}" || profile == *"${
     fi
 fi
 
+if [[ -z "${FILTER}" || compiler_cli == *"${FILTER}"* ]]; then
+    TOTAL=$((TOTAL + 1))
+    if bash "${ROOT_DIR}/scripts/test_compiler_cli.sh" "${COMPILER}" "${WORK_DIR}/cli"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[CLI]${RESET}\n" "compiler_cli"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[CLI]${RESET}\n" "compiler_cli"
+        printf '  CLI artifacts: %s\n' "${WORK_DIR}/cli"
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ ${TOTAL} -eq 0 ]]; then
     echo -e "${YELLOW}No tests matched: ${FILTER}${RESET}"
     exit 1
