@@ -37,16 +37,120 @@ width :: fn(ty Ty) u32 {
     if ty == Ty.ptr { @sizeof(&u8) as u32 * 8 } else { ops.bits(ty) }
 }
 
-mask :: fn(count u32) u128 {
-    if count == 128 { ret ~(0 as u128) }
-    if count == 64 { ret (~(0 as u64)) as u128 }
-    if count < 64 { ret (((1 as u64) << count as u64) - 1) as u128 }
-    ((1 as u128) << count as u128) - 1
+WordPair :: struct {
+    lo, hi u64
 }
 
-signed :: fn(word u128, count u32) i128 {
-    shift := (128 - count) as u128
-    ((word << shift) as i128) >> shift as i128
+split_128 :: fn(word u128) WordPair {
+    pair: WordPair
+    @memcpy(&pair as &u8, &word as &u8, 16)
+    pair
+}
+
+join_128 :: fn(lo, hi u64) u128 {
+    pair: WordPair = .{ lo: lo, hi: hi }
+    word: u128 = 0
+    @memcpy(&word as &u8, &pair as &u8, 16)
+    word
+}
+
+mask64 :: fn(count u32) u64 {
+    if count >= 64 { ~(0 as u64) } else { ((1 as u64) << count as u64) - 1 }
+}
+
+mask :: fn(count u32) u128 {
+    if count == 128 { ret join_128(~(0 as u64), ~(0 as u64)) }
+    if count <= 64 { ret mask64(count) as u128 }
+    join_128(~(0 as u64), ((1 as u64) << (count - 64) as u64) - 1)
+}
+
+signed64 :: fn(word u64, count u32) i64 {
+    if count >= 64 { ret word as i64 }
+    shift := (64 - count) as u64
+    ((word << shift) as i64) >> shift as i64
+}
+
+neg_pair :: fn(x WordPair) WordPair {
+    lo := 0 - x.lo
+    borrow := if x.lo != 0 { 1 as u64 } else { 0 as u64 }
+    .{ lo: lo, hi: 0 - x.hi - borrow }
+}
+
+sub_pair :: fn(a, b WordPair) WordPair {
+    lo := a.lo - b.lo
+    borrow := if a.lo < b.lo { 1 as u64 } else { 0 as u64 }
+    .{ lo: lo, hi: a.hi - b.hi - borrow }
+}
+
+ult_pair :: fn(a, b WordPair) bool {
+    a.hi < b.hi or (a.hi == b.hi and a.lo < b.lo)
+}
+
+slt_pair :: fn(a, b WordPair) bool {
+    (a.hi as i64) < (b.hi as i64) or (a.hi == b.hi and a.lo < b.lo)
+}
+
+shl_pair :: fn(a WordPair, shift u32) WordPair {
+    s := shift & 127
+    if s == 0 { ret a }
+    if s >= 64 { ret .{ lo: 0, hi: a.lo << (s - 64) as u64 } }
+    .{ lo: a.lo << s as u64, hi: (a.hi << s as u64) | (a.lo >> (64 - s) as u64) }
+}
+
+shr_pair :: fn(a WordPair, shift u32, is_signed bool) WordPair {
+    s := shift & 127
+    if s == 0 { ret a }
+    if is_signed {
+        fill := if (a.hi >> 63) != 0 { ~(0 as u64) } else { 0 as u64 }
+        if s >= 64 { ret .{ lo: ((a.hi as i64) >> (s - 64) as i64) as u64, hi: fill } }
+        ret .{
+            lo: (a.lo >> s as u64) | (a.hi << (64 - s) as u64)
+            hi: ((a.hi as i64) >> s as i64) as u64
+        }
+    }
+    if s >= 64 { ret .{ lo: a.hi >> (s - 64) as u64, hi: 0 } }
+    .{ lo: (a.lo >> s as u64) | (a.hi << (64 - s) as u64), hi: a.hi >> s as u64 }
+}
+
+mul_pair :: fn(a, b WordPair) WordPair {
+    a0 := a.lo & 0xffffffff
+    a1 := a.lo >> 32
+    b0 := b.lo & 0xffffffff
+    b1 := b.lo >> 32
+    p0 := a0 * b0
+    p1 := a1 * b0
+    p2 := a0 * b1
+    p3 := a1 * b1
+    mid := (p0 >> 32) + (p1 & 0xffffffff) + (p2 & 0xffffffff)
+    lo := (p0 & 0xffffffff) | (mid << 32)
+    hi := p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32) + a.lo * b.hi + a.hi * b.lo
+    .{ lo: lo, hi: hi }
+}
+
+udivmod_pair :: fn(n, d WordPair, rem &WordPair) WordPair {
+    if d.hi == 0 and n.hi == 0 {
+        *rem = .{ lo: n.lo % d.lo, hi: 0 }
+        ret .{ lo: n.lo / d.lo, hi: 0 }
+    }
+    q: WordPair = .{ lo: 0, hi: 0 }
+    r: WordPair = .{ lo: 0, hi: 0 }
+    bit: i32 = 127
+    while bit >= 0 {
+        r = .{ lo: r.lo << 1, hi: (r.hi << 1) | (r.lo >> 63) }
+        nbit := if bit >= 64 { (n.hi >> (bit - 64) as u64) & 1 } else { (n.lo >> bit as u64) & 1 }
+        r.lo = r.lo | nbit
+        if not ult_pair(r, d) {
+            r = sub_pair(r, d)
+            if bit >= 64 {
+                q.hi = q.hi | ((1 as u64) << (bit - 64) as u64)
+            } else {
+                q.lo = q.lo | ((1 as u64) << bit as u64)
+            }
+        }
+        bit = bit - 1
+    }
+    *rem = r
+    q
 }
 
 float_op :: fn(T type, op Op, left, right T) u128 {
@@ -66,12 +170,36 @@ float_op :: fn(T type, op Op, left, right T) u128 {
     }
 }
 
+from_float_128 :: fn(val f64, is_signed bool) u128 {
+    fbits: u64 = 0
+    @memcpy(&fbits as &u8, &val as &u8, 8)
+    sign := (fbits >> 63) != 0
+    biased := ((fbits >> 52) & 0x7ff) as i32
+    if biased == 0x7ff { ret 0 as u128 }
+    exp := biased - 1023
+    if exp < 0 or (sign and not is_signed) { ret 0 as u128 }
+    if biased == 0 { ret 0 as u128 }
+    mant := (fbits & 0xfffffffffffff) | 0x10000000000000
+    shift := exp - 52
+    mag := if shift >= 0 {
+        if shift >= 128 { .{ lo: 0, hi: 0 } } else {
+            shl_pair(.{ lo: mant, hi: 0 }, shift as u32)
+        }
+    } else {
+        .{ lo: mant >> (0 - shift) as u64, hi: 0 }
+    }
+    res := if sign { neg_pair(mag) } else { mag }
+    join_128(res.lo, res.hi)
+}
+
 from_float :: fn(T type, value T, target Ty) u128 {
     if target == Ty.f64_ { ret bits(f64, value as f64) }
     if target == Ty.f32_ { ret bits(f32, value as f32) }
     if target == Ty.i1 { ret (value != (0 as T)) as u128 }
-    word := if ops.signed(target) { (value as i128) as u128 } else { value as u128 }
-    word & mask(width(target))
+    count := width(target)
+    if count == 128 { ret from_float_128(value as f64, ops.signed(target)) }
+    word := if ops.signed(target) { (value as i64) as u64 } else { value as u64 }
+    (word & mask64(count)) as u128
 }
 
 cast :: fn(source, target Ty, word u128) u128 {
@@ -80,74 +208,156 @@ cast :: fn(source, target Ty, word u128) u128 {
     if source == Ty.f64_ { ret from_float(f64, decode(f64, word), target) }
     if target == Ty.i1 { ret (word != 0) as u128 }
     is_signed := ops.signed(source)
-    if target == Ty.f32_ {
-        ret bits(f32, if is_signed { signed(word, width(source)) as f32 } else { word as f32 })
+    sw := width(source)
+    tw := width(target)
+    if target == Ty.f32_ or target == Ty.f64_ {
+        if sw == 128 {
+            p := split_128(word)
+            neg := is_signed and (p.hi >> 63) != 0
+            mag := if neg { neg_pair(p) } else { p }
+            fval := (mag.hi as f64) * 18446744073709551616.0 + (mag.lo as f64)
+            signed_f := if neg { -fval } else { fval }
+            ret if target == Ty.f32_ { bits(f32, signed_f as f32) } else { bits(f64, signed_f) }
+        }
+        sval := signed64(word as u64, sw)
+        uval := word as u64
+        if target == Ty.f32_ {
+            ret bits(f32, if is_signed { sval as f32 } else { uval as f32 })
+        }
+        ret bits(f64, if is_signed { sval as f64 } else { uval as f64 })
     }
-    if target == Ty.f64_ {
-        ret bits(f64, if is_signed { signed(word, width(source)) as f64 } else { word as f64 })
+    if sw <= 64 {
+        low := word as u64
+        ext := if is_signed { signed64(low, sw) } else { 0 }
+        hi := if is_signed and ext < 0 { ~(0 as u64) } else { 0 as u64 }
+        val := if is_signed { ext as u64 } else { low }
+        if tw <= 64 { ret (val & mask64(tw)) as u128 }
+        ret join_128(val, hi) & mask(tw)
     }
-    value := if is_signed { signed(word, width(source)) as u128 } else { word }
-    value & mask(width(target))
+    word & mask(tw)
+}
+
+arithmetic_128 :: fn(op Op, ty Ty, left, right u128) u128 {
+    a := split_128(left)
+    b := split_128(right)
+    is_signed := ops.signed(ty)
+    shift := (b.lo & 127) as u32
+    match op {
+        iadd {
+            lo := a.lo + b.lo
+            carry := if lo < a.lo { 1 as u64 } else { 0 as u64 }
+            join_128(lo, a.hi + b.hi + carry)
+        }
+        sub {
+            p := sub_pair(a, b)
+            join_128(p.lo, p.hi)
+        }
+        mul {
+            p := mul_pair(a, b)
+            join_128(p.lo, p.hi)
+        }
+        eq { (a.hi == b.hi and a.lo == b.lo) as u128 }
+        ne { (a.hi != b.hi or a.lo != b.lo) as u128 }
+        lt { (if is_signed { slt_pair(a, b) } else { ult_pair(a, b) }) as u128 }
+        le { (not (if is_signed { slt_pair(b, a) } else { ult_pair(b, a) })) as u128 }
+        gt { (if is_signed { slt_pair(b, a) } else { ult_pair(b, a) }) as u128 }
+        ge { (not (if is_signed { slt_pair(a, b) } else { ult_pair(a, b) })) as u128 }
+        band { left & right }
+        bor { ~(~left & ~right) }
+        bxor { left ^ right }
+        shl {
+            p := shl_pair(a, shift)
+            join_128(p.lo, p.hi)
+        }
+        shr {
+            p := shr_pair(a, shift, is_signed)
+            join_128(p.lo, p.hi)
+        }
+        neg {
+            p := neg_pair(a)
+            join_128(p.lo, p.hi)
+        }
+        invert { ~left }
+        rol {
+            if shift == 0 { ret left }
+            p1 := shl_pair(a, shift)
+            p2 := shr_pair(a, 128 - shift, false)
+            join_128(p1.lo ^ p2.lo, p1.hi ^ p2.hi)
+        }
+        div, rem {
+            if b.hi == 0 and b.lo == 0 { fail("integer division by zero") }
+            if is_signed {
+                a_neg := (a.hi >> 63) != 0
+                b_neg := (b.hi >> 63) != 0
+                if a.hi == 0x8000000000000000 and a.lo == 0 and b.hi == ~(0 as u64) and
+                    b.lo == ~(0 as u64) {
+                    fail("signed division overflow")
+                }
+                ua := if a_neg { neg_pair(a) } else { a }
+                ub := if b_neg { neg_pair(b) } else { b }
+                r: WordPair = .{ lo: 0, hi: 0 }
+                q := udivmod_pair(ua, ub, &r)
+                out := if op == Op.div {
+                    if a_neg != b_neg { neg_pair(q) } else { q }
+                } else {
+                    if a_neg { neg_pair(r) } else { r }
+                }
+                ret join_128(out.lo, out.hi)
+            }
+            r: WordPair = .{ lo: 0, hi: 0 }
+            q := udivmod_pair(a, b, &r)
+            out := if op == Op.div { q } else { r }
+            join_128(out.lo, out.hi)
+        }
+        else { fail("invalid arithmetic operation"), 0 as u128 }
+    }
 }
 
 arithmetic :: fn(op Op, ty Ty, left, right u128) u128 {
     if ty == Ty.f32_ { ret float_op(f32, op, decode(f32, left), decode(f32, right)) }
     if ty == Ty.f64_ { ret float_op(f64, op, decode(f64, left), decode(f64, right)) }
     count := width(ty)
+    if count == 128 { ret arithmetic_128(op, ty, left, right) }
+    a := left as u64
+    b := right as u64
     is_signed := ops.signed(ty)
-    shift := right & (count - 1) as u128
-    result := match op {
-        iadd { left + right }
-        sub { left - right }
-        mul { left * right }
-        eq { (left == right) as u128 }
-        ne { (left != right) as u128 }
-        lt {
-            (
-                if is_signed { signed(left, count) < signed(right, count) } else { left < right }
-            ) as u128
-        }
-        le {
-            (
-                if is_signed { signed(left, count) <= signed(right, count) } else { left <= right }
-            ) as u128
-        }
-        gt {
-            (
-                if is_signed { signed(left, count) > signed(right, count) } else { left > right }
-            ) as u128
-        }
-        ge {
-            (
-                if is_signed { signed(left, count) >= signed(right, count) } else { left >= right }
-            ) as u128
-        }
-        band { left & right }
-        bor { ~(~left & ~right) }
-        bxor { left ^ right }
-        shl { left << shift }
+    shift := (b & (count - 1) as u64) as u64
+    result: u64 = match op {
+        iadd { a + b }
+        sub { a - b }
+        mul { a * b }
+        eq { (a == b) as u64 }
+        ne { (a != b) as u64 }
+        lt { (if is_signed { signed64(a, count) < signed64(b, count) } else { a < b }) as u64 }
+        le { (if is_signed { signed64(a, count) <= signed64(b, count) } else { a <= b }) as u64 }
+        gt { (if is_signed { signed64(a, count) > signed64(b, count) } else { a > b }) as u64 }
+        ge { (if is_signed { signed64(a, count) >= signed64(b, count) } else { a >= b }) as u64 }
+        band { a & b }
+        bor { ~(~a & ~b) }
+        bxor { a ^ b }
+        shl { a << shift }
         shr {
-            if is_signed { (signed(left, count) >> shift as i128) as u128 } else { left >> shift }
+            if is_signed { (signed64(a, count) >> shift as i64) as u64 } else { a >> shift }
         }
-        neg { 0 - left }
-        invert { ~left }
-        rol { if shift == 0 { left } else { (left << shift) ^ (left >> (count as u128 - shift)) } }
+        neg { 0 - a }
+        invert { ~a }
+        rol { if shift == 0 { a } else { (a << shift) ^ (a >> (count as u64 - shift)) } }
         div, rem {
-            if right == 0 { fail("integer division by zero") }
+            if b == 0 { fail("integer division by zero") }
             if is_signed {
-                if left == ((1 as u128) << (count - 1) as u128) and right == mask(count) {
+                if a == ((1 as u64) << (count - 1) as u64) and b == mask64(count) {
                     fail("signed division overflow")
                 }
-                dividend := signed(left, count)
-                divisor := signed(right, count)
-                if op == Op.div { (dividend / divisor) as u128 } else {
-                    (dividend % divisor) as u128
+                dividend := signed64(a, count)
+                divisor := signed64(b, count)
+                if op == Op.div { (dividend / divisor) as u64 } else {
+                    (dividend % divisor) as u64
                 }
-            } else if op == Op.div { left / right } else { left % right }
+            } else if op == Op.div { a / b } else { a % b }
         }
-        else { fail("invalid arithmetic operation"), 0 as u128 }
+        else { fail("invalid arithmetic operation"), 0 as u64 }
     }
-    result & mask(count)
+    (result & mask64(count)) as u128
 }
 
 Foreign :: fn(context, state &u8, symbol Symbol, address u64, key u32, args Slice(u128)) u128
