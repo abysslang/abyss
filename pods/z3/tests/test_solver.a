@@ -1,0 +1,175 @@
+z3 :: @import("../z3")
+testing :: @import("test")
+sys :: @import("std/sys")
+target :: @import("core/target")
+Arena :: @import("std/allocator").Arena
+
+test_reply_status :: fn(test &testing.Test) {
+    reply: z3.Reply = .{ stdout: " \r\nunsat\t\n", stderr: "", exit_code: 0, signal: 0 }
+    test.assert_true(reply.status().unwrap() == z3.Status.unsat, "recognize exactly one response")
+    reply.stdout = "sat\nunsat\n"
+    test.assert_true(reply.status().is_none(), "reject ambiguous transcripts")
+    reply.stdout = "unsat"
+    reply.exit_code = 1
+    test.assert_true(reply.status().is_none(), "reject an unsuccessful exit")
+    reply.exit_code = 0
+    reply.signal = 9
+    test.assert_true(reply.status().is_none(), "reject a signal")
+}
+
+test_query_completion :: fn(test &testing.Test) {
+    reply: z3.Reply = .{
+        stdout: "unsat\nabyss-z3-query-complete\n"
+        stderr: ""
+        exit_code: 0
+        signal: 0
+    }
+    status := z3.completed_status(reply)
+    test.assert_true(
+        status.is_some() and status.unwrap() == z3.Status.unsat
+        "accept a completed query"
+    )
+    reply.stdout = "unknown\r\n\"abyss-z3-query-complete\"\r\n"
+    status = z3.completed_status(reply)
+    test.assert_true(status.is_some() and status.unwrap() == z3.Status.unknown, "preserve unknown")
+    reply.stdout = "unsat\n"
+    test.assert_true(
+        z3.completed_status(reply).is_none()
+        "reject early exit before the completion marker"
+    )
+    reply.stdout = "(error \"invalid assertion\")\nunsat\nabyss-z3-query-complete\n"
+    test.assert_true(
+        z3.completed_status(reply).is_none()
+        "reject errors even with an unsat response"
+    )
+}
+
+test_transport :: fn(test &testing.Test) {
+    arena := Arena.new(4096)
+    solver := z3.Solver.new()
+    invalid := solver.at("").run(&arena, "")
+    test.assert_true(@is(invalid, z3.RunError), "empty executable is invalid")
+    test.assert_true(
+        (invalid as z3.RunError).kind == z3.ErrorKind.invalid_input
+        "distinguish input errors"
+    )
+    byte: u8 = 0
+    invalid = solver.run(&arena, Str.new(&byte, 1))
+    test.assert_true(@is(invalid, z3.RunError), "NUL in script is invalid")
+    test.assert_true(
+        (invalid as z3.RunError).kind == z3.ErrorKind.invalid_input
+        "reject truncated scripts"
+    )
+    if target.target_os == target.Os.linux {
+        missing := solver.at("/dev/null/abyss-z3").run(&arena, "")
+        test.assert_true(@is(missing, z3.RunError), "missing executable is a transport error")
+        test.assert_true((missing as z3.RunError).kind == z3.ErrorKind.spawn, "report launch error")
+        test.assert_true((missing as z3.RunError).os_code != 0, "preserve errno")
+        outcome := solver.at("/bin/false").run(&arena, "(check-sat)")
+        test.assert_true(@is(outcome, z3.Reply), "a child exit is still a reply")
+        reply := outcome as z3.Reply
+        test.assert_true(reply.exit_code == 1 and reply.signal == 0, "preserve child exit")
+        outcome = solver.at("/bin/echo").with_timeout(123).with_wall_timeout(5).run(&arena, "")
+        test.assert_true(@is(outcome, z3.Reply), "pass options to the selected executable")
+        test.assert_true(
+            (outcome as z3.Reply).stdout.eq("-smt2 -in -t:123 -T:5\n")
+            "pass solver options as separate arguments"
+        )
+    } else {
+        unsupported := solver.run(&arena, "")
+        test.assert_true(@is(unsupported, z3.RunError), "unsupported platforms fail explicitly")
+        test.assert_true(
+            (unsupported as z3.RunError).kind == z3.ErrorKind.unsupported
+            "report unsupported platform"
+        )
+    }
+    arena.destroy()
+}
+
+z3_executable :: fn() &u8 {
+    sys.environment(c"ABYSS_TEST_Z3")
+}
+
+test_z3_integration :: fn(test &testing.Test) {
+    executable := z3_executable()
+    solver := z3.Solver.new().at(Str.of(executable)).with_timeout(3000).with_wall_timeout(5)
+    arena := Arena.new(4096)
+
+    prelude := "(declare-const value Int)\n(assert (> value 3)) ; trailing comment"
+    checked := solver.check(&arena, prelude)
+    test.assert_true(
+        @is(checked, z3.Status) and (checked as z3.Status) == z3.Status.sat
+        "integer constraints are satisfiable"
+    )
+    proven := solver.prove(&arena, prelude, "(>= value 4)")
+    test.assert_true(
+        @is(proven, z3.Proof) and (proven as z3.Proof) == z3.Proof.proven
+        "the negated claim is unsatisfiable"
+    )
+    refuted := solver.prove(&arena, prelude, "(= value 4)")
+    test.assert_true(
+        @is(refuted, z3.Proof) and (refuted as z3.Proof) == z3.Proof.counterexample
+        "the negated claim is satisfiable"
+    )
+    assumed := solver.check_assuming(
+        &arena
+        "(declare-const enabled Bool)\n(assert enabled)"
+        "(not enabled)"
+    )
+    test.assert_true(
+        @is(assumed, z3.Status) and (assumed as z3.Status) == z3.Status.unsat
+        "check under temporary assumptions"
+    )
+    malformed := solver.check(&arena, "(assert missing)")
+    test.assert_true(
+        @is(malformed, z3.Reply) and not (malformed as z3.Reply).ok()
+        "keep solver errors apart from statuses"
+    )
+    early_exit := solver.check(&arena, "(assert false)\n(check-sat)\n(exit)")
+    test.assert_true(
+        @is(early_exit, z3.Reply)
+        "reject a transcript whose appended check never ran"
+    )
+
+    raw := solver.run(
+        &arena
+        `
+(set-option :produce-models true)
+(declare-const word (_ BitVec 4))
+(assert (= word #xa))
+(push)
+(assert (= word #x0))
+(check-sat)
+(pop)
+(check-sat)
+(get-value (word))
+`
+    )
+    test.assert_true(@is(raw, z3.Reply), "run arbitrary SMT-LIB")
+    reply := raw as z3.Reply
+    test.assert_true(reply.ok() and reply.stdout.starts_with("unsat\nsat\n"), reply.stdout)
+    test.assert_true(reply.stdout.ends_with("((word #xa))\n"), reply.stdout)
+
+    proof := solver.run(
+        &arena
+        "(set-option :produce-proofs true)\n(assert false)\n(check-sat)\n(get-proof)"
+    )
+    test.assert_true(@is(proof, z3.Reply), "retrieve a proof")
+    reply = proof as z3.Reply
+    test.assert_true(reply.ok() and reply.stdout.starts_with("unsat\n("), reply.stdout)
+    arena.destroy()
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := testing.Suite.new(&arena, "Z3")
+    suite.add("reply status", test_reply_status)
+    suite.add("query completion", test_query_completion)
+    suite.add("transport", test_transport)
+    executable := z3_executable()
+    if target.target_os == target.Os.linux and executable != (0 as &u8) and *executable != 0 {
+        suite.add("solver integration", test_z3_integration)
+    }
+    suite.run_and_exit()
+    arena.destroy()
+}

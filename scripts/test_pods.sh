@@ -31,7 +31,14 @@ run_pod_test() {
     fi
 }
 
-PODS=(core std test json simd fmt cli)
+PODS=(core std test json simd fmt cli z3)
+if [[ $(uname -s) == Linux ]]; then
+    ABYSS_TEST_Z3="${ABYSS_TEST_Z3:-$(command -v z3 || true)}"
+    export ABYSS_TEST_Z3
+    if [[ -z ${ABYSS_TEST_Z3} ]]; then
+        printf '  SKIP  Z3 integration (install z3 or set ABYSS_TEST_Z3)\n'
+    fi
+fi
 for POD_NAME in "${PODS[@]}"; do
     run_pod_test "${POD_NAME}"
 done
