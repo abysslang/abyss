@@ -1,0 +1,107 @@
+engine :: @import("compiler/engine")
+hir :: @import("compiler/hir")
+platform :: @import("compiler/platform")
+z3 :: @import("../z3")
+annotations :: @import("./annotations")
+proof :: @import("./proof")
+evaluate :: @import("./evaluate")
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+
+Report :: proof.Report
+
+verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report {
+    eng := engine.Engine.new(arena)
+    eng.nexus.target_os = platform.host_os()
+    eng.nexus.target_arch = platform.host_arch()
+    eng.nexus.native_output = true
+    file := eng.add_file_with_runtime(path, source, false)
+    db := &eng.nexus
+    entry := db.find_local_symbol(file, db.interner.intern("main"))
+    eng.build_entry(file, entry != hir.hir_none())
+
+    solver := z3.Solver.new().at(executable).with_timeout(timeout_ms).with_wall_timeout(
+        timeout_ms / 1000 + 2
+    )
+    report: Report = .{
+        checked: 0
+        proved: 0
+        failed: 0
+        functions: 0
+        messages: String.new(arena)
+    }
+    directives := annotations.collect(source, path)
+    scratch := Arena.new(16384)
+    ctx: proof.Context = .{
+        db: db
+        file: file
+        arena: &scratch
+        solver: &solver
+        report: &report
+        directives: &directives
+        bindings: Vec(proof.Binding).new()
+        setup: String.new(&scratch)
+        path: "true"
+        stopped: false
+    }
+    for index in Range.new(0, db.sym_count() as i32) {
+        symbol := index as u32
+        if db.sym_file(symbol) != file or db.resolve_sym(symbol) != symbol or
+            db.sym_tok_start(symbol) == hir.hir_none() or
+            db.is_mono_sym(symbol) { cont }
+        func := db.get_fn_node(symbol)
+        if func == hir.hir_none() { cont }
+        body := db.hir.extra(func)
+        if body == hir.hir_none() or db.get_hir_file(body) != file { cont }
+        scratch.reset()
+        ctx.setup = String.new(&scratch)
+        ctx.bindings.clear()
+        ctx.path = "true"
+        ctx.stopped = false
+        sig := db.get_node_type(func)
+        args := evaluate.items(db, db.hir.lhs(func))
+        params := db.types.func_params(sig)
+        if args.len != params.len or db.types.func_has_type_param(sig) {
+            ctx.unsupported(func, "generic functions are outside the Fathom subset")
+        }
+        if not ctx.stopped {
+            for position in Range.new(0, args.len as i32) {
+                at := position as u64
+                arg := args.get(at)
+                if db.hir.extra(arg) != hir.hir_none() {
+                    ctx.unsupported(arg, "compile-time parameters are outside the Fathom subset")
+                    break
+                }
+                ctx.parameter(db.hir.lhs(arg), params.get(at))
+                if ctx.stopped { break }
+            }
+            if not ctx.stopped { evaluate.block(&ctx, body, true) }
+        }
+        if not ctx.stopped {
+            report.functions = report.functions + 1
+        }
+        if ctx.stopped {
+            span := db.get_hir_span(body)
+            for at in Range.new(0, directives.len as i32) {
+                directive := directives.ptr_at(at as u64)
+                if directive.offset >= span.start and directive.offset < span.end {
+                    directive.used = true
+                }
+            }
+        }
+    }
+    for directive in directives.as_slice() {
+        if not directive.used {
+            ctx.diagnostic(
+                directive.offset
+                "invalid annotation"
+                "annotation is not between checked statements in a top-level function"
+            )
+        }
+    }
+    ctx.bindings.destroy()
+    scratch.destroy()
+    directives.destroy()
+    eng.destroy()
+    report
+}

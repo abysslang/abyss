@@ -1,0 +1,70 @@
+fathom :: @import("./fathom")
+cli :: @import("../cli")
+Arena :: @import("std/allocator").Arena
+File :: @import("std/fs").File
+sys :: @import("std/sys")
+io :: @import("std/io")
+
+Settings :: struct {
+    source  cli.Token
+    timeout u64
+}
+
+run :: fn(arena &Arena, settings Settings) i32 {
+    path := settings.source.text
+    source := File.read_to_string(arena, path)
+    if source.is_none() {
+        sys.write_stderr("fathom: cannot read ")
+        sys.write_stderr(path)
+        sys.write_stderr("\n")
+        ret 1
+    }
+    if settings.timeout == 0 or settings.timeout > 2147483647 {
+        sys.write_stderr("fathom: --timeout-ms must be between 1 and 2147483647\n")
+        ret 1
+    }
+    milliseconds := settings.timeout as u32
+    configured := sys.environment(c"FATHOM_Z3")
+    solver := if configured == (0 as &u8) { "z3" } else { Str.of(configured) }
+    report := fathom.verify(arena, path, source.unwrap(), solver, milliseconds)
+    if report.failed != 0 { sys.write_stderr(report.messages.as_str()) }
+    printf(
+        "Fathom: {}/{} obligations proved across {} checked functions\n"
+        .(report.proved, report.checked, report.functions)
+    )
+    if report.failed == 0 { 0 } else { 1 }
+}
+
+main :: fn() i32 {
+    arena := Arena.new(16384)
+    Option :: cli.Option(Settings)
+    options: [2]Option = .[
+        cli.arg(Settings, "source", "FILE", "Abyss source file").require()
+        cli.value(
+            Settings
+            u64
+            "timeout"
+            "--timeout-ms"
+            "MS"
+            "Timeout per solver query"
+            cli.unsigned
+        )
+    ]
+    app := cli.Parser(Settings).new(
+        "fathom"
+        "Check proof obligations in an Abyss source file"
+        "fathom 0.1.0"
+        Slice(cli.Command).empty()
+        Slice(Option).new(&options[0], 2)
+    )
+    settings: Settings = .{ source: cli.Token.defaulted(""), timeout: 3000 }
+    result := app.parse(cli.process_args(), 0, &settings)
+    status := match result.status {
+        cli.Status.ok { run(&arena, settings) }
+        cli.Status.help { io.write(app.terminal_help(&arena, result.command)), 0 }
+        cli.Status.version { print("fathom 0.1.0"), 0 }
+        else { sys.write_stderr(result.message(&arena)), sys.write_stderr("\n"), 1 }
+    }
+    arena.destroy()
+    status
+}

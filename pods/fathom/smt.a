@@ -1,0 +1,120 @@
+Nexus :: @import("compiler/nexus/nexus").Nexus
+TypeKind :: @import("compiler/types").TyKind
+Arena :: @import("std/allocator").Arena
+fmt :: @import("std/fmt").fmt
+
+Sort :: enum {
+    invalid
+    unit
+    boolean
+    integer
+    array
+}
+
+Shape :: struct {
+    sort   Sort
+    width  u32
+    signed bool
+    length u32
+}
+
+same :: fn(left, right Shape) bool {
+    left.sort == right.sort and left.width == right.width and left.signed == right.signed and
+        left.length == right.length
+}
+
+Term :: struct {
+    shape Shape
+    text  Str
+}
+
+shape :: fn(sort Sort) Shape { .{ sort: sort, width: 0, signed: false, length: 0 } }
+
+integer_term :: fn(width u32, signed bool) Shape {
+    .{ sort: Sort.integer, width: width, signed: signed, length: 0 }
+}
+
+node_shape :: fn(db &Nexus, ty u32) Shape {
+    kind := db.types.kind(ty)
+    if kind == TypeKind.bool { ret shape(Sort.boolean) }
+    if kind == TypeKind.unit or kind == TypeKind.never { ret shape(Sort.unit) }
+    if kind == TypeKind.untyped_int { ret integer_term(32, true) }
+    if kind == TypeKind.int or kind == TypeKind.uint {
+        width := db.types.payload(ty)
+        if width == 8 or width == 16 or width == 32 or width == 64 {
+            ret integer_term(width, kind == TypeKind.int)
+        }
+    }
+    if kind == TypeKind.array {
+        element := node_shape(db, db.types.get_array_type(ty))
+        if element.sort == Sort.integer {
+            element.sort = Sort.array
+            element.length = db.types.get_array_len(ty)
+            ret element
+        }
+    }
+    shape(Sort.invalid)
+}
+
+term :: fn(ty Shape, text Str) Term { .{ shape: ty, text: text } }
+unit_term :: fn() Term { term(shape(Sort.unit), "") }
+invalid_term :: fn() Term { term(shape(Sort.invalid), "") }
+boolean_term :: fn(text Str) Term { term(shape(Sort.boolean), text) }
+
+bits :: fn(arena &Arena, value u64, width u32) Str {
+    fmt(arena, "(_ bv{} {})", .(value, width)).as_str()
+}
+
+type_text :: fn(arena &Arena, ty Shape) Str {
+    match ty.sort {
+        boolean { ret "Bool" }
+        integer { ret fmt(arena, "(_ BitVec {})", .(ty.width)).as_str() }
+        array { ret fmt(arena, "(Array (_ BitVec 64) (_ BitVec {}))", .(ty.width)).as_str() }
+        else { ret "" }
+    }
+}
+
+unary :: fn(arena &Arena, op, value Str) Str {
+    fmt(arena, "({} {})", .(op, value)).as_str()
+}
+
+binary :: fn(arena &Arena, op, left, right Str) Str {
+    fmt(arena, "({} {} {})", .(op, left, right)).as_str()
+}
+
+negate :: fn(arena &Arena, value Str) Str {
+    if value.eq("true") { ret "false" }
+    if value.eq("false") { ret "true" }
+    unary(arena, "not", value)
+}
+
+conjoin :: fn(arena &Arena, left, right Str) Str {
+    if left.eq("false") or right.eq("false") { ret "false" }
+    if left.eq("true") { ret right }
+    if right.eq("true") { ret left }
+    binary(arena, "and", left, right)
+}
+
+disjoin :: fn(arena &Arena, left, right Str) Str {
+    if left.eq("true") or right.eq("true") { ret "true" }
+    if left.eq("false") { ret right }
+    if right.eq("false") { ret left }
+    binary(arena, "or", left, right)
+}
+
+compare :: fn(op Str, signed bool) Str {
+    if op.eq("==") { ret "=" }
+    if op.eq("!=") { ret "distinct" }
+    if op.eq("<") { ret if signed { "bvslt" } else { "bvult" } }
+    if op.eq(">") { ret if signed { "bvsgt" } else { "bvugt" } }
+    if op.eq("<=") { ret if signed { "bvsle" } else { "bvule" } }
+    if op.eq(">=") { ret if signed { "bvsge" } else { "bvuge" } }
+    ""
+}
+
+index_bits :: fn(arena &Arena, index Term) Str {
+    width := index.shape.width
+    if width == 64 { ret index.text }
+    extend := if index.shape.signed { "sign_extend" } else { "zero_extend" }
+    fmt(arena, "((_ {} {}) {})", .(extend, 64 - width, index.text)).as_str()
+}
