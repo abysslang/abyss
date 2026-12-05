@@ -28,20 +28,19 @@ operation :: fn(db &Nexus, symbol u32) Str {
     ""
 }
 
-sites :: fn(db &Nexus, file u32) Vec(u32) {
-    nodes := Vec(u32).new()
+sites :: fn(db &Nexus) Vec(Vec(u32)) {
+    files := Vec(Vec(u32)).with_cap(db.file_paths.len)
+    for index in Range.new(0, db.file_paths.len as i32) { files.push(Vec(u32).new()) }
     for index in Range.new(0, db.hir.len() as i32) {
         node := index as u32
         kind := db.hir.kind(node)
-        if db.get_hir_file(node) == file and
-            (
-                kind == hir.HirExprKind.call or kind == hir.HirExprKind.unary_deref or
-                    kind == hir.HirExprKind.index
-            ) {
-            nodes.push(node)
+        if kind == hir.HirExprKind.call or kind == hir.HirExprKind.unary_deref or
+            kind == hir.HirExprKind.index {
+            file := db.get_hir_file(node)
+            if (file as u64) < files.len { files.ptr_at(file as u64).push(node) }
         }
     }
-    nodes
+    files
 }
 
 explicit_effect :: fn(directives Slice(annotations.Directive), start, end u32) bool {
@@ -54,40 +53,44 @@ explicit_effect :: fn(directives Slice(annotations.Directive), start, end u32) b
     false
 }
 
-effects :: fn(db &Nexus, file u32, directives Slice(annotations.Directive)) HashSet(u32) {
-    candidates := sites(db, file)
+effects :: fn(db &Nexus, directives &annotations.Table) HashSet(u32) {
+    candidates := sites(db)
     result := HashSet(u32).new()
     calls := Vec(proof.Edge).new()
     for index in Range.new(0, db.sym_count() as i32) {
         symbol := index as u32
-        if db.sym_file(symbol) != file or db.resolve_sym(symbol) != symbol { cont }
+        if db.resolve_sym(symbol) != symbol { cont }
         original := functions.origin(db, symbol)
         if original != symbol and not db.has_mono_snapshot(symbol) { cont }
         func := db.get_fn_node(symbol)
         if func == hir.hir_none() { cont }
-        body := db.hir.extra(func)
-        if body == hir.hir_none() or db.get_hir_file(body) != file { cont }
-        span := db.get_hir_span(body)
-        if explicit_effect(directives, span.start, span.end) { result.insert(original) }
         if original != symbol { db.restore_mono_func(symbol) }
-        for node in candidates.as_slice() {
+        body := db.hir.extra(func)
+        if body == hir.hir_none() { cont }
+        file := db.get_hir_file(body)
+        if (file as u64) >= candidates.len { cont }
+        span := db.get_hir_span(body)
+        if explicit_effect(directives.at(file).as_slice(), span.start, span.end) {
+            result.insert(symbol)
+        }
+        for node in candidates.ptr_at(file as u64).as_slice() {
             at := db.get_hir_span(node).start
             if at < span.start or at >= span.end { cont }
             kind := db.hir.kind(node)
             if kind == hir.HirExprKind.call {
                 callee := functions.resolve_call(db, node, db.hir.lhs(node))
                 if operation(db, callee).len != 0 {
-                    result.insert(original)
+                    result.insert(symbol)
                     cont
                 }
-                if callee != hir.hir_none() and db.sym_file(callee) == file {
-                    calls.push(.{ from: original, to: functions.origin(db, callee), node: node })
+                if callee != hir.hir_none() {
+                    calls.push(.{ from: symbol, to: callee, node: node })
                 }
                 cont
             }
             if kind == hir.HirExprKind.unary_deref or
                 db.types.kind(db.get_node_type(db.hir.lhs(node))) == smt.TypeKind.ptr {
-                result.insert(original)
+                result.insert(symbol)
             }
         }
     }
@@ -102,6 +105,9 @@ effects :: fn(db &Nexus, file u32, directives Slice(annotations.Directive)) Hash
         }
     }
     calls.destroy()
+    for index in Range.new(0, candidates.len as i32) {
+        candidates.ptr_at(index as u64).destroy()
+    }
     candidates.destroy()
     result
 }
@@ -161,7 +167,7 @@ can_write :: fn(ctx &proof.Context, node u32) bool {
         id := index as u32
         kind := db.hir.kind(id)
         if (kind != hir.HirExprKind.k_while and kind != hir.HirExprKind.k_for) or
-            db.get_hir_file(id) != ctx.file { cont }
+            db.get_hir_file(id) != db.get_hir_file(node) { cont }
         span := db.get_hir_span(id)
         if location.start >= span.start and location.start < span.end {
             ctx.unsupported(node, "loop bodies cannot change ownership or write memory")

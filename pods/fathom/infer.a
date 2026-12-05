@@ -5,6 +5,8 @@ smt :: @import("./smt")
 proof :: @import("./proof")
 annotations :: @import("./annotations")
 coverage :: @import("./coverage")
+functions :: @import("./functions")
+types :: @import("compiler/types")
 
 pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
     if node == hir.hir_none() { ret true }
@@ -41,23 +43,29 @@ pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
                 pure(ctx, right, fuel)
         }
         call {
-            if db.hir.kind(left) != Kind.ident { ret false }
-            symbol := db.resolve_sym(db.get_hir_symbol(left))
-            if symbol == hir.hir_none() or symbol == ctx.contract.symbol or
-                db.sym_file(symbol) != ctx.file or
-                db.sym_tok_start(symbol) == hir.hir_none() or
-                db.is_mono_sym(symbol) { ret false }
+            if not functions.direct_call(db, left) { ret false }
+            symbol := functions.resolve_call(db, node, left)
+            if symbol == hir.hir_none() or symbol == ctx.contract.symbol or symbol == ctx.active or
+                ctx.in_summary(symbol) or
+                ctx.heap_effects.contains(symbol) or
+                (db.is_mono_sym(symbol) and not db.has_mono_snapshot(symbol)) { ret false }
+            args := functions.items(db, right)
+            for index in Range.new(0, args.len as i32) {
+                arg := args.get(index as u64)
+                if db.is_const_call_arg(node, index as u32) or
+                    db.get_node_type(arg) == types.ty_id_type() { cont }
+                if not pure(ctx, arg, fuel) { ret false }
+            }
             function := db.get_fn_node(symbol)
             if function == hir.hir_none() { ret false }
+            prior := ctx.activate(symbol)
             body := db.hir.extra(function)
-            if body == hir.hir_none() or db.get_hir_file(body) != ctx.file or
-                not transparent(ctx, body) { ret false }
-            if right != hir.hir_none() {
-                for arg in db.get_list(right) {
-                    if not pure(ctx, arg, fuel) { ret false }
-                }
-            }
-            pure(ctx, body, fuel)
+            mark := ctx.summaries.mark()
+            ctx.summaries.push(symbol)
+            result := body != hir.hir_none() and transparent(ctx, body) and pure(ctx, body, fuel)
+            ctx.summaries.reset(mark)
+            ctx.activate(prior)
+            result
         }
         binary_and, binary_or, binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_gt, binary_lt_eq, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {
             pure(ctx, left, fuel) and pure(ctx, right, fuel)
@@ -71,11 +79,13 @@ pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
 
 transparent :: fn(ctx &proof.Context, body u32) bool {
     db := ctx.db
+    file := db.get_hir_file(body)
+    if (file as u64) >= db.file_paths.len { ret false }
     span := db.get_hir_span(body)
     list := db.hir.lhs(body)
     head := if list == hir.hir_none() { Slice(u32).empty() } else { db.get_list(list) }
     first := if head.len == 0 { span.end } else { db.get_hir_span(head.get(0)).start }
-    for item in ctx.directives.as_slice() {
+    for item in ctx.directives.at(file).as_slice() {
         if item.offset < span.start { cont }
         if item.offset >= span.end { break }
         if item.offset >= first { ret false }

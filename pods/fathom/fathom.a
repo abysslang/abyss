@@ -9,27 +9,59 @@ memory :: @import("./memory")
 smt :: @import("./smt")
 functions :: @import("./functions")
 coverage :: @import("./coverage")
-position :: @import("compiler/nexus/nexus").calc_pos
 types :: @import("compiler/types")
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
+File :: @import("std/fs").File
 
 Report :: proof.Report
 
 verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report {
+    eng := open_engine(arena)
+    file := eng.add_file_with_runtime(path, source, false)
+    report := verify_loaded(&eng, Slice(u32).new(&file, 1), executable, timeout_ms)
+    eng.destroy()
+    report
+}
+
+verify_files :: fn(arena &Arena, paths Slice(Str), executable Str, timeout_ms u32) Report {
+    eng := open_engine(arena)
+    files := Vec(u32).with_cap(paths.len)
+    errors := new_report(arena)
+    if paths.len == 0 {
+        errors.failed = 1
+        errors.messages.push_str("fathom: project contains no Abyss source files\n")
+    }
+    for path in paths {
+        source := File.read_to_string(arena, path)
+        if source.is_none() {
+            errors.failed = errors.failed + 1
+            errors.messages.push_str("fathom: cannot read ")
+            errors.messages.push_str(path)
+            errors.messages.push_char('\n')
+            cont
+        }
+        files.push(eng.add_file_with_runtime(path, source.unwrap(), false))
+    }
+    report := if errors.failed != 0 { errors } else {
+        errors.destroy()
+        verify_loaded(&eng, files.as_slice(), executable, timeout_ms)
+    }
+    files.destroy()
+    eng.destroy()
+    report
+}
+
+open_engine :: fn(arena &Arena) engine.Engine {
     eng := engine.Engine.new(arena)
     eng.nexus.target_os = platform.host_os()
     eng.nexus.target_arch = platform.host_arch()
     eng.nexus.native_output = true
-    file := eng.add_file_with_runtime(path, source, false)
-    db := &eng.nexus
-    entry := db.find_local_symbol(file, db.interner.intern("main"))
-    eng.build_entry(file, entry != hir.hir_none())
+    eng
+}
 
-    solver := z3.Solver.new().at(executable).with_timeout(timeout_ms).with_wall_timeout(
-        timeout_ms / 1000 + 2
-    )
-    report: Report = .{
+new_report :: fn(arena &Arena) Report {
+    .{
         checked: 0
         proved: 0
         failed: 0
@@ -37,12 +69,24 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         messages: String.new(arena)
         units: Vec(coverage.Unit).new()
     }
-    directives := annotations.collect(source, path)
-    heap_effects := memory.effects(db, file, directives.as_slice())
+}
+
+verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeout_ms u32) Report {
+    eng.build_files(files)
+    db := &eng.nexus
+    arena := eng.arena
+    targets := HashSet(u32).new()
+    for file in files { targets.insert(file) }
+    solver := z3.Solver.new().at(executable).with_timeout(timeout_ms).with_wall_timeout(
+        timeout_ms / 1000 + 2
+    )
+    report := new_report(arena)
+    directives := annotations.Table.new(db)
+    heap_effects := memory.effects(db, &directives)
     scratch := Arena.new(16384)
     ctx: proof.Context = .{
         db: db
-        file: file
+        file: hir.hir_none()
         arena: &scratch
         solver: &solver
         report: &report
@@ -50,12 +94,15 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         bindings: Vec(proof.Binding).new()
         inputs: Vec(proof.Binding).new()
         edges: Vec(proof.Edge).new()
+        pending: Vec(u32).new()
+        scheduled: HashSet(u32).new()
+        active: hir.hir_none()
+        summaries: Vec(u32).new()
         heap_effects: &heap_effects
         sorts: HashSet(u32).new()
         regions: Vec(Str).new()
         transfers: Vec(proof.Transfer).new()
         loop_depth: 0
-        summarizing: false
         returned: smt.invalid_term()
         setup: String.new(&scratch)
         path: "true"
@@ -66,7 +113,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         reason: ""
         instance: ""
         contract: .{
-            region: .{ start: 0, end: 0 }
+            region: .{ file: hir.hir_none(), start: 0, end: 0 }
             symbol: hir.hir_none()
             rank: smt.invalid_term()
             heap: false
@@ -77,28 +124,44 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
     for mono in db.mono_funcs.as_slice() {
         if db.has_mono_snapshot(mono.mono_sym) { instantiated.insert(mono.orig_sym) }
     }
-    visited := HashSet(u32).new()
     for index in Range.new(0, db.sym_count() as i32) {
         symbol := index as u32
         original := functions.origin(db, symbol)
         mono := original != symbol
-        if db.sym_file(symbol) != file or db.resolve_sym(symbol) != symbol or
+        if not targets.contains(db.sym_file(original)) or db.resolve_sym(symbol) != symbol or
             db.sym_tok_start(original) == hir.hir_none() or
             (not mono and instantiated.contains(symbol)) or
             (mono and not db.has_mono_snapshot(symbol)) { cont }
+        ctx.schedule(symbol)
+    }
+    instantiated.destroy()
+
+    visited := HashSet(u32).new()
+    next: u64 = 0
+    while next < ctx.pending.len {
+        symbol := ctx.pending.get(next)
+        next = next + 1
+        original := functions.origin(db, symbol)
+        mono := original != symbol
+        ctx.instance = ""
         func := db.get_fn_node(symbol)
         if func == hir.hir_none() {
             global := db.global_var(symbol)
             if global != hir.hir_none() {
-                ctx.instance = ""
                 ctx.unsupported(global, "runtime global initialization is not modeled")
             }
             cont
         }
         visited.insert(func)
-        if mono { db.restore_mono_func(symbol) }
+        ctx.activate(symbol)
         body := db.hir.extra(func)
-        if body != hir.hir_none() and db.get_hir_file(body) != file { cont }
+        file := db.get_hir_file(if body == hir.hir_none() { func } else { body })
+        if (file as u64) >= db.file_paths.len {
+            ctx.unsupported(func, "callee code has no source file")
+            cont
+        }
+        ctx.file = file
+        local_directives := directives.at(file)
         scratch.reset()
         ctx.setup = String.new(&scratch)
         ctx.bindings.clear()
@@ -121,8 +184,8 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         args := evaluate.items(db, db.hir.lhs(func))
         params := db.types.func_params(sig)
         span := db.get_hir_span(if body == hir.hir_none() { func } else { body })
-        for at in Range.new(0, directives.len as i32) {
-            directive := directives.ptr_at(at as u64)
+        for at in Range.new(0, local_directives.len as i32) {
+            directive := local_directives.ptr_at(at as u64)
             if directive.offset >= span.start and directive.offset < span.end {
                 directive.used = false
             }
@@ -130,7 +193,8 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         if body == hir.hir_none() {
             ctx.unsupported(func, "external declaration has no body to verify")
             {}
-        } else if args.len != params.len or db.types.func_has_type_param(sig) {
+        } else if args.len != params.len or db.types.func_has_type_param(sig) or
+            (mono and not db.has_mono_snapshot(symbol)) {
             ctx.unsupported(func, "generic template has no checked concrete instance")
             {}
         }
@@ -168,7 +232,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                     region: region
                     symbol: symbol
                     rank: smt.invalid_term()
-                    heap: heap_effects.contains(original)
+                    heap: heap_effects.contains(symbol)
                 }
                 ctx.contract.rank = ctx.header(
                     region
@@ -183,8 +247,8 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                 }
             }
         }
-        for at in Range.new(0, directives.len as i32) {
-            directive := directives.ptr_at(at as u64)
+        for at in Range.new(0, local_directives.len as i32) {
+            directive := local_directives.ptr_at(at as u64)
             if directive.offset < span.start or directive.offset >= span.end or directive.used {
                 cont
             }
@@ -200,9 +264,9 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         report.units.push(
             .{
                 symbol: symbol
-                file: path
+                file: db.get_file_path(file)
                 name: name
-                line: position(source, db.get_hir_span(func).start).line
+                line: db.get_pos(func).line
                 instance: ctx.instance
                 status: ctx.status
                 property: ctx.property
@@ -214,15 +278,16 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
     ctx.instance = ""
     for index in Range.new(0, db.hir.len() as i32) {
         node := index as u32
-        if db.hir.kind(node) != hir.hir_kind.function or db.get_hir_file(node) != file or
+        file := db.get_hir_file(node)
+        if db.hir.kind(node) != hir.hir_kind.function or not targets.contains(file) or
             visited.contains(node) or
             db.hir.extra(node) == hir.hir_none() { cont }
         report.units.push(
             .{
                 symbol: hir.hir_none()
-                file: path
+                file: db.get_file_path(file)
                 name: "<nested callable>"
-                line: position(source, db.get_hir_span(node).start).line
+                line: db.get_pos(node).line
                 instance: ""
                 status: coverage.Status.unknown
                 property: coverage.Property.general
@@ -233,7 +298,6 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         ctx.unsupported(node, "nested callable or method has no independently verified body")
     }
     visited.destroy()
-    instantiated.destroy()
     evaluate.check_call_cycles(&ctx)
     unverified := coverage.dependencies(&report.units, ctx.edges.as_slice())
     if unverified != 0 and report.failed == 0 {
@@ -243,24 +307,30 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
     for unit in report.units.as_slice() {
         if unit.status == coverage.Status.proved { report.functions = report.functions + 1 }
     }
-    for directive in directives.as_slice() {
-        if not directive.used {
-            ctx.diagnostic(
-                directive.offset
-                "invalid annotation"
-                "annotation is not between checked statements in a top-level function"
-            )
+    for file in files {
+        for directive in directives.at(file).as_slice() {
+            if not directive.used {
+                ctx.diagnostic_at(
+                    file
+                    directive.offset
+                    "invalid annotation"
+                    "annotation is not between checked statements in a top-level function"
+                )
+            }
         }
     }
     ctx.bindings.destroy()
     ctx.inputs.destroy()
     ctx.edges.destroy()
+    ctx.pending.destroy()
+    ctx.scheduled.destroy()
+    ctx.summaries.destroy()
     ctx.sorts.destroy()
     ctx.regions.destroy()
     ctx.transfers.destroy()
     scratch.destroy()
     directives.destroy()
     heap_effects.destroy()
-    eng.destroy()
+    targets.destroy()
     report
 }

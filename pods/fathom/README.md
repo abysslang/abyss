@@ -14,7 +14,7 @@ Fathom is included in Linux and Windows release bundles and is installed from a 
 
 `--coverage` lists each analyzed function or specialization with its source location and the status of memory safety, termination, and declared logic. The summary reports counts and percentages. A function with no `ensures` or checked assertion has unspecified logic. Proofs are conditional on the declared preconditions and input model. A counterexample identifies an obligation and gives a solver witness for the modeled state; unknown or incomplete analysis never counts as a proof. When analysis stops at a failing obligation, the other properties remain unknown. A function relying on an unverified callee is also unknown.
 
-`--project` scans `.a` files under the given directory independently. It skips hidden directories, directories named `tmp`, and symlinks. It aggregates coverage but does not automatically prove cross-file call contracts or model arbitrary dependencies. Use it on an application source directory. Either mode exits nonzero for a refutation, missing proof, or tool error. The compiler emits its own frontend diagnostics and stops on invalid Abyss. Runtime global initializers are reported separately and are not included in function coverage.
+`--project` scans `.a` files under the given directory and checks them together in one compiler session. It skips hidden directories, directories named `tmp`, and symlinks. Both single-file and project mode verify the requested files and check imported functions on demand, including dependencies outside the project directory. Unreferenced functions in those dependencies are skipped. Either mode exits nonzero for a refutation, missing proof, or tool error. The compiler emits its own frontend diagnostics and stops on invalid Abyss. Runtime global initializers in the requested files are reported separately and are not included in function coverage.
 
 ## Contracts
 
@@ -36,7 +36,7 @@ check :: fn(input i32) i32 {
 
 Put `requires`, `ensures`, and a recursive function's `decreases` at the start of the function body. Preconditions constrain entry inputs; inconsistent preconditions are rejected. Every explicit and implicit return checks the postconditions. In a postcondition, `result` is the returned value and parameter names refer to their entry values. Assertions can refer to current locals and go between statements.
 
-A direct call within the same file must establish the callee's preconditions. Fathom can infer exact results from small pure helpers, including nested calls, branches, early returns, and local assignments. For other helpers it uses their declared postconditions. Fathom verifies every callee separately against all inputs allowed by its signature and declared preconditions; it never turns an unsafe operation into an implicit caller requirement. For example, this needs no proof annotations:
+A direct call must establish the callee's preconditions, including calls through module namespaces, imported names, and re-exports. Fathom can infer exact results from small pure helpers, including nested calls, branches, early returns, and local assignments. For other helpers it uses their declared postconditions. Fathom verifies every callee separately against all inputs allowed by its signature and declared preconditions. An unmodeled external declaration or any other unverified dependency prevents callers from being proved. Counterexamples point to the call site for a failed precondition and to the defining file for a failed postcondition. For example, this needs no proof annotations:
 
 ```abyss
 nonzero :: fn(value u32) u32 {
@@ -49,7 +49,7 @@ divided :: fn(value u32) u32 {
 }
 ```
 
-Fathom checks direct recursion using the lexicographic order of the original integer parameters unless the function declares `decreases`. The inferred order uses each parameter's width and signedness. An explicit rank must remain nonnegative and decrease strictly. Mutually recursive groups are rejected.
+Fathom checks direct recursion using the lexicographic order of the original integer parameters unless the function declares `decreases`. The inferred order uses each parameter's width and signedness. An explicit rank must remain nonnegative and decrease strictly. Mutually recursive groups are rejected, including across files.
 
 ## Generics
 
@@ -66,7 +66,7 @@ read_word :: fn(values Slice(u32)) u32 {
 }
 ```
 
-Calls to concrete generic helpers use their checked contracts. A successful specialization does not prove the source template for other types or compile-time arguments. An uninstantiated runtime template is listed as unknown. Instantiations still need types and operations supported by the proof model.
+Calls to concrete generic helpers use their checked contracts or an inferred result from a pure body. A successful specialization does not prove the source template for other types or compile-time arguments. An uninstantiated runtime template in a requested file is listed as unknown. Instantiations still need types and operations supported by the proof model.
 
 Expressions support parentheses, Boolean literals and short-circuit `and`, `or`, and `not`, signed and unsigned comparisons, arithmetic, bitwise operators, shifts, integer `as` casts, decimal literals, and member access on modeled values. Integer arithmetic follows the operand's width and signedness, including wrapping and masked shift counts. Annotation expressions that may divide by zero or overflow signed division also fail verification. A type without a width inferred from an operand defaults to `i32`. Assignments to whole locals create fresh symbolic versions and merge across branches.
 
@@ -108,6 +108,6 @@ Fathom opens a function-local heap frame for pointer dereferences, pointer index
 
 The model includes allocation failure, region identity, extent, liveness, contents, and initialization at each byte. It checks null access, lifetime, bounds, initialization, invalid frees, and leaks at each return. Loads and stores support 8-, 16-, 32-, and 64-bit integer pointers. An index is in elements of the pointed-to type. Scaling the index and adding the access width must fit without overflow, and a read requires initialization of every byte. Integer pointer casts retain the allocation identity so accesses through different views share bytes and freed state. The memory model uses the little-endian layouts of the supported hosts. `alive(ptr)` means a live region, `init(ptr)` means its first byte is live and initialized, and `disjoint(left, right)` means both regions are live and distinct. Freeing null is allowed.
 
-This model does not accept raw pointer inputs or pointer escape, general pointer arithmetic, arbitrary external calls, heap writes in loops, or ownership transfer between functions. Cross-file contracts, most methods and indirect calls, global initializers, custom iterators, floating-point arithmetic, union matches, and concurrent execution are still outside the proof model. Coverage is a report on analyzed functions and instances, not a certificate for executables, native dependencies, or the entire language.
+This model does not accept raw pointer inputs or pointer escape, general pointer arithmetic, arbitrary external calls, heap writes in loops, or ownership transfer between functions. Most methods and indirect calls, global initializers, custom iterators, floating-point arithmetic, union matches, and concurrent execution are still outside the proof model. Coverage is a report on analyzed functions and instances, not a certificate for executables, native dependencies, or the entire language.
 
-The library entry point is `fathom.verify(arena, path, source, executable, timeout_ms)` in `fathom.a`. Report strings are allocated in the supplied arena. Call `report.destroy()` when done to release its coverage vector. Frontend errors retain the compiler's fatal behavior.
+Use `fathom.verify(arena, path, source, executable, timeout_ms)` to check a source buffer or `fathom.verify_files(arena, paths, executable, timeout_ms)` to check a list of paths together. Report strings are allocated in the supplied arena. Call `report.destroy()` when done to release its coverage vector. Frontend errors retain the compiler's fatal behavior.

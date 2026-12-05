@@ -36,25 +36,6 @@ collect :: fn(arena &Arena, paths &Vec(Str), path Str) bool {
     complete
 }
 
-scan :: fn(arena &Arena, path, solver Str, timeout u32, units &Vec(coverage.Unit)) bool {
-    source := fs.File.read_to_string(arena, path)
-    if source.is_none() {
-        sys.write_stderr("fathom: cannot read ")
-        sys.write_stderr(path)
-        sys.write_stderr("\n")
-        ret false
-    }
-    report := fathom.verify(arena, path, source.unwrap(), solver, timeout)
-    if report.failed != 0 { sys.write_stderr(report.messages.as_str()) }
-    printf(
-        "Fathom: {}/{} obligations proved across {} checked functions\n"
-        .(report.proved, report.checked, report.functions)
-    )
-    for unit in report.units.as_slice() { units.push(unit) }
-    report.destroy()
-    report.failed == 0
-}
-
 run :: fn(arena &Arena, settings Settings) i32 {
     if settings.timeout == 0 or settings.timeout > 2147483647 {
         sys.write_stderr("fathom: --timeout-ms must be between 1 and 2147483647\n")
@@ -63,25 +44,27 @@ run :: fn(arena &Arena, settings Settings) i32 {
     configured := sys.environment(c"FATHOM_Z3")
     solver := if configured == (0 as &u8) { "z3" } else { Str.of(configured) }
     paths := Vec(Str).new()
-    complete := true
     if settings.project {
-        complete = collect(arena, &paths, settings.source.text)
-        if paths.len == 0 {
-            sys.write_stderr("fathom: project contains no Abyss source files\n")
-            complete = false
+        if not collect(arena, &paths, settings.source.text) {
+            paths.destroy()
+            ret 1
         }
         fs.sort_strings(&paths)
     } else {
         paths.push(settings.source.text)
     }
-    units := Vec(coverage.Unit).new()
-    for path in paths.as_slice() {
-        if settings.project { printf("Checking {}\n", .(path)) }
-        if not scan(arena, path, solver, settings.timeout as u32, &units) { complete = false }
+    report := fathom.verify_files(arena, paths.as_slice(), solver, settings.timeout as u32)
+    if report.failed != 0 { sys.write_stderr(report.messages.as_str()) }
+    printf(
+        "Fathom: {}/{} obligations proved across {} checked functions\n"
+        .(report.proved, report.checked, report.functions)
+    )
+    if settings.coverage or settings.project {
+        coverage.show(report.units.as_slice(), settings.coverage)
     }
-    if settings.coverage or settings.project { coverage.show(units.as_slice(), settings.coverage) }
+    complete := report.failed == 0
     paths.destroy()
-    units.destroy()
+    report.destroy()
     if complete { 0 } else { 1 }
 }
 
@@ -104,7 +87,7 @@ main :: fn() i32 {
     ]
     app := cli.Parser(Settings).new(
         "fathom"
-        "Check proof obligations in an Abyss source file"
+        "Check proof obligations in Abyss modules"
         "fathom 0.1.0"
         Slice(cli.Command).empty()
         Slice(Option).new(&options[0], 4)

@@ -67,7 +67,7 @@ if "$fathom" --coverage "$fixtures/generic_bad_instance.a" > "$work/coverage" 2>
     exit 1
 fi
 rg -q -F 'Instance: read_first[' "$work/coverage"
-rg -q -F 'not_proved: memory unknown, termination unknown, logic unknown' "$work/coverage"
+rg -q -F 'not_proved: memory refuted, termination unknown, logic unknown' "$work/coverage"
 rg -q -F 'uninstantiated: memory unknown' "$work/coverage"
 rg -q -F 'Memory safety: 2/5 proved (40%)' "$work/coverage"
 mkdir -p "$work/project/nested" "$work/project/.ignored"
@@ -82,6 +82,48 @@ rg -q -F 'first.a:1 loop: memory proved' "$work/coverage"
 rg -q -F 'second.a:3 example: memory refuted' "$work/coverage"
 rg -q -F 'Memory safety: 1/2 proved (50%)' "$work/coverage"
 if rg -q -F 'excluded.a' "$work/coverage"; then exit 1; fi
+
+cp -R "$fixtures/projects" "$work/modules"
+positive="$work/modules/positive/app"
+"$fathom" --coverage "$positive/main.a" > "$work/coverage"
+rg -F '17/17 obligations proved across 9 checked functions' "$work/coverage"
+"$fathom" --project --coverage "$positive" > "$work/coverage"
+rg -F '17/17 obligations proved across 9 checked functions' "$work/coverage"
+rg -q -F 'math_specs.a:1 half: memory proved' "$work/coverage"
+rg -q -F 'pure_helpers.a:8 forward: memory proved' "$work/coverage"
+rg -q -F 'convert[u8, bool=0, u8]: memory proved' "$work/coverage"
+rg -q -F 'convert[u16, bool=1, u16]: memory proved' "$work/coverage"
+if rg -q -F 'unreferenced' "$work/coverage"; then exit 1; fi
+
+expect_module_failure() {
+    local location="$1" message="$2"
+    shift 2
+    if "$fathom" --coverage "$@" "$work/modules/$location" > "$work/coverage" 2>&1; then
+        printf 'Expected Fathom to reject %s\n' "$location" >&2
+        exit 1
+    fi
+    rg -q -F -- "$message" "$work/coverage" || { cat "$work/coverage" >&2; exit 1; }
+}
+
+expect_module_failure precondition/main.a 'callee precondition can fail'
+rg -q 'precondition/main\.a:3:[0-9]+: counterexample:' "$work/coverage"
+rg -q -F 'Concrete inputs' "$work/coverage"
+rg -q -F 'arg_value' "$work/coverage"
+expect_module_failure postcondition/main.a 'postcondition can fail'
+rg -q 'postcondition/broken\.a:7:[0-9]+: counterexample:' "$work/coverage"
+rg -q -F 'outer: memory unknown, termination unknown, logic unknown' "$work/coverage"
+rg -q -F 'middle: memory unknown, termination unknown, logic unknown' "$work/coverage"
+rg -q -F '1 refuted; 2 unknown' "$work/coverage"
+expect_module_failure cycle 'mutual recursion cannot use cyclic contract assumptions' --project
+rg -q -F '0 refuted; 2 unknown' "$work/coverage"
+expect_module_failure extern/main.a 'external declaration has no body to verify'
+rg -q -F 'native.a:1 random_value: memory unknown' "$work/coverage"
+rg -q -F 'outer: memory unknown, termination unknown, logic unknown' "$work/coverage"
+rg -q -F '0 refuted; 3 unknown' "$work/coverage"
+expect_module_failure malformed/main.a "expected a single 'modifies heap' clause"
+rg -q 'malformed/library\.a:2:[0-9]+: invalid annotation:' "$work/coverage"
+rg -q -F '|     --: modifies heap extra' "$work/coverage"
+
 expect_failure zero_divisor 'integer divisor can be zero' 'arg_divisor'
 expect_failure signed_overflow 'signed division can overflow' '#x80000000'
 expect_failure out_of_bounds 'array index can be out of bounds (length 4)' 'arg_index'

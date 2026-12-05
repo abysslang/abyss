@@ -1,11 +1,34 @@
 lexer :: @import("compiler/lexer")
 TokenStream :: @import("compiler/token").TokenStream
 Ascii :: @import("std/ascii").Ascii
+Nexus :: @import("compiler/nexus/nexus").Nexus
 
 Directive :: struct {
     offset u32
     text   Str
     used   bool
+}
+
+Table :: struct {
+    files Vec(Vec(Directive))
+
+    new :: fn(db &Nexus) Self {
+        files := Vec(Vec(Directive)).with_cap(db.file_paths.len)
+        for index in Range.new(0, db.file_paths.len as i32) {
+            file := index as u32
+            files.push(collect(db.get_file_source(file), db.get_file_path(file)))
+        }
+        .{ files: files }
+    }
+
+    at :: fn(self &Self, file u32) &Vec(Directive) { self.files.ptr_at(file as u64) }
+
+    destroy :: fn(self &Self) {
+        for index in Range.new(0, self.files.len as i32) {
+            self.files.ptr_at(index as u64).destroy()
+        }
+        self.files.destroy()
+    }
 }
 
 scan_gap :: fn(out &Vec(Directive), source Str, begin, end u32) {

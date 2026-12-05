@@ -21,22 +21,23 @@ header :: fn(db &Nexus, body u32) proof.Header {
     span := db.get_hir_span(body)
     children := items(db, db.hir.lhs(body))
     end := if children.len == 0 { span.end } else { db.get_hir_span(children.get(0)).start }
-    .{ start: span.start + 1, end: end }
+    .{ file: db.get_hir_file(body), start: span.start + 1, end: end }
 }
 
 block :: fn(ctx &Context, node u32) smt.Term {
     mark := ctx.bindings.mark()
     span := ctx.db.get_hir_span(node)
+    file := ctx.db.get_hir_file(node)
     cursor := span.start + 1
     value := smt.unit_term()
     for child in items(ctx.db, ctx.db.hir.lhs(node)) {
         child_span := ctx.db.get_hir_span(child)
-        if not ctx.summarizing { ctx.directives_between(cursor, child_span.start) }
+        if ctx.summaries.len == 0 { ctx.directives_between(file, cursor, child_span.start) }
         if ctx.stopped { break }
         if not ctx.path.eq("false") { value = eval(ctx, child) }
         cursor = child_span.end
     }
-    if not ctx.summarizing { ctx.directives_between(cursor, span.end) }
+    if ctx.summaries.len == 0 { ctx.directives_between(file, cursor, span.end) }
     ctx.bindings.reset(mark)
     value
 }
@@ -452,16 +453,19 @@ match_expr :: fn(ctx &Context, node, input, arms_id u32) smt.Term {
 summarize :: fn(ctx &Context, body u32, scope Slice(Binding)) smt.Term {
     caller := snapshot(ctx)
     path := ctx.path
-    already_summarizing := ctx.summarizing
+    file := ctx.file
     prior_return := ctx.returned
     restore(ctx, scope)
-    ctx.summarizing = true
+    mark := ctx.summaries.mark()
+    ctx.summaries.push(ctx.active)
+    ctx.file = ctx.db.get_hir_file(body)
     ctx.returned = smt.invalid_term()
     value := block(ctx, body)
     returning(ctx, body, value)
     result := ctx.returned
     ctx.returned = prior_return
-    ctx.summarizing = already_summarizing
+    ctx.summaries.reset(mark)
+    ctx.file = file
     restore(ctx, caller.as_slice())
     caller.destroy()
     ctx.path = path
@@ -488,39 +492,14 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
         if operation.eq("malloc") { ret memory.allocate(ctx, node, value) }
         ret memory.release(ctx, node, value)
     }
-    if db.hir.kind(callee) != Kind.ident and
-        not (
-            db.hir.kind(callee) == Kind.member and db.hir.kind(db.hir.lhs(callee)) == Kind.ident and
-                db.module_receiver(db.hir.lhs(callee)) != hir.hir_none()
-        ) {
+    if not functions.direct_call(db, callee) {
         ret ctx.unsupported(node, "only direct calls to checked functions are supported")
     }
-    if symbol == hir.hir_none() or db.sym_file(symbol) != ctx.file or
-        db.sym_tok_start(functions.origin(db, symbol)) == hir.hir_none() or
-        (db.is_mono_sym(symbol) and not db.has_mono_snapshot(symbol)) {
-        ret ctx.unsupported(node, "callee has no checked contract in this file")
+    if symbol == hir.hir_none() {
+        ret ctx.unsupported(node, "callee has no statically known definition")
     }
-    function := db.get_fn_node(symbol)
-    if function == hir.hir_none() {
-        ret ctx.unsupported(node, "callee has no statically known body")
-    }
-    body := db.hir.extra(function)
-    sig := functions.signature(db, symbol, function)
-    params := items(db, db.hir.lhs(function))
     args := items(db, list)
-    concrete := db.types.func_params(sig)
-    if body == hir.hir_none() or db.get_hir_file(body) != ctx.file or
-        db.types.func_has_type_param(sig) or
-        params.len != concrete.len {
-        ret ctx.unsupported(node, "callee is outside the contract subset")
-    }
-    shape := smt.node_shape(db, db.types.func_return(sig))
-    if shape.sort == smt.Sort.invalid or shape.sort == smt.Sort.pointer or
-        db.types.kind(db.types.func_return(sig)) == smt.TypeKind.never {
-        ret ctx.unsupported(node, "callee needs a supported returning type")
-    }
-    callee_modifies_heap := ctx.heap_effects.contains(functions.origin(db, symbol))
-    scope := Vec(Binding).new()
+    callee_modifies_heap := ctx.heap_effects.contains(symbol)
     runtime := Vec(smt.Term).with_cap(args.len)
     for index in Range.new(0, args.len as i32) {
         at := index as u64
@@ -540,6 +519,48 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
         }
         runtime.push(value)
     }
+    result := smt.unit_term()
+    if not ctx.stopped and not ctx.path.eq("false") {
+        ctx.schedule(symbol)
+        if symbol != ctx.active {
+            ctx.edges.push(.{ from: ctx.active, to: symbol, node: node })
+        }
+        prior := ctx.activate(symbol)
+        result = apply_call(ctx, node, symbol, runtime.as_slice(), callee_modifies_heap)
+        ctx.activate(prior)
+    }
+    runtime.destroy()
+    result
+}
+
+apply_call :: fn(ctx &Context, node, symbol u32, runtime Slice(smt.Term), modifies bool) smt.Term {
+    db := ctx.db
+    function := db.get_fn_node(symbol)
+    if function == hir.hir_none() or (db.is_mono_sym(symbol) and not db.has_mono_snapshot(symbol)) {
+        ret ctx.unsupported(node, "a required callee was not verified: missing concrete body")
+    }
+    body := db.hir.extra(function)
+    if body == hir.hir_none() {
+        ret ctx.unsupported(node, "a required callee was not verified: external declaration")
+    }
+    if (db.get_hir_file(body) as u64) >= db.file_paths.len {
+        ret ctx.unsupported(node, "a required callee was not verified: missing source file")
+    }
+    sig := functions.signature(db, symbol, function)
+    if db.types.kind(sig) != smt.TypeKind.func or db.types.func_has_type_param(sig) {
+        ret ctx.unsupported(node, "callee is outside the contract subset")
+    }
+    params := items(db, db.hir.lhs(function))
+    concrete := db.types.func_params(sig)
+    if params.len != concrete.len {
+        ret ctx.unsupported(node, "callee is outside the contract subset")
+    }
+    shape := smt.node_shape(db, db.types.func_return(sig))
+    if shape.sort == smt.Sort.invalid or shape.sort == smt.Sort.pointer or
+        db.types.kind(db.types.func_return(sig)) == smt.TypeKind.never {
+        ret ctx.unsupported(node, "callee needs a supported returning type")
+    }
+    scope := Vec(Binding).new()
     position: u64 = 0
     for index in Range.new(0, params.len as i32) {
         if ctx.stopped or ctx.path.eq("false") { break }
@@ -571,7 +592,6 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
     if not ctx.stopped and not ctx.path.eq("false") and position != runtime.len {
         ctx.unsupported(node, "call has unmatched runtime arguments")
     }
-    runtime.destroy()
     result := smt.unit_term()
     if not ctx.stopped and not ctx.path.eq("false") {
         region := header(db, body)
@@ -581,8 +601,7 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
             scope.destroy()
             ret smt.invalid_term()
         }
-        if callee_modifies_heap and
-            (symbol == ctx.contract.symbol or not memory.isolated(db, shape)) {
+        if modifies and (symbol == ctx.contract.symbol or not memory.isolated(db, shape)) {
             scope.destroy()
             ret ctx.unsupported(node, "heap-modifying callee cannot expose or share its heap frame")
         }
@@ -592,12 +611,9 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
             } else {
                 ctx.decreasing(offset, ctx.contract.rank, rank)
             }
-        } else {
-            ctx.edges.push(.{ from: ctx.contract.symbol, to: symbol, node: node })
         }
         if not ctx.stopped {
-            if not callee_modifies_heap and symbol != ctx.contract.symbol and
-                not db.is_mono_sym(symbol) and
+            if not modifies and symbol != ctx.contract.symbol and not ctx.in_summary(symbol) and
                 shape.sort != smt.Sort.unit and
                 infer.can_summarize(ctx, body) {
                 result = summarize(ctx, body, scope.as_slice())
@@ -765,8 +781,9 @@ LoopMode :: enum {
 
 loop_invariant :: fn(ctx &Context, region proof.Header, mode LoopMode) u32 {
     count: u32 = 0
-    for index in Range.new(0, ctx.directives.len as i32) {
-        item := ctx.directives.ptr_at(index as u64)
+    directives := ctx.directives.at(region.file)
+    for index in Range.new(0, directives.len as i32) {
+        item := directives.ptr_at(index as u64)
         if item.offset < region.start { cont }
         if item.offset >= region.end or ctx.stopped { break }
         words: annotations.Words = .{ text: item.text, at: 0 }
@@ -803,7 +820,7 @@ loop_invariant :: fn(ctx &Context, region proof.Header, mode LoopMode) u32 {
 
 loop_rank :: fn(ctx &Context, region proof.Header, offset u32) smt.Term {
     rank := smt.invalid_term()
-    for item in ctx.directives.as_slice() {
+    for item in ctx.directives.at(region.file).as_slice() {
         if item.offset < region.start { cont }
         if item.offset >= region.end or ctx.stopped { break }
         words: annotations.Words = .{ text: item.text, at: 0 }
@@ -1074,7 +1091,7 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
 
 range_rank :: fn(ctx &Context, region proof.Header, offset u32, cursor, limit smt.Term) smt.Term {
     if ctx.stopped { ret smt.invalid_term() }
-    for item in ctx.directives.as_slice() {
+    for item in ctx.directives.at(region.file).as_slice() {
         if item.offset < region.start { cont }
         if item.offset >= region.end { break }
         words: annotations.Words = .{ text: item.text, at: 0 }
@@ -1252,7 +1269,7 @@ eval :: fn(ctx &Context, node u32) smt.Term {
 
 returning :: fn(ctx &Context, node u32, result smt.Term) {
     if ctx.stopped or ctx.path.eq("false") { ret }
-    if ctx.summarizing {
+    if ctx.summaries.len != 0 {
         ctx.returned = if ctx.returned.shape.sort == smt.Sort.invalid { result } else {
             choose(ctx, ctx.path, result, ctx.returned)
         }

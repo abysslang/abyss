@@ -22,6 +22,7 @@ Report :: struct {
 Binding :: expressions.Binding
 
 Header :: struct {
+    file  u32
     start u32
     end   u32
 }
@@ -53,16 +54,19 @@ Context :: struct {
     arena        &Arena
     solver       &z3.Solver
     report       &Report
-    directives   &Vec(annotations.Directive)
+    directives   &annotations.Table
     bindings     Vec(Binding)
     inputs       Vec(Binding)
     edges        Vec(Edge)
+    pending      Vec(u32)
+    scheduled    HashSet(u32)
+    active       u32
+    summaries    Vec(u32)
     heap_effects &HashSet(u32)
     sorts        HashSet(u32)
     regions      Vec(Str)
     transfers    Vec(Transfer)
     loop_depth   u32
-    summarizing  bool
     returned     smt.Term
     setup        String
     path         Str
@@ -76,15 +80,19 @@ Context :: struct {
     serial       u32
 
     diagnostic :: fn(self &Self, offset u32, kind, message Str) {
+        self.diagnostic_at(self.file, offset, kind, message)
+    }
+
+    diagnostic_at :: fn(self &Self, file, offset u32, kind, message Str) {
         self.report.failed = self.report.failed + 1
         self.stopped = true
         self.status = if kind.eq("counterexample") { coverage.Status.refuted } else {
             coverage.Status.unknown
         }
         self.reason = message
-        source := self.db.get_file_source(self.file)
+        source := self.db.get_file_source(file)
         pos := nexus.calc_pos(source, offset)
-        path := self.db.get_file_path(self.file)
+        path := self.db.get_file_path(file)
         self.report.messages.push_str(
             fmt(
                 self.report.messages.arena
@@ -112,8 +120,33 @@ Context :: struct {
     }
 
     unsupported :: fn(self &Self, node u32, message Str) smt.Term {
-        self.diagnostic(self.db.get_hir_span(node).start, "unsupported", message)
+        self.diagnostic_at(
+            self.db.get_hir_file(node)
+            self.db.get_hir_span(node).start
+            "unsupported"
+            message
+        )
         smt.invalid_term()
+    }
+
+    schedule :: fn(self &Self, symbol u32) {
+        if self.scheduled.contains(symbol) { ret }
+        self.scheduled.insert(symbol)
+        self.pending.push(symbol)
+    }
+
+    activate :: fn(self &Self, symbol u32) u32 {
+        prior := self.active
+        if symbol != prior and self.db.is_mono_sym(symbol) { self.db.restore_mono_func(symbol) }
+        self.active = symbol
+        prior
+    }
+
+    in_summary :: fn(self &Self, symbol u32) bool {
+        for active in self.summaries.as_slice() {
+            if active == symbol { ret true }
+        }
+        false
     }
 
     lookup :: fn(self &Self, symbol u32) smt.Term {
@@ -342,13 +375,30 @@ Context :: struct {
     }
 
     clause :: fn(self &Self, offset u32, words annotations.Words, scope Slice(Binding)) smt.Term {
+        self.clause_at(self.file, offset, words, scope)
+    }
+
+    clause_at :: fn(
+        self &Self
+        file, offset u32
+        words annotations.Words
+        scope Slice(Binding)
+    ) smt.Term {
         parsed := expressions.parse(self.arena, self.db, words, scope)
         if parsed.value.shape.sort == smt.Sort.invalid or parsed.value.shape.sort == smt.Sort.unit {
-            self.diagnostic(offset, "invalid annotation", "expected a well-typed proof expression")
+            self.diagnostic_at(
+                file
+                offset
+                "invalid annotation"
+                "expected a well-typed proof expression"
+            )
             ret smt.invalid_term()
         }
         if not parsed.safe.eq("true") {
+            prior := self.file
+            self.file = file
             self.prove(offset, parsed.safe, "annotation arithmetic can be undefined")
+            self.file = prior
         }
         parsed.value
     }
@@ -363,8 +413,9 @@ Context :: struct {
         requires := Maybe(u32).none()
         rank := smt.invalid_term()
         frame_seen := false
-        for index in Range.new(0, self.directives.len as i32) {
-            item := self.directives.ptr_at(index as u64)
+        directives := self.directives.at(region.file)
+        for index in Range.new(0, directives.len as i32) {
+            item := directives.ptr_at(index as u64)
             if item.offset < region.start { cont }
             if item.offset >= region.end or self.stopped { break }
             words: annotations.Words = .{ text: item.text, at: 0 }
@@ -378,7 +429,8 @@ Context :: struct {
             if mode == ContractMode.entry { item.used = true }
             if frame {
                 if frame_seen or not words.next().eq("heap") or words.next().len != 0 {
-                    self.diagnostic(
+                    self.diagnostic_at(
+                        region.file
                         item.offset
                         "invalid annotation"
                         "expected a single 'modifies heap' clause"
@@ -389,11 +441,12 @@ Context :: struct {
             }
             if is_pre and (mode == ContractMode.entry or mode == ContractMode.call) {
                 loc := if mode == ContractMode.entry { item.offset } else { offset }
-                value := self.clause(loc, words, scope)
+                value := self.clause_at(region.file, item.offset, words, scope)
                 if self.stopped { break }
                 if value.shape.sort != smt.Sort.boolean {
-                    self.diagnostic(
-                        loc
+                    self.diagnostic_at(
+                        region.file
+                        item.offset
                         "invalid annotation"
                         "requires expects a Boolean expression"
                     )
@@ -409,11 +462,12 @@ Context :: struct {
             }
             if is_post and (mode == ContractMode.returns or mode == ContractMode.summary) {
                 loc := if mode == ContractMode.returns { item.offset } else { offset }
-                value := self.clause(loc, words, scope)
+                value := self.clause_at(region.file, item.offset, words, scope)
                 if self.stopped { break }
                 if value.shape.sort != smt.Sort.boolean {
-                    self.diagnostic(
-                        loc
+                    self.diagnostic_at(
+                        region.file
+                        item.offset
                         "invalid annotation"
                         "ensures expects a Boolean expression"
                     )
@@ -430,7 +484,7 @@ Context :: struct {
         }
         if requires.is_some() and not self.stopped { self.consistent(requires.unwrap()) }
         if mode == ContractMode.entry or mode == ContractMode.call {
-            for item in self.directives.as_slice() {
+            for item in directives.as_slice() {
                 if item.offset < region.start { cont }
                 if item.offset >= region.end or self.stopped { break }
                 words: annotations.Words = .{ text: item.text, at: 0 }
@@ -442,14 +496,15 @@ Context :: struct {
                 if not kind.eq("decreases") { cont }
                 loc := if mode == ContractMode.entry { item.offset } else { offset }
                 if rank.shape.sort != smt.Sort.invalid {
-                    self.diagnostic(
-                        loc
+                    self.diagnostic_at(
+                        region.file
+                        item.offset
                         "invalid annotation"
                         "only one function decreases clause is supported"
                     )
                     break
                 }
-                rank = self.clause(loc, words, scope)
+                rank = self.clause_at(region.file, item.offset, words, scope)
                 if self.stopped { break }
                 self.nonnegative(loc, rank)
             }
@@ -501,9 +556,10 @@ Context :: struct {
         scope.destroy()
     }
 
-    directives_between :: fn(self &Self, begin, end u32) {
-        for index in Range.new(0, self.directives.len as i32) {
-            item := self.directives.ptr_at(index as u64)
+    directives_between :: fn(self &Self, file, begin, end u32) {
+        directives := self.directives.at(file)
+        for index in Range.new(0, directives.len as i32) {
+            item := directives.ptr_at(index as u64)
             if item.used or item.offset < begin { cont }
             if item.offset >= end { break }
             item.used = true
@@ -511,7 +567,7 @@ Context :: struct {
             words: annotations.Words = .{ text: item.text, at: 0 }
             if words.next().eq("assert") {
                 self.specified = true
-                value := self.clause(item.offset, words, self.bindings.as_slice())
+                value := self.clause_at(file, item.offset, words, self.bindings.as_slice())
                 if self.stopped { cont }
                 if value.shape.sort == smt.Sort.boolean {
                     self.require(
@@ -523,7 +579,8 @@ Context :: struct {
                     cont
                 }
             }
-            self.diagnostic(
+            self.diagnostic_at(
+                file
                 item.offset
                 "invalid annotation"
                 "expected a Boolean assert between statements"
