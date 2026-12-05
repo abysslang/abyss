@@ -40,13 +40,92 @@ resolve_call :: fn(db &Nexus, node, callee u32) u32 {
     symbol
 }
 
+func_has_self :: fn(db &Nexus, func_node u32) bool {
+    if func_node == hir.hir_none() { ret false }
+    list := db.hir.lhs(func_node)
+    if list == hir.hir_none() { ret false }
+    args := db.get_list(list)
+    if args.len == 0 { ret false }
+    ident := db.hir.lhs(args.get(0))
+    if ident == hir.hir_none() { ret false }
+    db.interner.get(db.hir.lhs(ident)).eq("self")
+}
+
+has_self_receiver :: fn(db &Nexus, callee, func_node u32) bool {
+    if db.hir.kind(callee) != hir.hir_kind.member { ret false }
+    lhs := db.hir.lhs(callee)
+    db.get_node_type(lhs) != types.ty_id_type() and db.module_receiver(lhs) == hir.hir_none() and
+        func_has_self(db, func_node)
+}
+
 direct_call :: fn(db &Nexus, callee u32) bool {
+    if db.hir.kind(callee) == hir.hir_kind.member {
+        symbol := db.resolve_sym(db.get_hir_symbol(callee))
+        func := db.get_fn_node(symbol)
+        if func != hir.hir_none() and db.get_method_owner(func) != hir.hir_none() { ret true }
+    }
     receiver := callee
     while db.hir.kind(receiver) == hir.hir_kind.member {
         receiver = db.hir.lhs(receiver)
         if db.module_receiver(receiver) == hir.hir_none() { ret false }
     }
     db.hir.kind(receiver) == hir.hir_kind.ident
+}
+
+owner_type_name :: fn(arena &Arena, db &Nexus, ty u32) Str {
+    out := String.new(arena)
+    out.push_str(db.types.nominal_name(ty))
+    if db.types.kind(ty) == types.TyKind.nominal {
+        args := db.types.get_nominal_creator_args(db.types.nominal_origin(ty))
+        if args.len != 0 {
+            out.push_str("[")
+            for index in Range.new(0, args.len as i32) {
+                if index != 0 { out.push_str(", ") }
+                db.types.format_type(&out, args.get(index as u64), false)
+            }
+            out.push_str("]")
+        }
+    }
+    out.as_str()
+}
+
+unit_name :: fn(arena &Arena, db &Nexus, symbol, original, func u32) Str {
+    bare := String.of(Str, arena, db.interner.get(db.sym_name(original))).as_str()
+    owner := db.get_method_owner(func)
+    if owner == hir.hir_none() { ret bare }
+    prefix := ""
+    if db.is_mono_sym(symbol) {
+        struct_ty := db.mono_context(symbol)
+        if struct_ty != types.ty_id_none() and
+            (
+                db.types.kind(struct_ty) == types.TyKind.nominal or
+                    db.types.kind(struct_ty) == types.TyKind.enum_
+            ) {
+            prefix = owner_type_name(arena, db, struct_ty)
+        }
+    }
+    if prefix.len == 0 {
+        owner_ty := db.get_const_type(owner)
+        if owner_ty != types.ty_id_none() and
+            (
+                db.types.kind(owner_ty) == types.TyKind.nominal or
+                    db.types.kind(owner_ty) == types.TyKind.enum_
+            ) {
+            prefix = String.of(Str, arena, db.types.nominal_name(owner_ty)).as_str()
+            {}
+        } else {
+            owner_sym := db.get_hir_symbol(owner)
+            if owner_sym != hir.hir_none() {
+                prefix = String.of(Str, arena, db.interner.get(db.sym_name(owner_sym))).as_str()
+            }
+        }
+    }
+    if prefix.len == 0 { ret bare }
+    out := String.new(arena)
+    out.push_str(prefix)
+    out.push_str(".")
+    out.push_str(bare)
+    out.as_str()
 }
 
 type_parameter :: fn(db &Nexus, arg, ty u32) bool {

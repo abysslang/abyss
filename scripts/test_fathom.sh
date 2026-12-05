@@ -47,17 +47,35 @@ expect_failure() {
 "$fathom" --timeout-ms 3000 "$fixtures/safe.a" | rg -F '7/7 obligations proved across 5 checked functions'
 "$fathom" "$fixtures/library.a" | rg -F '5/5 obligations proved across 2 checked functions'
 "$fathom" "$fixtures/contracts.a" | rg -F '15/15 obligations proved across 4 checked functions'
-"$fathom" "$fixtures/aggregates.a" | rg -F '8/8 obligations proved across 4 checked functions'
-"$fathom" "$fixtures/heap.a" | rg -F '20/20 obligations proved across 1 checked functions'
+"$fathom" "$fixtures/aggregates.a" | rg -F '14/14 obligations proved across 4 checked functions'
+"$fathom" "$fixtures/heap.a" | rg -F '38/38 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/control_exits.a" | rg -F '10/10 obligations proved across 2 checked functions'
-"$fathom" "$fixtures/slices.a" | rg -F '6/6 obligations proved across 2 checked functions'
+"$fathom" "$fixtures/slices.a" | rg -F '49/49 obligations proved across 2 checked functions'
 "$fathom" "$fixtures/casts_and_shifts.a" | rg -F '2/2 obligations proved across 2 checked functions'
-"$fathom" "$fixtures/inference.a" | rg -F '28/28 obligations proved across 13 checked functions'
+"$fathom" "$fixtures/inference.a" | rg -F '43/43 obligations proved across 13 checked functions'
 "$fathom" "$fixtures/inferred_break.a" | rg -F '0/0 obligations proved across 1 checked functions'
-"$fathom" "$fixtures/inferred_frame.a" | rg -F '2/2 obligations proved across 1 checked functions'
-"$fathom" "$fixtures/typed_heap.a" | rg -F '31/31 obligations proved across 3 checked functions'
+"$fathom" "$fixtures/inferred_frame.a" | rg -F '6/6 obligations proved across 1 checked functions'
+"$fathom" "$fixtures/typed_heap.a" | rg -F '51/51 obligations proved across 3 checked functions'
 "$fathom" "$fixtures/heap_across_call.a" | rg -F 'across 5 checked functions'
 "$fathom" "$fixtures/range_bounds.a" | rg -F 'across 2 checked functions'
+"$fathom" --coverage "$fixtures/methods.a" > "$work/coverage"
+rg -F '10/10 obligations proved across 8 checked functions' "$work/coverage"
+rg -q -F 'Counter.new: memory proved' "$work/coverage"
+rg -q -F 'Counter.step: memory proved' "$work/coverage"
+rg -q -F 'Box[u32].get' "$work/coverage"
+rg -q -F 'Maybe[u32].some' "$work/coverage"
+"$fathom" --coverage "$fixtures/nested_places.a" > "$work/coverage"
+rg -q -F 'make_pair: memory proved' "$work/coverage"
+rg -q -F 'update_nested: memory proved' "$work/coverage"
+rg -q -F 'nested_pointer_field: memory proved' "$work/coverage"
+"$fathom" --coverage "$fixtures/tagged_unions.a" > "$work/coverage"
+rg -q -F 'check_union: memory proved' "$work/coverage"
+"$fathom" --coverage "$fixtures/heap_structs.a" > "$work/coverage"
+rg -q -F 'linked_nodes: memory proved' "$work/coverage"
+"$fathom" --coverage "$fixtures/stack_and_slices.a" > "$work/coverage"
+rg -q -F 'stack_and_slice: memory proved' "$work/coverage"
+"$fathom" --coverage "$fixtures/realloc_safe.a" > "$work/coverage"
+rg -q -F 'realloc_safe: memory proved' "$work/coverage"
 "$fathom" --coverage "$fixtures/generic.a" > "$work/coverage"
 rg -F '5/5 obligations proved across 5 checked functions' "$work/coverage"
 rg -q -F 'Declared logic: 5/5 proved (100%)' "$work/coverage"
@@ -120,7 +138,7 @@ expect_module_failure extern/main.a 'external declaration has no body to verify'
 rg -q -F 'native.a:1 random_value: memory unknown' "$work/coverage"
 rg -q -F 'outer: memory unknown, termination unknown, logic unknown' "$work/coverage"
 rg -q -F '0 refuted; 3 unknown' "$work/coverage"
-expect_module_failure malformed/main.a "expected a single 'modifies heap' clause"
+expect_module_failure malformed/main.a "expected a single well-formed 'modifies' clause"
 rg -q 'malformed/library\.a:2:[0-9]+: invalid annotation:' "$work/coverage"
 rg -q -F '|     --: modifies heap extra' "$work/coverage"
 
@@ -154,10 +172,11 @@ expect_failure inferred_bad_recursion 'inferred recursive ranking may fail to de
 expect_failure inferred_wrapping_loop 'ranking expression may fail to decrease'
 expect_failure inferred_leak 'memory leak'
 expect_failure missing_rank 'could not infer a loop rank'
-expect_failure heap_call_escape 'tracked pointers cannot cross call boundaries'
-expect_failure heap_call_slice 'heap-modifying callee requires isolated value arguments'
-expect_failure bad_modifies_clause "expected a single 'modifies heap' clause"
-[[ $(rg -c -F "invalid annotation: expected a single 'modifies heap' clause" "$work/result") == 2 ]]
+expect_failure heap_call_escape 'invalid free'
+"$fathom" --coverage "$fixtures/heap_call_slice.a" > "$work/coverage"
+rg -q -F 'hold_live: memory proved' "$work/coverage"
+expect_failure bad_modifies_clause "expected a single well-formed 'modifies' clause"
+[[ $(rg -c -F "invalid annotation: expected a single well-formed 'modifies' clause" "$work/result") == 2 ]]
 rg -q -F 'caller: memory unknown' "$work/result"
 expect_failure branch_uaf 'use after free' 'arg_dispose true'
 expect_failure branch_leak 'memory leak' 'arg_early true'
@@ -176,6 +195,34 @@ rg -q -F 'outer: memory unknown, termination unknown, logic unknown' "$work/resu
 rg -q -F 'intermediate: memory unknown, termination unknown, logic unknown' "$work/result"
 rg -q -F 'not_checked: memory unknown' "$work/result"
 rg -q -F '1 refuted; 3 unknown' "$work/result"
+expect_failure union_cast_bad 'union cast can fail at runtime' 'arg_u'
+expect_failure union_match_nonexhaustive 'integer divisor can be zero' 'arg_u'
+expect_failure nested_place_oob 'array write can be out of bounds' 'arg_idx'
+expect_failure nested_loop_havoc 'assertion can fail'
+expect_failure sizeof_extern_bad '@sizeof target type is outside the Fathom subset'
+expect_failure method_ptr_receiver 'null pointer access'
+rg -q -F 'Point.bad_ptr: memory refuted' "$work/result"
+rg -q -F '<nested callable>: memory unknown' "$work/result"
+expect_failure stack_dangling 'use after free' 'arg_cond true'
+expect_failure free_stack 'invalid free: pointer does not refer to a heap allocation'
+expect_failure free_interior 'invalid free: cannot free an interior pointer'
+expect_failure slice_mem_uninit 'read of uninitialized memory'
+expect_failure slice_mem_uaf 'use after free'
+expect_failure realloc_leak 'memory leak: allocated region was not freed'
+expect_failure misaligned_cast 'misaligned memory access'
+expect_failure forged_ptr_read 'read of invalid or forged representation bytes'
+"$fathom" --coverage "$fixtures/phase5_pointers.a" | rg -F '84/84 obligations proved across 5 checked functions'
+"$fathom" --coverage "$fixtures/phase5_ownership.a" | rg -F '85/85 obligations proved across 4 checked functions'
+"$fathom" --coverage "$fixtures/phase5_mut_methods.a" | rg -F '46/46 obligations proved across 2 checked functions'
+"$fathom" --coverage "$fixtures/phase5_loops.a" | rg -F '62/62 obligations proved across 3 checked functions'
+expect_failure alias_same_var 'mutable pointer arguments may alias'
+expect_failure alias_array_elem 'mutable pointer arguments may alias' 'arg_i'
+expect_failure alias_conditional 'mutable pointer arguments may alias' 'arg_cond true'
+expect_failure frame_violation 'memory write outside declared modifies frame' 'arg_p'
+expect_failure interproc_leak 'memory leak: allocated region was not freed' 'arg_x'
+expect_failure interproc_uaf 'use after free' 'arg_x'
+expect_failure null_self_method 'callee precondition can fail'
+expect_failure loop_unframed_index "loop memory writes require an explicit '--: modifies' clause"
 
 cat > "$work/solver" <<'EOF'
 #!/usr/bin/env bash

@@ -1,12 +1,16 @@
 nexus :: @import("compiler/nexus/nexus")
-z3 :: @import("../z3")
+hir :: @import("compiler/hir")
+types :: @import("compiler/types")
+layout :: @import("compiler/air/layout")
 smt :: @import("./smt")
+mem_ir :: @import("./mem_ir")
 annotations :: @import("./annotations")
 expressions :: @import("./expressions")
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 fmt :: @import("std/fmt").fmt
 coverage :: @import("./coverage")
+z3 :: @import("../z3")
 
 Report :: struct {
     checked   u32
@@ -20,6 +24,12 @@ Report :: struct {
 }
 
 Binding :: expressions.Binding
+ModifiesTarget :: expressions.ModifiesTarget
+
+AliasPair :: struct {
+    a u32
+    b u32
+}
 
 Header :: struct {
     file  u32
@@ -48,13 +58,21 @@ Transfer :: struct {
     bindings Vec(Binding)
 }
 
+StackSlot :: struct {
+    symbol   u32
+    name     Str
+    alloc    Str
+    ty       u32
+    is_param bool
+}
+
 Context :: struct {
     db           &nexus.Nexus
     file         u32
     arena        &Arena
-    solver       &z3.Solver
-    report       &Report
     directives   &annotations.Table
+    report       &Report
+    solver       &z3.Solver
     bindings     Vec(Binding)
     inputs       Vec(Binding)
     edges        Vec(Edge)
@@ -78,6 +96,19 @@ Context :: struct {
     instance     Str
     contract     Contract
     serial       u32
+    layout       layout.LayoutCache
+    addressed    HashSet(u32)
+    stack_slots  Vec(StackSlot)
+    next_alloc   u64
+    uses_mem     bool
+    entry_mem    smt.Term
+    fn_frames    Vec(ModifiesTarget)
+    loop_frames  Vec(ModifiesTarget)
+    loop_marks   Vec(u64)
+    aliases      Vec(AliasPair)
+    local_allocs Vec(Str)
+    owns_result  bool
+    has_modifies bool
 
     diagnostic :: fn(self &Self, offset u32, kind, message Str) {
         self.diagnostic_at(self.file, offset, kind, message)
@@ -172,7 +203,7 @@ Context :: struct {
     bind :: fn(self &Self, node u32, value smt.Term) {
         symbol := self.db.get_hir_symbol(node)
         name := self.db.interner.get(self.db.hir.lhs(node))
-        self.bindings.push(.{ symbol: symbol, name: name, value: value })
+        self.bindings.push(.{ symbol: symbol, name: name, value: value, safe: "true" })
     }
 
     fresh :: fn(self &Self, prefix Str, shape smt.Shape) smt.Term {
@@ -183,7 +214,7 @@ Context :: struct {
             fmt(
                 self.arena
                 "(declare-const {} {})\n"
-                .(name, smt.type_text(self.arena, shape))
+                .(name, smt.type_text(self.arena, self.db, shape))
             ).as_str()
         )
         self.assume_view(smt.term(shape, name))
@@ -197,7 +228,7 @@ Context :: struct {
             fmt(
                 self.arena
                 "(define-fun {} () {} {})\n"
-                .(name, smt.type_text(self.arena, value.shape), value.text)
+                .(name, smt.type_text(self.arena, self.db, value.shape), value.text)
             ).as_str()
         )
         smt.term(value.shape, name)
@@ -205,8 +236,8 @@ Context :: struct {
 
     parameter :: fn(self &Self, node, ty u32) {
         shape := smt.node_shape(self.db, ty)
-        sort := smt.type_text(self.arena, shape)
-        if sort.len == 0 or shape.sort == smt.Sort.pointer {
+        sort := smt.type_text(self.arena, self.db, shape)
+        if sort.len == 0 {
             self.unsupported(node, "parameter type is outside the Fathom subset")
             ret
         }
@@ -313,13 +344,14 @@ Context :: struct {
         count: u32 = 0
         for input in self.inputs.as_slice() {
             if input.value.shape.sort == smt.Sort.slice and input.value.text.starts_with("arg_") {
-                values.push_str(smt.slice_part(self.arena, input.value, 1))
+                values.push_str(smt.slice_part(self.arena, self.db, input.value, "len"))
                 values.push_str(" ")
                 count = count + 1
                 cont
             }
             if input.value.shape.sort != smt.Sort.integer and
-                input.value.shape.sort != smt.Sort.boolean { cont }
+                input.value.shape.sort != smt.Sort.boolean and
+                input.value.shape.sort != smt.Sort.pointer { cont }
             if not input.value.text.starts_with("arg_") { cont }
             values.push_str(input.value.text)
             values.push_str(" ")
@@ -374,6 +406,41 @@ Context :: struct {
         self.solver_error(offset, reply)
     }
 
+    self_ty :: fn(self &Self, symbol u32) u32 {
+        if symbol == hir.hir_none() { ret types.ty_id_none() }
+        func := self.db.get_fn_node(symbol)
+        if func == hir.hir_none() { ret types.ty_id_none() }
+        owner := self.db.get_method_owner(func)
+        if owner == hir.hir_none() { ret types.ty_id_none() }
+        if self.db.is_mono_sym(symbol) {
+            mono_ty := self.db.mono_context(symbol)
+            if mono_ty != types.ty_id_none() { ret mono_ty }
+        }
+        self.db.get_const_type(owner)
+    }
+
+    make_env :: fn(
+        self &Self
+        file u32
+        scope Slice(Binding)
+        has_pre bool
+        pre Slice(Binding)
+        tracker &expressions.OwnershipTracker
+    ) expressions.ExprEnv {
+        .{
+            arena: self.arena
+            db: self.db
+            setup: &self.setup
+            sorts: &self.sorts
+            file: file
+            self_ty: self.self_ty(self.active)
+            bindings: scope
+            has_pre: has_pre
+            pre: pre
+            tracker: tracker
+        }
+    }
+
     clause :: fn(self &Self, offset u32, words annotations.Words, scope Slice(Binding)) smt.Term {
         self.clause_at(self.file, offset, words, scope)
     }
@@ -384,7 +451,28 @@ Context :: struct {
         words annotations.Words
         scope Slice(Binding)
     ) smt.Term {
-        parsed := expressions.parse(self.arena, self.db, words, scope)
+        self.clause_at_with(
+            file
+            offset
+            words
+            scope
+            self.inputs.len != 0
+            self.inputs.as_slice()
+            0 as &expressions.OwnershipTracker
+        )
+    }
+
+    clause_at_with :: fn(
+        self &Self
+        file, offset u32
+        words annotations.Words
+        scope Slice(Binding)
+        has_pre bool
+        pre Slice(Binding)
+        tracker &expressions.OwnershipTracker
+    ) smt.Term {
+        env := self.make_env(file, scope, has_pre, pre, tracker)
+        parsed := expressions.parse_in_env(&env, words)
         if parsed.value.shape.sort == smt.Sort.invalid or parsed.value.shape.sort == smt.Sort.unit {
             self.diagnostic_at(
                 file
@@ -410,9 +498,38 @@ Context :: struct {
         scope Slice(Binding)
         offset u32
     ) smt.Term {
+        self.header_with(
+            region
+            mode
+            scope
+            self.inputs.len != 0
+            self.inputs.as_slice()
+            offset
+            0 as &expressions.OwnershipTracker
+            0 as &Vec(ModifiesTarget)
+            0 as &Vec(AliasPair)
+            0 as &bool
+        )
+    }
+
+    header_with :: fn(
+        self &Self
+        region Header
+        mode ContractMode
+        scope Slice(Binding)
+        has_pre bool
+        pre Slice(Binding)
+        offset u32
+        tracker &expressions.OwnershipTracker
+        frames &Vec(ModifiesTarget)
+        aliases &Vec(AliasPair)
+        has_modifies &bool
+    ) smt.Term {
         requires := Maybe(u32).none()
         rank := smt.invalid_term()
         frame_seen := false
+        local_frames := Vec(ModifiesTarget).new()
+        target_vec := if frames != (0 as &Vec(ModifiesTarget)) { frames } else { &local_frames }
         directives := self.directives.at(region.file)
         for index in Range.new(0, directives.len as i32) {
             item := directives.ptr_at(index as u64)
@@ -425,23 +542,76 @@ Context :: struct {
             is_post := kind.eq("ensures")
             is_rank := kind.eq("decreases")
             frame := kind.eq("modifies")
-            if not (is_pre or is_post or is_rank or frame) { break }
+            alias := kind.eq("may_alias")
+            if not (is_pre or is_post or is_rank or frame or alias) { break }
             if mode == ContractMode.entry { item.used = true }
-            if frame {
-                if frame_seen or not words.next().eq("heap") or words.next().len != 0 {
+            if alias {
+                pair := expressions.parse_may_alias(&words, scope)
+                if pair.0 == hir.hir_none() {
                     self.diagnostic_at(
                         region.file
                         item.offset
                         "invalid annotation"
-                        "expected a single 'modifies heap' clause"
+                        "expected may_alias(param_a, param_b)"
+                    )
+                    break
+                }
+                if aliases != (0 as &Vec(AliasPair)) {
+                    aliases.push(.{ a: pair.0, b: pair.1 })
+                }
+            }
+            if frame {
+                if frame_seen {
+                    self.diagnostic_at(
+                        region.file
+                        item.offset
+                        "invalid annotation"
+                        "expected a single well-formed 'modifies' clause"
                     )
                     break
                 }
                 frame_seen = true
+                if has_modifies != (0 as &bool) { *has_modifies = true }
+                if mode == ContractMode.entry or mode == ContractMode.call {
+                    frame_scope := if mode == ContractMode.call and has_pre { pre } else { scope }
+                    env := self.make_env(
+                        region.file
+                        frame_scope
+                        false
+                        Slice(Binding).empty()
+                        0 as &expressions.OwnershipTracker
+                    )
+                    start_len := target_vec.len
+                    ok := expressions.parse_modifies_list(&env, words, target_vec)
+                    if not ok {
+                        target_vec.reset(start_len)
+                        self.diagnostic_at(
+                            region.file
+                            item.offset
+                            "invalid annotation"
+                            "expected a single well-formed 'modifies' clause"
+                        )
+                        break
+                    }
+                    for ti in Range.new(start_len as i32, target_vec.len as i32) {
+                        target := target_vec.get(ti as u64)
+                        if mode == ContractMode.entry and target.is_heap {
+                            self.contract.heap = true
+                        }
+                    }
+                }
             }
             if is_pre and (mode == ContractMode.entry or mode == ContractMode.call) {
                 loc := if mode == ContractMode.entry { item.offset } else { offset }
-                value := self.clause_at(region.file, item.offset, words, scope)
+                value := self.clause_at_with(
+                    region.file
+                    item.offset
+                    words
+                    scope
+                    false
+                    Slice(Binding).empty()
+                    tracker
+                )
                 if self.stopped { break }
                 if value.shape.sort != smt.Sort.boolean {
                     self.diagnostic_at(
@@ -462,7 +632,15 @@ Context :: struct {
             }
             if is_post and (mode == ContractMode.returns or mode == ContractMode.summary) {
                 loc := if mode == ContractMode.returns { item.offset } else { offset }
-                value := self.clause_at(region.file, item.offset, words, scope)
+                value := self.clause_at_with(
+                    region.file
+                    item.offset
+                    words
+                    scope
+                    has_pre
+                    pre
+                    tracker
+                )
                 if self.stopped { break }
                 if value.shape.sort != smt.Sort.boolean {
                     self.diagnostic_at(
@@ -482,6 +660,16 @@ Context :: struct {
             }
             if is_post and mode == ContractMode.entry { self.specified = true }
         }
+        if not self.stopped and (mode == ContractMode.entry or mode == ContractMode.call) {
+            for target in target_vec.as_slice() {
+                if self.stopped { break }
+                if not target.safe.eq("true") {
+                    loc := if mode == ContractMode.entry { region.start } else { offset }
+                    self.prove(loc, target.safe, "modifies target can be invalid or out of bounds")
+                }
+            }
+        }
+        local_frames.destroy()
         if requires.is_some() and not self.stopped { self.consistent(requires.unwrap()) }
         if mode == ContractMode.entry or mode == ContractMode.call {
             for item in directives.as_slice() {
@@ -491,7 +679,8 @@ Context :: struct {
                 kind := words.next()
                 if not (
                     kind.eq("requires") or kind.eq("ensures") or kind.eq("decreases") or
-                        kind.eq("modifies")
+                        kind.eq("modifies") or
+                        kind.eq("may_alias")
                 ) { break }
                 if not kind.eq("decreases") { cont }
                 loc := if mode == ContractMode.entry { item.offset } else { offset }
@@ -504,7 +693,15 @@ Context :: struct {
                     )
                     break
                 }
-                rank = self.clause_at(region.file, item.offset, words, scope)
+                rank = self.clause_at_with(
+                    region.file
+                    item.offset
+                    words
+                    scope
+                    false
+                    Slice(Binding).empty()
+                    0 as &expressions.OwnershipTracker
+                )
                 if self.stopped { break }
                 self.nonnegative(loc, rank)
             }
@@ -551,12 +748,32 @@ Context :: struct {
         if self.stopped or self.path.eq("false") { ret }
         scope := Vec(Binding).new()
         for binding in self.inputs.as_slice() { scope.push(binding) }
-        scope.push(.{ symbol: 0, name: "result", value: result })
-        self.header(self.contract.region, ContractMode.returns, scope.as_slice(), 0)
+        if self.uses_mem {
+            heap := self.named("$heap")
+            if heap.shape.sort == smt.Sort.heap {
+                scope.push(.{ symbol: hir.hir_none(), name: "$heap", value: heap, safe: "true" })
+            }
+        }
+        scope.push(.{ symbol: 0, name: "result", value: result, safe: "true" })
+        tracker := expressions.OwnershipTracker.new(false)
+        self.header_with(
+            self.contract.region
+            ContractMode.returns
+            scope.as_slice()
+            self.inputs.len != 0
+            self.inputs.as_slice()
+            0
+            &tracker
+            0 as &Vec(ModifiesTarget)
+            0 as &Vec(AliasPair)
+            0 as &bool
+        )
+        self.owns_result = tracker.owns_result
+        tracker.destroy()
         scope.destroy()
     }
 
-    directives_between :: fn(self &Self, file, begin, end u32) {
+    directives_between :: fn(self &Self, file, begin, end u32, scope Slice(Binding)) {
         directives := self.directives.at(file)
         for index in Range.new(0, directives.len as i32) {
             item := directives.ptr_at(index as u64)
@@ -567,7 +784,7 @@ Context :: struct {
             words: annotations.Words = .{ text: item.text, at: 0 }
             if words.next().eq("assert") {
                 self.specified = true
-                value := self.clause_at(file, item.offset, words, self.bindings.as_slice())
+                value := self.clause_at(file, item.offset, words, scope)
                 if self.stopped { cont }
                 if value.shape.sort == smt.Sort.boolean {
                     self.require(

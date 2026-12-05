@@ -1,0 +1,53 @@
+mem :: @import("std/mem")
+
+Item :: struct {
+    count u32
+    tag   u8
+    flag  bool
+}
+
+PtrBox :: struct {
+    ptr &u8
+}
+
+State :: struct {
+    pair  (Item, u32)
+    items [3]Item
+}
+
+make_pair :: fn(x, y u32) (u32, u32) {
+    --: ensures result.0 == x and result.1 == y
+    .(x, y)
+}
+
+update_nested :: fn(idx u64, delta u32) (u32, u8) {
+    --: requires idx < 3
+    --: requires delta < 1000
+    --: ensures result.0 == delta + 1 and result.1 == 65
+    i0: Item = .{ count: 1, tag: 'A', flag: false }
+    i1: Item = .{ count: 0, tag: 'B', flag: false }
+    i2: Item = .{ count: 0, tag: 'C', flag: false }
+    i3: Item = .{ count: 0, tag: 'D', flag: false }
+    s: State = .{ pair: .(i0, 7), items: .[ i1, i2, i3 ] }
+    s.pair.0.count = s.pair.0.count + delta
+    s.pair.0.flag = true
+    s.items[idx].count = s.pair.0.count
+    s.items[idx].flag = s.pair.0.flag
+    sz := @sizeof(Item)
+    --: assert sz >= 6
+    (first_item, seven) := s.pair
+    p := make_pair(first_item.count, seven)
+    --: assert p.0 == delta + 1 and p.1 == 7
+    .(s.items[idx].count, s.items[0].tag - 1)
+}
+
+nested_pointer_field :: fn(value u8) u8 {
+    --: ensures result == value or result == 0
+    buf := mem.malloc(1)
+    if buf == (0 as &u8) { ret 0 }
+    holder: PtrBox = .{ ptr: buf }
+    *holder.ptr = value
+    out := *holder.ptr
+    mem.free(holder.ptr)
+    out
+}

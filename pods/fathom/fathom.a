@@ -3,6 +3,7 @@ hir :: @import("compiler/hir")
 platform :: @import("compiler/platform")
 z3 :: @import("../z3")
 annotations :: @import("./annotations")
+expressions :: @import("./expressions")
 proof :: @import("./proof")
 evaluate :: @import("./evaluate")
 memory :: @import("./memory")
@@ -10,6 +11,7 @@ smt :: @import("./smt")
 functions :: @import("./functions")
 coverage :: @import("./coverage")
 types :: @import("compiler/types")
+layout :: @import("compiler/air/layout")
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 File :: @import("std/fs").File
@@ -119,6 +121,19 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
             heap: false
         }
         serial: 0
+        layout: layout.LayoutCache.new(db.types.kinds.len, db.target_arch)
+        addressed: HashSet(u32).new()
+        stack_slots: Vec(proof.StackSlot).new()
+        next_alloc: 1
+        uses_mem: false
+        entry_mem: smt.invalid_term()
+        fn_frames: Vec(proof.ModifiesTarget).new()
+        loop_frames: Vec(proof.ModifiesTarget).new()
+        loop_marks: Vec(u64).new()
+        aliases: Vec(proof.AliasPair).new()
+        local_allocs: Vec(Str).new()
+        owns_result: false
+        has_modifies: false
     }
     instantiated := HashSet(u32).new()
     for mono in db.mono_funcs.as_slice() {
@@ -128,8 +143,10 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         symbol := index as u32
         original := functions.origin(db, symbol)
         mono := original != symbol
+        orig_fn := db.get_fn_node(original)
+        is_method := orig_fn != hir.hir_none() and db.get_method_owner(orig_fn) != hir.hir_none()
         if not targets.contains(db.sym_file(original)) or db.resolve_sym(symbol) != symbol or
-            db.sym_tok_start(original) == hir.hir_none() or
+            (db.sym_tok_start(original) == hir.hir_none() and not is_method) or
             (not mono and instantiated.contains(symbol)) or
             (mono and not db.has_mono_snapshot(symbol)) { cont }
         ctx.schedule(symbol)
@@ -167,6 +184,18 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         ctx.bindings.clear()
         ctx.inputs.clear()
         ctx.regions.clear()
+        ctx.addressed.clear()
+        ctx.stack_slots.clear()
+        ctx.fn_frames.clear()
+        ctx.loop_frames.clear()
+        ctx.loop_marks.clear()
+        ctx.aliases.clear()
+        ctx.local_allocs.clear()
+        ctx.uses_mem = false
+        ctx.entry_mem = smt.invalid_term()
+        ctx.owns_result = false
+        ctx.has_modifies = false
+        ctx.next_alloc = 1
         ctx.sorts.destroy()
         ctx.sorts = HashSet(u32).new()
         ctx.path = "true"
@@ -179,10 +208,12 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         sig := functions.signature(db, symbol, func)
         if db.types.kind(sig) == smt.TypeKind.func and
             db.types.func_return(sig) == types.ty_id_type() { cont }
-        name := String.of(Str, arena, db.interner.get(db.sym_name(original))).as_str()
+        name := functions.unit_name(arena, db, symbol, original, func)
         ctx.instance = functions.instance_name(arena, db, symbol, func, name)
         args := evaluate.items(db, db.hir.lhs(func))
-        params := db.types.func_params(sig)
+        params := if db.types.kind(sig) == smt.TypeKind.func { db.types.func_params(sig) } else {
+            Slice(u32).empty()
+        }
         span := db.get_hir_span(if body == hir.hir_none() { func } else { body })
         for at in Range.new(0, local_directives.len as i32) {
             directive := local_directives.ptr_at(at as u64)
@@ -193,12 +224,20 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         if body == hir.hir_none() {
             ctx.unsupported(func, "external declaration has no body to verify")
             {}
-        } else if args.len != params.len or db.types.func_has_type_param(sig) or
+        } else if db.types.kind(sig) != smt.TypeKind.func or args.len != params.len or
+            db.types.func_has_type_param(sig) or
             (mono and not db.has_mono_snapshot(symbol)) {
             ctx.unsupported(func, "generic template has no checked concrete instance")
             {}
         }
         if not ctx.stopped {
+            memory.collect_addressed(&ctx, body)
+            if memory.needs_mem(db, symbol, body, &heap_effects) or ctx.addressed.len != 0 {
+                memory.begin(&ctx)
+                if db.types.kind(sig) == smt.TypeKind.func and memory.has_ptr_param(db, params) {
+                    memory.seed_entry_heap(&ctx)
+                }
+            }
             for position in Range.new(0, args.len as i32) {
                 at := position as u64
                 arg := args.get(at)
@@ -221,12 +260,40 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
                     }
                     ctx.bind(ident, value)
                 } else {
-                    ctx.parameter(ident, ty)
+                    memory.parameter(&ctx, ident, ty)
                 }
                 if ctx.stopped { break }
             }
             if not ctx.stopped {
-                for input in ctx.bindings.as_slice() { ctx.inputs.push(input) }
+                if ctx.uses_mem {
+                    ctx.inputs.push(
+                        .{
+                            symbol: hir.hir_none()
+                            name: "$heap"
+                            value: ctx.entry_mem
+                            safe: "true"
+                        }
+                    )
+                }
+                for input in ctx.bindings.as_slice() {
+                    if not input.name.eq("$heap") { ctx.inputs.push(input) }
+                }
+                for position in Range.new(0, args.len as i32) {
+                    if ctx.stopped { break }
+                    at := position as u64
+                    arg := args.get(at)
+                    ty := params.get(at)
+                    if functions.type_parameter(db, arg, ty) or db.hir.extra(arg) == 1 { cont }
+                    ident := db.hir.lhs(arg)
+                    if ctx.addressed.contains(db.get_hir_symbol(ident)) {
+                        memory.promote_param(
+                            &ctx
+                            ident
+                            ty
+                            ctx.lookup(db.get_hir_symbol(ident))
+                        )
+                    }
+                }
                 region := evaluate.header(db, body)
                 ctx.contract = .{
                     region: region
@@ -234,14 +301,22 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
                     rank: smt.invalid_term()
                     heap: heap_effects.contains(symbol)
                 }
-                ctx.contract.rank = ctx.header(
+                entry_tracker := expressions.OwnershipTracker.new(true)
+                ctx.contract.rank = ctx.header_with(
                     region
                     proof.ContractMode.entry
                     ctx.inputs.as_slice()
+                    false
+                    Slice(proof.Binding).empty()
                     0
+                    &entry_tracker
+                    &ctx.fn_frames
+                    &ctx.aliases
+                    &ctx.has_modifies
                 )
+                if not ctx.stopped { memory.apply_entry_contract(&ctx, &entry_tracker) }
+                entry_tracker.destroy()
                 if not ctx.stopped {
-                    if ctx.contract.heap { memory.begin(&ctx) }
                     value := evaluate.block(&ctx, body)
                     evaluate.returning(&ctx, body, value)
                 }
@@ -328,6 +403,14 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
     ctx.sorts.destroy()
     ctx.regions.destroy()
     ctx.transfers.destroy()
+    ctx.stack_slots.destroy()
+    ctx.addressed.destroy()
+    ctx.fn_frames.destroy()
+    ctx.loop_frames.destroy()
+    ctx.loop_marks.destroy()
+    ctx.aliases.destroy()
+    ctx.local_allocs.destroy()
+    ctx.layout.destroy()
     scratch.destroy()
     directives.destroy()
     heap_effects.destroy()

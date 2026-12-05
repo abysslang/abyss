@@ -8,16 +8,33 @@ coverage :: @import("./coverage")
 functions :: @import("./functions")
 types :: @import("compiler/types")
 
+pure_place :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
+    db := ctx.db
+    kind := db.hir.kind(node)
+    if kind == Kind.ident { ret true }
+    if kind == Kind.member {
+        ret db.get_auto_deref_depth(node) == 0 and
+            smt.node_shape(db, db.get_node_type(db.hir.lhs(node))).sort == smt.Sort.record and
+            pure_place(ctx, db.hir.lhs(node), fuel)
+    }
+    if kind == Kind.index {
+        ret smt.node_shape(db, db.get_node_type(db.hir.lhs(node))).sort == smt.Sort.array and
+            pure_place(ctx, db.hir.lhs(node), fuel) and
+            pure(ctx, db.hir.rhs(node), fuel)
+    }
+    false
+}
+
 pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
     if node == hir.hir_none() { ret true }
     db := ctx.db
-    if *fuel == 0 or db.has_union_coerce(node) { ret false }
+    if *fuel == 0 { ret false }
     *fuel = *fuel - 1
     left := db.hir.lhs(node)
     right := db.hir.rhs(node)
     extra := db.hir.extra(node)
     match db.hir.kind(node) {
-        empty, ident, lit_int, lit_bool_true, lit_bool_false { true }
+        empty, ident, lit_int, lit_char, lit_bool_true, lit_bool_false { true }
         block {
             if left != hir.hir_none() {
                 for child in db.get_list(left) {
@@ -26,21 +43,58 @@ pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
             }
             true
         }
-        var, binding { pure(ctx, extra, fuel) }
+        var, binding { extra != hir.hir_none() and pure(ctx, extra, fuel) }
+        destructure { pure(ctx, extra, fuel) }
         k_ret, unary_neg, unary_not, unary_bit_not { pure(ctx, left, fuel) }
         cast {
-            smt.node_shape(db, db.get_node_type(node)).sort == smt.Sort.integer and
+            src := smt.node_shape(db, db.get_node_type(left)).sort
+            tgt := smt.node_shape(db, db.get_node_type(node)).sort
+            (
+                tgt == smt.Sort.integer or (src == smt.Sort.union_ and tgt != smt.Sort.invalid)
+            ) and
                 pure(ctx, left, fuel)
         }
         k_if { pure(ctx, left, fuel) and pure(ctx, right, fuel) and pure(ctx, extra, fuel) }
         member {
+            if db.get_auto_deref_depth(node) != 0 { ret false }
             sort := smt.node_shape(db, db.get_node_type(left)).sort
-            (sort == smt.Sort.record or sort == smt.Sort.slice) and pure(ctx, left, fuel)
+            (sort == smt.Sort.record or sort == smt.Sort.slice or sort == smt.Sort.array) and
+                pure(ctx, left, fuel)
         }
         index {
             sort := smt.node_shape(db, db.get_node_type(left)).sort
             (sort == smt.Sort.array or sort == smt.Sort.slice) and pure(ctx, left, fuel) and
                 pure(ctx, right, fuel)
+        }
+        struct_init {
+            if right == hir.hir_none() { ret true }
+            for val in functions.items(db, right) {
+                if not pure(ctx, val, fuel) { ret false }
+            }
+            true
+        }
+        array_init {
+            if left == hir.hir_none() { ret true }
+            for val in functions.items(db, left) {
+                if not pure(ctx, val, fuel) { ret false }
+            }
+            true
+        }
+        builtin_call {
+            name := db.interner.get(left)
+            if name.eq("sizeof") { ret true }
+            if name.eq("is") {
+                args := functions.items(db, right)
+                ret args.len >= 1 and pure(ctx, args.get(0), fuel)
+            }
+            false
+        }
+        k_match {
+            if not pure(ctx, left, fuel) { ret false }
+            for arm in functions.items(db, right) {
+                if not pure(ctx, db.hir.rhs(arm), fuel) { ret false }
+            }
+            true
         }
         call {
             if not functions.direct_call(db, left) { ret false }
@@ -58,6 +112,8 @@ pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
             }
             function := db.get_fn_node(symbol)
             if function == hir.hir_none() { ret false }
+            if functions.has_self_receiver(db, left, function) and
+                not pure(ctx, db.hir.lhs(left), fuel) { ret false }
             prior := ctx.activate(symbol)
             body := db.hir.extra(function)
             mark := ctx.summaries.mark()
@@ -71,7 +127,7 @@ pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
             pure(ctx, left, fuel) and pure(ctx, right, fuel)
         }
         binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
-            db.hir.kind(left) == Kind.ident and pure(ctx, right, fuel)
+            pure_place(ctx, left, fuel) and pure(ctx, right, fuel)
         }
         else { false }
     }

@@ -1,0 +1,526 @@
+smt :: @import("./smt")
+hir :: @import("compiler/hir")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+types :: @import("compiler/types")
+layout :: @import("compiler/air/layout")
+Arch :: @import("core/target").Arch
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+fmt :: @import("std/fmt").fmt
+
+MemRead :: struct {
+    value smt.Term
+    ready Str
+    prov  Str
+}
+
+SpanCheck :: struct {
+    non_null  Str
+    live      Str
+    in_bounds Str
+    aligned   Str
+    valid     Str
+}
+
+select :: fn(arena &Arena, map, key Str) Str { smt.binary(arena, "select", map, key) }
+
+store :: fn(arena &Arena, map, key, value Str) Str {
+    fmt(arena, "(store {} {} {})", .(map, key, value)).as_str()
+}
+
+part :: fn(arena &Arena, mem_text, name Str) Str { smt.unary(arena, name, mem_text) }
+
+byte_at :: fn(arena &Arena, base Str, offset u32) Str {
+    if offset == 0 { ret base }
+    smt.binary(arena, "bvadd", base, smt.bits(arena, offset as u64, 64))
+}
+
+ptr_bytes :: fn(db &Nexus) u32 {
+    if db.target_arch == Arch.wasm32 { 4 } else { 8 }
+}
+
+static_sized_type :: fn(db &Nexus, ty, depth u32) bool {
+    visiting := Vec(u32).new()
+    res := static_sized_at(db, ty, depth, &visiting)
+    visiting.destroy()
+    res
+}
+
+static_sized_at :: fn(db &Nexus, ty, depth u32, visiting &Vec(u32)) bool {
+    if depth > 32 or ty == types.ty_id_none() or db.native_type_node(ty) != hir.hir_none() {
+        ret false
+    }
+    kind := db.types.kind(ty)
+    if kind == smt.TypeKind.nominal {
+        mark := visiting.mark()
+        visiting.push(ty)
+        res := static_sized_at(db, db.types.nominal_base(ty), depth + 1, visiting)
+        visiting.reset(mark)
+        ret res
+    }
+    if kind == smt.TypeKind.struct_ {
+        if db.types.struct_is_extern(ty) { ret false }
+        mark := visiting.mark()
+        visiting.push(ty)
+        for pair in db.types.get_struct_fields(ty).chunks(2) {
+            if not static_sized_at(db, pair.get(1), depth + 1, visiting) {
+                visiting.reset(mark)
+                ret false
+            }
+        }
+        visiting.reset(mark)
+        ret true
+    }
+    if kind == smt.TypeKind.union_ {
+        mark := visiting.mark()
+        visiting.push(ty)
+        for member in db.types.union_members(ty) {
+            if not static_sized_at(db, member, depth + 1, visiting) {
+                visiting.reset(mark)
+                ret false
+            }
+        }
+        visiting.reset(mark)
+        ret true
+    }
+    if kind == smt.TypeKind.array {
+        if db.types.get_array_len(ty) > 67108864 { ret false }
+        ret static_sized_at(db, db.types.get_array_type(ty), depth + 1, visiting)
+    }
+    if kind == smt.TypeKind.ptr {
+        payload := db.types.payload(ty)
+        if visiting.contains(payload) { ret true }
+        ret static_sized_at(db, payload, depth + 1, visiting)
+    }
+    if kind == smt.TypeKind.int or kind == smt.TypeKind.uint {
+        width := db.types.payload(ty)
+        ret width == 8 or width == 16 or width == 32 or width == 64 or width == 128
+    }
+    if kind == smt.TypeKind.float {
+        width := db.types.payload(ty)
+        ret width == 32 or width == 64
+    }
+    if kind == smt.TypeKind.enum_ { ret db.types.enum_variant_count(ty) != 0 }
+    kind == smt.TypeKind.bool or kind == smt.TypeKind.unit or kind == smt.TypeKind.func
+}
+
+valid_span_bytes :: fn(
+    arena &Arena
+    mem_text, ptr_text, byte_len Str
+    align u32
+) SpanCheck {
+    alloc := smt.ptr_alloc(arena, ptr_text)
+    offset := smt.ptr_offset(arena, ptr_text)
+    zero_bv := smt.bits(arena, 0, 64)
+    non_null := smt.binary(arena, "distinct", alloc, zero_bv)
+    live := select(arena, part(arena, mem_text, "active"), alloc)
+    cap := select(arena, part(arena, mem_text, "capacity"), alloc)
+    in_bounds := smt.conjoin(
+        arena
+        smt.binary(arena, "bvule", offset, cap)
+        smt.binary(arena, "bvule", byte_len, smt.binary(arena, "bvsub", cap, offset))
+    )
+    aligned := if align > 1 {
+        align_bv := smt.bits(arena, align as u64, 64)
+        mask := smt.bits(arena, (align - 1) as u64, 64)
+        alloc_align := select(arena, part(arena, mem_text, "alignment"), alloc)
+        smt.conjoin(
+            arena
+            smt.binary(arena, "bvuge", alloc_align, align_bv)
+            smt.binary(arena, "=", smt.binary(arena, "bvand", offset, mask), zero_bv)
+        )
+    } else { "true" }
+    valid := smt.conjoin(
+        arena
+        smt.conjoin(arena, non_null, live)
+        smt.conjoin(arena, in_bounds, aligned)
+    )
+    .{ non_null: non_null, live: live, in_bounds: in_bounds, aligned: aligned, valid: valid }
+}
+
+in_span_expr :: fn(
+    arena &Arena
+    w_alloc, w_off, w_size, r_alloc, r_off, r_len Str
+) Str {
+    same_alloc := smt.binary(arena, "=", w_alloc, r_alloc)
+    ge_start := smt.binary(arena, "bvule", r_off, w_off)
+    rel := smt.binary(arena, "bvsub", w_off, r_off)
+    rel_ok := smt.binary(arena, "bvule", rel, r_len)
+    size_ok := smt.binary(arena, "bvule", w_size, smt.binary(arena, "bvsub", r_len, rel))
+    smt.conjoin(
+        arena
+        smt.conjoin(arena, same_alloc, ge_start)
+        smt.conjoin(arena, rel_ok, size_ok)
+    )
+}
+
+disjoint_span_expr :: fn(
+    arena &Arena
+    a_alloc, a_off, a_len, b_alloc, b_off, b_len Str
+) Str {
+    zero_bv := smt.bits(arena, 0, 64)
+    max_bv := smt.bits(arena, ~(0 as u64), 64)
+    a_trivial := smt.disjoin(
+        arena
+        smt.binary(arena, "=", a_alloc, zero_bv)
+        smt.binary(arena, "=", a_len, zero_bv)
+    )
+    b_trivial := smt.disjoin(
+        arena
+        smt.binary(arena, "=", b_alloc, zero_bv)
+        smt.binary(arena, "=", b_len, zero_bv)
+    )
+    diff := smt.binary(arena, "distinct", a_alloc, b_alloc)
+    a_before_b := smt.conjoin(
+        arena
+        smt.binary(arena, "bvule", a_len, smt.binary(arena, "bvsub", max_bv, a_off))
+        smt.binary(arena, "bvule", smt.binary(arena, "bvadd", a_off, a_len), b_off)
+    )
+    b_before_a := smt.conjoin(
+        arena
+        smt.binary(arena, "bvule", b_len, smt.binary(arena, "bvsub", max_bv, b_off))
+        smt.binary(arena, "bvule", smt.binary(arena, "bvadd", b_off, b_len), a_off)
+    )
+    smt.disjoin(
+        arena
+        smt.disjoin(arena, a_trivial, b_trivial)
+        smt.disjoin(arena, diff, smt.disjoin(arena, a_before_b, b_before_a))
+    )
+}
+
+read_scalar_bytes :: fn(
+    arena &Arena
+    ready_row, contents_row, offset Str
+    byte_count u32
+) MemRead {
+    claim := "true"
+    value := ""
+    for b in Range.new(0, byte_count as i32) {
+        slot := byte_at(arena, offset, b as u32)
+        claim = smt.conjoin(arena, claim, select(arena, ready_row, slot))
+        byte := select(arena, contents_row, slot)
+        value = if b == 0 { byte } else { smt.binary(arena, "concat", byte, value) }
+    }
+    .{ value: smt.term(smt.integer_term(byte_count * 8, false), value), ready: claim, prov: "true" }
+}
+
+declare_if :: fn(setup &String, db &Nexus, sorts &HashSet(u32), shape smt.Shape) {
+    if setup != (0 as &String) and sorts != (0 as &HashSet(u32)) {
+        smt.declare(setup, db, sorts, shape)
+    }
+}
+
+read_value_at :: fn(
+    arena &Arena
+    db &Nexus
+    setup &String
+    sorts &HashSet(u32)
+    node u32
+    ready_row, contents_row, ptrs_row, is_ptr_row, offset Str
+    ty u32
+) MemRead {
+    shape := smt.node_shape(db, ty)
+    if shape.sort == smt.Sort.invalid {
+        ret .{ value: smt.invalid_term(), ready: "false", prov: "false" }
+    }
+    if shape.sort == smt.Sort.unit {
+        ret .{ value: smt.unit_term(), ready: "true", prov: "true" }
+    }
+    if shape.sort == smt.Sort.integer {
+        raw := read_scalar_bytes(arena, ready_row, contents_row, offset, shape.width / 8)
+        ret .{ value: smt.term(shape, raw.value.text), ready: raw.ready, prov: "true" }
+    }
+    if shape.sort == smt.Sort.boolean {
+        raw := read_scalar_bytes(arena, ready_row, contents_row, offset, 1)
+        b_val := smt.binary(arena, "distinct", raw.value.text, smt.bits(arena, 0, 8))
+        ret .{ value: smt.boolean_term(b_val), ready: raw.ready, prov: "true" }
+    }
+    if shape.sort == smt.Sort.enumeration {
+        backing := db.types.enum_backing(ty)
+        b_shape := smt.node_shape(db, backing)
+        raw := read_scalar_bytes(arena, ready_row, contents_row, offset, b_shape.width / 8)
+        declare_if(setup, db, sorts, shape)
+        variants := db.types.enum_variants(ty)
+        count := variants.len / 2
+        valid_disc := "false"
+        expr := ""
+        pos := count
+        while pos > 0 {
+            pos = pos - 1
+            disc := variants.get(pos * 2 + 1)
+            disc_bv := smt.bits(arena, disc as u64, b_shape.width)
+            valid_disc = smt.disjoin(
+                arena
+                valid_disc
+                smt.binary(arena, "=", raw.value.text, disc_bv)
+            )
+            v_text := smt.variant_text(arena, ty, disc)
+            expr = if expr.len == 0 {
+                v_text
+            } else {
+                fmt(
+                    arena
+                    "(ite (= {} {}) {} {})"
+                    .(raw.value.text, disc_bv, v_text, expr)
+                ).as_str()
+            }
+        }
+        ret .{ value: smt.term(shape, expr), ready: raw.ready, prov: valid_disc }
+    }
+    if shape.sort == smt.Sort.pointer {
+        declare_if(setup, db, sorts, shape)
+        p_bytes := ptr_bytes(db)
+        r_claim := "true"
+        zero_bytes := "true"
+        for b in Range.new(0, p_bytes as i32) {
+            slot := byte_at(arena, offset, b as u32)
+            r_claim = smt.conjoin(arena, r_claim, select(arena, ready_row, slot))
+            zero_bytes = smt.conjoin(
+                arena
+                zero_bytes
+                smt.binary(arena, "=", select(arena, contents_row, slot), smt.bits(arena, 0, 8))
+            )
+        }
+        ptr_flag := select(arena, is_ptr_row, offset)
+        prov_ok := smt.disjoin(arena, ptr_flag, zero_bytes)
+        p_expr := fmt(
+            arena
+            "(ite {} {} {})"
+            .(ptr_flag, select(arena, ptrs_row, offset), smt.ptr_null(arena))
+        ).as_str()
+        ret .{ value: smt.term(shape, p_expr), ready: r_claim, prov: prov_ok }
+    }
+    if shape.sort == smt.Sort.record or shape.sort == smt.Sort.slice {
+        declare_if(setup, db, sorts, shape)
+        fields := db.types.get_struct_fields(ty)
+        ctor := smt.constructor(arena, ty)
+        if fields.len == 0 {
+            ret .{ value: smt.term(shape, ctor), ready: "true", prov: "true" }
+        }
+        out := String.new(arena)
+        out.append("(").append(ctor)
+        r_claim := "true"
+        p_claim := "true"
+        for pair in fields.chunks(2) {
+            field_info := layout.field(db, ty, pair.get(0), node, false)
+            part_read := read_value_at(
+                arena
+                db
+                setup
+                sorts
+                node
+                ready_row
+                contents_row
+                ptrs_row
+                is_ptr_row
+                byte_at(arena, offset, field_info.offset)
+                field_info.ty
+            )
+            if part_read.value.shape.sort == smt.Sort.invalid { ret part_read }
+            r_claim = smt.conjoin(arena, r_claim, part_read.ready)
+            p_claim = smt.conjoin(arena, p_claim, part_read.prov)
+            out.append(" ").append(part_read.value.text)
+        }
+        out.append(")")
+        ret .{ value: smt.term(shape, out.as_str()), ready: r_claim, prov: p_claim }
+    }
+    if shape.sort == smt.Sort.array {
+        if shape.length > 256 {
+            ret .{ value: smt.invalid_term(), ready: "false", prov: "false" }
+        }
+        declare_if(setup, db, sorts, shape)
+        elem_ty := db.types.get_array_type(ty)
+        stride := layout.shape(db, elem_ty, node).size
+        elem_shape := smt.node_shape(db, elem_ty)
+        arr := fmt(
+            arena
+            "((as const {}) {})"
+            .(smt.type_text(arena, db, shape), smt.default_term(arena, db, elem_shape))
+        ).as_str()
+        r_claim := "true"
+        p_claim := "true"
+        for i in Range.new(0, shape.length as i32) {
+            elem_read := read_value_at(
+                arena
+                db
+                setup
+                sorts
+                node
+                ready_row
+                contents_row
+                ptrs_row
+                is_ptr_row
+                byte_at(arena, offset, i as u32 * stride)
+                elem_ty
+            )
+            if elem_read.value.shape.sort == smt.Sort.invalid { ret elem_read }
+            r_claim = smt.conjoin(arena, r_claim, elem_read.ready)
+            p_claim = smt.conjoin(arena, p_claim, elem_read.prov)
+            arr = store(arena, arr, smt.bits(arena, i as u64, 64), elem_read.value.text)
+        }
+        ret .{ value: smt.term(shape, arr), ready: r_claim, prov: p_claim }
+    }
+    if shape.sort == smt.Sort.union_ {
+        declare_if(setup, db, sorts, shape)
+        tag_read := read_scalar_bytes(arena, ready_row, contents_row, offset, 4)
+        members := db.types.union_members(ty)
+        tag_valid := smt.binary(
+            arena
+            "bvult"
+            tag_read.value.text
+            smt.bits(arena, members.len, 32)
+        )
+        p_off := byte_at(arena, offset, layout.union_align(db, ty, node))
+        r_claim := tag_read.ready
+        p_claim := tag_valid
+        expr := ""
+        pos := members.len
+        while pos > 0 {
+            pos = pos - 1
+            m_ty := members.get(pos)
+            m_read := read_value_at(
+                arena
+                db
+                setup
+                sorts
+                node
+                ready_row
+                contents_row
+                ptrs_row
+                is_ptr_row
+                p_off
+                m_ty
+            )
+            if m_read.value.shape.sort == smt.Sort.invalid { ret m_read }
+            tag_i := smt.bits(arena, pos, 32)
+            is_i := smt.binary(arena, "=", tag_read.value.text, tag_i)
+            if not m_read.ready.eq("true") {
+                r_claim = smt.conjoin(arena, r_claim, smt.binary(arena, "=>", is_i, m_read.ready))
+            }
+            if not m_read.prov.eq("true") {
+                p_claim = smt.conjoin(arena, p_claim, smt.binary(arena, "=>", is_i, m_read.prov))
+            }
+            wrapped := smt.union_wrap(arena, db, ty, pos as u32, m_read.value).text
+            expr = if expr.len == 0 {
+                wrapped
+            } else {
+                fmt(arena, "(ite {} {} {})", .(is_i, wrapped, expr)).as_str()
+            }
+        }
+        ret .{ value: smt.term(shape, expr), ready: r_claim, prov: p_claim }
+    }
+    .{ value: smt.invalid_term(), ready: "false", prov: "false" }
+}
+
+ghost_ready_at :: fn(arena &Arena, db &Nexus, ready_row, offset Str, ty u32) Str {
+    shape := smt.node_shape(db, ty)
+    if shape.sort == smt.Sort.invalid { ret "false" }
+    if shape.sort == smt.Sort.unit { ret "true" }
+    if shape.sort == smt.Sort.record or shape.sort == smt.Sort.slice {
+        out := "true"
+        for pair in db.types.get_struct_fields(ty).chunks(2) {
+            f_info := layout.field(db, ty, pair.get(0), 0, false)
+            f_off := if f_info.offset == 0 { offset } else {
+                smt.binary(arena, "bvadd", offset, smt.bits(arena, f_info.offset as u64, 64))
+            }
+            part := ghost_ready_at(arena, db, ready_row, f_off, f_info.ty)
+            out = smt.conjoin(arena, out, part)
+        }
+        ret out
+    }
+    if shape.sort == smt.Sort.array {
+        if shape.length > 64 { ret "false" }
+        elem_ty := db.types.get_array_type(ty)
+        stride := layout.shape(db, elem_ty, 0).size
+        out := "true"
+        for i in Range.new(0, shape.length as i32) {
+            e_off := if i == 0 or stride == 0 { offset } else {
+                smt.binary(arena, "bvadd", offset, smt.bits(arena, (i as u32 * stride) as u64, 64))
+            }
+            out = smt.conjoin(arena, out, ghost_ready_at(arena, db, ready_row, e_off, elem_ty))
+        }
+        ret out
+    }
+    size := layout.shape(db, ty, 0).size
+    if size > 128 { ret "false" }
+    out := "true"
+    for byte_i in Range.new(0, size as i32) {
+        slot := if byte_i == 0 { offset } else {
+            smt.binary(arena, "bvadd", offset, smt.bits(arena, byte_i as u64, 64))
+        }
+        out = smt.conjoin(arena, out, select(arena, ready_row, slot))
+    }
+    out
+}
+
+init_range_expr :: fn(
+    arena &Arena
+    db &Nexus
+    heap smt.Term
+    ptr_val, count smt.Term
+    elem_ty u32
+) Str {
+    elem_shape := layout.shape(db, elem_ty, 0)
+    stride := elem_shape.size as u64
+    ext_count := smt.resize(arena, count, 64)
+    zero_bv := smt.bits(arena, 0, 64)
+    byte_len := if stride == 0 {
+        zero_bv
+    } else if stride == 1 {
+        ext_count
+    } else {
+        smt.binary(arena, "bvmul", ext_count, smt.bits(arena, stride, 64))
+    }
+    no_mul := if stride <= 1 {
+        "true"
+    } else {
+        smt.binary(arena, "bvule", ext_count, smt.bits(arena, (~(0 as u64)) / stride, 64))
+    }
+    nonneg := if count.shape.signed {
+        smt.binary(arena, "bvsge", ext_count, zero_bv)
+    } else { "true" }
+    span := valid_span_bytes(arena, heap.text, ptr_val.text, byte_len, elem_shape.align)
+    ready_map := part(arena, heap.text, "ready")
+    ready_row := select(arena, ready_map, smt.ptr_alloc(arena, ptr_val.text))
+    base_off := smt.ptr_offset(arena, ptr_val.text)
+    elem_smt := smt.node_shape(db, elem_ty)
+    packed_scalar := elem_smt.sort == smt.Sort.integer or elem_smt.sort == smt.Sort.boolean or
+        elem_smt.sort == smt.Sort.pointer or
+        elem_smt.sort == smt.Sort.enumeration
+    all_ready := if stride == 0 {
+        ghost_ready_at(arena, db, ready_row, base_off, elem_ty)
+    } else if packed_scalar {
+        b_slot := smt.binary(arena, "bvadd", base_off, "_b")
+        fmt(
+            arena
+            "(forall ((_b (_ BitVec 64))) (=> (bvult _b {}) (select {} {})))"
+            .(byte_len, ready_row, b_slot)
+        ).as_str()
+    } else {
+        elem_off := if stride == 1 {
+            smt.binary(arena, "bvadd", base_off, "_idx")
+        } else {
+            smt.binary(
+                arena
+                "bvadd"
+                base_off
+                smt.binary(arena, "bvmul", "_idx", smt.bits(arena, stride, 64))
+            )
+        }
+        body_ready := ghost_ready_at(arena, db, ready_row, elem_off, elem_ty)
+        if body_ready.eq("true") {
+            "true"
+        } else {
+            fmt(
+                arena
+                "(forall ((_idx (_ BitVec 64))) (=> (bvult _idx {}) {}))"
+                .(ext_count, body_ready)
+            ).as_str()
+        }
+    }
+    smt.conjoin(
+        arena
+        smt.conjoin(arena, smt.conjoin(arena, nonneg, no_mul), span.valid)
+        all_ready
+    )
+}
