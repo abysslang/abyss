@@ -81,7 +81,10 @@ Engine :: struct {
         db := &self.nexus
         db.cwd = Path.normalize(self.arena, current_dir(self.arena))
         normalized := Path.normalize(self.arena, path)
-        fid := db.add_file(normalized, source, modules.file_key(db, self.arena, normalized))
+        key := modules.file_key(db, self.arena, normalized)
+        known := db.find_file_id(key)
+        if known != id_none() { ret known }
+        fid := db.add_file(normalized, source, key)
         self.parse_module(fid)
         db.core_prelude = self.load_module(fid, 0, Str.empty(), "core/prelude")
         db.std_prelude = self.load_module(fid, 0, Str.empty(), "std/prelude")
@@ -288,22 +291,37 @@ Engine :: struct {
     }
 
     build_entry_impl :: fn(self &Self, fid u32, executable bool) u32 {
-        sym_id := id_none()
-        if executable {
-            sym_id = self.nexus.find_local_symbol(fid, self.nexus.interner.intern("main"))
-            if sym_id == id_none() {
-                print("\n[syntax error] symbol not found")
-                #fall
-            }
-            global := self.nexus.global_var(sym_id)
-            if global != hir.hir_none() {
-                self.nexus.type_error(global, "main must be a function declaration")
-            }
-            self.ensure_resolved(sym_id)
-            self.validate_main(sym_id)
-            sym_id = self.nexus.resolve_sym(sym_id)
-        }
+        entry := if executable { self.resolve_main(fid, true) } else { id_none() }
+        self.resolve_files(fid, Slice(u32).empty(), executable)
+        entry
+    }
 
+    build_files :: fn(self &Self, files Slice(u32)) {
+        executable := false
+        for file in files {
+            if self.resolve_main(file, false) != id_none() { executable = true }
+        }
+        self.resolve_files(id_none(), files, executable)
+    }
+
+    resolve_main :: fn(self &Self, file u32, required bool) u32 {
+        db := &self.nexus
+        symbol := db.find_local_symbol(file, db.interner.intern("main"))
+        if symbol == id_none() {
+            if not required { ret symbol }
+            print("\n[syntax error] symbol not found")
+            #fall
+        }
+        global := db.global_var(symbol)
+        if global != hir.hir_none() {
+            db.type_error(global, "main must be a function declaration")
+        }
+        self.ensure_resolved(symbol)
+        self.validate_main(symbol)
+        db.resolve_sym(symbol)
+    }
+
+    resolve_files :: fn(self &Self, root u32, files Slice(u32), executable bool) {
         exports := HashMap(u32, u32).new()
         index: u32 = 0
         while true {
@@ -319,9 +337,13 @@ Engine :: struct {
             node := self.nexus.get_fn_node(i)
             exported := node != id_none() and self.nexus.is_extern_fn(node) and
                 self.nexus.hir.extra(node) != hir.hir_none()
-            if self.nexus.sym_file(i) != fid and self.nexus.global_var(i) == hir.hir_none() and
-                not exported {
-                cont
+            file := self.nexus.sym_file(i)
+            if file != root and self.nexus.global_var(i) == hir.hir_none() and not exported {
+                target := false
+                for selected in files {
+                    if selected == file { target = true, break }
+                }
+                if not target { cont }
             }
             self.ensure_resolved(i)
             if node == id_none() or not self.nexus.is_extern_fn(node) or
@@ -341,7 +363,5 @@ Engine :: struct {
             exports.insert(name, i)
         }
         exports.destroy()
-
-        sym_id
     }
 }
