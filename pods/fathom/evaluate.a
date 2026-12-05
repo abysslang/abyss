@@ -4,29 +4,70 @@ Nexus :: @import("compiler/nexus/nexus").Nexus
 fmt :: @import("std/fmt").fmt
 smt :: @import("./smt")
 Context :: @import("./proof").Context
+proof :: @import("./proof")
+Binding :: proof.Binding
+annotations :: @import("./annotations")
+expressions :: @import("./expressions")
+String :: @import("std/string").String
+types :: @import("compiler/types")
+memory :: @import("./memory")
+infer :: @import("./infer")
+functions :: @import("./functions")
+coverage :: @import("./coverage")
 
-items :: fn(db &Nexus, list u32) Slice(u32) {
-    if list == hir.hir_none() { ret Slice(u32).empty() }
-    db.get_list(list)
+items :: functions.items
+
+header :: fn(db &Nexus, body u32) proof.Header {
+    span := db.get_hir_span(body)
+    children := items(db, db.hir.lhs(body))
+    end := if children.len == 0 { span.end } else { db.get_hir_span(children.get(0)).start }
+    .{ start: span.start + 1, end: end }
 }
 
-block :: fn(ctx &Context, node u32, entry bool) smt.Term {
+block :: fn(ctx &Context, node u32) smt.Term {
     mark := ctx.bindings.mark()
     span := ctx.db.get_hir_span(node)
     cursor := span.start + 1
-    at_entry := entry
     value := smt.unit_term()
     for child in items(ctx.db, ctx.db.hir.lhs(node)) {
         child_span := ctx.db.get_hir_span(child)
-        ctx.directives_between(cursor, child_span.start, at_entry)
+        if not ctx.summarizing { ctx.directives_between(cursor, child_span.start) }
         if ctx.stopped { break }
         if not ctx.path.eq("false") { value = eval(ctx, child) }
         cursor = child_span.end
-        at_entry = false
     }
-    ctx.directives_between(cursor, span.end, at_entry)
+    if not ctx.summarizing { ctx.directives_between(cursor, span.end) }
     ctx.bindings.reset(mark)
     value
+}
+
+snapshot :: fn(ctx &Context) Vec(Binding) {
+    copy := Vec(Binding).new()
+    for binding in ctx.bindings.as_slice() { copy.push(binding) }
+    copy
+}
+
+restore :: fn(ctx &Context, bindings Slice(Binding)) {
+    ctx.bindings.clear()
+    for binding in bindings { ctx.bindings.push(binding) }
+}
+
+choose :: fn(ctx &Context, condition Str, yes, no smt.Term) smt.Term {
+    if condition.eq("true") or yes.text.eq(no.text) { ret yes }
+    if condition.eq("false") { ret no }
+    smt.term(yes.shape, fmt(ctx.arena, "(ite {} {} {})", .(condition, yes.text, no.text)).as_str())
+}
+
+merge :: fn(ctx &Context, condition, yes_path, no_path Str, yes, no Slice(Binding)) {
+    for index in Range.new(0, ctx.bindings.len as i32) {
+        at := index as u64
+        first := yes.get(at).value
+        second := no.get(at).value
+        value := if yes_path.eq("false") { second } else if no_path.eq("false") { first } else {
+            choose(ctx, condition, first, second)
+        }
+        ctx.bindings.ptr_at(at).value = value
+    }
 }
 
 condition :: fn(ctx &Context, node, left, yes_node, no_node u32) smt.Term {
@@ -38,15 +79,18 @@ condition :: fn(ctx &Context, node, left, yes_node, no_node u32) smt.Term {
     before := ctx.path
     yes_guard := smt.conjoin(ctx.arena, before, test.text)
     no_guard := smt.conjoin(ctx.arena, before, smt.negate(ctx.arena, test.text))
-    mark := ctx.bindings.mark()
+    original := snapshot(ctx)
     ctx.path = yes_guard
     yes := eval(ctx, yes_node)
     yes_path := ctx.path
-    ctx.bindings.reset(mark)
+    yes_bindings := snapshot(ctx)
+    restore(ctx, original.as_slice())
+    original.destroy()
     ctx.path = no_guard
     no := eval(ctx, no_node)
     no_path := ctx.path
-    ctx.bindings.reset(mark)
+    merge(ctx, test.text, yes_path, no_path, yes_bindings.as_slice(), ctx.bindings.as_slice())
+    yes_bindings.destroy()
     if ctx.stopped { ret smt.invalid_term() }
     ctx.path = if yes_path.eq(yes_guard) and no_path.eq(no_guard) { before } else {
         smt.disjoin(ctx.arena, yes_path, no_path)
@@ -57,7 +101,7 @@ condition :: fn(ctx &Context, node, left, yes_node, no_node u32) smt.Term {
     if not smt.same(yes.shape, no.shape) {
         ret ctx.unsupported(node, "branches produce different symbolic types")
     }
-    smt.term(yes.shape, fmt(ctx.arena, "(ite {} {} {})", .(test.text, yes.text, no.text)).as_str())
+    choose(ctx, test.text, yes, no)
 }
 
 logic :: fn(ctx &Context, node, left, right u32, both bool) smt.Term {
@@ -70,19 +114,19 @@ logic :: fn(ctx &Context, node, left, right u32, both bool) smt.Term {
     guard := if both { first.text } else { smt.negate(ctx.arena, first.text) }
     run := smt.conjoin(ctx.arena, before, guard)
     if run.eq("false") { ret first }
+    unchanged := snapshot(ctx)
     ctx.path = run
     second := eval(ctx, right)
+    skipped := smt.conjoin(ctx.arena, before, smt.negate(ctx.arena, guard))
+    merge(ctx, guard, ctx.path, skipped, ctx.bindings.as_slice(), unchanged.as_slice())
+    unchanged.destroy()
     if ctx.stopped { ret smt.invalid_term() }
     if ctx.path.eq("false") {
-        ctx.path = smt.conjoin(ctx.arena, before, smt.negate(ctx.arena, guard))
+        ctx.path = skipped
         ret first
     }
     ctx.path = if ctx.path.eq(run) { before } else {
-        smt.disjoin(
-            ctx.arena
-            ctx.path
-            smt.conjoin(ctx.arena, before, smt.negate(ctx.arena, guard))
-        )
+        smt.disjoin(ctx.arena, ctx.path, skipped)
     }
     if second.shape.sort != smt.Sort.boolean {
         ret ctx.unsupported(node, "expected Boolean operand")
@@ -94,91 +138,157 @@ logic :: fn(ctx &Context, node, left, right u32, both bool) smt.Term {
 
 division :: fn(ctx &Context, node u32, left, right smt.Term) {
     offset := ctx.db.get_hir_span(node).start
-    zero := smt.bits(ctx.arena, 0, right.shape.width)
     ctx.prove(
         offset
-        smt.binary(ctx.arena, "distinct", right.text, zero)
+        smt.divisor_nonzero(ctx.arena, right)
         "integer divisor can be zero"
     )
     if right.shape.signed and not ctx.stopped {
-        width := right.shape.width
-        minimum := smt.bits(ctx.arena, (1 as u64) << (width - 1) as u64, width)
-        all_ones := if width == 64 { ~(0 as u64) } else { ((1 as u64) << width as u64) - 1 }
-        minus_one := smt.bits(ctx.arena, all_ones, width)
-        overflow := smt.conjoin(
-            ctx.arena
-            smt.binary(ctx.arena, "=", left.text, minimum)
-            smt.binary(ctx.arena, "=", right.text, minus_one)
-        )
         ctx.prove(
             offset
-            smt.negate(ctx.arena, overflow)
+            smt.division_in_range(ctx.arena, left, right)
             "signed division can overflow (minimum value divided by -1)"
         )
     }
 }
 
-binary :: fn(ctx &Context, node, lhs, rhs u32, kind Kind) smt.Term {
-    left := eval(ctx, lhs)
-    right := eval(ctx, rhs)
+operation :: fn(ctx &Context, node u32, left, right smt.Term, op Str) smt.Term {
     if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
-    if not smt.same(left.shape, right.shape) {
-        ret ctx.unsupported(node, "mixed operand types are outside the Fathom subset")
-    }
-    compare := smt.compare(hir.hir_kind_name(kind), left.shape.signed)
+    compare := smt.compare(op, left.shape.signed)
     if compare.len != 0 {
-        if left.shape.sort == smt.Sort.integer or
+        if smt.same(left.shape, right.shape) and
             (
-                left.shape.sort == smt.Sort.boolean and
-                    (kind == Kind.binary_eq_eq or kind == Kind.binary_neq)
+                left.shape.sort == smt.Sort.integer or
+                    (
+                        (
+                            left.shape.sort == smt.Sort.boolean or
+                                left.shape.sort == smt.Sort.enumeration or
+                                left.shape.sort == smt.Sort.pointer
+                        ) and
+                            (op.eq("==") or op.eq("!="))
+                    )
             ) {
             ret smt.boolean_term(smt.binary(ctx.arena, compare, left.text, right.text))
         }
         ret ctx.unsupported(node, "comparison requires supported scalar operands")
     }
-    if left.shape.sort != smt.Sort.integer {
-        ret ctx.unsupported(node, "arithmetic requires fixed width integer operands")
+    result := smt.arithmetic(ctx.arena, op, left, right)
+    if result.shape.sort == smt.Sort.invalid {
+        ret ctx.unsupported(node, "unmodeled integer operands")
     }
-    signed := left.shape.signed
-    op := match kind {
-        binary_add { "bvadd" }
-        binary_sub { "bvsub" }
-        binary_mul { "bvmul" }
-        binary_div { if signed { "bvsdiv" } else { "bvudiv" } }
-        binary_mod { if signed { "bvsrem" } else { "bvurem" } }
-        binary_bit_and { "bvand" }
-        binary_bit_or { "bvor" }
-        binary_bit_xor { "bvxor" }
-        else { "" }
+    if op.eq("/") or op.eq("%") { division(ctx, node, left, right) }
+    result
+}
+
+assign :: fn(ctx &Context, node, lhs, rhs u32, kind Kind) smt.Term {
+    lhs_kind := ctx.db.hir.kind(lhs)
+    if lhs_kind == Kind.unary_deref or lhs_kind == Kind.index {
+        if kind != Kind.binary_assign {
+            ret ctx.unsupported(node, "compound memory writes are unsupported")
+        }
+        base := eval(ctx, ctx.db.hir.lhs(lhs))
+        offset := if lhs_kind == Kind.index { eval(ctx, ctx.db.hir.rhs(lhs)) } else {
+            memory.zero(ctx)
+        }
+        value := eval(ctx, rhs)
+        if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+        if base.shape.sort == smt.Sort.array and lhs_kind == Kind.index and
+            ctx.db.hir.kind(ctx.db.hir.lhs(lhs)) == Kind.ident {
+            ret write_array(ctx, node, lhs, base, offset, value)
+        }
+        ret memory.write(ctx, node, .{ region: base, index: offset }, value)
     }
-    if op.len == 0 { ret ctx.unsupported(node, "unmodeled integer operator") }
-    if kind == Kind.binary_div or kind == Kind.binary_mod { division(ctx, node, left, right) }
-    smt.term(left.shape, smt.binary(ctx.arena, op, left.text, right.text))
+    if ctx.db.hir.kind(lhs) != Kind.ident {
+        ret ctx.unsupported(node, "only whole local bindings can be assigned")
+    }
+    symbol := ctx.db.get_hir_symbol(lhs)
+    original := ctx.lookup(symbol)
+    if original.shape.sort == smt.Sort.invalid {
+        ret ctx.unsupported(node, "assignment outside local state")
+    }
+    value := eval(ctx, rhs)
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    if kind != Kind.binary_assign {
+        op := hir.hir_kind_name(kind)
+        value = operation(ctx, node, original, value, op.sub(0, op.len - 1))
+    }
+    if ctx.stopped { ret smt.invalid_term() }
+    if not smt.same(original.shape, value.shape) {
+        ret ctx.unsupported(node, "assignment changes the symbolic type")
+    }
+    replace_local(ctx, node, symbol, value)
+}
+
+replace_local :: fn(ctx &Context, node, symbol u32, value smt.Term) smt.Term {
+    version := ctx.define(value)
+    for index in Range.new(0, ctx.bindings.len as i32) {
+        entry := ctx.bindings.ptr_at(index as u64)
+        if entry.symbol == symbol { entry.value = version, ret version }
+    }
+    ctx.unsupported(node, "assignment outside local state")
+}
+
+write_array :: fn(ctx &Context, node, lhs u32, array, index, value smt.Term) smt.Term {
+    if not smt.same(value.shape, smt.integer_term(array.shape.width, array.shape.signed)) {
+        ret ctx.unsupported(node, "array assignment changes the element type")
+    }
+    if index.shape.sort != smt.Sort.integer { ret ctx.unsupported(node, "expected integer index") }
+    length := smt.bits(ctx.arena, array.shape.length as u64, 64)
+    ctx.require(
+        ctx.db.get_hir_span(lhs).start
+        smt.in_bounds(ctx.arena, index, length)
+        "array write can be out of bounds"
+        coverage.Property.memory
+    )
+    if ctx.stopped { ret smt.invalid_term() }
+    target := ctx.db.get_hir_symbol(ctx.db.hir.lhs(lhs))
+    current := ctx.lookup(target)
+    updated := memory.store(ctx.arena, current.text, smt.index_bits(ctx.arena, index), value.text)
+    replace_local(ctx, node, target, smt.term(array.shape, updated))
+    value
 }
 
 index_expr :: fn(ctx &Context, node, left, right u32) smt.Term {
     base := eval(ctx, left)
     index := eval(ctx, right)
+    ret indexed(ctx, node, right, base, index)
+}
+
+indexed :: fn(ctx &Context, node, index_node u32, base, index smt.Term) smt.Term {
     if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
-    if base.shape.sort != smt.Sort.array or index.shape.sort != smt.Sort.integer {
-        ret ctx.unsupported(node, "only fixed arrays of integers can be indexed")
+    if base.shape.sort == smt.Sort.pointer {
+        ret memory.read(ctx, node, .{ region: base, index: index })
     }
-    offset := ctx.db.get_hir_span(right).start
+    if (base.shape.sort != smt.Sort.array and base.shape.sort != smt.Sort.slice) or
+        index.shape.sort != smt.Sort.integer {
+        ret ctx.unsupported(node, "only integer arrays and slices can be indexed")
+    }
+    offset := ctx.db.get_hir_span(index_node).start
     expanded := smt.index_bits(ctx.arena, index)
-    length := smt.bits(ctx.arena, base.shape.length as u64, 64)
-    bound := smt.binary(ctx.arena, "bvult", expanded, length)
-    ctx.prove(
-        offset
-        bound
+    length := smt.field(ctx.arena, ctx.db, base, "len")
+    bound := smt.in_bounds(ctx.arena, index, length.text)
+    message := if base.shape.sort == smt.Sort.slice { "slice index can be out of bounds" } else {
         fmt(
             ctx.arena
             "array index can be out of bounds (length {})"
             .(base.shape.length)
         ).as_str()
+    }
+    ctx.require(
+        offset
+        bound
+        message
+        coverage.Property.memory
     )
+    array := if base.shape.sort == smt.Sort.slice {
+        smt.slice_part(ctx.arena, base, 0)
+    } else { base.text }
+    key := if base.shape.sort == smt.Sort.slice {
+        smt.binary(ctx.arena, "bvadd", smt.slice_part(ctx.arena, base, 2), expanded)
+    } else { expanded }
     smt.term(
         smt.integer_term(base.shape.width, base.shape.signed)
-        smt.binary(ctx.arena, "select", base.text, expanded)
+        smt.binary(ctx.arena, "select", array, key)
     )
 }
 
@@ -209,6 +319,766 @@ array_expr :: fn(ctx &Context, node, list u32) smt.Term {
     smt.term(shape, array)
 }
 
+record_expr :: fn(ctx &Context, node, field_list, value_list u32) smt.Term {
+    db := ctx.db
+    shape := smt.node_shape(db, db.get_node_type(node))
+    if shape.sort != smt.Sort.record {
+        ret ctx.unsupported(node, "expected a supported record literal")
+    }
+    fields := items(db, field_list)
+    values := items(db, value_list)
+    expected := db.types.get_struct_fields(shape.id)
+    if fields.len != values.len or fields.len * 2 != expected.len {
+        ret ctx.unsupported(node, "record literals must initialize all fields")
+    }
+    ctx.declare(shape)
+    parts := HashMap(u32, smt.Term).new()
+    for index in Range.new(0, values.len as i32) {
+        at := index as u64
+        value := eval(ctx, values.get(at))
+        if ctx.stopped or ctx.path.eq("false") { break }
+        parts.insert(db.hir.lhs(fields.get(at)), value)
+    }
+    result := smt.unit_term()
+    if not ctx.stopped and not ctx.path.eq("false") {
+        ctor := smt.constructor(ctx.arena, shape.id)
+        if expected.len == 0 {
+            result = smt.term(shape, ctor)
+        } else {
+            term := String.new(ctx.arena)
+            term.append("(").append(ctor)
+            for pair in expected.chunks(2) {
+                part := parts.get(pair.get(0))
+                if part == (0 as &smt.Term) or
+                    not smt.same(part.shape, smt.node_shape(db, pair.get(1))) {
+                    ctx.unsupported(node, "record field is outside the symbolic type model")
+                    break
+                }
+                term.append(" ").append(part.text)
+            }
+            term.append(")")
+            result = smt.term(shape, term.as_str())
+        }
+    }
+    parts.destroy()
+    result
+}
+
+member :: fn(ctx &Context, node, lhs, rhs u32) smt.Term {
+    db := ctx.db
+    key := db.hir.lhs(rhs)
+    result_ty := db.get_node_type(node)
+    if db.get_node_type(lhs) == types.ty_id_type() and
+        db.types.kind(result_ty) == smt.TypeKind.enum_ {
+        ctx.declare(smt.node_shape(db, result_ty))
+        ret smt.variant(ctx.arena, db, result_ty, key)
+    }
+    base := eval(ctx, lhs)
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    part := smt.field(ctx.arena, db, base, db.interner.get(key))
+    if part.shape.sort == smt.Sort.invalid {
+        ret ctx.unsupported(node, "member is outside the symbolic type model")
+    }
+    part
+}
+
+match_expr :: fn(ctx &Context, node, input, arms_id u32) smt.Term {
+    db := ctx.db
+    value := eval(ctx, input)
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    if value.shape.sort != smt.Sort.enumeration {
+        ret ctx.unsupported(node, "match requires a supported enum")
+    }
+    original := snapshot(ctx)
+    outgoing := snapshot(ctx)
+    covered: Str = "false"
+    joined: Str = "false"
+    result := smt.unit_term()
+    origin := ctx.path
+    arms := items(db, arms_id)
+    for arm in arms {
+        restore(ctx, original.as_slice())
+        patterns := items(db, db.hir.lhs(arm))
+        guard: Str = "false"
+        for pattern in patterns {
+            leaf := if db.hir.kind(pattern) == Kind.member { db.hir.rhs(pattern) } else { pattern }
+            variant := smt.variant(ctx.arena, db, value.shape.id, db.hir.lhs(leaf))
+            guard = smt.disjoin(
+                ctx.arena
+                guard
+                smt.binary(ctx.arena, "=", value.text, variant.text)
+            )
+        }
+        if patterns.len == 0 { guard = "true" }
+        selected := smt.conjoin(ctx.arena, smt.negate(ctx.arena, covered), guard)
+        covered = smt.disjoin(ctx.arena, covered, guard)
+        ctx.path = smt.conjoin(ctx.arena, origin, selected)
+        binder := db.hir.extra(arm)
+        if db.hir.extra(node) != hir.hir_none() and
+            db.hir.kind(db.hir.extra(node)) == Kind.match_binding and
+            binder != hir.hir_none() { ctx.bind(binder, value) }
+        next := eval(ctx, db.hir.rhs(arm))
+        if ctx.stopped { break }
+        ctx.bindings.reset(original.len)
+        if not ctx.path.eq("false") {
+            merge(ctx, selected, ctx.path, joined, ctx.bindings.as_slice(), outgoing.as_slice())
+            for index in Range.new(0, outgoing.len as i32) {
+                at := index as u64
+                *outgoing.ptr_at(at) = ctx.bindings.get(at)
+            }
+            result = if joined.eq("false") {
+                next
+            } else if smt.same(result.shape, next.shape) and result.shape.sort != smt.Sort.unit {
+                choose(ctx, selected, next, result)
+            } else { result }
+            joined = smt.disjoin(ctx.arena, joined, ctx.path)
+        }
+    }
+    ctx.path = origin
+    ctx.prove(db.get_hir_span(node).start, covered, "match can leave a value uncovered")
+    restore(ctx, outgoing.as_slice())
+    original.destroy()
+    outgoing.destroy()
+    ctx.path = joined
+    result
+}
+
+summarize :: fn(ctx &Context, body u32, scope Slice(Binding)) smt.Term {
+    caller := snapshot(ctx)
+    path := ctx.path
+    already_summarizing := ctx.summarizing
+    prior_return := ctx.returned
+    restore(ctx, scope)
+    ctx.summarizing = true
+    ctx.returned = smt.invalid_term()
+    value := block(ctx, body)
+    returning(ctx, body, value)
+    result := ctx.returned
+    ctx.returned = prior_return
+    ctx.summarizing = already_summarizing
+    restore(ctx, caller.as_slice())
+    caller.destroy()
+    ctx.path = path
+    result
+}
+
+call :: fn(ctx &Context, node, callee, list u32) smt.Term {
+    db := ctx.db
+    symbol := functions.resolve_call(db, node, callee)
+    if db.hir.kind(callee) == Kind.member {
+        base := db.hir.lhs(callee)
+        receiver := smt.node_shape(db, db.get_node_type(base))
+        if receiver.sort == smt.Sort.slice {
+            name := db.interner.get(db.hir.lhs(db.hir.rhs(callee)))
+            if name.eq("get") or name.eq("sub") { ret slice_call(ctx, node, base, list, name) }
+        }
+    }
+    operation := memory.operation(db, symbol)
+    if operation.len != 0 {
+        args := items(db, list)
+        if args.len != 1 { ret ctx.unsupported(node, "unexpected heap operation signature") }
+        value := eval(ctx, args.get(0))
+        if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+        if operation.eq("malloc") { ret memory.allocate(ctx, node, value) }
+        ret memory.release(ctx, node, value)
+    }
+    if db.hir.kind(callee) != Kind.ident and
+        not (
+            db.hir.kind(callee) == Kind.member and db.hir.kind(db.hir.lhs(callee)) == Kind.ident and
+                db.module_receiver(db.hir.lhs(callee)) != hir.hir_none()
+        ) {
+        ret ctx.unsupported(node, "only direct calls to checked functions are supported")
+    }
+    if symbol == hir.hir_none() or db.sym_file(symbol) != ctx.file or
+        db.sym_tok_start(functions.origin(db, symbol)) == hir.hir_none() or
+        (db.is_mono_sym(symbol) and not db.has_mono_snapshot(symbol)) {
+        ret ctx.unsupported(node, "callee has no checked contract in this file")
+    }
+    function := db.get_fn_node(symbol)
+    if function == hir.hir_none() {
+        ret ctx.unsupported(node, "callee has no statically known body")
+    }
+    body := db.hir.extra(function)
+    sig := functions.signature(db, symbol, function)
+    params := items(db, db.hir.lhs(function))
+    args := items(db, list)
+    concrete := db.types.func_params(sig)
+    if body == hir.hir_none() or db.get_hir_file(body) != ctx.file or
+        db.types.func_has_type_param(sig) or
+        params.len != concrete.len {
+        ret ctx.unsupported(node, "callee is outside the contract subset")
+    }
+    shape := smt.node_shape(db, db.types.func_return(sig))
+    if shape.sort == smt.Sort.invalid or shape.sort == smt.Sort.pointer or
+        db.types.kind(db.types.func_return(sig)) == smt.TypeKind.never {
+        ret ctx.unsupported(node, "callee needs a supported returning type")
+    }
+    scope := Vec(Binding).new()
+    runtime := Vec(smt.Term).with_cap(args.len)
+    for index in Range.new(0, args.len as i32) {
+        at := index as u64
+        arg := args.get(at)
+        if db.is_const_call_arg(node, at as u32) or db.get_node_type(arg) == types.ty_id_type() {
+            cont
+        }
+        value := eval(ctx, arg)
+        if ctx.stopped or ctx.path.eq("false") { break }
+        if value.shape.sort == smt.Sort.pointer {
+            ctx.unsupported(node, "tracked pointers cannot cross call boundaries")
+            break
+        }
+        runtime.push(value)
+    }
+    position: u64 = 0
+    for index in Range.new(0, params.len as i32) {
+        if ctx.stopped or ctx.path.eq("false") { break }
+        at := index as u64
+        arg := params.get(at)
+        ty := concrete.get(at)
+        if functions.type_parameter(db, arg, ty) { cont }
+        expected := smt.node_shape(db, ty)
+        value := if db.hir.extra(arg) == 1 {
+            functions.constant(ctx.arena, expected, db.const_param_value(sig, at as u32))
+        } else if position < runtime.len {
+            result := runtime.get(position)
+            position = position + 1
+            result
+        } else { smt.invalid_term() }
+        if not smt.same(expected, value.shape) or value.shape.sort == smt.Sort.invalid {
+            ctx.unsupported(node, "could not bind all concrete call arguments")
+            break
+        }
+        param := db.hir.lhs(arg)
+        scope.push(
+            .{
+                symbol: db.get_hir_symbol(param)
+                name: db.interner.get(db.hir.lhs(param))
+                value: value
+            }
+        )
+    }
+    if not ctx.stopped and not ctx.path.eq("false") and position != runtime.len {
+        ctx.unsupported(node, "call has unmatched runtime arguments")
+    }
+    runtime.destroy()
+    result := smt.unit_term()
+    if not ctx.stopped and not ctx.path.eq("false") {
+        region := header(db, body)
+        offset := db.get_hir_span(node).start
+        rank := ctx.header(region, proof.ContractMode.call, scope.as_slice(), offset)
+        if ctx.stopped {
+            scope.destroy()
+            ret smt.invalid_term()
+        }
+        if symbol == ctx.contract.symbol {
+            if ctx.contract.rank.shape.sort == smt.Sort.invalid {
+                infer.recursive_progress(ctx, offset, scope.as_slice())
+            } else {
+                ctx.decreasing(offset, ctx.contract.rank, rank)
+            }
+        } else if not ctx.summarizing {
+            ctx.edges.push(.{ from: ctx.contract.symbol, to: symbol, node: node })
+        }
+        if not ctx.stopped {
+            if symbol != ctx.contract.symbol and not db.is_mono_sym(symbol) and
+                (
+                    ctx.summarizing or
+                        (shape.sort != smt.Sort.unit and infer.can_summarize(ctx, body))
+                ) {
+                result = summarize(ctx, body, scope.as_slice())
+                scope.destroy()
+                if not ctx.stopped and not smt.same(shape, result.shape) {
+                    ret ctx.unsupported(node, "inferred result does not match the callee signature")
+                }
+                ret result
+            }
+            if shape.sort != smt.Sort.unit { result = ctx.fresh("call_result", shape) }
+            scope.push(.{ symbol: 0, name: "result", value: result })
+            ctx.header(region, proof.ContractMode.summary, scope.as_slice(), offset)
+        }
+    }
+    scope.destroy()
+    result
+}
+
+slice_call :: fn(ctx &Context, node, receiver, list u32, name Str) smt.Term {
+    args := items(ctx.db, list)
+    access := name.eq("get")
+    if (access and args.len != 1) or (not access and args.len != 2) {
+        ret ctx.unsupported(node, "unexpected slice method arguments")
+    }
+    base := eval(ctx, receiver)
+    start := eval(ctx, args.get(0))
+    if access { ret indexed(ctx, node, args.get(0), base, start) }
+    count := eval(ctx, args.get(1))
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    if base.shape.sort != smt.Sort.slice or
+        not smt.same(start.shape, smt.integer_term(64, false)) or
+        not smt.same(start.shape, count.shape) {
+        ret ctx.unsupported(node, "expected u64 slice bounds")
+    }
+    arena := ctx.arena
+    length := smt.slice_part(arena, base, 1)
+    start_fits := smt.binary(arena, "bvule", start.text, length)
+    available := smt.binary(arena, "bvsub", length, start.text)
+    count_fits := smt.binary(arena, "bvule", count.text, available)
+    ctx.require(
+        ctx.db.get_hir_span(node).start
+        smt.conjoin(arena, start_fits, count_fits)
+        "subslice can be out of bounds"
+        coverage.Property.memory
+    )
+    offset := smt.binary(arena, "bvadd", smt.slice_part(arena, base, 2), start.text)
+    smt.term(
+        base.shape
+        fmt(
+            arena
+            "({} {} {} {})"
+            .(
+                smt.constructor(arena, base.shape.id)
+                smt.slice_part(arena, base, 0)
+                count.text
+                offset
+            )
+        ).as_str()
+    )
+}
+
+check_call_cycles :: fn(ctx &Context) {
+    if ctx.edges.len == 0 { ret }
+    pending := Vec(proof.Edge).with_cap(ctx.edges.len)
+    counts := Vec(u32).with_cap(ctx.db.sym_count() as u64)
+    for index in Range.new(0, ctx.db.sym_count() as i32) { counts.push(0) }
+    for edge in ctx.edges.as_slice() {
+        pending.push(edge)
+        count := counts.ptr_at(edge.to as u64)
+        *count = *count + 1
+    }
+    remaining := ctx.edges.len
+    while remaining != 0 {
+        changed := false
+        for index in Range.new(0, remaining as i32) {
+            at := index as u64
+            if at >= remaining { break }
+            edge := pending.get(at)
+            if counts.get(edge.from as u64) != 0 { cont }
+            count := counts.ptr_at(edge.to as u64)
+            *count = *count - 1
+            remaining = remaining - 1
+            *pending.ptr_at(at) = pending.get(remaining)
+            changed = true
+        }
+        if not changed {
+            edge := pending.get(0)
+            ctx.unsupported(edge.node, "mutual recursion cannot use cyclic contract assumptions")
+            for index in Range.new(0, ctx.report.units.len as i32) {
+                unit := ctx.report.units.ptr_at(index as u64)
+                if unit.status == coverage.Status.proved and counts.get(unit.symbol as u64) != 0 {
+                    unit.status = coverage.Status.unknown
+                    unit.property = coverage.Property.termination
+                    unit.reason = "cyclic call dependencies need a termination proof"
+                }
+            }
+            break
+        }
+    }
+    counts.destroy()
+    pending.destroy()
+}
+
+is_assignment :: fn(kind Kind) bool {
+    match kind {
+        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
+            true
+        }
+        else { false }
+    }
+}
+
+assignments :: fn(ctx &Context, node u32) Vec(u32) {
+    db := ctx.db
+    span := db.get_hir_span(node)
+    written := Vec(u32).new()
+    for index in Range.new(0, db.hir.len() as i32) {
+        id := index as u32
+        if not is_assignment(db.hir.kind(id)) or db.get_hir_file(id) != ctx.file { cont }
+        loc := db.get_hir_span(id)
+        if loc.start >= span.start and loc.start < span.end {
+            if written_ident(db, id) != hir.hir_none() { written.push(id) }
+        }
+    }
+    written
+}
+
+written_ident :: fn(db &Nexus, assignment u32) u32 {
+    lhs := db.hir.lhs(assignment)
+    if db.hir.kind(lhs) == Kind.ident { ret lhs }
+    if db.hir.kind(lhs) == Kind.index {
+        base := db.hir.lhs(lhs)
+        if db.hir.kind(base) == Kind.ident and
+            db.types.kind(db.get_node_type(base)) == smt.TypeKind.array {
+            ret base
+        }
+    }
+    hir.hir_none()
+}
+
+forget :: fn(ctx &Context, written Slice(u32)) {
+    symbols := HashSet(u32).new()
+    for node in written { symbols.insert(ctx.db.get_hir_symbol(written_ident(ctx.db, node))) }
+    for index in Range.new(0, ctx.bindings.len as i32) {
+        entry := ctx.bindings.ptr_at(index as u64)
+        if symbols.contains(entry.symbol) {
+            entry.value = ctx.fresh("loop_state", entry.value.shape)
+        }
+    }
+    symbols.destroy()
+}
+
+havoc :: fn(ctx &Context, node u32) {
+    written := assignments(ctx, node)
+    forget(ctx, written.as_slice())
+    written.destroy()
+}
+
+LoopMode :: enum {
+    initial
+    hypothesis
+    preserved
+}
+
+loop_invariant :: fn(ctx &Context, region proof.Header, mode LoopMode) u32 {
+    count: u32 = 0
+    for index in Range.new(0, ctx.directives.len as i32) {
+        item := ctx.directives.ptr_at(index as u64)
+        if item.offset < region.start { cont }
+        if item.offset >= region.end or ctx.stopped { break }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if not (kind.eq("invariant") or kind.eq("decreases")) { break }
+        item.used = true
+        if not kind.eq("invariant") { cont }
+        count = count + 1
+        parsed := expressions.parse(ctx.arena, ctx.db, words, ctx.bindings.as_slice())
+        if parsed.value.shape.sort != smt.Sort.boolean {
+            ctx.diagnostic(
+                item.offset
+                "invalid annotation"
+                "invariant expects a Boolean expression"
+            )
+            break
+        }
+        claim := smt.conjoin(ctx.arena, parsed.safe, parsed.value.text)
+        if mode == LoopMode.hypothesis {
+            ctx.path = smt.conjoin(ctx.arena, ctx.path, claim)
+            {}
+        } else {
+            ctx.prove(
+                item.offset
+                claim
+                if mode == LoopMode.initial {
+                    "loop invariant may fail on entry"
+                } else { "loop invariant may fail after an iteration" }
+            )
+        }
+    }
+    count
+}
+
+loop_rank :: fn(ctx &Context, region proof.Header, offset u32) smt.Term {
+    rank := smt.invalid_term()
+    for item in ctx.directives.as_slice() {
+        if item.offset < region.start { cont }
+        if item.offset >= region.end or ctx.stopped { break }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if not (kind.eq("invariant") or kind.eq("decreases")) { break }
+        if not kind.eq("decreases") { cont }
+        if rank.shape.sort != smt.Sort.invalid {
+            ctx.diagnostic(
+                item.offset
+                "invalid annotation"
+                "only one loop decreases clause is supported"
+            )
+            break
+        }
+        rank = ctx.clause(item.offset, words, ctx.bindings.as_slice())
+        if not ctx.stopped { ctx.nonnegative(item.offset, rank) }
+    }
+    rank
+}
+
+order_claim :: fn(ctx &Context, left, right smt.Term, inclusive bool) Str {
+    smt.binary(
+        ctx.arena
+        smt.compare(if inclusive { "<=" } else { "<" }, left.shape.signed)
+        left.text
+        right.text
+    )
+}
+
+gap :: fn(ctx &Context, low, high smt.Term) smt.Term {
+    smt.term(
+        smt.integer_term(low.shape.width, false)
+        smt.binary(ctx.arena, "bvsub", high.text, low.text)
+    )
+}
+
+Counter :: struct {
+    symbol  u32
+    initial smt.Term
+    upwards bool
+    bounded bool
+}
+
+counter :: fn(ctx &Context, order infer.Order, written Slice(u32)) Counter {
+    db := ctx.db
+    result: Counter = .{
+        symbol: hir.hir_none()
+        initial: smt.invalid_term()
+        upwards: false
+        bounded: false
+    }
+    if not order.valid or order.inclusive { ret result }
+    low := infer.guard_symbol(db, order.low)
+    high := infer.guard_symbol(db, order.high)
+    for node in written {
+        target := db.get_hir_symbol(written_ident(db, node))
+        if target != low and target != high { cont }
+        if result.symbol != hir.hir_none() or not infer.unit_step(db, node, target, target == low) {
+            result.symbol = hir.hir_none()
+            ret result
+        }
+        result.symbol = target
+        result.upwards = target == low
+    }
+    if result.symbol != hir.hir_none() {
+        result.initial = ctx.lookup(result.symbol)
+        result.bounded = ctx.implies(
+            order_claim(ctx, eval(ctx, order.low), eval(ctx, order.high), true)
+        )
+    }
+    result
+}
+
+counter_bound :: fn(ctx &Context, order infer.Order, info Counter) Str {
+    if info.symbol == hir.hir_none() { ret "true" }
+    value := ctx.lookup(info.symbol)
+    monotone := if info.upwards { order_claim(ctx, info.initial, value, true) } else {
+        order_claim(ctx, value, info.initial, true)
+    }
+    if not info.bounded { ret monotone }
+    smt.conjoin(
+        ctx.arena
+        monotone
+        order_claim(ctx, eval(ctx, order.low), eval(ctx, order.high), true)
+    )
+}
+
+while_loop :: fn(ctx &Context, node, test, body u32) smt.Term {
+    offset := ctx.db.get_hir_span(node).start
+    region := header(ctx.db, body)
+    manual := loop_invariant(ctx, region, LoopMode.initial)
+    if ctx.stopped { ret smt.invalid_term() }
+    written := assignments(ctx, node)
+    order := infer.Order.of(ctx.db, test)
+    info := counter(ctx, order, if manual == 0 { written.as_slice() } else { Slice(u32).empty() })
+    forget(ctx, written.as_slice())
+    written.destroy()
+    ctx.path = smt.conjoin(ctx.arena, ctx.path, counter_bound(ctx, order, info))
+    loop_invariant(ctx, region, LoopMode.hypothesis)
+    if ctx.stopped { ret smt.invalid_term() }
+    before_test := snapshot(ctx)
+    test_value := eval(ctx, test)
+    if ctx.stopped or ctx.path.eq("false") {
+        before_test.destroy()
+        ret smt.unit_term()
+    }
+    if test_value.shape.sort != smt.Sort.boolean {
+        before_test.destroy()
+        ret ctx.unsupported(node, "expected a Boolean loop condition")
+    }
+    after_test := snapshot(ctx)
+    exit := smt.conjoin(ctx.arena, ctx.path, smt.negate(ctx.arena, test_value.text))
+    ctx.path = smt.conjoin(ctx.arena, ctx.path, test_value.text)
+    restore(ctx, before_test.as_slice())
+    before_test.destroy()
+    old := loop_rank(ctx, region, offset)
+    if old.shape.sort == smt.Sort.invalid and order.valid and not ctx.path.eq("false") and
+        not ctx.stopped {
+        old = gap(ctx, eval(ctx, order.low), eval(ctx, order.high))
+    }
+    restore(ctx, after_test.as_slice())
+    start := ctx.transfers.mark()
+    if not ctx.stopped and not ctx.path.eq("false") {
+        ctx.loop_depth = ctx.loop_depth + 1
+        eval(ctx, body)
+        ctx.loop_depth = ctx.loop_depth - 1
+        merge_transfers(ctx, start, false)
+        if not ctx.stopped and not ctx.path.eq("false") {
+            loop_invariant(ctx, region, LoopMode.preserved)
+            if info.symbol != hir.hir_none() {
+                ctx.prove(
+                    offset
+                    counter_bound(ctx, order, info)
+                    "inferred loop bounds may fail after an iteration"
+                )
+            }
+            next := loop_rank(ctx, region, offset)
+            if next.shape.sort != smt.Sort.invalid {
+                ctx.decreasing(offset, old, next)
+            } else if order.valid and not ctx.stopped {
+                low := eval(ctx, order.low)
+                high := eval(ctx, order.high)
+                ctx.path = smt.conjoin(
+                    ctx.arena
+                    ctx.path
+                    order_claim(ctx, low, high, order.inclusive)
+                )
+                ctx.decreasing(offset, old, gap(ctx, low, high))
+            } else if not ctx.implies("false") and not ctx.stopped {
+                ctx.diagnostic(
+                    offset
+                    "termination unproved"
+                    "could not infer a loop rank; add a decreases clause"
+                )
+            }
+        }
+    }
+    restore(ctx, after_test.as_slice())
+    after_test.destroy()
+    ctx.path = exit
+    end_loop(ctx, start)
+    smt.unit_term()
+}
+
+range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
+    db := ctx.db
+    vars := items(db, variables)
+    iters := items(db, iterators)
+    if vars.len != 1 or iters.len != 1 {
+        ret ctx.unsupported(node, "for supports one built-in Range iterator")
+    }
+    iterator := iters.get(0)
+    if db.hir.kind(iterator) != Kind.for_iter {
+        ret ctx.unsupported(node, "for requires the built-in Range iterator")
+    }
+    source := db.hir.lhs(iterator)
+    if db.hir.kind(source) != Kind.call {
+        ret ctx.unsupported(node, "expected Range.new(start, end)")
+    }
+    callee := db.hir.lhs(source)
+    if db.hir.kind(callee) != Kind.member {
+        ret ctx.unsupported(node, "expected Range.new(start, end)")
+    }
+    range_type := db.get_node_type(source)
+    range_symbol := db.resolve_sym(db.find_symbol(db.core_prelude, db.interner.intern("Range")))
+    if range_symbol == hir.hir_none() or db.types.kind(range_type) != smt.TypeKind.nominal or
+        db.get_const_type(db.get_sym_hir(range_symbol)) != range_type or
+        db.get_const_type(db.hir.lhs(callee)) != range_type or
+        not db.interner.get(db.hir.lhs(db.hir.rhs(callee))).eq("new") {
+        ret ctx.unsupported(node, "only the built-in Range.new supports induction")
+    }
+    args := items(db, db.hir.rhs(source))
+    if args.len != 2 { ret ctx.unsupported(node, "expected Range.new(start, end)") }
+    first := eval(ctx, args.get(0))
+    last := eval(ctx, args.get(1))
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    cursor := vars.get(0)
+    region := header(db, body)
+    offset := db.get_hir_span(node).start
+    mark := ctx.bindings.mark()
+    ctx.bind(cursor, first)
+    loop_invariant(ctx, region, LoopMode.initial)
+    if not ctx.stopped {
+        havoc(ctx, node)
+        current := ctx.fresh("range_cursor", first.shape)
+        entry := ctx.bindings.ptr_at(mark)
+        entry.value = current
+        ctx.path = smt.conjoin(
+            ctx.arena
+            ctx.path
+            smt.binary(ctx.arena, "bvsge", current.text, first.text)
+        )
+        upper := choose(ctx, smt.binary(ctx.arena, "bvslt", first.text, last.text), last, first)
+        ctx.path = smt.conjoin(
+            ctx.arena
+            ctx.path
+            smt.binary(ctx.arena, "bvsle", current.text, upper.text)
+        )
+        loop_invariant(ctx, region, LoopMode.hypothesis)
+        head := snapshot(ctx)
+        guard := smt.binary(ctx.arena, "bvslt", current.text, last.text)
+        exit := smt.conjoin(ctx.arena, ctx.path, smt.negate(ctx.arena, guard))
+        ctx.path = smt.conjoin(ctx.arena, ctx.path, guard)
+        old := range_rank(ctx, region, offset, current, last)
+        start := ctx.transfers.mark()
+        ctx.loop_depth = ctx.loop_depth + 1
+        eval(ctx, body)
+        ctx.loop_depth = ctx.loop_depth - 1
+        merge_transfers(ctx, start, false)
+        if not ctx.stopped and not ctx.path.eq("false") {
+            step := smt.term(
+                current.shape
+                smt.binary(ctx.arena, "bvadd", current.text, smt.bits(ctx.arena, 1, 32))
+            )
+            ctx.bindings.ptr_at(mark).value = step
+            loop_invariant(ctx, region, LoopMode.preserved)
+            next := range_rank(ctx, region, offset, step, last)
+            ctx.decreasing(offset, old, next)
+        }
+        restore(ctx, head.as_slice())
+        head.destroy()
+        ctx.path = exit
+        end_loop(ctx, start)
+    }
+    ctx.bindings.reset(mark)
+    smt.unit_term()
+}
+
+range_rank :: fn(ctx &Context, region proof.Header, offset u32, cursor, limit smt.Term) smt.Term {
+    for item in ctx.directives.as_slice() {
+        if item.offset < region.start { cont }
+        if item.offset >= region.end { break }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if kind.eq("decreases") { ret loop_rank(ctx, region, offset) }
+        if not kind.eq("invariant") { break }
+    }
+    smt.term(smt.integer_term(32, false), smt.binary(ctx.arena, "bvsub", limit.text, cursor.text))
+}
+
+transfer :: fn(ctx &Context, node u32, stopping bool) smt.Term {
+    if ctx.loop_depth == 0 { ret ctx.unsupported(node, "loop control outside a modeled loop body") }
+    ctx.transfers.push(.{ stopping: stopping, path: ctx.path, bindings: snapshot(ctx) })
+    ctx.path = "false"
+    smt.unit_term()
+}
+
+merge_transfers :: fn(ctx &Context, start u64, stopping bool) {
+    for item in ctx.transfers.as_slice().sub(start, ctx.transfers.len - start) {
+        if item.stopping != stopping { cont }
+        merge(
+            ctx
+            item.path
+            item.path
+            ctx.path
+            item.bindings.as_slice()
+            ctx.bindings.as_slice()
+        )
+        ctx.path = smt.disjoin(ctx.arena, ctx.path, item.path)
+    }
+}
+
+end_loop :: fn(ctx &Context, start u64) {
+    merge_transfers(ctx, start, true)
+    for item in ctx.transfers.as_slice().sub(start, ctx.transfers.len - start) {
+        values := item.bindings
+        values.destroy()
+    }
+    ctx.transfers.reset(start)
+}
+
 eval :: fn(ctx &Context, node u32) smt.Term {
     if node == hir.hir_none() or ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
     db := ctx.db
@@ -221,13 +1091,18 @@ eval :: fn(ctx &Context, node u32) smt.Term {
     }
     match kind {
         empty { ret smt.unit_term() }
-        block { ret block(ctx, node, false) }
+        block { ret block(ctx, node) }
         k_ret {
-            eval(ctx, left)
+            result := eval(ctx, left)
+            returning(ctx, node, result)
             ctx.path = "false"
             ret smt.unit_term()
         }
         k_if { ret condition(ctx, node, left, right, extra) }
+        k_while { ret while_loop(ctx, node, left, right) }
+        k_for { ret range_loop(ctx, node, left, right, extra) }
+        k_break { ret transfer(ctx, node, true) }
+        k_cont { ret transfer(ctx, node, false) }
         var, binding {
             value := eval(ctx, extra)
             if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
@@ -238,15 +1113,7 @@ eval :: fn(ctx &Context, node u32) smt.Term {
                     "binding requires an initialized value of a supported type"
                 )
             }
-            name := fmt(ctx.arena, "local_{}", .(node)).as_str()
-            ctx.setup.push_str(
-                fmt(
-                    ctx.arena
-                    "(define-fun {} () {} {})\n"
-                    .(name, smt.type_text(ctx.arena, shape), value.text)
-                ).as_str()
-            )
-            ctx.bind(left, smt.term(shape, name))
+            ctx.bind(left, ctx.define(value))
             ret smt.unit_term()
         }
         ident {
@@ -255,6 +1122,17 @@ eval :: fn(ctx &Context, node u32) smt.Term {
                 ret ctx.unsupported(node, "only local values and parameters can be referenced")
             }
             ret value
+        }
+        k_cmpt {
+            if db.has_const_val(node) {
+                value := functions.constant(
+                    ctx.arena
+                    smt.node_shape(db, db.get_node_type(node))
+                    db.get_const_val(node)
+                )
+                if value.shape.sort != smt.Sort.invalid { ret value }
+            }
+            ret ctx.unsupported(node, "comptime value has no supported representation")
         }
         lit_int {
             shape := smt.node_shape(db, db.get_node_type(node))
@@ -284,9 +1162,42 @@ eval :: fn(ctx &Context, node u32) smt.Term {
             ret ctx.unsupported(node, "unsupported unary operand")
         }
         binary_and, binary_or { ret logic(ctx, node, left, right, kind == Kind.binary_and) }
-        binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_gt, binary_lt_eq, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor {
-            ret binary(ctx, node, left, right, kind)
+        binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_gt, binary_lt_eq, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {
+            first := eval(ctx, left)
+            second := eval(ctx, right)
+            ret operation(ctx, node, first, second, hir.hir_kind_name(kind))
         }
+        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
+            ret assign(ctx, node, left, right, kind)
+        }
+        cast {
+            value := eval(ctx, left)
+            if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+            target := smt.node_shape(db, db.get_node_type(node))
+            if target.sort == smt.Sort.pointer and db.hir.kind(left) == Kind.lit_int and
+                db.hir.lhs(left) == 0 {
+                ret smt.term(target, memory.zero(ctx).text)
+            }
+            if target.sort == smt.Sort.pointer and value.shape.sort == smt.Sort.pointer {
+                ret smt.term(target, value.text)
+            }
+            if value.shape.sort != smt.Sort.integer or target.sort != smt.Sort.integer {
+                ret ctx.unsupported(node, "only integer casts are supported")
+            }
+            if db.hir.kind(left) == Kind.lit_int and db.hir.lhs(left) > 2147483647 {
+                ret smt.term(target, smt.bits(ctx.arena, db.hir.lhs(left) as u64, target.width))
+            }
+            ret smt.term(target, smt.resize(ctx.arena, value, target.width))
+        }
+        unary_deref {
+            base := eval(ctx, left)
+            if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+            ret memory.read(ctx, node, .{ region: base, index: memory.zero(ctx) })
+        }
+        call { ret call(ctx, node, left, right) }
+        member { ret member(ctx, node, left, right) }
+        struct_init { ret record_expr(ctx, node, left, right) }
+        k_match { ret match_expr(ctx, node, left, right) }
         index { ret index_expr(ctx, node, left, right) }
         array_init { ret array_expr(ctx, node, left) }
         else {
@@ -300,4 +1211,20 @@ eval :: fn(ctx &Context, node u32) smt.Term {
             )
         }
     }
+}
+
+returning :: fn(ctx &Context, node u32, result smt.Term) {
+    if ctx.stopped or ctx.path.eq("false") { ret }
+    if ctx.summarizing {
+        ctx.returned = if ctx.returned.shape.sort == smt.Sort.invalid { result } else {
+            choose(ctx, ctx.path, result, ctx.returned)
+        }
+        ret
+    }
+    if result.shape.sort == smt.Sort.pointer {
+        ctx.unsupported(node, "tracked pointers cannot escape the function")
+        ret
+    }
+    memory.no_leaks(ctx, ctx.db.get_hir_span(node).start)
+    ctx.postcondition(result)
 }

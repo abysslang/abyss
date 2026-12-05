@@ -1,0 +1,87 @@
+mem :: @import("std/mem")
+
+nonzero :: fn(input u32) u32 {
+    if input == 0 { ret 1 }
+    answer := 1
+    answer = input
+    answer
+}
+
+adjust :: fn(input u32) u32 { nonzero(input) }
+
+backed_by_contract :: fn(input u32) u32 {
+    --: requires input < 50
+    --: ensures result >= input
+    input + 1
+}
+
+divide_with_guard :: fn(input u32) u32 {
+    if input >= 50 { ret 0 }
+    42 / backed_by_contract(input)
+}
+
+divide :: fn(input u32) u32 {
+    42 / adjust(input)
+}
+
+checked_index :: fn(data Slice(u8), index u64) u8 {
+    if index >= data.len { ret 0 }
+    data[index]
+}
+
+walk :: fn(data Slice(u8)) u8 {
+    index: u64 = 0
+    last: u8 = 0
+    while index < data.len {
+        last = data[index]
+        index = index + 1
+    }
+    last
+}
+
+count_down :: fn(input i32) i32 {
+    --: ensures result == 0
+    remaining := if input < 0 { 0 } else { input }
+    while remaining > 0 {
+        remaining = remaining - 1
+    }
+    remaining
+}
+
+overshoot :: fn(input i32) i32 {
+    cursor := input
+    while cursor < 10 {
+        cursor = cursor + 2
+    }
+    cursor
+}
+
+inclusive :: fn(input i32) i32 {
+    cursor := input
+    while cursor <= 10 {
+        cursor = cursor + 1
+    }
+    cursor
+}
+
+recursive :: fn(outer, inner u32) u32 {
+    if inner > 0 { ret recursive(outer, inner - 1) }
+    if outer > 0 { ret recursive(outer - 1, 10) }
+    0
+}
+
+signed_recursion :: fn(input i32) i32 {
+    if input <= 0 { ret 0 }
+    recursive_value := signed_recursion(input - 1)
+    recursive_value
+}
+
+local_heap :: fn(input u8) u8 {
+    --: ensures result == 0 or result == input
+    buffer := mem.malloc(1)
+    if buffer == (0 as &u8) { ret 0 }
+    *buffer = input
+    result := *buffer
+    mem.free(buffer)
+    result
+}

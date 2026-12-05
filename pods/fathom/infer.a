@@ -1,0 +1,175 @@
+hir :: @import("compiler/hir")
+Kind :: hir.HirExprKind
+Nexus :: @import("compiler/nexus/nexus").Nexus
+smt :: @import("./smt")
+proof :: @import("./proof")
+annotations :: @import("./annotations")
+coverage :: @import("./coverage")
+
+pure :: fn(ctx &proof.Context, node u32, fuel &u32) bool {
+    if node == hir.hir_none() { ret true }
+    db := ctx.db
+    if *fuel == 0 or db.has_union_coerce(node) { ret false }
+    *fuel = *fuel - 1
+    left := db.hir.lhs(node)
+    right := db.hir.rhs(node)
+    extra := db.hir.extra(node)
+    match db.hir.kind(node) {
+        empty, ident, lit_int, lit_bool_true, lit_bool_false { true }
+        block {
+            if left != hir.hir_none() {
+                for child in db.get_list(left) {
+                    if not pure(ctx, child, fuel) { ret false }
+                }
+            }
+            true
+        }
+        var, binding { pure(ctx, extra, fuel) }
+        k_ret, unary_neg, unary_not, unary_bit_not { pure(ctx, left, fuel) }
+        cast {
+            smt.node_shape(db, db.get_node_type(node)).sort == smt.Sort.integer and
+                pure(ctx, left, fuel)
+        }
+        k_if { pure(ctx, left, fuel) and pure(ctx, right, fuel) and pure(ctx, extra, fuel) }
+        member {
+            sort := smt.node_shape(db, db.get_node_type(left)).sort
+            (sort == smt.Sort.record or sort == smt.Sort.slice) and pure(ctx, left, fuel)
+        }
+        index {
+            sort := smt.node_shape(db, db.get_node_type(left)).sort
+            (sort == smt.Sort.array or sort == smt.Sort.slice) and pure(ctx, left, fuel) and
+                pure(ctx, right, fuel)
+        }
+        call {
+            if db.hir.kind(left) != Kind.ident { ret false }
+            symbol := db.resolve_sym(db.get_hir_symbol(left))
+            if symbol == hir.hir_none() or symbol == ctx.contract.symbol or
+                db.sym_file(symbol) != ctx.file or
+                db.sym_tok_start(symbol) == hir.hir_none() or
+                db.is_mono_sym(symbol) { ret false }
+            function := db.get_fn_node(symbol)
+            if function == hir.hir_none() { ret false }
+            body := db.hir.extra(function)
+            if body == hir.hir_none() or db.get_hir_file(body) != ctx.file or
+                not transparent(ctx, body) { ret false }
+            if right != hir.hir_none() {
+                for arg in db.get_list(right) {
+                    if not pure(ctx, arg, fuel) { ret false }
+                }
+            }
+            pure(ctx, body, fuel)
+        }
+        binary_and, binary_or, binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_gt, binary_lt_eq, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {
+            pure(ctx, left, fuel) and pure(ctx, right, fuel)
+        }
+        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
+            db.hir.kind(left) == Kind.ident and pure(ctx, right, fuel)
+        }
+        else { false }
+    }
+}
+
+transparent :: fn(ctx &proof.Context, body u32) bool {
+    db := ctx.db
+    span := db.get_hir_span(body)
+    list := db.hir.lhs(body)
+    head := if list == hir.hir_none() { Slice(u32).empty() } else { db.get_list(list) }
+    first := if head.len == 0 { span.end } else { db.get_hir_span(head.get(0)).start }
+    for item in ctx.directives.as_slice() {
+        if item.offset < span.start { cont }
+        if item.offset >= span.end { break }
+        if item.offset >= first { ret false }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if not (kind.eq("requires") or kind.eq("ensures")) { ret false }
+    }
+    true
+}
+
+can_summarize :: fn(ctx &proof.Context, body u32) bool {
+    fuel: u32 = 64
+    transparent(ctx, body) and pure(ctx, body, &fuel)
+}
+
+recursive_progress :: fn(ctx &proof.Context, offset u32, next Slice(proof.Binding)) {
+    if ctx.inputs.len != next.len { ret }
+    progress := "false"
+    found := false
+    position := next.len
+    while position > 0 {
+        position = position - 1
+        old := ctx.inputs.get(position).value
+        new := next.get(position).value
+        if old.shape.sort != smt.Sort.integer or not smt.same(old.shape, new.shape) { cont }
+        found = true
+        less := smt.binary(ctx.arena, smt.compare("<", old.shape.signed), new.text, old.text)
+        equal := smt.binary(ctx.arena, "=", new.text, old.text)
+        progress = smt.disjoin(ctx.arena, less, smt.conjoin(ctx.arena, equal, progress))
+    }
+    if not found {
+        ctx.diagnostic(offset, "termination unproved", "recursive calls need a decreases clause")
+        ret
+    }
+    ctx.require(
+        offset
+        progress
+        "inferred recursive ranking may fail to decrease"
+        coverage.Property.termination
+    )
+}
+
+Order :: struct {
+    low       u32
+    high      u32
+    valid     bool
+    inclusive bool
+
+    of :: fn(db &Nexus, test u32) Self {
+        left := db.hir.lhs(test)
+        right := db.hir.rhs(test)
+        kind := db.hir.kind(test)
+        ascending := kind == Kind.binary_lt or kind == Kind.binary_lt_eq
+        descending := kind == Kind.binary_gt or kind == Kind.binary_gt_eq
+        if not (ascending or descending) or not scalar(db, left) or not scalar(db, right) {
+            ret .{ low: 0, high: 0, valid: false, inclusive: false }
+        }
+        .{
+            low: if ascending { left } else { right }
+            high: if ascending { right } else { left }
+            valid: true
+            inclusive: kind == Kind.binary_lt_eq or kind == Kind.binary_gt_eq
+        }
+    }
+}
+
+scalar :: fn(db &Nexus, node u32) bool {
+    kind := db.hir.kind(node)
+    if smt.node_shape(db, db.get_node_type(node)).sort != smt.Sort.integer { ret false }
+    if kind == Kind.ident or kind == Kind.lit_int { ret true }
+    if kind != Kind.member { ret false }
+    base := db.hir.lhs(node)
+    if db.hir.kind(base) != Kind.ident { ret false }
+    shape := smt.node_shape(db, db.get_node_type(base))
+    shape.sort == smt.Sort.slice or shape.sort == smt.Sort.record
+}
+
+guard_symbol :: fn(db &Nexus, node u32) u32 {
+    head := if db.hir.kind(node) == Kind.member { db.hir.lhs(node) } else { node }
+    db.get_hir_symbol(head)
+}
+
+unit_step :: fn(db &Nexus, node, symbol u32, upwards bool) bool {
+    if db.get_hir_symbol(db.hir.lhs(node)) != symbol { ret false }
+    value := db.hir.rhs(node)
+    operator := db.hir.kind(node)
+    if operator == Kind.binary_assign {
+        operator = db.hir.kind(value)
+        lhs := db.hir.lhs(value)
+        if db.hir.kind(lhs) != Kind.ident or db.get_hir_symbol(lhs) != symbol { ret false }
+        value = db.hir.rhs(value)
+        if operator != (if upwards { Kind.binary_add } else { Kind.binary_sub }) { ret false }
+    } else if operator != (if upwards { Kind.binary_assign_add } else { Kind.binary_assign_sub }) {
+        ret false
+    }
+    db.hir.kind(value) == Kind.lit_int and db.hir.lhs(value) == 1
+}

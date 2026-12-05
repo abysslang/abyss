@@ -1,0 +1,295 @@
+annotations :: @import("./annotations")
+smt :: @import("./smt")
+Arena :: @import("std/allocator").Arena
+Nexus :: @import("compiler/nexus/nexus").Nexus
+
+Binding :: struct {
+    symbol u32
+    name   Str
+    value  smt.Term
+}
+
+Node :: struct {
+    op    Str
+    left  u32
+    right u32
+}
+
+Parsed :: struct {
+    value smt.Term
+    safe  Str
+}
+
+missing :: fn() u32 { ~(0 as u32) }
+
+invalid :: fn() Parsed { .{ value: smt.invalid_term(), safe: "" } }
+
+total :: fn(term smt.Term) Parsed { .{ value: term, safe: "true" } }
+
+binding :: fn(bindings Slice(Binding), name Str) smt.Term {
+    cursor := bindings.len
+    while cursor != 0 {
+        cursor = cursor - 1
+        entry := bindings.get(cursor)
+        if entry.name.eq(name) { ret entry.value }
+    }
+    smt.invalid_term()
+}
+
+cast_shape :: fn(name Str) smt.Shape {
+    if name.len < 2 { ret smt.shape(smt.Sort.invalid) }
+    first := name.ptr[0]
+    if first != 'i' and first != 'u' { ret smt.shape(smt.Sort.invalid) }
+    size := name.sub(1, name.len - 1)
+    width: u32 = if size.eq("8") { 8 } else if size.eq("16") { 16 } else if size.eq("32") {
+        32
+    } else if size.eq("64") { 64 } else { 0 }
+    if width == 0 { ret smt.shape(smt.Sort.invalid) }
+    smt.integer_term(width, first == 'i')
+}
+
+power :: fn(op Str) u32 {
+    if op.eq("or") { ret 1 }
+    if op.eq("and") { ret 2 }
+    if smt.compare(op, false).len != 0 { ret 3 }
+    if op.eq("|") { ret 4 }
+    if op.eq("^") { ret 5 }
+    if op.eq("&") { ret 6 }
+    if op.eq("<<") or op.eq(">>") { ret 7 }
+    if op.eq("+") or op.eq("-") { ret 8 }
+    if op.eq("*") or op.eq("/") or op.eq("%") { ret 9 }
+    if op.eq("as") { ret 10 }
+    if op.eq(".") { ret 12 }
+    0
+}
+
+Parser :: struct {
+    words annotations.Words
+    token Str
+    nodes Vec(Node)
+
+    take :: fn(self &Self) Str {
+        previous := self.token
+        self.token = self.words.next()
+        previous
+    }
+
+    push :: fn(self &Self, op Str, left, right u32) u32 {
+        index := self.nodes.len as u32
+        self.nodes.push(.{ op: op, left: left, right: right })
+        index
+    }
+
+    expr :: fn(self &Self, min, depth u32) u32 {
+        if depth > 64 or self.token.len == 0 { ret missing() }
+        op := self.take()
+        left := if op.eq("(") {
+            inner := self.expr(1, depth + 1)
+            if not self.take().eq(")") { ret missing() }
+            inner
+        } else if op.eq("-") or op.eq("not") or op.eq("!") or op.eq("~") {
+            inner := self.expr(11, depth + 1)
+            if inner == missing() { ret missing() }
+            self.push(op, inner, missing())
+        } else if self.token.eq("(") and (op.eq("alive") or op.eq("init") or op.eq("disjoint")) {
+            self.take()
+            address := self.expr(1, depth + 1)
+            other := if op.eq("disjoint") {
+                if not self.take().eq(",") { ret missing() }
+                self.expr(1, depth + 1)
+            } else { missing() }
+            if not self.take().eq(")") or address == missing() or
+                (op.eq("disjoint") and other == missing()) { ret missing() }
+            self.push(op, address, other)
+        } else {
+            self.push(op, missing(), missing())
+        }
+        while left != missing() and power(self.token) >= min {
+            if self.nodes.len >= 128 { ret missing() }
+            next := self.take()
+            right := if next.eq("as") or next.eq(".") {
+                self.push(self.take(), missing(), missing())
+            } else {
+                self.expr(power(next) + 1, depth + 1)
+            }
+            if right == missing() { ret missing() }
+            left = self.push(next, left, right)
+        }
+        left
+    }
+}
+
+hint :: fn(db &Nexus, nodes Slice(Node), bindings Slice(Binding), id u32) smt.Shape {
+    node := nodes.get(id as u64)
+    if node.left == missing() { ret binding(bindings, node.op).shape }
+    if node.op.eq("as") { ret cast_shape(nodes.get(node.right as u64).op) }
+    if node.op.eq(".") {
+        base := hint(db, nodes, bindings, node.left)
+        ret smt.field_shape(db, base, nodes.get(node.right as u64).op)
+    }
+    if node.op.eq("not") or node.op.eq("!") or node.op.eq("and") or node.op.eq("or") or
+        node.op.eq("alive") or
+        node.op.eq("init") or
+        node.op.eq("disjoint") or
+        smt.compare(node.op, false).len != 0 { ret smt.shape(smt.Sort.boolean) }
+    first := hint(db, nodes, bindings, node.left)
+    if first.sort != smt.Sort.invalid or node.right == missing() { ret first }
+    hint(db, nodes, bindings, node.right)
+}
+
+literal :: fn(arena &Arena, ty smt.Shape, text Str) smt.Term {
+    number := annotations.decimal(text, ty.width, ty.signed)
+    if number.is_none() { ret smt.invalid_term() }
+    smt.term(ty, smt.bits(arena, number.unwrap(), ty.width))
+}
+
+eval :: fn(
+    arena &Arena
+    db &Nexus
+    nodes Slice(Node)
+    bindings Slice(Binding)
+    id u32
+    expected smt.Shape
+) Parsed {
+    node := nodes.get(id as u64)
+    op := node.op
+    inferred := hint(db, nodes, bindings, id)
+    ty := if inferred.sort == smt.Sort.integer { inferred } else if expected.sort ==
+        smt.Sort.integer {
+        expected
+    } else { smt.integer_term(32, true) }
+    if node.left == missing() {
+        if op.eq("true") or op.eq("false") { ret total(smt.boolean_term(op)) }
+        found := binding(bindings, op)
+        if found.shape.sort != smt.Sort.invalid { ret total(found) }
+        ret total(literal(arena, ty, op))
+    }
+    if op.eq("-") and node.right == missing() {
+        operand := nodes.get(node.left as u64)
+        if operand.left == missing() and operand.op.len != 0 and operand.op.ptr[0] >= '0' and
+            operand.op.ptr[0] <= '9' {
+            ret total(literal(arena, ty, smt.join_text(arena, "-", operand.op)))
+        }
+    }
+    if op.eq("as") {
+        target := cast_shape(nodes.get(node.right as u64).op)
+        arg := eval(arena, db, nodes, bindings, node.left, smt.shape(smt.Sort.invalid))
+        if target.sort != smt.Sort.integer or arg.value.shape.sort != smt.Sort.integer {
+            ret invalid()
+        }
+        ret .{ value: smt.term(target, smt.resize(arena, arg.value, target.width)), safe: arg.safe }
+    }
+    left_hint := hint(db, nodes, bindings, node.left)
+    operand_type := if left_hint.sort == smt.Sort.integer { left_hint } else if node.right !=
+        missing() {
+        other := hint(db, nodes, bindings, node.right)
+        if other.sort == smt.Sort.integer { other } else { ty }
+    } else { ty }
+    left := eval(arena, db, nodes, bindings, node.left, operand_type)
+    if left.value.shape.sort == smt.Sort.invalid { ret invalid() }
+    if op.eq("alive") or op.eq("init") or op.eq("disjoint") {
+        return_ghost := ghost(arena, db, nodes, bindings, node, left)
+        ret return_ghost
+    }
+    if op.eq(".") {
+        field := nodes.get(node.right as u64).op
+        ret .{ value: smt.field(arena, db, left.value, field), safe: left.safe }
+    }
+    if node.right == missing() {
+        if (op.eq("not") or op.eq("!")) and left.value.shape.sort == smt.Sort.boolean {
+            ret .{ value: smt.boolean_term(smt.negate(arena, left.value.text)), safe: left.safe }
+        }
+        if (op.eq("-") or op.eq("~")) and left.value.shape.sort == smt.Sort.integer {
+            name := if op.eq("-") { "bvneg" } else { "bvnot" }
+            ret .{
+                value: smt.term(left.value.shape, smt.unary(arena, name, left.value.text))
+                safe: left.safe
+            }
+        }
+        ret invalid()
+    }
+    right := eval(arena, db, nodes, bindings, node.right, operand_type)
+    if right.value.shape.sort == smt.Sort.invalid { ret invalid() }
+    safe := smt.conjoin(arena, left.safe, right.safe)
+    if op.eq("and") or op.eq("or") {
+        if left.value.shape.sort != smt.Sort.boolean or right.value.shape.sort != smt.Sort.boolean {
+            ret invalid()
+        }
+        skip := if op.eq("or") { left.value.text } else { smt.negate(arena, left.value.text) }
+        safe = smt.conjoin(arena, left.safe, smt.disjoin(arena, skip, right.safe))
+        ret .{
+            value: smt.boolean_term(smt.binary(arena, op, left.value.text, right.value.text))
+            safe: safe
+        }
+    }
+    comparison := smt.compare(op, left.value.shape.signed)
+    if comparison.len != 0 {
+        if not smt.same(left.value.shape, right.value.shape) or
+            (
+                left.value.shape.sort != smt.Sort.integer and
+                    not (
+                        (
+                            left.value.shape.sort == smt.Sort.boolean or
+                                left.value.shape.sort == smt.Sort.enumeration or
+                                left.value.shape.sort == smt.Sort.pointer
+                        ) and
+                            (op.eq("==") or op.eq("!="))
+                    )
+            ) { ret invalid() }
+        ret .{
+            value: smt.boolean_term(
+                smt.binary(arena, comparison, left.value.text, right.value.text)
+            )
+            safe: safe
+        }
+    }
+    result := smt.arithmetic(arena, op, left.value, right.value)
+    if result.shape.sort == smt.Sort.invalid { ret invalid() }
+    if op.eq("/") or op.eq("%") {
+        safe = smt.conjoin(arena, safe, smt.divisor_nonzero(arena, right.value))
+        safe = smt.conjoin(arena, safe, smt.division_in_range(arena, left.value, right.value))
+    }
+    .{ value: result, safe: safe }
+}
+
+ghost :: fn(
+    arena &Arena
+    db &Nexus
+    nodes Slice(Node)
+    bindings Slice(Binding)
+    node Node
+    left Parsed
+) Parsed {
+    heap := binding(bindings, "$heap")
+    if heap.shape.sort != smt.Sort.heap or left.value.shape.sort != smt.Sort.pointer {
+        ret invalid()
+    }
+    active := smt.unary(arena, "active", heap.text)
+    alive := smt.binary(arena, "select", active, left.value.text)
+    if node.op.eq("alive") { ret .{ value: smt.boolean_term(alive), safe: left.safe } }
+    if node.op.eq("init") {
+        ready := smt.unary(arena, "ready", heap.text)
+        row := smt.binary(arena, "select", ready, left.value.text)
+        first := smt.binary(arena, "select", row, smt.bits(arena, 0, 64))
+        ret .{ value: smt.boolean_term(smt.conjoin(arena, alive, first)), safe: left.safe }
+    }
+    right := eval(arena, db, nodes, bindings, node.right, smt.shape(smt.Sort.pointer))
+    if right.value.shape.sort != smt.Sort.pointer { ret invalid() }
+    different := smt.binary(arena, "distinct", left.value.text, right.value.text)
+    both := smt.conjoin(arena, alive, smt.binary(arena, "select", active, right.value.text))
+    .{
+        value: smt.boolean_term(smt.conjoin(arena, both, different))
+        safe: smt.conjoin(arena, left.safe, right.safe)
+    }
+}
+
+parse :: fn(arena &Arena, db &Nexus, words annotations.Words, bindings Slice(Binding)) Parsed {
+    parser: Parser = .{ words: words, token: "", nodes: Vec(Node).new() }
+    parser.take()
+    root := parser.expr(1, 0)
+    result := if root == missing() or parser.token.len != 0 { invalid() } else {
+        eval(arena, db, parser.nodes.as_slice(), bindings, root, smt.shape(smt.Sort.invalid))
+    }
+    parser.nodes.destroy()
+    result
+}

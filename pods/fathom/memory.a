@@ -1,0 +1,251 @@
+proof :: @import("./proof")
+smt :: @import("./smt")
+hir :: @import("compiler/hir")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+Arena :: @import("std/allocator").Arena
+fmt :: @import("std/fmt").fmt
+coverage :: @import("./coverage")
+platform :: @import("compiler/platform")
+
+Address :: struct {
+    region smt.Term
+    index  smt.Term
+}
+
+operation :: fn(db &Nexus, symbol u32) Str {
+    if symbol == hir.hir_none() or db.sym_file(symbol) >= db.file_paths.len as u32 { ret "" }
+    name := db.interner.get(db.sym_name(symbol))
+    if not (name.eq("malloc") or name.eq("free")) { ret "" }
+    path := db.get_file_path(db.sym_file(symbol))
+    prelude := db.get_file_path(db.std_prelude)
+    if path.ends_with("/mem.a") and prelude.ends_with("/prelude.a") and
+        path.sub(0, path.len - 5).eq(prelude.sub(0, prelude.len - 9)) {
+        ret name
+    }
+    ""
+}
+
+sites :: fn(db &Nexus, file u32) Vec(u32) {
+    offsets := Vec(u32).new()
+    for index in Range.new(0, db.hir.len() as i32) {
+        node := index as u32
+        kind := db.hir.kind(node)
+        if (kind != hir.HirExprKind.call and kind != hir.HirExprKind.unary_deref) or
+            db.get_hir_file(node) != file { cont }
+        if kind == hir.HirExprKind.call {
+            symbol := db.resolve_sym(db.get_hir_symbol(db.hir.lhs(node)))
+            if operation(db, symbol).len == 0 { cont }
+        }
+        offsets.push(db.get_hir_span(node).start)
+    }
+    offsets
+}
+
+begin :: fn(ctx &proof.Context) {
+    ctx.setup.push_str(
+        "(declare-datatype Heap ((heap (active (Array (_ BitVec 64) Bool)) (capacity (Array (_ BitVec 64) (_ BitVec 64))) (ready (Array (_ BitVec 64) (Array (_ BitVec 64) Bool))) (contents (Array (_ BitVec 64) (Array (_ BitVec 64) (_ BitVec 8)))))))\n"
+    )
+    initial := "(heap ((as const (Array (_ BitVec 64) Bool)) false) ((as const (Array (_ BitVec 64) (_ BitVec 64))) (_ bv0 64)) ((as const (Array (_ BitVec 64) (Array (_ BitVec 64) Bool))) ((as const (Array (_ BitVec 64) Bool)) false)) ((as const (Array (_ BitVec 64) (Array (_ BitVec 64) (_ BitVec 8)))) ((as const (Array (_ BitVec 64) (_ BitVec 8))) (_ bv0 8))))"
+    state := ctx.define(smt.term(smt.shape(smt.Sort.heap), initial))
+    ctx.bindings.push(.{ symbol: hir.hir_none(), name: "$heap", value: state })
+}
+
+state :: fn(ctx &proof.Context) smt.Term { ctx.bindings.get(ctx.inputs.len).value }
+
+save :: fn(ctx &proof.Context, active, capacity, ready, bytes Str) {
+    next := fmt(ctx.arena, "(heap {} {} {} {})", .(active, capacity, ready, bytes)).as_str()
+    ctx.bindings.ptr_at(ctx.inputs.len).value = ctx.define(smt.term(smt.shape(smt.Sort.heap), next))
+}
+
+select :: fn(arena &Arena, map, key Str) Str { smt.binary(arena, "select", map, key) }
+
+store :: fn(arena &Arena, map, key, value Str) Str {
+    fmt(arena, "(store {} {} {})", .(map, key, value)).as_str()
+}
+
+part :: fn(ctx &proof.Context, name Str) Str { smt.unary(ctx.arena, name, state(ctx).text) }
+
+live :: fn(ctx &proof.Context, region Str) Str { select(ctx.arena, part(ctx, "active"), region) }
+
+zero :: fn(ctx &proof.Context) smt.Term {
+    smt.term(smt.integer_term(64, false), smt.bits(ctx.arena, 0, 64))
+}
+
+has_frame :: fn(ctx &proof.Context, node u32) bool {
+    if ctx.contract.heap { ret true }
+    ctx.unsupported(node, "memory operations require '--: modifies heap'")
+    false
+}
+
+can_write :: fn(ctx &proof.Context, node u32) bool {
+    if not has_frame(ctx, node) { ret false }
+    db := ctx.db
+    location := db.get_hir_span(node)
+    for index in Range.new(0, db.hir.len() as i32) {
+        id := index as u32
+        kind := db.hir.kind(id)
+        if (kind != hir.HirExprKind.k_while and kind != hir.HirExprKind.k_for) or
+            db.get_hir_file(id) != ctx.file { cont }
+        span := db.get_hir_span(id)
+        if location.start >= span.start and location.start < span.end {
+            ctx.unsupported(node, "loop bodies cannot change ownership or write memory")
+            ret false
+        }
+    }
+    true
+}
+
+allocate :: fn(ctx &proof.Context, node u32, size smt.Term) smt.Term {
+    if not can_write(ctx, node) { ret smt.invalid_term() }
+    if not smt.same(size.shape, smt.integer_term(64, false)) {
+        ret ctx.unsupported(node, "allocator size must be a u64")
+    }
+    id := smt.bits(ctx.arena, ctx.serial as u64 + 1, 64)
+    success := ctx.fresh("allocation_succeeds", smt.shape(smt.Sort.boolean))
+    ctx.regions.push(id)
+    save(
+        ctx
+        store(ctx.arena, part(ctx, "active"), id, success.text)
+        store(ctx.arena, part(ctx, "capacity"), id, size.text)
+        part(ctx, "ready")
+        part(ctx, "contents")
+    )
+    pointer := smt.integer_term(8, false)
+    pointer.sort = smt.Sort.pointer
+    smt.term(
+        pointer
+        fmt(ctx.arena, "(ite {} {} {})", .(success.text, id, zero(ctx).text)).as_str()
+    )
+}
+
+release :: fn(ctx &proof.Context, node u32, value smt.Term) smt.Term {
+    if not can_write(ctx, node) { ret smt.invalid_term() }
+    if value.shape.sort != smt.Sort.pointer {
+        ret ctx.unsupported(node, "free requires a tracked pointer")
+    }
+    null := smt.binary(ctx.arena, "=", value.text, zero(ctx).text)
+    ctx.require(
+        ctx.db.get_hir_span(node).start
+        smt.disjoin(ctx.arena, null, live(ctx, value.text))
+        "invalid free: region may already have been freed"
+        coverage.Property.memory
+    )
+    if not ctx.stopped {
+        save(
+            ctx
+            store(ctx.arena, part(ctx, "active"), value.text, "false")
+            part(ctx, "capacity")
+            part(ctx, "ready")
+            part(ctx, "contents")
+        )
+    }
+    smt.unit_term()
+}
+
+check_address :: fn(ctx &proof.Context, node u32, address Address) Str {
+    if not has_frame(ctx, node) { ret "" }
+    if address.region.shape.sort != smt.Sort.pointer or
+        address.index.shape.sort != smt.Sort.integer {
+        ctx.unsupported(node, "byte memory requires a tracked pointer and an integer offset")
+        ret ""
+    }
+    offset := ctx.db.get_hir_span(node).start
+    pointer := address.region.text
+    width := address.region.shape.width
+    if width > 8 and ctx.db.target_arch != platform.host_arch() {
+        ctx.unsupported(node, "typed heap access requires the host target")
+        ret ""
+    }
+    size := smt.bits(ctx.arena, (width / 8) as u64, 64)
+    not_null := smt.binary(ctx.arena, "distinct", pointer, zero(ctx).text)
+    ctx.require(offset, not_null, "null pointer access", coverage.Property.memory)
+    ctx.require(
+        offset
+        live(ctx, pointer)
+        "use after free: region may no longer be alive"
+        coverage.Property.memory
+    )
+    index := smt.index_bits(ctx.arena, address.index)
+    limit := select(ctx.arena, part(ctx, "capacity"), pointer)
+    limit_elements := if width == 8 { limit } else { smt.binary(ctx.arena, "bvudiv", limit, size) }
+    ctx.require(
+        offset
+        smt.in_bounds(ctx.arena, address.index, limit_elements)
+        "memory access can be out of bounds"
+        coverage.Property.memory
+    )
+    if ctx.stopped { ret "" }
+    if width == 8 { index } else { smt.binary(ctx.arena, "bvmul", index, size) }
+}
+
+byte_at :: fn(ctx &proof.Context, base Str, offset u32) Str {
+    if offset == 0 { ret base }
+    smt.binary(ctx.arena, "bvadd", base, smt.bits(ctx.arena, offset as u64, 64))
+}
+
+read :: fn(ctx &proof.Context, node u32, address Address) smt.Term {
+    index := check_address(ctx, node, address)
+    if ctx.stopped { ret smt.invalid_term() }
+    ready := select(ctx.arena, part(ctx, "ready"), address.region.text)
+    bytes := select(ctx.arena, part(ctx, "contents"), address.region.text)
+    claim := "true"
+    value := ""
+    width := address.region.shape.width
+    for offset in Range.new(0, (width / 8) as i32) {
+        slot := byte_at(ctx, index, offset as u32)
+        claim = smt.conjoin(ctx.arena, claim, select(ctx.arena, ready, slot))
+        byte := select(ctx.arena, bytes, slot)
+        value = if offset == 0 { byte } else { smt.binary(ctx.arena, "concat", byte, value) }
+    }
+    ctx.require(
+        ctx.db.get_hir_span(node).start
+        claim
+        "read of uninitialized memory"
+        coverage.Property.memory
+    )
+    smt.term(smt.integer_term(width, address.region.shape.signed), value)
+}
+
+write :: fn(ctx &proof.Context, node u32, address Address, value smt.Term) smt.Term {
+    if not can_write(ctx, node) { ret smt.invalid_term() }
+    width := address.region.shape.width
+    if not smt.same(value.shape, smt.integer_term(width, address.region.shape.signed)) {
+        ret ctx.unsupported(node, "store value must match the pointer's integer element type")
+    }
+    index := check_address(ctx, node, address)
+    if ctx.stopped { ret smt.invalid_term() }
+    pointer := address.region.text
+    initialized := part(ctx, "ready")
+    contents := part(ctx, "contents")
+    ready := select(ctx.arena, initialized, pointer)
+    bytes := select(ctx.arena, contents, pointer)
+    for offset in Range.new(0, (width / 8) as i32) {
+        slot := byte_at(ctx, index, offset as u32)
+        byte := if width == 8 { value.text } else {
+            smt.extract(ctx.arena, value.text, offset as u32 * 8, 8)
+        }
+        ready = store(ctx.arena, ready, slot, "true")
+        bytes = store(ctx.arena, bytes, slot, byte)
+    }
+    save(
+        ctx
+        part(ctx, "active")
+        part(ctx, "capacity")
+        store(ctx.arena, initialized, pointer, ready)
+        store(ctx.arena, contents, pointer, bytes)
+    )
+    value
+}
+
+no_leaks :: fn(ctx &proof.Context, offset u32) {
+    if ctx.stopped or not ctx.contract.heap or ctx.path.eq("false") { ret }
+    for region in ctx.regions.as_slice() {
+        ctx.require(
+            offset
+            smt.negate(ctx.arena, live(ctx, region))
+            "memory leak: region is still alive on return"
+            coverage.Property.memory
+        )
+        if ctx.stopped { break }
+    }
+}

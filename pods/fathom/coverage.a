@@ -1,0 +1,131 @@
+terminal :: @import("std/sys/terminal")
+
+Status :: enum {
+    proved
+    refuted
+    unknown
+}
+
+Property :: enum {
+    general
+    memory
+    termination
+    logic
+}
+
+Unit :: struct {
+    symbol    u32
+    file      Str
+    name      Str
+    line      u32
+    instance  Str
+    status    Status
+    property  Property
+    specified bool
+    reason    Str
+}
+
+Edge :: struct {
+    from u32
+    to   u32
+    node u32
+}
+
+dependencies :: fn(units &Vec(Unit), edges Slice(Edge)) {
+    unknown := HashSet(u32).new()
+    known := HashSet(u32).new()
+    for unit in units.as_slice() {
+        known.insert(unit.symbol)
+        if unit.status != Status.proved { unknown.insert(unit.symbol) }
+    }
+    changed := edges.len != 0
+    while changed {
+        changed = false
+        for edge in edges {
+            if (not known.contains(edge.to) or unknown.contains(edge.to)) and
+                not unknown.contains(edge.from) {
+                unknown.insert(edge.from)
+                changed = true
+            }
+        }
+    }
+    for index in Range.new(0, units.len as i32) {
+        unit := units.ptr_at(index as u64)
+        if unit.status == Status.proved and unknown.contains(unit.symbol) {
+            unit.status = Status.unknown
+            unit.property = Property.general
+            unit.reason = "a required callee was not verified"
+        }
+    }
+    known.destroy()
+    unknown.destroy()
+}
+
+label :: fn(status Status, color bool) Str {
+    match status {
+        proved { if color { "\x1b[32mproved\x1b[0m" } else { "proved" } }
+        refuted { if color { "\x1b[31mrefuted\x1b[0m" } else { "refuted" } }
+        unknown { if color { "\x1b[33munknown\x1b[0m" } else { "unknown" } }
+    }
+}
+
+property_label :: fn(unit Unit, property Property, color bool) Str {
+    if unit.status == Status.proved {
+        if property == Property.logic and not unit.specified { ret "unspecified" }
+        ret label(Status.proved, color)
+    }
+    label(if unit.property == property { unit.status } else { Status.unknown }, color)
+}
+
+tally :: fn(name Str, count, total u64) {
+    if total == 0 {
+        printf("  {}: no functions\n", .(name))
+        ret
+    }
+    printf("  {}: {}/{} proved ({}%)\n", .(name, count, total, count * 100 / total))
+}
+
+show :: fn(units Slice(Unit), detailed bool) {
+    memory: u64 = 0
+    termination: u64 = 0
+    specified: u64 = 0
+    logic: u64 = 0
+    refuted: u64 = 0
+    unknown: u64 = 0
+    color := terminal.supports_color(1)
+    for unit in units {
+        if unit.specified { specified = specified + 1 }
+        match unit.status {
+            proved {
+                memory = memory + 1
+                termination = termination + 1
+                if unit.specified { logic = logic + 1 }
+            }
+            refuted { refuted = refuted + 1, {} }
+            unknown { unknown = unknown + 1, {} }
+        }
+        if detailed {
+            name := if unit.instance.len == 0 { unit.name } else { unit.instance }
+            printf(
+                "{}:{} {}: memory {}, termination {}, logic {}\n"
+                .(
+                    unit.file
+                    unit.line
+                    name
+                    property_label(unit, Property.memory, color)
+                    property_label(unit, Property.termination, color)
+                    property_label(unit, Property.logic, color)
+                )
+            )
+            if unit.reason.len != 0 { printf("  {}\n", .(unit.reason)) }
+        }
+    }
+    print("Fathom coverage")
+    tally("Memory safety", memory, units.len)
+    tally("Termination", termination, units.len)
+    tally("Declared logic", logic, specified)
+    printf(
+        "  {} without checked logic specifications; {} refuted; {} unknown\n"
+        .(units.len - specified, refuted, unknown)
+    )
+}

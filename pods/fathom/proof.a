@@ -2,9 +2,11 @@ nexus :: @import("compiler/nexus/nexus")
 z3 :: @import("../z3")
 smt :: @import("./smt")
 annotations :: @import("./annotations")
+expressions :: @import("./expressions")
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 fmt :: @import("std/fmt").fmt
+coverage :: @import("./coverage")
 
 Report :: struct {
     checked   u32
@@ -12,12 +14,37 @@ Report :: struct {
     failed    u32
     functions u32
     messages  String
+    units     Vec(coverage.Unit)
+
+    destroy :: fn(self &Self) { self.units.destroy() }
 }
 
-Binding :: struct {
+Binding :: expressions.Binding
+
+Header :: struct {
+    start u32
+    end   u32
+}
+
+ContractMode :: enum {
+    entry
+    call
+    returns
+    summary
+}
+
+Contract :: struct {
+    region Header
     symbol u32
-    name   Str
-    value  smt.Term
+    rank   smt.Term
+    heap   bool
+}
+
+Edge :: coverage.Edge
+Transfer :: struct {
+    stopping bool
+    path     Str
+    bindings Vec(Binding)
 }
 
 Query :: struct {
@@ -26,20 +53,39 @@ Query :: struct {
 }
 
 Context :: struct {
-    db         &nexus.Nexus
-    file       u32
-    arena      &Arena
-    solver     &z3.Solver
-    report     &Report
-    directives &Vec(annotations.Directive)
-    bindings   Vec(Binding)
-    setup      String
-    path       Str
-    stopped    bool
+    db          &nexus.Nexus
+    file        u32
+    arena       &Arena
+    solver      &z3.Solver
+    report      &Report
+    directives  &Vec(annotations.Directive)
+    bindings    Vec(Binding)
+    inputs      Vec(Binding)
+    edges       Vec(Edge)
+    sorts       HashSet(u32)
+    regions     Vec(Str)
+    transfers   Vec(Transfer)
+    loop_depth  u32
+    summarizing bool
+    returned    smt.Term
+    setup       String
+    path        Str
+    stopped     bool
+    status      coverage.Status
+    property    coverage.Property
+    specified   bool
+    reason      Str
+    instance    Str
+    contract    Contract
+    serial      u32
 
     diagnostic :: fn(self &Self, offset u32, kind, message Str) {
         self.report.failed = self.report.failed + 1
         self.stopped = true
+        self.status = if kind.eq("counterexample") { coverage.Status.refuted } else {
+            coverage.Status.unknown
+        }
+        self.reason = message
         source := self.db.get_file_source(self.file)
         pos := nexus.calc_pos(source, offset)
         path := self.db.get_file_path(self.file)
@@ -50,6 +96,23 @@ Context :: struct {
                 .(path, pos.line, pos.col, kind, message)
             ).as_str()
         )
+        if self.instance.len != 0 {
+            self.report.messages.push_str(
+                fmt(self.report.messages.arena, "  Instance: {}\n", .(self.instance)).as_str()
+            )
+        }
+        if offset < source.len as u32 {
+            start := offset as u64
+            end := start
+            while start > 0 and source.ptr[start - 1] != '\n' { start = start - 1 }
+            while end < source.len and source.ptr[end] != '\n' { end = end + 1 }
+            excerpt := source.sub(start, end - start)
+            if excerpt.len <= 160 {
+                self.report.messages.push_str(
+                    fmt(self.report.messages.arena, "  | {}\n", .(excerpt)).as_str()
+                )
+            }
+        }
     }
 
     unsupported :: fn(self &Self, node u32, message Str) smt.Term {
@@ -58,7 +121,10 @@ Context :: struct {
     }
 
     lookup :: fn(self &Self, symbol u32) smt.Term {
-        for binding in self.bindings.as_slice() {
+        index := self.bindings.len
+        while index != 0 {
+            index = index - 1
+            binding := self.bindings.get(index)
             if binding.symbol == symbol { ret binding.value }
         }
         smt.invalid_term()
@@ -80,17 +146,50 @@ Context :: struct {
         self.bindings.push(.{ symbol: symbol, name: name, value: value })
     }
 
+    fresh :: fn(self &Self, prefix Str, shape smt.Shape) smt.Term {
+        self.declare(shape)
+        name := fmt(self.arena, "{}_{}", .(prefix, self.serial)).as_str()
+        self.serial = self.serial + 1
+        self.setup.push_str(
+            fmt(
+                self.arena
+                "(declare-const {} {})\n"
+                .(name, smt.type_text(self.arena, shape))
+            ).as_str()
+        )
+        smt.term(shape, name)
+    }
+
+    define :: fn(self &Self, value smt.Term) smt.Term {
+        self.declare(value.shape)
+        name := fmt(self.arena, "local_{}", .(self.serial)).as_str()
+        self.serial = self.serial + 1
+        self.setup.push_str(
+            fmt(
+                self.arena
+                "(define-fun {} () {} {})\n"
+                .(name, smt.type_text(self.arena, value.shape), value.text)
+            ).as_str()
+        )
+        smt.term(value.shape, name)
+    }
+
     parameter :: fn(self &Self, node, ty u32) {
         shape := smt.node_shape(self.db, ty)
         sort := smt.type_text(self.arena, shape)
-        if sort.len == 0 {
+        if sort.len == 0 or shape.sort == smt.Sort.pointer {
             self.unsupported(node, "parameter type is outside the Fathom subset")
             ret
         }
+        self.declare(shape)
         name := self.db.interner.get(self.db.hir.lhs(node))
         symbol := fmt(self.arena, "arg_{}", .(name)).as_str()
         self.setup.push_str(fmt(self.arena, "(declare-const {} {})\n", .(symbol, sort)).as_str())
         self.bind(node, smt.term(shape, symbol))
+    }
+
+    declare :: fn(self &Self, shape smt.Shape) {
+        smt.declare(&self.setup, self.db, &self.sorts, shape)
     }
 
     query :: fn(self &Self, condition, suffix Str) Query {
@@ -132,8 +231,21 @@ Context :: struct {
         }
     }
 
+    implies :: fn(self &Self, claim Str) bool {
+        if claim.eq("true") or self.path.eq("false") { ret true }
+        result := self.query(smt.conjoin(self.arena, self.path, smt.negate(self.arena, claim)), "")
+        if result.error.is_some() { ret false }
+        status := result.reply.status()
+        status.is_some() and status.unwrap() == z3.Status.unsat
+    }
+
     prove :: fn(self &Self, offset u32, claim, message Str) {
+        self.require(offset, claim, message, coverage.Property.general)
+    }
+
+    require :: fn(self &Self, offset u32, claim, message Str, property coverage.Property) {
         if self.stopped or self.path.eq("false") { ret }
+        self.property = property
         self.report.checked = self.report.checked + 1
         counterexample := smt.conjoin(self.arena, self.path, smt.negate(self.arena, claim))
         reply := self.query(counterexample, "")
@@ -158,14 +270,47 @@ Context :: struct {
             ret
         }
         self.diagnostic(offset, "counterexample", message)
-        model := self.query(counterexample, "(get-model)\n")
+        values := String.new(self.arena)
+        values.push_str("(get-value (")
+        count: u32 = 0
+        for input in self.inputs.as_slice() {
+            if input.value.shape.sort == smt.Sort.slice and input.value.text.starts_with("arg_") {
+                values.push_str(smt.slice_part(self.arena, input.value, 1))
+                values.push_str(" ")
+                count = count + 1
+                cont
+            }
+            if input.value.shape.sort != smt.Sort.integer and
+                input.value.shape.sort != smt.Sort.boolean { cont }
+            if not input.value.text.starts_with("arg_") { cont }
+            values.push_str(input.value.text)
+            values.push_str(" ")
+            count = count + 1
+        }
+        for binding in self.bindings.as_slice() {
+            if binding.value.shape.sort != smt.Sort.pointer or
+                not binding.value.text.starts_with("local_") { cont }
+            values.push_str(binding.value.text)
+            values.push_str(" ")
+            count = count + 1
+        }
+        values.push_str("))\n")
+        model := self.query(
+            counterexample
+            if count != 0 { values.as_str() } else { "(get-model)\n" }
+        )
         if model.error.is_none() {
             response := model.reply
-            if response.ok() and response.stdout.starts_with("sat\n") {
+            prefix: u64 = if response.stdout.starts_with("sat\r\n") {
+                5
+            } else if response.stdout.starts_with("sat\n") { 4 } else { 0 }
+            if response.ok() and prefix != 0 {
                 self.report.messages.push_str(
                     "  Concrete inputs (arg_ names, bit-vector values):\n"
                 )
-                self.report.messages.push_str(response.stdout.sub(4, response.stdout.len - 4))
+                self.report.messages.push_str(
+                    response.stdout.sub(prefix, response.stdout.len - prefix)
+                )
                 ret
             }
         }
@@ -197,78 +342,192 @@ Context :: struct {
         self.solver_error(offset, reply)
     }
 
-    predicate :: fn(self &Self, words &annotations.Words) Str {
-        first := words.next()
-        op := words.next()
-        if op.len == 0 {
-            if first.eq("true") or first.eq("false") { ret first }
-            value := self.named(first)
-            ret if value.shape.sort == smt.Sort.boolean { value.text } else { "" }
+    clause :: fn(self &Self, offset u32, words annotations.Words, scope Slice(Binding)) smt.Term {
+        parsed := expressions.parse(self.arena, self.db, words, scope)
+        if parsed.value.shape.sort == smt.Sort.invalid or parsed.value.shape.sort == smt.Sort.unit {
+            self.diagnostic(offset, "invalid annotation", "expected a well-typed proof expression")
+            ret smt.invalid_term()
         }
-        left := self.named(first)
-        rhs := words.next()
-        if rhs.len == 0 or words.next().len != 0 { ret "" }
-        op_name := smt.compare(op, left.shape.signed)
-        if op_name.len == 0 { ret "" }
-        if left.shape.sort == smt.Sort.boolean {
-            if not (op.eq("==") or op.eq("!=")) { ret "" }
-            right := self.named(rhs)
-            text := if rhs.eq("true") or rhs.eq("false") { rhs } else if right.shape.sort ==
-                smt.Sort.boolean { right.text } else { "" }
-            if text.len != 0 { ret smt.binary(self.arena, op_name, left.text, text) }
-            ret ""
+        if not parsed.safe.eq("true") {
+            self.prove(offset, parsed.safe, "annotation arithmetic can be undefined")
         }
-        if left.shape.sort != smt.Sort.integer { ret "" }
-        right := self.named(rhs)
-        if smt.same(left.shape, right.shape) {
-            ret smt.binary(self.arena, op_name, left.text, right.text)
-        }
-        numeric := annotations.decimal(rhs, left.shape.width, left.shape.signed)
-        if numeric.is_none() { ret "" }
-        text := smt.bits(self.arena, numeric.unwrap(), left.shape.width)
-        smt.binary(self.arena, op_name, left.text, text)
+        parsed.value
     }
 
-    directives_between :: fn(self &Self, begin, end u32, entry bool) {
+    header :: fn(
+        self &Self
+        region Header
+        mode ContractMode
+        scope Slice(Binding)
+        offset u32
+    ) smt.Term {
         requires := Maybe(u32).none()
-        allow_requires := entry
+        rank := smt.invalid_term()
         for index in Range.new(0, self.directives.len as i32) {
-            directive := self.directives.ptr_at(index as u64)
-            if directive.used or directive.offset < begin { cont }
-            if directive.offset >= end { break }
-            directive.used = true
-            if self.stopped { cont }
-            words: annotations.Words = .{ text: directive.text, at: 0 }
+            item := self.directives.ptr_at(index as u64)
+            if item.offset < region.start { cont }
+            if item.offset >= region.end or self.stopped { break }
+            words: annotations.Words = .{ text: item.text, at: 0 }
             kind := words.next()
-            if kind.eq("requires") and allow_requires and not self.path.eq("false") {
-                predicate := self.predicate(&words)
-                if predicate.len != 0 {
-                    self.path = smt.conjoin(self.arena, self.path, predicate)
-                    requires = Maybe(u32).some(directive.offset)
-                    cont
+            if kind.eq("assert") { break }
+            is_pre := kind.eq("requires")
+            is_post := kind.eq("ensures")
+            is_rank := kind.eq("decreases")
+            frame := kind.eq("modifies")
+            if not (is_pre or is_post or is_rank or frame) { break }
+            if mode == ContractMode.entry { item.used = true }
+            if frame and mode == ContractMode.entry {
+                if self.contract.heap or not words.next().eq("heap") or words.next().len != 0 {
+                    self.diagnostic(
+                        item.offset
+                        "invalid annotation"
+                        "expected a single 'modifies heap' clause"
+                    )
+                    break
                 }
-            } else if kind.eq("assert") {
-                allow_requires = false
-                predicate := self.predicate(&words)
-                if predicate.len != 0 {
-                    if requires.is_some() {
-                        self.consistent(requires.unwrap())
-                        requires = Maybe(u32).none()
-                    }
-                    self.prove(
-                        directive.offset
-                        predicate
-                        fmt(self.arena, "assertion can fail: --:{}", .(directive.text)).as_str()
+                self.contract.heap = true
+            }
+            if is_pre and (mode == ContractMode.entry or mode == ContractMode.call) {
+                loc := if mode == ContractMode.entry { item.offset } else { offset }
+                value := self.clause(loc, words, scope)
+                if self.stopped { break }
+                if value.shape.sort != smt.Sort.boolean {
+                    self.diagnostic(
+                        loc
+                        "invalid annotation"
+                        "requires expects a Boolean expression"
+                    )
+                    break
+                }
+                if mode == ContractMode.entry {
+                    self.path = smt.conjoin(self.arena, self.path, value.text)
+                    requires = Maybe(u32).some(loc)
+                    {}
+                } else {
+                    self.prove(loc, value.text, "callee precondition can fail")
+                }
+            }
+            if is_post and (mode == ContractMode.returns or mode == ContractMode.summary) {
+                loc := if mode == ContractMode.returns { item.offset } else { offset }
+                value := self.clause(loc, words, scope)
+                if self.stopped { break }
+                if value.shape.sort != smt.Sort.boolean {
+                    self.diagnostic(
+                        loc
+                        "invalid annotation"
+                        "ensures expects a Boolean expression"
+                    )
+                    break
+                }
+                if mode == ContractMode.returns {
+                    self.require(loc, value.text, "postcondition can fail", coverage.Property.logic)
+                } else {
+                    self.path = smt.conjoin(self.arena, self.path, value.text)
+                    {}
+                }
+            }
+            if is_post and mode == ContractMode.entry { self.specified = true }
+        }
+        if requires.is_some() and not self.stopped { self.consistent(requires.unwrap()) }
+        if mode == ContractMode.entry or mode == ContractMode.call {
+            for item in self.directives.as_slice() {
+                if item.offset < region.start { cont }
+                if item.offset >= region.end or self.stopped { break }
+                words: annotations.Words = .{ text: item.text, at: 0 }
+                kind := words.next()
+                if not (
+                    kind.eq("requires") or kind.eq("ensures") or kind.eq("decreases") or
+                        kind.eq("modifies")
+                ) { break }
+                if not kind.eq("decreases") { cont }
+                loc := if mode == ContractMode.entry { item.offset } else { offset }
+                if rank.shape.sort != smt.Sort.invalid {
+                    self.diagnostic(
+                        loc
+                        "invalid annotation"
+                        "only one function decreases clause is supported"
+                    )
+                    break
+                }
+                rank = self.clause(loc, words, scope)
+                if self.stopped { break }
+                self.nonnegative(loc, rank)
+            }
+        }
+        rank
+    }
+
+    nonnegative :: fn(self &Self, offset u32, rank smt.Term) {
+        if rank.shape.sort != smt.Sort.integer {
+            self.diagnostic(offset, "invalid annotation", "decreases expects an integer expression")
+            ret
+        }
+        if rank.shape.signed {
+            zero := smt.bits(self.arena, 0, rank.shape.width)
+            self.require(
+                offset
+                smt.binary(self.arena, "bvsge", rank.text, zero)
+                "ranking expression can be negative"
+                coverage.Property.termination
+            )
+        }
+    }
+
+    decreasing :: fn(self &Self, offset u32, old, next smt.Term) {
+        if self.stopped { ret }
+        if old.shape.sort != smt.Sort.integer or not smt.same(old.shape, next.shape) {
+            self.diagnostic(
+                offset
+                "termination unproved"
+                "expected a compatible decreases clause"
+            )
+            ret
+        }
+        relation := smt.compare("<", old.shape.signed)
+        self.require(
+            offset
+            smt.binary(self.arena, relation, next.text, old.text)
+            "ranking expression may fail to decrease"
+            coverage.Property.termination
+        )
+    }
+
+    postcondition :: fn(self &Self, result smt.Term) {
+        if self.stopped or self.path.eq("false") { ret }
+        scope := Vec(Binding).new()
+        for binding in self.inputs.as_slice() { scope.push(binding) }
+        scope.push(.{ symbol: 0, name: "result", value: result })
+        self.header(self.contract.region, ContractMode.returns, scope.as_slice(), 0)
+        scope.destroy()
+    }
+
+    directives_between :: fn(self &Self, begin, end u32) {
+        for index in Range.new(0, self.directives.len as i32) {
+            item := self.directives.ptr_at(index as u64)
+            if item.used or item.offset < begin { cont }
+            if item.offset >= end { break }
+            item.used = true
+            if self.stopped { cont }
+            words: annotations.Words = .{ text: item.text, at: 0 }
+            if words.next().eq("assert") {
+                self.specified = true
+                value := self.clause(item.offset, words, self.bindings.as_slice())
+                if self.stopped { cont }
+                if value.shape.sort == smt.Sort.boolean {
+                    self.require(
+                        item.offset
+                        value.text
+                        fmt(self.arena, "assertion can fail: --:{}", .(item.text)).as_str()
+                        coverage.Property.logic
                     )
                     cont
                 }
             }
             self.diagnostic(
-                directive.offset
+                item.offset
                 "invalid annotation"
-                "expected 'requires' at function entry or 'assert' between statements, with a Boolean name or scalar comparison"
+                "expected a Boolean assert between statements"
             )
         }
-        if requires.is_some() and not self.stopped { self.consistent(requires.unwrap()) }
     }
 }

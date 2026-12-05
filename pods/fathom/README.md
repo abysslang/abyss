@@ -1,33 +1,111 @@
 # Fathom
 
-Fathom checks selected proof obligations in Abyss programs. It embeds the Abyss frontend, so parsing and type checking produce the compiler's usual diagnostics. After type checking, Fathom walks typed HIR and uses the Z3 pod to look for inputs that violate each obligation. No compiler phase or syntax option is required.
+Fathom embeds the Abyss frontend and checks proof obligations over typed HIR with Z3. The compiler still treats proof directives as comments. Fathom supplies the source location and a concrete solver model for a failed obligation. Malformed directives, unsupported code, solver errors, and inconclusive results fail verification.
 
 ```sh
 ./abyss b-fathom
 ./fathom path/to/source.a
+./fathom --coverage path/to/source.a
+./fathom --project --coverage path/to/src
 ./abyss test-fathom
 ```
 
-Build from the Abyss checkout. The standalone checker needs Z3 on Linux. Set `FATHOM_Z3` to use a specific executable. The default solver budget is 3000 ms per query; change it with `--timeout-ms`. Like `abyssc`, Fathom needs the Abyss standard library when it opens a source file.
+Fathom is included in Linux and Windows release bundles and is installed from a checkout by `./abyss install`. Install Z3 separately, then put it on PATH or set `FATHOM_Z3` to its executable. `--timeout-ms` sets the budget for each solver query; the default is 3000 ms. Fathom needs the Abyss standard library to resolve the source.
+
+`--coverage` lists each analyzed function or specialization with its source location and the status of memory safety, termination, and declared logic. The summary reports counts and percentages. A function with no `ensures` or checked assertion has unspecified logic. Proofs are conditional on the declared preconditions and input model. A counterexample identifies an obligation and gives a solver witness for the modeled state; unknown or incomplete analysis never counts as a proof. When analysis stops at a failing obligation, the other properties remain unknown. A function relying on an unverified callee is also unknown.
+
+`--project` scans `.a` files under the given directory independently. It skips hidden directories, directories named `tmp`, and symlinks. It aggregates coverage but does not automatically prove cross-file call contracts or model arbitrary dependencies. Use it on an application source directory. Either mode exits nonzero for a refutation, missing proof, or tool error. The compiler emits its own frontend diagnostics and stops on invalid Abyss. Runtime global initializers are reported separately and are not included in function coverage.
+
+## Contracts
 
 ```abyss
-quotient :: fn(numerator, divisor i32) i32 {
-    --: requires divisor > 0
-    result := numerator / divisor
-    --: assert divisor != 0
-    result
+half :: fn(input i32) i32 {
+    --: requires input >= 0
+    --: ensures result == input >> 1
+    input / 2
 }
 
-first_or_zero :: fn(values [4]i32, index i32) i32 {
-    if index < 0 or index >= 4 { ret 0 }
-    values[index]
+check :: fn(input i32) i32 {
+    --: requires input >= 0
+    --: ensures result >= 0
+    answer := half(input)
+    --: assert answer <= input
+    answer
 }
 ```
 
-Use `--: requires` at the beginning of a function body, before any assertions or statements. It constrains the function inputs; the checker rejects a group of requirements that admits no inputs. Use `--: assert` between block statements to prove a condition at that point. A condition is `true`, `false`, a Boolean name, or a comparison such as `index >= 0` or `left != right`. The comparison starts with an in-scope scalar name and takes a same-typed name, a Boolean literal, or an in-range decimal integer. The operators are `==`, `!=`, `<`, `<=`, `>`, and `>=` (only equality and inequality for Booleans).
+Put `requires`, `ensures`, and a recursive function's `decreases` at the start of the function body. Preconditions constrain entry inputs; inconsistent preconditions are rejected. Every explicit and implicit return checks the postconditions. In a postcondition, `result` is the returned value and parameter names refer to their entry values. Assertions can refer to current locals and go between statements.
 
-Fathom automatically checks integer division and remainder for a zero divisor and signed minimum divided by −1. It also checks dynamic indexing of fixed arrays. It uses guards from conditional branches, early returns, and short-circuit Boolean expressions. Fixed-width arithmetic is modeled with bit vectors, including wrapping addition, subtraction, and multiplication. A counterexample gives the source location and concrete input assignments from Z3; the model prefixes parameter names with `arg_` and prints bit vectors in hexadecimal or binary.
+A direct call within the same file must establish the callee's preconditions. Fathom can infer exact results from small pure helpers, including nested calls, branches, early returns, and local assignments. For other helpers it uses their declared postconditions. Fathom verifies every callee separately against all inputs allowed by its signature and declared preconditions; it never turns an unsafe operation into an implicit caller requirement. For example, this needs no proof annotations:
 
-This MVP checks top-level function bodies in the requested source file. It supports Boolean and 8-, 16-, 32-, and 64-bit integer inputs, fixed arrays of integers, initialized local bindings, and straight-line or conditional control flow. Calls, assignments, loops, pointers, slices, and other unmodeled operations encountered in checked bodies produce an unsupported diagnostic. Imports are type checked as needed but their bodies, top-level initializers, and caller obligations for `requires` are outside the proof scope. A passing report establishes the listed obligations under the supplied contracts; it does not establish general memory safety.
+```abyss
+nonzero :: fn(value u32) u32 {
+    if value == 0 { ret 1 }
+    value
+}
 
-The library entry point is `fathom.verify(arena, path, source, executable, timeout_ms)` in `fathom.a`. It returns a report with counts and diagnostics allocated in the supplied arena. Frontend errors retain the compiler's fatal behavior. The command exits nonzero for failed, inconclusive, unsupported, or malformed obligations.
+divided :: fn(value u32) u32 {
+    42 / nonzero(value)
+}
+```
+
+Fathom checks direct recursion using the lexicographic order of the original integer parameters unless the function declares `decreases`. The inferred order uses each parameter's width and signedness. An explicit rank must remain nonnegative and decrease strictly. Mutually recursive groups are rejected.
+
+## Generics
+
+Fathom uses the compiler's typed snapshot for each concrete specialization in the checked source. Explicit and inferred type arguments are both supported. Fixed-width integer and Boolean `cmpt` parameters bind to the compiler's concrete values and can be referenced by contracts. The same proof annotations are checked independently in every specialization.
+
+```abyss
+first_or :: fn(T type, values Slice(T), fallback T) T {
+    if values.len == 0 { ret fallback }
+    values[0]
+}
+
+read_word :: fn(values Slice(u32)) u32 {
+    first_or(u32, values, 0)
+}
+```
+
+Calls to concrete generic helpers use their checked contracts. A successful specialization does not prove the source template for other types or compile-time arguments. An uninstantiated runtime template is listed as unknown. Instantiations still need types and operations supported by the proof model.
+
+Expressions support parentheses, Boolean literals and short-circuit `and`, `or`, and `not`, signed and unsigned comparisons, arithmetic, bitwise operators, shifts, integer `as` casts, decimal literals, and member access on modeled values. Integer arithmetic follows the operand's width and signedness, including wrapping and masked shift counts. Annotation expressions that may divide by zero or overflow signed division also fail verification. A type without a width inferred from an operand defaults to `i32`. Assignments to whole locals create fresh symbolic versions and merge across branches.
+
+Fathom models Booleans, fixed-width integers through 64 bits, fixed integer arrays, records, tuples, enum values, and read-only integer slices. Reads and writes on initialized local integer arrays generate bounds checks. Struct and tuple literals must initialize every field. Enum `match` checks each guarded arm and coverage. A slice carries a symbolic array, length, and offset; indexing, `.get`, and `.sub` generate bounds checks. A slice passed into a verified function is assumed to have valid initialized backing storage for its declared length.
+
+## Loops
+
+```abyss
+count_down :: fn(input i32) i32 {
+    --: ensures result == 0
+    remaining := if input < 0 { 0 } else { input }
+    while remaining > 0 {
+        remaining = remaining - 1
+    }
+    remaining
+}
+```
+
+For simple integer comparisons in a `while` guard, Fathom tries the distance between the operands as a rank and proves it decreases on every edge that takes another iteration, including `cont`. For unit-step counters with strict guards it can also infer bounds, checking them on entry and after each iteration. Guards can use immutable scalar fields such as a slice's length. Write `invariant` or `decreases` at the start of the loop body when you need to express a different property or termination argument. A `break` contributes an exit state. Built-in `Range.new(start, end)` loops use an implicit rank by default. A counterexample to a rank means that termination was not proved with that rank; it does not by itself show that the program runs forever.
+
+## Local heap
+
+```abyss
+mem :: @import("std/mem")
+
+read_back :: fn(value u8) u8 {
+    --: ensures result == value or result == 0
+    buffer := mem.malloc(1)
+    if buffer == (0 as &u8) { ret 0 }
+    *buffer = value
+    --: assert alive(buffer) and init(buffer)
+    answer := *buffer
+    mem.free(buffer)
+    answer
+}
+```
+
+Fathom opens a function-local heap frame when typed code uses `std/mem.malloc`, `std/mem.free`, or dereferences a pointer. You can also declare `modifies heap` explicitly. The model includes allocation failure, region identity, extent, liveness, contents, and initialization at each byte. It checks null access, lifetime, bounds, initialization, invalid frees, and leaks at each return. Loads and stores support 8-, 16-, 32-, and 64-bit integer pointers. An index is in elements of the pointed-to type, and a read requires initialization of its entire byte span. Integer pointer casts retain the allocation identity so accesses through different views share bytes and freed state. The memory model uses the little-endian layouts of the supported hosts. `alive(ptr)` means a live region, `init(ptr)` means its first byte is live and initialized, and `disjoint(left, right)` means both regions are live and distinct. Freeing null is allowed.
+
+This model does not accept raw pointer inputs or pointer escape, general pointer arithmetic, arbitrary external calls, heap writes in loops, or ownership transfer between functions. Cross-file contracts, most methods and indirect calls, global initializers, custom iterators, floating-point arithmetic, union matches, and concurrent execution are still outside the proof model. Coverage is a report on analyzed functions and instances, not a certificate for executables, native dependencies, or the entire language.
+
+The library entry point is `fathom.verify(arena, path, source, executable, timeout_ms)` in `fathom.a`. Report strings are allocated in the supplied arena. Call `report.destroy()` when done to release its coverage vector. Frontend errors retain the compiler's fatal behavior.

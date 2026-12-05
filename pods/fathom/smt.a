@@ -1,7 +1,9 @@
 Nexus :: @import("compiler/nexus/nexus").Nexus
 TypeKind :: @import("compiler/types").TyKind
+hir_none :: @import("compiler/hir").hir_none
 Arena :: @import("std/allocator").Arena
 fmt :: @import("std/fmt").fmt
+String :: @import("std/string").String
 
 Sort :: enum {
     invalid
@@ -9,6 +11,11 @@ Sort :: enum {
     boolean
     integer
     array
+    record
+    enumeration
+    slice
+    pointer
+    heap
 }
 
 Shape :: struct {
@@ -16,11 +23,13 @@ Shape :: struct {
     width  u32
     signed bool
     length u32
+    id     u32
 }
 
 same :: fn(left, right Shape) bool {
     left.sort == right.sort and left.width == right.width and left.signed == right.signed and
-        left.length == right.length
+        left.length == right.length and
+        left.id == right.id
 }
 
 Term :: struct {
@@ -28,17 +37,27 @@ Term :: struct {
     text  Str
 }
 
-shape :: fn(sort Sort) Shape { .{ sort: sort, width: 0, signed: false, length: 0 } }
+shape :: fn(sort Sort) Shape { .{ sort: sort, width: 0, signed: false, length: 0, id: 0 } }
 
 integer_term :: fn(width u32, signed bool) Shape {
-    .{ sort: Sort.integer, width: width, signed: signed, length: 0 }
+    .{ sort: Sort.integer, width: width, signed: signed, length: 0, id: 0 }
 }
 
-node_shape :: fn(db &Nexus, ty u32) Shape {
+node_shape :: fn(db &Nexus, ty u32) Shape { type_shape(db, ty, 0) }
+
+type_shape :: fn(db &Nexus, ty, depth u32) Shape {
+    if depth > 32 { ret shape(Sort.invalid) }
     kind := db.types.kind(ty)
     if kind == TypeKind.bool { ret shape(Sort.boolean) }
     if kind == TypeKind.unit or kind == TypeKind.never { ret shape(Sort.unit) }
     if kind == TypeKind.untyped_int { ret integer_term(32, true) }
+    if kind == TypeKind.ptr and depth == 0 {
+        element := type_shape(db, db.types.payload(ty), depth + 1)
+        if element.sort == Sort.integer {
+            element.sort = Sort.pointer
+            ret element
+        }
+    }
     if kind == TypeKind.int or kind == TypeKind.uint {
         width := db.types.payload(ty)
         if width == 8 or width == 16 or width == 32 or width == 64 {
@@ -46,12 +65,49 @@ node_shape :: fn(db &Nexus, ty u32) Shape {
         }
     }
     if kind == TypeKind.array {
-        element := node_shape(db, db.types.get_array_type(ty))
+        element := type_shape(db, db.types.get_array_type(ty), depth + 1)
         if element.sort == Sort.integer {
             element.sort = Sort.array
             element.length = db.types.get_array_len(ty)
             ret element
         }
+    }
+    if kind == TypeKind.enum_ and db.types.enum_variant_count(ty) != 0 {
+        result := shape(Sort.enumeration)
+        result.id = ty
+        ret result
+    }
+    if kind == TypeKind.nominal or kind == TypeKind.struct_ {
+        if db.types.struct_is_extern(ty) { ret shape(Sort.invalid) }
+        fields := db.types.get_struct_fields(ty)
+        if kind == TypeKind.nominal {
+            origin := db.types.nominal_origin(ty)
+            creator := db.types.get_nominal_creator_sym(origin)
+            slice_symbol := db.find_symbol(db.core_prelude, db.interner.intern("Slice"))
+            if creator != hir_none() and slice_symbol != hir_none() and
+                db.resolve_sym(creator) == db.resolve_sym(slice_symbol) and
+                fields.len == 4 {
+                for pair in fields.chunks(2) {
+                    if db.interner.get(pair.get(0)).eq("ptr") and
+                        db.types.kind(pair.get(1)) == TypeKind.ptr {
+                        elem := type_shape(db, db.types.payload(pair.get(1)), depth + 1)
+                        if elem.sort == Sort.integer {
+                            elem.sort = Sort.slice
+                            elem.id = ty
+                            ret elem
+                        }
+                    }
+                }
+                ret shape(Sort.invalid)
+            }
+        }
+        for pair in fields.chunks(2) {
+            part := type_shape(db, pair.get(1), depth + 1)
+            if part.sort == Sort.invalid or part.sort == Sort.unit { ret shape(Sort.invalid) }
+        }
+        result := shape(Sort.record)
+        result.id = ty
+        ret result
     }
     shape(Sort.invalid)
 }
@@ -60,6 +116,115 @@ term :: fn(ty Shape, text Str) Term { .{ shape: ty, text: text } }
 unit_term :: fn() Term { term(shape(Sort.unit), "") }
 invalid_term :: fn() Term { term(shape(Sort.invalid), "") }
 boolean_term :: fn(text Str) Term { term(shape(Sort.boolean), text) }
+
+join_text :: fn(arena &Arena, left, right Str) Str {
+    fmt(arena, "{}{}", .(left, right)).as_str()
+}
+
+selector :: fn(arena &Arena, ty, key u32) Str { fmt(arena, "field_{}_{}", .(ty, key)).as_str() }
+
+field_id :: fn(db &Nexus, base Shape, name Str) Maybe(u32) {
+    if base.sort == Sort.record {
+        for pair in db.types.get_struct_fields(base.id).chunks(2) {
+            key := pair.get(0)
+            if db.interner.get(key).eq(name) { ret Maybe(u32).some(key) }
+        }
+    }
+    Maybe(u32).none()
+}
+
+field_shape :: fn(db &Nexus, base Shape, name Str) Shape {
+    if base.sort == Sort.slice or base.sort == Sort.array {
+        if name.eq("len") { ret integer_term(64, false) }
+    }
+    key := field_id(db, base, name)
+    if key.is_some() {
+        for pair in db.types.get_struct_fields(base.id).chunks(2) {
+            if pair.get(0) == key.unwrap() { ret node_shape(db, pair.get(1)) }
+        }
+    }
+    shape(Sort.invalid)
+}
+
+field :: fn(arena &Arena, db &Nexus, base Term, name Str) Term {
+    t := field_shape(db, base.shape, name)
+    if t.sort == Sort.invalid { ret invalid_term() }
+    if base.shape.sort == Sort.array { ret term(t, bits(arena, base.shape.length as u64, 64)) }
+    if base.shape.sort == Sort.slice {
+        ret term(t, unary(arena, selector(arena, base.shape.id, 1), base.text))
+    }
+    key := field_id(db, base.shape, name).unwrap()
+    term(t, unary(arena, selector(arena, base.shape.id, key), base.text))
+}
+
+variant_text :: fn(arena &Arena, ty, discriminant u32) Str {
+    fmt(arena, "variant_{}_{}", .(ty, discriminant)).as_str()
+}
+
+variant :: fn(arena &Arena, db &Nexus, ty, name u32) Term {
+    if not db.types.enum_has_variant(ty, name) { ret invalid_term() }
+    term(node_shape(db, ty), variant_text(arena, ty, db.types.enum_variant_val(ty, name)))
+}
+
+constructor :: fn(arena &Arena, ty u32) Str { fmt(arena, "make_{}", .(ty)).as_str() }
+
+declare :: fn(out &String, db &Nexus, seen &HashSet(u32), ty Shape) {
+    if ty.sort != Sort.record and ty.sort != Sort.enumeration and ty.sort != Sort.slice { ret }
+    if seen.contains(ty.id) { ret }
+    seen.insert(ty.id)
+    arena := out.arena
+    if ty.sort == Sort.record {
+        for pair in db.types.get_struct_fields(ty.id).chunks(2) {
+            declare(out, db, seen, node_shape(db, pair.get(1)))
+        }
+    }
+    out.push_str(fmt(arena, "(declare-datatype {} (", .(type_text(arena, ty))).as_str())
+    if ty.sort == Sort.enumeration {
+        used := HashSet(u32).new()
+        for pair in db.types.enum_variants(ty.id).chunks(2) {
+            number := pair.get(1)
+            if used.contains(number) { cont }
+            used.insert(number)
+            out.push_str(fmt(arena, "({})", .(variant_text(arena, ty.id, number))).as_str())
+        }
+        used.destroy()
+    } else {
+        out.push_str(fmt(arena, "({}", .(constructor(arena, ty.id))).as_str())
+        if ty.sort == Sort.slice {
+            data := ty
+            data.sort = Sort.array
+            out.push_str(
+                fmt(
+                    arena
+                    " ({} {}) ({} (_ BitVec 64)) ({} (_ BitVec 64))"
+                    .(
+                        selector(arena, ty.id, 0)
+                        type_text(arena, data)
+                        selector(arena, ty.id, 1)
+                        selector(arena, ty.id, 2)
+                    )
+                ).as_str()
+            )
+        } else {
+            for pair in db.types.get_struct_fields(ty.id).chunks(2) {
+                field_ty := node_shape(db, pair.get(1))
+                out.push_str(
+                    fmt(
+                        arena
+                        " ({} {})"
+                        .(selector(arena, ty.id, pair.get(0)), type_text(arena, field_ty))
+                    ).as_str()
+                )
+            }
+        }
+        out.push_char(')')
+    }
+    out.push_str("))\n")
+}
+
+slice_part :: fn(arena &Arena, slice Term, key u32) Str {
+    unary(arena, selector(arena, slice.shape.id, key), slice.text)
+}
 
 bits :: fn(arena &Arena, value u64, width u32) Str {
     fmt(arena, "(_ bv{} {})", .(value, width)).as_str()
@@ -70,6 +235,9 @@ type_text :: fn(arena &Arena, ty Shape) Str {
         boolean { ret "Bool" }
         integer { ret fmt(arena, "(_ BitVec {})", .(ty.width)).as_str() }
         array { ret fmt(arena, "(Array (_ BitVec 64) (_ BitVec {}))", .(ty.width)).as_str() }
+        record, enumeration, slice { ret fmt(arena, "T_{}", .(ty.id)).as_str() }
+        pointer { ret "(_ BitVec 64)" }
+        heap { ret "Heap" }
         else { ret "" }
     }
 }
@@ -113,8 +281,71 @@ compare :: fn(op Str, signed bool) Str {
 }
 
 index_bits :: fn(arena &Arena, index Term) Str {
+    resize(arena, index, 64)
+}
+
+in_bounds :: fn(arena &Arena, index Term, limit Str) Str {
+    extended := index_bits(arena, index)
+    bound := binary(arena, "bvult", extended, limit)
+    if not index.shape.signed { ret bound }
+    conjoin(arena, binary(arena, "bvsge", extended, bits(arena, 0, 64)), bound)
+}
+
+resize :: fn(arena &Arena, index Term, target u32) Str {
     width := index.shape.width
-    if width == 64 { ret index.text }
+    if width == target { ret index.text }
+    if width > target {
+        ret fmt(arena, "((_ extract {} 0) {})", .(target - 1, index.text)).as_str()
+    }
     extend := if index.shape.signed { "sign_extend" } else { "zero_extend" }
-    fmt(arena, "((_ {} {}) {})", .(extend, 64 - width, index.text)).as_str()
+    fmt(arena, "((_ {} {}) {})", .(extend, target - width, index.text)).as_str()
+}
+
+extract :: fn(arena &Arena, value Str, start, width u32) Str {
+    fmt(arena, "((_ extract {} {}) {})", .(start + width - 1, start, value)).as_str()
+}
+
+arithmetic :: fn(arena &Arena, op Str, left, right Term) Term {
+    ty := left.shape
+    if ty.sort != Sort.integer or right.shape.sort != Sort.integer { ret invalid_term() }
+    shift := op.eq("<<") or op.eq(">>")
+    if not shift and not same(ty, right.shape) { ret invalid_term() }
+    name := if op.eq("+") { "bvadd" } else if op.eq("-") { "bvsub" } else if op.eq("*") {
+        "bvmul"
+    } else if op.eq("/") { if ty.signed { "bvsdiv" } else { "bvudiv" } } else if op.eq("%") {
+        if ty.signed { "bvsrem" } else { "bvurem" }
+    } else if op.eq("&") { "bvand" } else if op.eq("|") { "bvor" } else if op.eq("^") {
+        "bvxor"
+    } else if op.eq("<<") { "bvshl" } else if op.eq(">>") {
+        if ty.signed { "bvashr" } else { "bvlshr" }
+    } else { "" }
+    if name.len == 0 { ret invalid_term() }
+    rhs := if shift {
+        binary(
+            arena
+            "bvand"
+            resize(arena, right, ty.width)
+            bits(arena, (ty.width - 1) as u64, ty.width)
+        )
+    } else { right.text }
+    term(ty, binary(arena, name, left.text, rhs))
+}
+
+divisor_nonzero :: fn(arena &Arena, value Term) Str {
+    binary(arena, "distinct", value.text, bits(arena, 0, value.shape.width))
+}
+
+division_in_range :: fn(arena &Arena, left, right Term) Str {
+    if not left.shape.signed { ret "true" }
+    width := left.shape.width
+    minimum := bits(arena, (1 as u64) << (width - 1) as u64, width)
+    minus_one := bits(arena, (~(0 as u64)) >> (64 - width) as u64, width)
+    negate(
+        arena
+        conjoin(
+            arena
+            binary(arena, "=", left.text, minimum)
+            binary(arena, "=", right.text, minus_one)
+        )
+    )
 }

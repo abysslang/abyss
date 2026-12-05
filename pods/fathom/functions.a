@@ -1,0 +1,77 @@
+hir :: @import("compiler/hir")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+types :: @import("compiler/types")
+smt :: @import("./smt")
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+fmt :: @import("std/fmt").fmt_into
+
+items :: fn(db &Nexus, list u32) Slice(u32) {
+    if list == hir.hir_none() { ret Slice(u32).empty() }
+    db.get_list(list)
+}
+
+origin :: fn(db &Nexus, symbol u32) u32 {
+    if db.is_mono_sym(symbol) { ret db.get_mono_orig_sym(symbol) }
+    symbol
+}
+
+signature :: fn(db &Nexus, symbol, node u32) u32 {
+    if db.is_mono_sym(symbol) { ret db.get_mono_type(symbol) }
+    ty := db.get_const_type(node)
+    if db.types.kind(ty) == types.TyKind.func { ret ty }
+    db.get_node_type(node)
+}
+
+resolve_call :: fn(db &Nexus, node, callee u32) u32 {
+    symbol := db.resolve_sym(db.get_hir_symbol(callee))
+    if symbol == hir.hir_none() or db.global_var(symbol) != hir.hir_none() { ret hir.hir_none() }
+    concrete := db.get_const_type(node)
+    if concrete != types.ty_id_none() {
+        instance := db.find_mono_sym(symbol, concrete, db.mono_owner(callee, symbol))
+        if instance != hir.hir_none() { ret instance }
+    }
+    symbol
+}
+
+type_parameter :: fn(db &Nexus, arg, ty u32) bool {
+    if ty == types.ty_id_type() { ret true }
+    annotation := db.hir.rhs(arg)
+    annotation != hir.hir_none() and
+        (
+            db.get_const_type(annotation) == types.ty_id_type() or
+                (
+                    db.hir.kind(annotation) == hir.hir_kind.ident and
+                        db.interner.get(db.hir.lhs(annotation)).eq("type")
+                )
+        )
+}
+
+constant :: fn(arena &Arena, shape smt.Shape, bits u64) smt.Term {
+    if shape.sort == smt.Sort.integer { ret smt.term(shape, smt.bits(arena, bits, shape.width)) }
+    if shape.sort == smt.Sort.boolean {
+        ret smt.boolean_term(if bits == 0 { "false" } else { "true" })
+    }
+    smt.invalid_term()
+}
+
+instance_name :: fn(arena &Arena, db &Nexus, symbol, node u32, name Str) Str {
+    if not db.is_mono_sym(symbol) { ret "" }
+    result := String.new(arena)
+    result.push_str(name)
+    result.push_str("[")
+    sig := signature(db, symbol, node)
+    parameters := db.types.func_params(sig)
+    args := items(db, db.hir.lhs(node))
+    for index in Range.new(0, parameters.len as i32) {
+        if index != 0 { result.push_str(", ") }
+        at := index as u64
+        db.types.format_type(&result, parameters.get(at), false)
+        if at < args.len and db.hir.extra(args.get(at)) == 1 and
+            not type_parameter(db, args.get(at), parameters.get(at)) {
+            fmt(&result, "={}", .(db.const_param_value(sig, index as u32)))
+        }
+    }
+    result.push_str("]")
+    result.as_str()
+}

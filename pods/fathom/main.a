@@ -1,45 +1,97 @@
 fathom :: @import("./fathom")
 cli :: @import("../cli")
 Arena :: @import("std/allocator").Arena
-File :: @import("std/fs").File
+fs :: @import("std/fs")
 sys :: @import("std/sys")
 io :: @import("std/io")
+coverage :: @import("./coverage")
 
 Settings :: struct {
-    source  cli.Token
-    timeout u64
+    source   cli.Token
+    timeout  u64
+    coverage bool
+    project  bool
 }
 
-run :: fn(arena &Arena, settings Settings) i32 {
-    path := settings.source.text
-    source := File.read_to_string(arena, path)
+collect :: fn(arena &Arena, paths &Vec(Str), path Str) bool {
+    directory := fs.Dir.open(fs.to_cstr(arena, path))
+    if directory.is_none() {
+        sys.write_stderr("fathom: cannot open directory ")
+        sys.write_stderr(path)
+        sys.write_stderr("\n")
+        ret false
+    }
+    stream := directory.unwrap()
+    complete := true
+    for entry in stream {
+        if entry.name.starts_with(".") or entry.name.eq("tmp") { cont }
+        child := fs.Path.join(arena, path, entry.name)
+        if entry.is_dir() {
+            if not collect(arena, paths, child) { complete = false }
+        } else if entry.is_file() and entry.name.ends_with(".a") {
+            paths.push(child)
+        }
+    }
+    stream.close()
+    complete
+}
+
+scan :: fn(arena &Arena, path, solver Str, timeout u32, units &Vec(coverage.Unit)) bool {
+    source := fs.File.read_to_string(arena, path)
     if source.is_none() {
         sys.write_stderr("fathom: cannot read ")
         sys.write_stderr(path)
         sys.write_stderr("\n")
-        ret 1
+        ret false
     }
-    if settings.timeout == 0 or settings.timeout > 2147483647 {
-        sys.write_stderr("fathom: --timeout-ms must be between 1 and 2147483647\n")
-        ret 1
-    }
-    milliseconds := settings.timeout as u32
-    configured := sys.environment(c"FATHOM_Z3")
-    solver := if configured == (0 as &u8) { "z3" } else { Str.of(configured) }
-    report := fathom.verify(arena, path, source.unwrap(), solver, milliseconds)
+    report := fathom.verify(arena, path, source.unwrap(), solver, timeout)
     if report.failed != 0 { sys.write_stderr(report.messages.as_str()) }
     printf(
         "Fathom: {}/{} obligations proved across {} checked functions\n"
         .(report.proved, report.checked, report.functions)
     )
-    if report.failed == 0 { 0 } else { 1 }
+    for unit in report.units.as_slice() { units.push(unit) }
+    report.destroy()
+    report.failed == 0
+}
+
+run :: fn(arena &Arena, settings Settings) i32 {
+    if settings.timeout == 0 or settings.timeout > 2147483647 {
+        sys.write_stderr("fathom: --timeout-ms must be between 1 and 2147483647\n")
+        ret 1
+    }
+    configured := sys.environment(c"FATHOM_Z3")
+    solver := if configured == (0 as &u8) { "z3" } else { Str.of(configured) }
+    paths := Vec(Str).new()
+    complete := true
+    if settings.project {
+        complete = collect(arena, &paths, settings.source.text)
+        if paths.len == 0 {
+            sys.write_stderr("fathom: project contains no Abyss source files\n")
+            complete = false
+        }
+        fs.sort_strings(&paths)
+    } else {
+        paths.push(settings.source.text)
+    }
+    units := Vec(coverage.Unit).new()
+    for path in paths.as_slice() {
+        if settings.project { printf("Checking {}\n", .(path)) }
+        if not scan(arena, path, solver, settings.timeout as u32, &units) { complete = false }
+    }
+    if settings.coverage or settings.project { coverage.show(units.as_slice(), settings.coverage) }
+    paths.destroy()
+    units.destroy()
+    if complete { 0 } else { 1 }
 }
 
 main :: fn() i32 {
     arena := Arena.new(16384)
     Option :: cli.Option(Settings)
-    options: [2]Option = .[
-        cli.arg(Settings, "source", "FILE", "Abyss source file").require()
+    options: [4]Option = .[
+        cli.arg(Settings, "source", "PATH", "Abyss source file or project directory").require()
+        cli.flag(Settings, "coverage", "--coverage", "Show each function and its proof status")
+        cli.flag(Settings, "project", "--project", "Scan source files recursively under PATH")
         cli.value(
             Settings
             u64
@@ -55,9 +107,14 @@ main :: fn() i32 {
         "Check proof obligations in an Abyss source file"
         "fathom 0.1.0"
         Slice(cli.Command).empty()
-        Slice(Option).new(&options[0], 2)
+        Slice(Option).new(&options[0], 4)
     )
-    settings: Settings = .{ source: cli.Token.defaulted(""), timeout: 3000 }
+    settings: Settings = .{
+        source: cli.Token.defaulted("")
+        timeout: 3000
+        coverage: false
+        project: false
+    }
     result := app.parse(cli.process_args(), 0, &settings)
     status := match result.status {
         cli.Status.ok { run(&arena, settings) }

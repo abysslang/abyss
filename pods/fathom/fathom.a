@@ -5,6 +5,12 @@ z3 :: @import("../z3")
 annotations :: @import("./annotations")
 proof :: @import("./proof")
 evaluate :: @import("./evaluate")
+memory :: @import("./memory")
+smt :: @import("./smt")
+functions :: @import("./functions")
+coverage :: @import("./coverage")
+position :: @import("compiler/nexus/nexus").calc_pos
+types :: @import("compiler/types")
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 
@@ -29,8 +35,10 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         failed: 0
         functions: 0
         messages: String.new(arena)
+        units: Vec(coverage.Unit).new()
     }
     directives := annotations.collect(source, path)
+    heap_sites := memory.sites(db, file)
     scratch := Arena.new(16384)
     ctx: proof.Context = .{
         db: db
@@ -40,48 +48,160 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         report: &report
         directives: &directives
         bindings: Vec(proof.Binding).new()
+        inputs: Vec(proof.Binding).new()
+        edges: Vec(proof.Edge).new()
+        sorts: HashSet(u32).new()
+        regions: Vec(Str).new()
+        transfers: Vec(proof.Transfer).new()
+        loop_depth: 0
+        summarizing: false
+        returned: smt.invalid_term()
         setup: String.new(&scratch)
         path: "true"
         stopped: false
+        status: coverage.Status.proved
+        property: coverage.Property.general
+        specified: false
+        reason: ""
+        instance: ""
+        contract: .{
+            region: .{ start: 0, end: 0 }
+            symbol: hir.hir_none()
+            rank: smt.invalid_term()
+            heap: false
+        }
+        serial: 0
     }
+    instantiated := HashSet(u32).new()
+    for mono in db.mono_funcs.as_slice() {
+        if db.has_mono_snapshot(mono.mono_sym) { instantiated.insert(mono.orig_sym) }
+    }
+    visited := HashSet(u32).new()
     for index in Range.new(0, db.sym_count() as i32) {
         symbol := index as u32
+        original := functions.origin(db, symbol)
+        mono := original != symbol
         if db.sym_file(symbol) != file or db.resolve_sym(symbol) != symbol or
-            db.sym_tok_start(symbol) == hir.hir_none() or
-            db.is_mono_sym(symbol) { cont }
+            db.sym_tok_start(original) == hir.hir_none() or
+            (not mono and instantiated.contains(symbol)) or
+            (mono and not db.has_mono_snapshot(symbol)) { cont }
         func := db.get_fn_node(symbol)
-        if func == hir.hir_none() { cont }
+        if func == hir.hir_none() {
+            global := db.global_var(symbol)
+            if global != hir.hir_none() {
+                ctx.instance = ""
+                ctx.unsupported(global, "runtime global initialization is not modeled")
+            }
+            cont
+        }
+        visited.insert(func)
+        if mono { db.restore_mono_func(symbol) }
         body := db.hir.extra(func)
-        if body == hir.hir_none() or db.get_hir_file(body) != file { cont }
+        if body != hir.hir_none() and db.get_hir_file(body) != file { cont }
         scratch.reset()
         ctx.setup = String.new(&scratch)
         ctx.bindings.clear()
+        ctx.inputs.clear()
+        ctx.regions.clear()
+        ctx.sorts.destroy()
+        ctx.sorts = HashSet(u32).new()
         ctx.path = "true"
         ctx.stopped = false
-        sig := db.get_node_type(func)
+        ctx.status = coverage.Status.proved
+        ctx.property = coverage.Property.general
+        ctx.specified = false
+        ctx.reason = ""
+        ctx.serial = 0
+        sig := functions.signature(db, symbol, func)
+        if db.types.kind(sig) == smt.TypeKind.func and
+            db.types.func_return(sig) == types.ty_id_type() { cont }
+        name := String.of(Str, arena, db.interner.get(db.sym_name(original))).as_str()
+        ctx.instance = functions.instance_name(arena, db, symbol, func, name)
         args := evaluate.items(db, db.hir.lhs(func))
         params := db.types.func_params(sig)
-        if args.len != params.len or db.types.func_has_type_param(sig) {
-            ctx.unsupported(func, "generic functions are outside the Fathom subset")
+        span := db.get_hir_span(if body == hir.hir_none() { func } else { body })
+        for at in Range.new(0, directives.len as i32) {
+            directive := directives.ptr_at(at as u64)
+            if directive.offset >= span.start and directive.offset < span.end {
+                directive.used = false
+            }
+        }
+        if body == hir.hir_none() {
+            ctx.unsupported(func, "external declaration has no body to verify")
+            {}
+        } else if args.len != params.len or db.types.func_has_type_param(sig) {
+            ctx.unsupported(func, "generic template has no checked concrete instance")
+            {}
         }
         if not ctx.stopped {
             for position in Range.new(0, args.len as i32) {
                 at := position as u64
                 arg := args.get(at)
-                if db.hir.extra(arg) != hir.hir_none() {
-                    ctx.unsupported(arg, "compile-time parameters are outside the Fathom subset")
-                    break
+                ty := params.get(at)
+                if functions.type_parameter(db, arg, ty) { cont }
+                ident := db.hir.lhs(arg)
+                if db.hir.extra(arg) == 1 {
+                    if not mono {
+                        ctx.unsupported(arg, "comptime parameter has no checked concrete value")
+                        break
+                    }
+                    value := functions.constant(
+                        ctx.arena
+                        smt.node_shape(db, ty)
+                        db.const_param_value(sig, at as u32)
+                    )
+                    if value.shape.sort == smt.Sort.invalid {
+                        ctx.unsupported(arg, "comptime parameter has no supported concrete value")
+                        break
+                    }
+                    ctx.bind(ident, value)
+                } else {
+                    ctx.parameter(ident, ty)
                 }
-                ctx.parameter(db.hir.lhs(arg), params.get(at))
                 if ctx.stopped { break }
             }
-            if not ctx.stopped { evaluate.block(&ctx, body, true) }
+            if not ctx.stopped {
+                for input in ctx.bindings.as_slice() { ctx.inputs.push(input) }
+                region := evaluate.header(db, body)
+                ctx.contract = .{
+                    region: region
+                    symbol: symbol
+                    rank: smt.invalid_term()
+                    heap: false
+                }
+                ctx.contract.rank = ctx.header(
+                    region
+                    proof.ContractMode.entry
+                    ctx.inputs.as_slice()
+                    0
+                )
+                if not ctx.stopped {
+                    for offset in heap_sites.as_slice() {
+                        if offset >= span.start and offset < span.end {
+                            ctx.contract.heap = true
+                            break
+                        }
+                    }
+                    if ctx.contract.heap { memory.begin(&ctx) }
+                    value := evaluate.block(&ctx, body)
+                    evaluate.returning(&ctx, body, value)
+                }
+            }
         }
-        if not ctx.stopped {
-            report.functions = report.functions + 1
-        }
+        report.units.push(
+            .{
+                symbol: symbol
+                file: path
+                name: name
+                line: position(source, db.get_hir_span(func).start).line
+                instance: ctx.instance
+                status: ctx.status
+                property: ctx.property
+                specified: ctx.specified
+                reason: String.of(Str, arena, ctx.reason).as_str()
+            }
+        )
         if ctx.stopped {
-            span := db.get_hir_span(body)
             for at in Range.new(0, directives.len as i32) {
                 directive := directives.ptr_at(at as u64)
                 if directive.offset >= span.start and directive.offset < span.end {
@@ -89,6 +209,34 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                 }
             }
         }
+    }
+    ctx.instance = ""
+    for index in Range.new(0, db.hir.len() as i32) {
+        node := index as u32
+        if db.hir.kind(node) != hir.hir_kind.function or db.get_hir_file(node) != file or
+            visited.contains(node) or
+            db.hir.extra(node) == hir.hir_none() { cont }
+        report.units.push(
+            .{
+                symbol: hir.hir_none()
+                file: path
+                name: "<nested callable>"
+                line: position(source, db.get_hir_span(node).start).line
+                instance: ""
+                status: coverage.Status.unknown
+                property: coverage.Property.general
+                specified: false
+                reason: "nested callable or method has no independently verified body"
+            }
+        )
+        ctx.unsupported(node, "nested callable or method has no independently verified body")
+    }
+    visited.destroy()
+    instantiated.destroy()
+    evaluate.check_call_cycles(&ctx)
+    coverage.dependencies(&report.units, ctx.edges.as_slice())
+    for unit in report.units.as_slice() {
+        if unit.status == coverage.Status.proved { report.functions = report.functions + 1 }
     }
     for directive in directives.as_slice() {
         if not directive.used {
@@ -100,8 +248,14 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         }
     }
     ctx.bindings.destroy()
+    ctx.inputs.destroy()
+    ctx.edges.destroy()
+    ctx.sorts.destroy()
+    ctx.regions.destroy()
+    ctx.transfers.destroy()
     scratch.destroy()
     directives.destroy()
+    heap_sites.destroy()
     eng.destroy()
     report
 }
