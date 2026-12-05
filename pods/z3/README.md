@@ -1,6 +1,6 @@
 # Z3
 
-The `z3` pod sends SMT-LIB scripts to the Z3 executable and returns their results. On Linux, put `z3` on `PATH` or choose an executable with `Solver.new().at("/path/to/z3")`. The pod does not link against Z3. It supports hosted C99, ELF, and JIT; the Abyss interpreter does not support the native headers used by this transport. The transport returns `ErrorKind.unsupported` on other operating systems.
+The `z3` pod sends SMT-LIB scripts to the Z3 executable and returns their results without linking against it. Put `z3` on `PATH` or choose an explicit path with `Solver.new().at("/path/to/z3")`. On Windows, use `z3.exe`. The pod supports hosted C99 on Linux and Windows, and ELF and JIT on Linux. The transport returns `ErrorKind.unsupported` on other operating systems.
 
 Add the pod as a Sonar dependency or pass `--map z3=pods/z3` from the repository root to compile the example:
 
