@@ -59,6 +59,7 @@ choose :: fn(ctx &Context, condition Str, yes, no smt.Term) smt.Term {
 }
 
 merge :: fn(ctx &Context, condition, yes_path, no_path Str, yes, no Slice(Binding)) {
+    if ctx.stopped { ret }
     for index in Range.new(0, ctx.bindings.len as i32) {
         at := index as u64
         first := yes.get(at).value
@@ -86,6 +87,10 @@ condition :: fn(ctx &Context, node, left, yes_node, no_node u32) smt.Term {
     yes_bindings := snapshot(ctx)
     restore(ctx, original.as_slice())
     original.destroy()
+    if ctx.stopped {
+        yes_bindings.destroy()
+        ret smt.invalid_term()
+    }
     ctx.path = no_guard
     no := eval(ctx, no_node)
     no_path := ctx.path
@@ -280,6 +285,7 @@ indexed :: fn(ctx &Context, node, index_node u32, base, index smt.Term) smt.Term
         message
         coverage.Property.memory
     )
+    if ctx.stopped { ret smt.invalid_term() }
     array := if base.shape.sort == smt.Sort.slice {
         smt.slice_part(ctx.arena, base, 0)
     } else { base.text }
@@ -440,7 +446,7 @@ match_expr :: fn(ctx &Context, node, input, arms_id u32) smt.Term {
     original.destroy()
     outgoing.destroy()
     ctx.path = joined
-    result
+    if ctx.stopped { smt.invalid_term() } else { result }
 }
 
 summarize :: fn(ctx &Context, body u32, scope Slice(Binding)) smt.Term {
@@ -459,17 +465,17 @@ summarize :: fn(ctx &Context, body u32, scope Slice(Binding)) smt.Term {
     restore(ctx, caller.as_slice())
     caller.destroy()
     ctx.path = path
-    result
+    if ctx.stopped { smt.invalid_term() } else { result }
 }
 
 call :: fn(ctx &Context, node, callee, list u32) smt.Term {
     db := ctx.db
     symbol := functions.resolve_call(db, node, callee)
-    if db.hir.kind(callee) == Kind.member {
+    if symbol != hir.hir_none() and db.hir.kind(callee) == Kind.member {
         base := db.hir.lhs(callee)
         receiver := smt.node_shape(db, db.get_node_type(base))
-        if receiver.sort == smt.Sort.slice {
-            name := db.interner.get(db.hir.lhs(db.hir.rhs(callee)))
+        if receiver.sort == smt.Sort.slice and functions.core_method(db, symbol, "Slice") {
+            name := db.interner.get(db.sym_name(functions.origin(db, symbol)))
             if name.eq("get") or name.eq("sub") { ret slice_call(ctx, node, base, list, name) }
         }
     }
@@ -513,6 +519,7 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
         db.types.kind(db.types.func_return(sig)) == smt.TypeKind.never {
         ret ctx.unsupported(node, "callee needs a supported returning type")
     }
+    callee_modifies_heap := ctx.heap_effects.contains(functions.origin(db, symbol))
     scope := Vec(Binding).new()
     runtime := Vec(smt.Term).with_cap(args.len)
     for index in Range.new(0, args.len as i32) {
@@ -525,6 +532,10 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
         if ctx.stopped or ctx.path.eq("false") { break }
         if value.shape.sort == smt.Sort.pointer {
             ctx.unsupported(node, "tracked pointers cannot cross call boundaries")
+            break
+        }
+        if callee_modifies_heap and not memory.isolated(db, value.shape) {
+            ctx.unsupported(node, "heap-modifying callee requires isolated value arguments")
             break
         }
         runtime.push(value)
@@ -570,21 +581,25 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
             scope.destroy()
             ret smt.invalid_term()
         }
+        if callee_modifies_heap and
+            (symbol == ctx.contract.symbol or not memory.isolated(db, shape)) {
+            scope.destroy()
+            ret ctx.unsupported(node, "heap-modifying callee cannot expose or share its heap frame")
+        }
         if symbol == ctx.contract.symbol {
             if ctx.contract.rank.shape.sort == smt.Sort.invalid {
                 infer.recursive_progress(ctx, offset, scope.as_slice())
             } else {
                 ctx.decreasing(offset, ctx.contract.rank, rank)
             }
-        } else if not ctx.summarizing {
+        } else {
             ctx.edges.push(.{ from: ctx.contract.symbol, to: symbol, node: node })
         }
         if not ctx.stopped {
-            if symbol != ctx.contract.symbol and not db.is_mono_sym(symbol) and
-                (
-                    ctx.summarizing or
-                        (shape.sort != smt.Sort.unit and infer.can_summarize(ctx, body))
-                ) {
+            if not callee_modifies_heap and symbol != ctx.contract.symbol and
+                not db.is_mono_sym(symbol) and
+                shape.sort != smt.Sort.unit and
+                infer.can_summarize(ctx, body) {
                 result = summarize(ctx, body, scope.as_slice())
                 scope.destroy()
                 if not ctx.stopped and not smt.same(shape, result.shape) {
@@ -628,6 +643,7 @@ slice_call :: fn(ctx &Context, node, receiver, list u32, name Str) smt.Term {
         "subslice can be out of bounds"
         coverage.Property.memory
     )
+    if ctx.stopped { ret smt.invalid_term() }
     offset := smt.binary(arena, "bvadd", smt.slice_part(arena, base, 2), start.text)
     smt.term(
         base.shape
@@ -831,7 +847,7 @@ Counter :: struct {
     bounded bool
 }
 
-counter :: fn(ctx &Context, order infer.Order, written Slice(u32)) Counter {
+counter :: fn(ctx &Context, offset u32, order infer.Order, written Slice(u32)) Counter {
     db := ctx.db
     result: Counter = .{
         symbol: hir.hir_none()
@@ -855,6 +871,7 @@ counter :: fn(ctx &Context, order infer.Order, written Slice(u32)) Counter {
     if result.symbol != hir.hir_none() {
         result.initial = ctx.lookup(result.symbol)
         result.bounded = ctx.implies(
+            offset
             order_claim(ctx, eval(ctx, order.low), eval(ctx, order.high), true)
         )
     }
@@ -882,7 +899,16 @@ while_loop :: fn(ctx &Context, node, test, body u32) smt.Term {
     if ctx.stopped { ret smt.invalid_term() }
     written := assignments(ctx, node)
     order := infer.Order.of(ctx.db, test)
-    info := counter(ctx, order, if manual == 0 { written.as_slice() } else { Slice(u32).empty() })
+    info := counter(
+        ctx
+        offset
+        order
+        if manual == 0 { written.as_slice() } else { Slice(u32).empty() }
+    )
+    if ctx.stopped {
+        written.destroy()
+        ret smt.invalid_term()
+    }
     forget(ctx, written.as_slice())
     written.destroy()
     ctx.path = smt.conjoin(ctx.arena, ctx.path, counter_bound(ctx, order, info))
@@ -936,7 +962,7 @@ while_loop :: fn(ctx &Context, node, test, body u32) smt.Term {
                     order_claim(ctx, low, high, order.inclusive)
                 )
                 ctx.decreasing(offset, old, gap(ctx, low, high))
-            } else if not ctx.implies("false") and not ctx.stopped {
+            } else if not ctx.implies(offset, "false") and not ctx.stopped {
                 ctx.diagnostic(
                     offset
                     "termination unproved"
@@ -973,10 +999,12 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
     }
     range_type := db.get_node_type(source)
     range_symbol := db.resolve_sym(db.find_symbol(db.core_prelude, db.interner.intern("Range")))
+    method := functions.resolve_call(db, source, callee)
     if range_symbol == hir.hir_none() or db.types.kind(range_type) != smt.TypeKind.nominal or
         db.get_const_type(db.get_sym_hir(range_symbol)) != range_type or
         db.get_const_type(db.hir.lhs(callee)) != range_type or
-        not db.interner.get(db.hir.lhs(db.hir.rhs(callee))).eq("new") {
+        not functions.core_method(db, method, "Range") or
+        not db.interner.get(db.sym_name(functions.origin(db, method))).eq("new") {
         ret ctx.unsupported(node, "only the built-in Range.new supports induction")
     }
     args := items(db, db.hir.rhs(source))
@@ -984,6 +1012,9 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
     first := eval(ctx, args.get(0))
     last := eval(ctx, args.get(1))
     if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    if first.shape.sort != smt.Sort.integer or not smt.same(first.shape, last.shape) {
+        ret ctx.unsupported(node, "range endpoints must have the same integer type")
+    }
     cursor := vars.get(0)
     region := header(db, body)
     offset := db.get_hir_span(node).start
@@ -998,17 +1029,17 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
         ctx.path = smt.conjoin(
             ctx.arena
             ctx.path
-            smt.binary(ctx.arena, "bvsge", current.text, first.text)
+            order_claim(ctx, first, current, true)
         )
-        upper := choose(ctx, smt.binary(ctx.arena, "bvslt", first.text, last.text), last, first)
+        upper := choose(ctx, order_claim(ctx, first, last, false), last, first)
         ctx.path = smt.conjoin(
             ctx.arena
             ctx.path
-            smt.binary(ctx.arena, "bvsle", current.text, upper.text)
+            order_claim(ctx, current, upper, true)
         )
         loop_invariant(ctx, region, LoopMode.hypothesis)
         head := snapshot(ctx)
-        guard := smt.binary(ctx.arena, "bvslt", current.text, last.text)
+        guard := order_claim(ctx, current, last, false)
         exit := smt.conjoin(ctx.arena, ctx.path, smt.negate(ctx.arena, guard))
         ctx.path = smt.conjoin(ctx.arena, ctx.path, guard)
         old := range_rank(ctx, region, offset, current, last)
@@ -1020,7 +1051,12 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
         if not ctx.stopped and not ctx.path.eq("false") {
             step := smt.term(
                 current.shape
-                smt.binary(ctx.arena, "bvadd", current.text, smt.bits(ctx.arena, 1, 32))
+                smt.binary(
+                    ctx.arena
+                    "bvadd"
+                    current.text
+                    smt.bits(ctx.arena, 1, current.shape.width)
+                )
             )
             ctx.bindings.ptr_at(mark).value = step
             loop_invariant(ctx, region, LoopMode.preserved)
@@ -1037,6 +1073,7 @@ range_loop :: fn(ctx &Context, node, variables, iterators, body u32) smt.Term {
 }
 
 range_rank :: fn(ctx &Context, region proof.Header, offset u32, cursor, limit smt.Term) smt.Term {
+    if ctx.stopped { ret smt.invalid_term() }
     for item in ctx.directives.as_slice() {
         if item.offset < region.start { cont }
         if item.offset >= region.end { break }
@@ -1045,7 +1082,7 @@ range_rank :: fn(ctx &Context, region proof.Header, offset u32, cursor, limit sm
         if kind.eq("decreases") { ret loop_rank(ctx, region, offset) }
         if not kind.eq("invariant") { break }
     }
-    smt.term(smt.integer_term(32, false), smt.binary(ctx.arena, "bvsub", limit.text, cursor.text))
+    gap(ctx, cursor, limit)
 }
 
 transfer :: fn(ctx &Context, node u32, stopping bool) smt.Term {

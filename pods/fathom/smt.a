@@ -226,6 +226,25 @@ slice_part :: fn(arena &Arena, slice Term, key u32) Str {
     unary(arena, selector(arena, slice.shape.id, key), slice.text)
 }
 
+valid_view :: fn(arena &Arena, db &Nexus, value Term) Str {
+    if value.shape.sort == Sort.slice {
+        limit := bits(arena, ~(0 as u64), 64)
+        remaining := binary(arena, "bvsub", limit, slice_part(arena, value, 1))
+        ret binary(arena, "bvule", slice_part(arena, value, 2), remaining)
+    }
+    valid := "true"
+    if value.shape.sort == Sort.record {
+        for pair in db.types.get_struct_fields(value.shape.id).chunks(2) {
+            part := term(
+                node_shape(db, pair.get(1))
+                unary(arena, selector(arena, value.shape.id, pair.get(0)), value.text)
+            )
+            valid = conjoin(arena, valid, valid_view(arena, db, part))
+        }
+    }
+    valid
+}
+
 bits :: fn(arena &Arena, value u64, width u32) Str {
     fmt(arena, "(_ bv{} {})", .(value, width)).as_str()
 }

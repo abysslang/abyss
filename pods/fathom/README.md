@@ -1,6 +1,6 @@
 # Fathom
 
-Fathom embeds the Abyss frontend and checks proof obligations over typed HIR with Z3. The compiler still treats proof directives as comments. Fathom supplies the source location and a concrete solver model for a failed obligation. Malformed directives, unsupported code, solver errors, and inconclusive results fail verification.
+Fathom embeds the Abyss frontend and checks proof obligations over typed HIR with Z3. The compiler still treats proof directives as comments. Fathom supplies the source location and a concrete solver model when Z3 returns one. Malformed directives, unsupported code, solver errors, and inconclusive results fail verification. Every proof query requires a complete solver response, including queries used only to infer facts.
 
 ```sh
 ./abyss b-fathom
@@ -104,7 +104,9 @@ read_back :: fn(value u8) u8 {
 }
 ```
 
-Fathom opens a function-local heap frame when typed code uses `std/mem.malloc`, `std/mem.free`, or dereferences a pointer. You can also declare `modifies heap` explicitly. The model includes allocation failure, region identity, extent, liveness, contents, and initialization at each byte. It checks null access, lifetime, bounds, initialization, invalid frees, and leaks at each return. Loads and stores support 8-, 16-, 32-, and 64-bit integer pointers. An index is in elements of the pointed-to type, and a read requires initialization of its entire byte span. Integer pointer casts retain the allocation identity so accesses through different views share bytes and freed state. The memory model uses the little-endian layouts of the supported hosts. `alive(ptr)` means a live region, `init(ptr)` means its first byte is live and initialized, and `disjoint(left, right)` means both regions are live and distinct. Freeing null is allowed.
+Fathom opens a function-local heap frame for pointer dereferences, pointer indexing, and calls to `std/mem.malloc` or `std/mem.free`. A single `modifies heap` header clause can declare the effect explicitly. The effect also propagates through calls. A verified heap helper can allocate and free its own regions while the caller holds live allocations. Heap helpers accept and return isolated values: slices, including slices inside records, cannot cross those boundaries, and recursive heap calls are unsupported.
+
+The model includes allocation failure, region identity, extent, liveness, contents, and initialization at each byte. It checks null access, lifetime, bounds, initialization, invalid frees, and leaks at each return. Loads and stores support 8-, 16-, 32-, and 64-bit integer pointers. An index is in elements of the pointed-to type. Scaling the index and adding the access width must fit without overflow, and a read requires initialization of every byte. Integer pointer casts retain the allocation identity so accesses through different views share bytes and freed state. The memory model uses the little-endian layouts of the supported hosts. `alive(ptr)` means a live region, `init(ptr)` means its first byte is live and initialized, and `disjoint(left, right)` means both regions are live and distinct. Freeing null is allowed.
 
 This model does not accept raw pointer inputs or pointer escape, general pointer arithmetic, arbitrary external calls, heap writes in loops, or ownership transfer between functions. Cross-file contracts, most methods and indirect calls, global initializers, custom iterators, floating-point arithmetic, union matches, and concurrent execution are still outside the proof model. Coverage is a report on analyzed functions and instances, not a certificate for executables, native dependencies, or the entire language.
 

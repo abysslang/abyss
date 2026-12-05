@@ -38,7 +38,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         units: Vec(coverage.Unit).new()
     }
     directives := annotations.collect(source, path)
-    heap_sites := memory.sites(db, file)
+    heap_effects := memory.effects(db, file, directives.as_slice())
     scratch := Arena.new(16384)
     ctx: proof.Context = .{
         db: db
@@ -50,6 +50,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
         bindings: Vec(proof.Binding).new()
         inputs: Vec(proof.Binding).new()
         edges: Vec(proof.Edge).new()
+        heap_effects: &heap_effects
         sorts: HashSet(u32).new()
         regions: Vec(Str).new()
         transfers: Vec(proof.Transfer).new()
@@ -167,7 +168,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                     region: region
                     symbol: symbol
                     rank: smt.invalid_term()
-                    heap: false
+                    heap: heap_effects.contains(original)
                 }
                 ctx.contract.rank = ctx.header(
                     region
@@ -176,16 +177,24 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                     0
                 )
                 if not ctx.stopped {
-                    for offset in heap_sites.as_slice() {
-                        if offset >= span.start and offset < span.end {
-                            ctx.contract.heap = true
-                            break
-                        }
-                    }
                     if ctx.contract.heap { memory.begin(&ctx) }
                     value := evaluate.block(&ctx, body)
                     evaluate.returning(&ctx, body, value)
                 }
+            }
+        }
+        for at in Range.new(0, directives.len as i32) {
+            directive := directives.ptr_at(at as u64)
+            if directive.offset < span.start or directive.offset >= span.end or directive.used {
+                cont
+            }
+            directive.used = true
+            if not ctx.stopped {
+                ctx.diagnostic(
+                    directive.offset
+                    "invalid annotation"
+                    "annotation is not between checked statements"
+                )
             }
         }
         report.units.push(
@@ -201,14 +210,6 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
                 reason: String.of(Str, arena, ctx.reason).as_str()
             }
         )
-        if ctx.stopped {
-            for at in Range.new(0, directives.len as i32) {
-                directive := directives.ptr_at(at as u64)
-                if directive.offset >= span.start and directive.offset < span.end {
-                    directive.used = true
-                }
-            }
-        }
     }
     ctx.instance = ""
     for index in Range.new(0, db.hir.len() as i32) {
@@ -234,7 +235,11 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
     visited.destroy()
     instantiated.destroy()
     evaluate.check_call_cycles(&ctx)
-    coverage.dependencies(&report.units, ctx.edges.as_slice())
+    unverified := coverage.dependencies(&report.units, ctx.edges.as_slice())
+    if unverified != 0 and report.failed == 0 {
+        report.messages.push_str("Fathom: a required callee was not verified\n")
+    }
+    report.failed = report.failed + unverified
     for unit in report.units.as_slice() {
         if unit.status == coverage.Status.proved { report.functions = report.functions + 1 }
     }
@@ -255,7 +260,7 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
     ctx.transfers.destroy()
     scratch.destroy()
     directives.destroy()
-    heap_sites.destroy()
+    heap_effects.destroy()
     eng.destroy()
     report
 }

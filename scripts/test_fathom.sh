@@ -33,7 +33,7 @@ fi
 
 expect_failure() {
     local fixture="$1" message="$2" model="${3:-}"
-    if "$fathom" "$fixtures/$fixture.a" > "$work/result" 2>&1; then
+    if "$fathom" --coverage "$fixtures/$fixture.a" > "$work/result" 2>&1; then
         printf 'Expected Fathom to reject %s\n' "$fixture" >&2
         exit 1
     fi
@@ -56,6 +56,8 @@ expect_failure() {
 "$fathom" "$fixtures/inferred_break.a" | rg -F '0/0 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/inferred_frame.a" | rg -F '2/2 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/typed_heap.a" | rg -F '31/31 obligations proved across 3 checked functions'
+"$fathom" "$fixtures/heap_across_call.a" | rg -F 'across 5 checked functions'
+"$fathom" "$fixtures/range_bounds.a" | rg -F 'across 2 checked functions'
 "$fathom" --coverage "$fixtures/generic.a" > "$work/coverage"
 rg -F '5/5 obligations proved across 5 checked functions' "$work/coverage"
 rg -q -F 'Declared logic: 5/5 proved (100%)' "$work/coverage"
@@ -96,6 +98,7 @@ expect_failure mutual_recursion 'cyclic contract assumptions'
 expect_failure slice_bounds 'slice index can be out of bounds' 'arg_index'
 expect_failure subslice_bounds 'subslice can be out of bounds' 'arg_start'
 expect_failure null_read 'null pointer access'
+expect_failure null_index 'null pointer access'
 expect_failure uninitialized_read 'read of uninitialized memory'
 expect_failure use_after_free 'use after free'
 expect_failure double_free 'invalid free'
@@ -109,6 +112,71 @@ expect_failure inferred_bad_recursion 'inferred recursive ranking may fail to de
 expect_failure inferred_wrapping_loop 'ranking expression may fail to decrease'
 expect_failure inferred_leak 'memory leak'
 expect_failure missing_rank 'could not infer a loop rank'
+expect_failure heap_call_escape 'tracked pointers cannot cross call boundaries'
+expect_failure heap_call_slice 'heap-modifying callee requires isolated value arguments'
+expect_failure bad_modifies_clause "expected a single 'modifies heap' clause"
+[[ $(rg -c -F "invalid annotation: expected a single 'modifies heap' clause" "$work/result") == 2 ]]
+rg -q -F 'caller: memory unknown' "$work/result"
+expect_failure branch_uaf 'use after free' 'arg_dispose true'
+expect_failure branch_leak 'memory leak' 'arg_early true'
+expect_failure heap_index_overflow 'memory access can be out of bounds' 'arg_index'
+expect_failure slice_sub_overflow 'subslice can be out of bounds' '#xffffffffffffffff'
+expect_failure cast_uaf 'use after free'
+expect_failure typed_partial_wide 'read of uninitialized memory'
+rg -q -F 'partial_u32: memory refuted' "$work/result"
+rg -q -F 'partial_u64: memory refuted' "$work/result"
+expect_failure summarized_error 'integer divisor can be zero' 'arg_divisor'
+rg -q -F '3 refuted; 0 unknown' "$work/result"
+expect_failure rejected_branches 'integer divisor can be zero' 'arg_divisor'
+rg -q -F '5 refuted; 0 unknown' "$work/result"
+expect_failure unverified_dependency 'postcondition can fail'
+rg -q -F 'outer: memory unknown, termination unknown, logic unknown' "$work/result"
+rg -q -F 'intermediate: memory unknown, termination unknown, logic unknown' "$work/result"
+rg -q -F 'not_checked: memory unknown' "$work/result"
+rg -q -F '1 refuted; 3 unknown' "$work/result"
+
+cat > "$work/solver" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+request=$(cat)
+[[ "$request" == *'(echo "abyss-z3-query-complete")' ]] || exit 97
+case "$FAKE_Z3" in
+    truncated_unsat) printf 'unsat\n'; exit 0 ;;
+    truncated_sat) printf 'sat\n'; exit 0 ;;
+    partial_footer) printf 'unsat\nabyss-z3-query-complete'; exit 0 ;;
+    stdout_noise) printf 'unsat\nwarning: solver response corrupted\n' ;;
+    stderr_noise) printf 'unsat\n'; printf 'warning: solver response corrupted\n' >&2 ;;
+    crash) printf 'unsat\nabyss-z3-query-complete\n'; exit 1 ;;
+    signal) printf 'unsat\nabyss-z3-query-complete\n'; kill -TERM "$$" ;;
+    timeout)
+        printf 'unknown\n'
+        if [[ "$request" == *'(get-info :reason-unknown)'* ]]; then
+            printf '(:reason-unknown "timeout")\n'
+        fi
+        ;;
+    truncated_model)
+        printf 'sat\n'
+        if [[ "$request" == *'(get-value '* ]]; then
+            printf '((arg_divisor #x00000000)\n'
+        fi
+        ;;
+esac
+printf 'abyss-z3-query-complete\n'
+EOF
+chmod +x "$work/solver"
+for mode in truncated_unsat partial_footer stdout_noise stderr_noise crash signal; do
+    FAKE_Z3="$mode" FATHOM_Z3="$work/solver" expect_failure zero_divisor 'Z3 did not return a complete result'
+done
+FAKE_Z3=truncated_sat FATHOM_Z3="$work/solver" expect_failure contradiction 'Z3 did not return a complete result'
+FAKE_Z3=timeout FATHOM_Z3="$work/solver" expect_failure inference 'Z3 could not establish an inferred fact'
+FAKE_Z3=truncated_model FATHOM_Z3="$work/solver" expect_failure zero_divisor 'did not return a model'
+if rg -q -F 'Concrete inputs' "$work/result"; then exit 1; fi
+if FAKE_Z3=timeout FATHOM_Z3="$work/solver" "$fathom" --timeout-ms 1 "$fixtures/zero_divisor.a" > "$work/result" 2>&1; then
+    printf 'Expected an inconclusive Z3 result to fail verification\n' >&2
+    exit 1
+fi
+rg -q -F 'inconclusive: integer divisor can be zero' "$work/result"
+rg -q -F '(:reason-unknown "timeout")' "$work/result"
 FATHOM_Z3=/dev/null/z3 expect_failure zero_divisor 'could not launch Z3'
 
 if "$compiler" b "$fixtures/type_error.a" "$work/type-error.c" > "$work/compiler" 2>&1; then

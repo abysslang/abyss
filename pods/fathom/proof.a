@@ -47,37 +47,33 @@ Transfer :: struct {
     bindings Vec(Binding)
 }
 
-Query :: struct {
-    reply z3.Reply
-    error Maybe(z3.RunError)
-}
-
 Context :: struct {
-    db          &nexus.Nexus
-    file        u32
-    arena       &Arena
-    solver      &z3.Solver
-    report      &Report
-    directives  &Vec(annotations.Directive)
-    bindings    Vec(Binding)
-    inputs      Vec(Binding)
-    edges       Vec(Edge)
-    sorts       HashSet(u32)
-    regions     Vec(Str)
-    transfers   Vec(Transfer)
-    loop_depth  u32
-    summarizing bool
-    returned    smt.Term
-    setup       String
-    path        Str
-    stopped     bool
-    status      coverage.Status
-    property    coverage.Property
-    specified   bool
-    reason      Str
-    instance    Str
-    contract    Contract
-    serial      u32
+    db           &nexus.Nexus
+    file         u32
+    arena        &Arena
+    solver       &z3.Solver
+    report       &Report
+    directives   &Vec(annotations.Directive)
+    bindings     Vec(Binding)
+    inputs       Vec(Binding)
+    edges        Vec(Edge)
+    heap_effects &HashSet(u32)
+    sorts        HashSet(u32)
+    regions      Vec(Str)
+    transfers    Vec(Transfer)
+    loop_depth   u32
+    summarizing  bool
+    returned     smt.Term
+    setup        String
+    path         Str
+    stopped      bool
+    status       coverage.Status
+    property     coverage.Property
+    specified    bool
+    reason       Str
+    instance     Str
+    contract     Contract
+    serial       u32
 
     diagnostic :: fn(self &Self, offset u32, kind, message Str) {
         self.report.failed = self.report.failed + 1
@@ -157,7 +153,7 @@ Context :: struct {
                 .(name, smt.type_text(self.arena, shape))
             ).as_str()
         )
-        smt.term(shape, name)
+        self.assume_view(smt.term(shape, name))
     }
 
     define :: fn(self &Self, value smt.Term) smt.Term {
@@ -185,30 +181,33 @@ Context :: struct {
         name := self.db.interner.get(self.db.hir.lhs(node))
         symbol := fmt(self.arena, "arg_{}", .(name)).as_str()
         self.setup.push_str(fmt(self.arena, "(declare-const {} {})\n", .(symbol, sort)).as_str())
-        self.bind(node, smt.term(shape, symbol))
+        self.bind(node, self.assume_view(smt.term(shape, symbol)))
+    }
+
+    assume_view :: fn(self &Self, value smt.Term) smt.Term {
+        valid := smt.valid_view(self.arena, self.db, value)
+        if not valid.eq("true") {
+            self.setup.push_str(fmt(self.arena, "(assert {})\n", .(valid)).as_str())
+        }
+        value
     }
 
     declare :: fn(self &Self, shape smt.Shape) {
         smt.declare(&self.setup, self.db, &self.sorts, shape)
     }
 
-    query :: fn(self &Self, condition, suffix Str) Query {
+    query :: fn(self &Self, condition, suffix Str) z3.QueryReply | z3.Reply | z3.RunError {
         script := String.new(self.arena)
         script.push_str(self.setup.as_str())
         script.push_str(
             fmt(self.arena, "(assert {})\n(check-sat)\n{}", .(condition, suffix)).as_str()
         )
-        reply := self.solver.run(self.arena, script.as_str())
-        empty: z3.Reply = .{ stdout: "", stderr: "", exit_code: 0, signal: 0 }
-        match value in reply {
-            z3.RunError { ret .{ reply: empty, error: Maybe(z3.RunError).some(value) } }
-            z3.Reply { ret .{ reply: value, error: Maybe(z3.RunError).none() } }
-        }
+        self.solver.query(self.arena, script.as_str(), suffix.len != 0)
     }
 
-    solver_error :: fn(self &Self, offset u32, result Query) {
-        if result.error.is_some() {
-            error := result.error.unwrap()
+    solver_error :: fn(self &Self, offset u32, result z3.QueryReply | z3.Reply | z3.RunError) {
+        if @is(result, z3.RunError) {
+            error := result as z3.RunError
             message := if error.kind == z3.ErrorKind.spawn {
                 fmt(
                     self.arena
@@ -223,20 +222,27 @@ Context :: struct {
                 ).as_str()
             }
             self.diagnostic(offset, "solver error", message)
-        } else {
-            response := result.reply
+        } else if @is(result, z3.Reply) {
+            response := result as z3.Reply
             self.diagnostic(offset, "solver error", "Z3 did not return a complete result")
             self.report.messages.push_str(response.stderr)
             self.report.messages.push_str(response.stdout)
         }
     }
 
-    implies :: fn(self &Self, claim Str) bool {
+    implies :: fn(self &Self, offset u32, claim Str) bool {
+        if self.stopped { ret false }
         if claim.eq("true") or self.path.eq("false") { ret true }
         result := self.query(smt.conjoin(self.arena, self.path, smt.negate(self.arena, claim)), "")
-        if result.error.is_some() { ret false }
-        status := result.reply.status()
-        status.is_some() and status.unwrap() == z3.Status.unsat
+        if not @is(result, z3.QueryReply) {
+            self.solver_error(offset, result)
+            ret false
+        }
+        status := (result as z3.QueryReply).status
+        if status == z3.Status.unknown {
+            self.diagnostic(offset, "inconclusive", "Z3 could not establish an inferred fact")
+        }
+        status == z3.Status.unsat
     }
 
     prove :: fn(self &Self, offset u32, claim, message Str) {
@@ -249,16 +255,11 @@ Context :: struct {
         self.report.checked = self.report.checked + 1
         counterexample := smt.conjoin(self.arena, self.path, smt.negate(self.arena, claim))
         reply := self.query(counterexample, "")
-        if reply.error.is_some() {
+        if not @is(reply, z3.QueryReply) {
             self.solver_error(offset, reply)
             ret
         }
-        status := reply.reply.status()
-        if status.is_none() {
-            self.solver_error(offset, reply)
-            ret
-        }
-        answer := status.unwrap()
+        answer := (reply as z3.QueryReply).status
         if answer == z3.Status.unsat {
             self.report.proved = self.report.proved + 1
             ret
@@ -266,7 +267,11 @@ Context :: struct {
         if answer == z3.Status.unknown {
             self.diagnostic(offset, "inconclusive", message)
             reason := self.query(counterexample, "(get-info :reason-unknown)\n")
-            if reason.error.is_none() { self.report.messages.push_str(reason.reply.stdout) }
+            if @is(reason, z3.QueryReply) and
+                (reason as z3.QueryReply).status == z3.Status.unknown {
+                self.report.messages.push_str((reason as z3.QueryReply).payload)
+                self.report.messages.push_str("\n")
+            }
             ret
         }
         self.diagnostic(offset, "counterexample", message)
@@ -299,18 +304,14 @@ Context :: struct {
             counterexample
             if count != 0 { values.as_str() } else { "(get-model)\n" }
         )
-        if model.error.is_none() {
-            response := model.reply
-            prefix: u64 = if response.stdout.starts_with("sat\r\n") {
-                5
-            } else if response.stdout.starts_with("sat\n") { 4 } else { 0 }
-            if response.ok() and prefix != 0 {
+        if @is(model, z3.QueryReply) {
+            response := model as z3.QueryReply
+            if response.status == z3.Status.sat {
                 self.report.messages.push_str(
                     "  Concrete inputs (arg_ names, bit-vector values):\n"
                 )
-                self.report.messages.push_str(
-                    response.stdout.sub(prefix, response.stdout.len - prefix)
-                )
+                self.report.messages.push_str(response.payload)
+                self.report.messages.push_str("\n")
                 ret
             }
         }
@@ -319,25 +320,23 @@ Context :: struct {
 
     consistent :: fn(self &Self, offset u32) {
         reply := self.query(self.path, "")
-        if reply.error.is_none() {
-            status := reply.reply.status()
-            if status.is_some() {
-                if status.unwrap() == z3.Status.sat { ret }
-                if status.unwrap() == z3.Status.unsat {
-                    self.diagnostic(
-                        offset
-                        "invalid contract"
-                        "the requires clauses admit no input"
-                    )
-                } else {
-                    self.diagnostic(
-                        offset
-                        "inconclusive"
-                        "Z3 could not establish that the requires clauses admit an input"
-                    )
-                }
-                ret
+        if @is(reply, z3.QueryReply) {
+            status := (reply as z3.QueryReply).status
+            if status == z3.Status.sat { ret }
+            if status == z3.Status.unsat {
+                self.diagnostic(
+                    offset
+                    "invalid contract"
+                    "the requires clauses admit no input"
+                )
+            } else {
+                self.diagnostic(
+                    offset
+                    "inconclusive"
+                    "Z3 could not establish that the requires clauses admit an input"
+                )
             }
+            ret
         }
         self.solver_error(offset, reply)
     }
@@ -363,6 +362,7 @@ Context :: struct {
     ) smt.Term {
         requires := Maybe(u32).none()
         rank := smt.invalid_term()
+        frame_seen := false
         for index in Range.new(0, self.directives.len as i32) {
             item := self.directives.ptr_at(index as u64)
             if item.offset < region.start { cont }
@@ -376,8 +376,8 @@ Context :: struct {
             frame := kind.eq("modifies")
             if not (is_pre or is_post or is_rank or frame) { break }
             if mode == ContractMode.entry { item.used = true }
-            if frame and mode == ContractMode.entry {
-                if self.contract.heap or not words.next().eq("heap") or words.next().len != 0 {
+            if frame {
+                if frame_seen or not words.next().eq("heap") or words.next().len != 0 {
                     self.diagnostic(
                         item.offset
                         "invalid annotation"
@@ -385,7 +385,7 @@ Context :: struct {
                     )
                     break
                 }
-                self.contract.heap = true
+                frame_seen = true
             }
             if is_pre and (mode == ContractMode.entry or mode == ContractMode.call) {
                 loc := if mode == ContractMode.entry { item.offset } else { offset }

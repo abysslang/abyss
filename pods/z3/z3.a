@@ -8,6 +8,10 @@ Proof :: result.Proof
 Reply :: result.Reply
 RunError :: result.RunError
 ErrorKind :: result.ErrorKind
+QueryReply :: struct {
+    status  Status
+    payload Str
+}
 
 Solver :: struct {
     executable     Str
@@ -70,26 +74,88 @@ Solver :: struct {
         script.push_str(prefix)
         script.push_str(body)
         script.push_str(suffix)
-        script.push_str("(echo \"abyss-z3-query-complete\")\n")
+        outcome := self.query(arena, script.as_str(), false)
+        scratch.destroy()
+        if @is(outcome, RunError) { ret outcome as RunError }
+        if @is(outcome, Reply) { ret outcome as Reply }
+        (outcome as QueryReply).status
+    }
+
+    query :: fn(self &Self, arena &Arena, body Str, diagnostic bool) QueryReply | Reply | RunError {
+        scratch := Arena.new(4096)
+        script := String.new(&scratch)
+        script.push_str(body)
+        script.push_str("\n(echo \"abyss-z3-query-complete\")\n")
         outcome := self.run(arena, script.as_str())
         scratch.destroy()
         if @is(outcome, RunError) { ret outcome as RunError }
         reply := outcome as Reply
-        status := completed_status(reply)
-        if status.is_some() { ret status.unwrap() }
+        completed := framed_reply(reply, diagnostic)
+        if completed.is_some() { ret completed.unwrap() }
         reply
     }
 }
 
 completed_status :: fn(reply Reply) Maybe(Status) {
-    if not reply.ok() { ret Maybe(Status).none() }
-    output := result.trimmed(reply.stdout)
+    completed := framed_reply(reply, false)
+    if completed.is_some() { ret Maybe(Status).some(completed.unwrap().status) }
+    Maybe(Status).none()
+}
+
+framed_reply :: fn(reply Reply, diagnostic bool) Maybe(QueryReply) {
+    empty := Maybe(QueryReply).none()
+    if not reply.ok() or reply.stderr.len != 0 or not reply.stdout.ends_with("\n") { ret empty }
+    output := reply.stdout.sub(0, reply.stdout.len - 1)
+    if output.ends_with("\r") { output = output.sub(0, output.len - 1) }
     for footer in .[ "\nabyss-z3-query-complete", "\n\"abyss-z3-query-complete\"" ] {
-        if output.ends_with(footer) {
-            ret result.parse_status(output.sub(0, output.len - footer.len))
+        if not output.ends_with(footer) { cont }
+        response := output.sub(0, output.len - footer.len)
+        end: u64 = 0
+        while end < response.len and response.ptr[end] != '\n' { end = end + 1 }
+        status := result.parse_status(response.sub(0, end))
+        if status.is_none() { ret empty }
+        payload := result.trimmed(response.sub(end, response.len - end))
+        if if diagnostic { not complete_expression(payload) } else { payload.len != 0 } {
+            ret empty
+        }
+        ret Maybe(QueryReply).some(.{ status: status.unwrap(), payload: payload })
+    }
+    empty
+}
+
+complete_expression :: fn(value Str) bool {
+    if not value.starts_with("(") or value.starts_with("(error") { ret false }
+    depth: u64 = 0
+    index: u64 = 0
+    quoted: u8 = 0
+    quote: u8 = '"'
+    bar: u8 = '|'
+    while index < value.len {
+        byte := value.ptr[index]
+        index = index + 1
+        if quoted != 0 {
+            if byte != quoted { cont }
+            if byte == quote and index < value.len and value.ptr[index] == quote {
+                index = index + 1
+                cont
+            }
+            quoted = 0
+            cont
+        }
+        if byte == quote or byte == bar {
+            quoted = byte
+            cont
+        }
+        if byte == '(' {
+            depth = depth + 1
+            cont
+        }
+        if byte == ')' {
+            depth = depth - 1
+            if depth == 0 { ret index == value.len }
         }
     }
-    Maybe(Status).none()
+    false
 }
 
 has_nul :: fn(text Str) bool {

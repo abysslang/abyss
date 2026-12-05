@@ -6,6 +6,8 @@ Arena :: @import("std/allocator").Arena
 fmt :: @import("std/fmt").fmt
 coverage :: @import("./coverage")
 platform :: @import("compiler/platform")
+annotations :: @import("./annotations")
+functions :: @import("./functions")
 
 Address :: struct {
     region smt.Term
@@ -19,26 +21,100 @@ operation :: fn(db &Nexus, symbol u32) Str {
     path := db.get_file_path(db.sym_file(symbol))
     prelude := db.get_file_path(db.std_prelude)
     if path.ends_with("/mem.a") and prelude.ends_with("/prelude.a") and
-        path.sub(0, path.len - 5).eq(prelude.sub(0, prelude.len - 9)) {
+        path.sub(0, path.len - 5).eq(prelude.sub(0, prelude.len - 9)) and
+        db.find_local_symbol(db.sym_file(symbol), db.sym_name(symbol)) == symbol {
         ret name
     }
     ""
 }
 
 sites :: fn(db &Nexus, file u32) Vec(u32) {
-    offsets := Vec(u32).new()
+    nodes := Vec(u32).new()
     for index in Range.new(0, db.hir.len() as i32) {
         node := index as u32
         kind := db.hir.kind(node)
-        if (kind != hir.HirExprKind.call and kind != hir.HirExprKind.unary_deref) or
-            db.get_hir_file(node) != file { cont }
-        if kind == hir.HirExprKind.call {
-            symbol := db.resolve_sym(db.get_hir_symbol(db.hir.lhs(node)))
-            if operation(db, symbol).len == 0 { cont }
+        if db.get_hir_file(node) == file and
+            (
+                kind == hir.HirExprKind.call or kind == hir.HirExprKind.unary_deref or
+                    kind == hir.HirExprKind.index
+            ) {
+            nodes.push(node)
         }
-        offsets.push(db.get_hir_span(node).start)
     }
-    offsets
+    nodes
+}
+
+explicit_effect :: fn(directives Slice(annotations.Directive), start, end u32) bool {
+    for item in directives {
+        if item.offset < start { cont }
+        if item.offset >= end { break }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        if words.next().eq("modifies") { ret true }
+    }
+    false
+}
+
+effects :: fn(db &Nexus, file u32, directives Slice(annotations.Directive)) HashSet(u32) {
+    candidates := sites(db, file)
+    result := HashSet(u32).new()
+    calls := Vec(proof.Edge).new()
+    for index in Range.new(0, db.sym_count() as i32) {
+        symbol := index as u32
+        if db.sym_file(symbol) != file or db.resolve_sym(symbol) != symbol { cont }
+        original := functions.origin(db, symbol)
+        if original != symbol and not db.has_mono_snapshot(symbol) { cont }
+        func := db.get_fn_node(symbol)
+        if func == hir.hir_none() { cont }
+        body := db.hir.extra(func)
+        if body == hir.hir_none() or db.get_hir_file(body) != file { cont }
+        span := db.get_hir_span(body)
+        if explicit_effect(directives, span.start, span.end) { result.insert(original) }
+        if original != symbol { db.restore_mono_func(symbol) }
+        for node in candidates.as_slice() {
+            at := db.get_hir_span(node).start
+            if at < span.start or at >= span.end { cont }
+            kind := db.hir.kind(node)
+            if kind == hir.HirExprKind.call {
+                callee := functions.resolve_call(db, node, db.hir.lhs(node))
+                if operation(db, callee).len != 0 {
+                    result.insert(original)
+                    cont
+                }
+                if callee != hir.hir_none() and db.sym_file(callee) == file {
+                    calls.push(.{ from: original, to: functions.origin(db, callee), node: node })
+                }
+                cont
+            }
+            if kind == hir.HirExprKind.unary_deref or
+                db.types.kind(db.get_node_type(db.hir.lhs(node))) == smt.TypeKind.ptr {
+                result.insert(original)
+            }
+        }
+    }
+    changed := true
+    while changed {
+        changed = false
+        for edge in calls.as_slice() {
+            if result.contains(edge.to) and not result.contains(edge.from) {
+                result.insert(edge.from)
+                changed = true
+            }
+        }
+    }
+    calls.destroy()
+    candidates.destroy()
+    result
+}
+
+isolated :: fn(db &Nexus, shape smt.Shape) bool {
+    if shape.sort == smt.Sort.pointer or shape.sort == smt.Sort.slice or
+        shape.sort == smt.Sort.heap or
+        shape.sort == smt.Sort.invalid { ret false }
+    if shape.sort != smt.Sort.record { ret true }
+    for pair in db.types.get_struct_fields(shape.id).chunks(2) {
+        if not isolated(db, smt.node_shape(db, pair.get(1))) { ret false }
+    }
+    true
 }
 
 begin :: fn(ctx &proof.Context) {
@@ -143,6 +219,7 @@ release :: fn(ctx &proof.Context, node u32, value smt.Term) smt.Term {
 }
 
 check_address :: fn(ctx &proof.Context, node u32, address Address) Str {
+    if ctx.stopped { ret "" }
     if not has_frame(ctx, node) { ret "" }
     if address.region.shape.sort != smt.Sort.pointer or
         address.index.shape.sort != smt.Sort.integer {
@@ -156,7 +233,8 @@ check_address :: fn(ctx &proof.Context, node u32, address Address) Str {
         ctx.unsupported(node, "typed heap access requires the host target")
         ret ""
     }
-    size := smt.bits(ctx.arena, (width / 8) as u64, 64)
+    bytes := (width / 8) as u64
+    size := smt.bits(ctx.arena, bytes, 64)
     not_null := smt.binary(ctx.arena, "distinct", pointer, zero(ctx).text)
     ctx.require(offset, not_null, "null pointer access", coverage.Property.memory)
     ctx.require(
@@ -166,16 +244,32 @@ check_address :: fn(ctx &proof.Context, node u32, address Address) Str {
         coverage.Property.memory
     )
     index := smt.index_bits(ctx.arena, address.index)
-    limit := select(ctx.arena, part(ctx, "capacity"), pointer)
-    limit_elements := if width == 8 { limit } else { smt.binary(ctx.arena, "bvudiv", limit, size) }
+    capacity := select(ctx.arena, part(ctx, "capacity"), pointer)
+    byte_offset := if bytes == 1 { index } else { smt.binary(ctx.arena, "bvmul", index, size) }
+    within := smt.binary(ctx.arena, "bvule", size, capacity)
+    available := smt.binary(ctx.arena, "bvsub", capacity, size)
+    within = smt.conjoin(ctx.arena, within, smt.binary(ctx.arena, "bvule", byte_offset, available))
+    if bytes != 1 {
+        max_index := smt.bits(ctx.arena, (~(0 as u64)) / bytes, 64)
+        within = smt.conjoin(ctx.arena, within, smt.binary(ctx.arena, "bvule", index, max_index))
+    }
+    if address.index.shape.signed {
+        nonnegative := smt.binary(
+            ctx.arena
+            "bvsge"
+            address.index.text
+            smt.bits(ctx.arena, 0, address.index.shape.width)
+        )
+        within = smt.conjoin(ctx.arena, nonnegative, within)
+    }
     ctx.require(
         offset
-        smt.in_bounds(ctx.arena, address.index, limit_elements)
+        within
         "memory access can be out of bounds"
         coverage.Property.memory
     )
     if ctx.stopped { ret "" }
-    if width == 8 { index } else { smt.binary(ctx.arena, "bvmul", index, size) }
+    byte_offset
 }
 
 byte_at :: fn(ctx &proof.Context, base Str, offset u32) Str {
