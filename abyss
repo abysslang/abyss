@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${ROOT_DIR}"
 mkdir -p tmp
 export ABYSS_OUT="${ROOT_DIR}/tmp/out.c"
+source "${ROOT_DIR}/scripts/build_host_tool.sh"
 
 CMD="${1:-help}"
 shift || true
@@ -94,14 +95,6 @@ build_wasi() {
     echo "Built ${dist_dir}/abyssc.wasm"
 }
 
-build_host_tool() {
-    local source="$1" output="$2" level="$3"
-    shift 3
-    "${COMPILER_BIN}" b "${level}" "$@" "${source}" "${output}.c"
-    gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L "${level}" -Wno-builtin-declaration-mismatch \
-        -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${output}.c" -o "${output}"
-}
-
 install_local() (
     local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work
     [[ "${prefix}" = /* ]] || prefix="${ORIG_PWD}/${prefix}"
@@ -109,15 +102,19 @@ install_local() (
     work="$(mktemp -d "${ROOT_DIR}/tmp/install.XXXXXX")"
     trap 'rm -rf -- "${work}"' EXIT
 
-    build_host_tool "${ROOT_DIR}/compiler/main.a" "${work}/abyssc" -O3
-    build_host_tool "${ROOT_DIR}/pods/sonar/main.a" "${work}/sonar" -O3 --map "json=${ROOT_DIR}/pods/json/json"
-    build_host_tool "${ROOT_DIR}/pods/fmt/main.a" "${work}/abyssfmt" -O3
+    build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/compiler/main.a" "${work}/abyssc" -O3
+    build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/sonar/main.a" "${work}/sonar" -O3 --map "json=${ROOT_DIR}/pods/json/json"
+    build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fmt/main.a" "${work}/abyssfmt" -O3
+    build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fathom/main.a" "${work}/fathom" -O3
     tar --exclude=.abyss --exclude=.vendor -cf "${work}/pods.tar" pods
 
     mkdir -p -- "${prefix}/bin"
     tar -xf "${work}/pods.tar" -C "${prefix}"
-    install -m 755 -- "${work}/abyssc" "${work}/sonar" "${work}/abyssfmt" "${prefix}/bin/"
-    printf 'Installed abyssc, sonar, and abyssfmt in %s/bin\n' "${prefix}"
+    install -m 755 -- "${work}/abyssc" "${work}/sonar" "${work}/abyssfmt" "${work}/fathom" "${prefix}/bin/"
+    printf 'Installed abyssc, sonar, abyssfmt, and fathom in %s/bin\n' "${prefix}"
+    if ! command -v z3 >/dev/null 2>&1 && [ -z "${FATHOM_Z3:-}" ]; then
+        printf 'Fathom proofs require Z3 on PATH or FATHOM_Z3 set to its executable.\n'
+    fi
     case ":${PATH}:" in
         *":${prefix}/bin:"*) ;;
         *) printf 'For this shell: export PATH=%q:"$PATH"\n' "${prefix}/bin" ;;
@@ -128,7 +125,7 @@ case "${CMD}" in
     install)
         case "${1:-}" in
             -h|--help)
-                printf 'Usage: ./abyss install\nBuild with Abyss and GCC at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\n'
+                printf 'Usage: ./abyss install\nBuild abyssc, sonar, abyssfmt, and fathom at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\n'
                 ;;
             *)
                 if [ "$#" -ne 0 ]; then
@@ -291,12 +288,15 @@ EOF
         gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/fmt_bootstrap.c" -o "${DIST_DIR}/abyssfmt-linux-x86_64"
         cp "${DIST_DIR}/abyssfmt-linux-x86_64" "${ROOT_DIR}/abyssfmt"
 
+        echo "Building Linux Fathom proof checker..."
+        build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fathom/main.a" "${DIST_DIR}/fathom-linux-x86_64" -O3
+
         echo "Verifying Linux release tools and pods..."
         bash "${ROOT_DIR}/scripts/test_sonar.sh" "${DIST_DIR}/abyssc-linux-x86_64"
         "${DIST_DIR}/sonar-linux-x86_64" help >/dev/null 2>&1
         "${DIST_DIR}/abyssfmt-linux-x86_64" --help >/dev/null 2>&1
-        bash "${ROOT_DIR}/scripts/test_pods.sh" "${DIST_DIR}/abyssc-linux-x86_64"
-        echo "✔ Linux x86_64 tools (abyssc, sonar, abyssfmt) and pods verified!"
+        ABYSS_REQUIRE_Z3=true bash "${ROOT_DIR}/scripts/test_pods.sh" "${DIST_DIR}/abyssc-linux-x86_64" "${DIST_DIR}/fathom-linux-x86_64"
+        echo "✔ Linux x86_64 tools (abyssc, sonar, abyssfmt, fathom) and pods verified!"
 
         MINGW_CC="${MINGW_CC:-x86_64-w64-mingw32-gcc}"
         if command -v "${MINGW_CC}" >/dev/null 2>&1; then
@@ -304,16 +304,19 @@ EOF
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/compiler/main.a" "${DIST_DIR}/windows_bootstrap.c"
             "${COMPILER_BIN}" --map json="${ROOT_DIR}/pods/json/json" b --target windows --arch x86_64 "${ROOT_DIR}/pods/sonar/main.a" "${DIST_DIR}/sonar_windows.c"
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/pods/fmt/main.a" "${DIST_DIR}/fmt_windows.c"
+            "${COMPILER_BIN}" b -O3 --target windows --arch x86_64 "${ROOT_DIR}/pods/fathom/main.a" "${DIST_DIR}/fathom_windows.c"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer "${DIST_DIR}/windows_bootstrap.c" -o "${DIST_DIR}/abyssc-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch -Wno-error=builtin-declaration-mismatch "${DIST_DIR}/sonar_windows.c" -o "${DIST_DIR}/sonar-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/fmt_windows.c" -o "${DIST_DIR}/abyssfmt-windows-x86_64.exe"
+            "${MINGW_CC}" -std=gnu99 -O3 -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/fathom_windows.c" -o "${DIST_DIR}/fathom-windows-x86_64.exe"
             if command -v wine >/dev/null 2>&1; then
                 echo "Verifying Windows binaries with Wine..."
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssc-windows-x86_64.exe" r "${ROOT_DIR}/tests/01_literals.a" >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssc-windows-x86_64.exe" b "${ROOT_DIR}/tests/01_literals.a" "${ROOT_DIR}/tmp/win_verify.c" >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/sonar-windows-x86_64.exe" help >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssfmt-windows-x86_64.exe" --help >/dev/null 2>&1
-                echo "✔ Windows x86_64 binaries (abyssc.exe + sonar.exe + abyssfmt.exe) verified via Wine!"
+                WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/fathom-windows-x86_64.exe" --help >/dev/null 2>&1
+                echo "✔ Windows x86_64 tools (abyssc, sonar, abyssfmt, fathom) verified via Wine!"
             fi
         fi
 
@@ -328,6 +331,7 @@ EOF
         cp "${DIST_DIR}/abyssc-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssc"
         cp "${DIST_DIR}/sonar-linux-x86_64" "${LINUX_BUNDLE}/bin/sonar"
         cp "${DIST_DIR}/abyssfmt-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssfmt"
+        cp "${DIST_DIR}/fathom-linux-x86_64" "${LINUX_BUNDLE}/bin/fathom"
         ln -sf abyssfmt "${LINUX_BUNDLE}/bin/abyss-fmt"
         tar --exclude=.vendor --exclude=.abyss -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${LINUX_BUNDLE}"
         cp "${ROOT_DIR}/README.md" "${LINUX_BUNDLE}/" 2>/dev/null || true
@@ -335,7 +339,7 @@ EOF
         tar -czf "${DIST_DIR}/abyss-linux-x86_64.tar.gz" -C "${ROOT_DIR}/tmp" "abyss"
         rm -rf "${LINUX_BUNDLE}"
 
-        if [ -f "${DIST_DIR}/abyssc-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/sonar-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssfmt-windows-x86_64.exe" ]; then
+        if [ -f "${DIST_DIR}/abyssc-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/sonar-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssfmt-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/fathom-windows-x86_64.exe" ]; then
             WIN_BUNDLE="${ROOT_DIR}/tmp/abyss"
             rm -rf "${WIN_BUNDLE}"
             mkdir -p "${WIN_BUNDLE}/bin"
@@ -343,6 +347,7 @@ EOF
             cp "${DIST_DIR}/sonar-windows-x86_64.exe" "${WIN_BUNDLE}/bin/sonar.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyssfmt.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyss-fmt.exe"
+            cp "${DIST_DIR}/fathom-windows-x86_64.exe" "${WIN_BUNDLE}/bin/fathom.exe"
             tar --exclude=.vendor --exclude=.abyss -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${WIN_BUNDLE}"
             cp "${ROOT_DIR}/README.md" "${WIN_BUNDLE}/" 2>/dev/null || true
             cp "${ROOT_DIR}/LICENSE" "${WIN_BUNDLE}/" 2>/dev/null || true
@@ -415,19 +420,19 @@ EOF
         ;;
     b-fmt)
         prepare_compiler
-        build_host_tool "${ROOT_DIR}/pods/fmt/main.a" "${ROOT_DIR}/tmp/abyssfmt" -O3
+        build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fmt/main.a" "${ROOT_DIR}/tmp/abyssfmt" -O3
         mv "${ROOT_DIR}/tmp/abyssfmt" "${ROOT_DIR}/abyssfmt"
         echo "Built ${ROOT_DIR}/abyssfmt"
         ;;
-    b-fathom|test-fathom)
+    b-fathom)
         prepare_compiler
-        build_host_tool "${ROOT_DIR}/pods/fathom/main.a" "${ROOT_DIR}/tmp/fathom" -O2
-        if [[ "${CMD}" == test-fathom ]]; then
-            bash "${ROOT_DIR}/scripts/test_fathom.sh" "${COMPILER_BIN}" "${ROOT_DIR}/tmp/fathom"
-            exit
-        fi
+        build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fathom/main.a" "${ROOT_DIR}/tmp/fathom" -O3
         mv "${ROOT_DIR}/tmp/fathom" "${ROOT_DIR}/fathom"
         echo "Built ${ROOT_DIR}/fathom"
+        ;;
+    test-fathom)
+        prepare_compiler
+        bash "${ROOT_DIR}/scripts/test_fathom.sh" "${ABYSS_COMPILER:-${COMPILER_BIN}}"
         ;;
     sonar)
         prepare_compiler
@@ -435,7 +440,7 @@ EOF
         if [ ! -x "${SONAR_BIN}" ] || [ "${COMPILER_BIN}" -nt "${SONAR_BIN}" ]; then
             SONAR_BUILD=$(mktemp -d "${ROOT_DIR}/tmp/sonar_build.XXXXXX")
             trap 'rm -rf -- "${SONAR_BUILD}"' EXIT
-            build_host_tool "${ROOT_DIR}/pods/sonar/main.a" "${SONAR_BUILD}/sonar" -O2 --map "json=${ROOT_DIR}/pods/json/json"
+            build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/sonar/main.a" "${SONAR_BUILD}/sonar" -O2 --map "json=${ROOT_DIR}/pods/json/json"
             mv "${SONAR_BUILD}/sonar" "${SONAR_BIN}"
             rm -rf -- "${SONAR_BUILD}"
             trap - EXIT
@@ -471,7 +476,7 @@ EOF
         echo "  test-fathom       Run Fathom integration tests with Z3"
         echo "  sonar             Run Sonar package manager (init, vendor, build, run)"
         echo "  sonar-test        Run Sonar package manager test suite"
-        echo "  test-pods         Run pod unit test suites (core, std, test, json, simd, fmt, cli, z3)"
+        echo "  test-pods         Run pod tests and Fathom integration tests (requires Z3 for proofs)"
         echo "  b-win [file]      Build Windows binary (default: abyssc.exe)"
         echo "  r-win [file]      Build and run Windows binary with wine"
         echo "  test [filter]     Run fast dev test suite (C + VM backends via TCC/GCC)"

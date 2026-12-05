@@ -55,6 +55,13 @@ if ($UserPath -notlike "*$BinDir*") {
 $env:PATH = "$BinDir;$env:PATH"
 
 Write-Host ""
-Write-Host "✔ Abyss, Sonar & Abyssfmt installed successfully to $InstallDir!"
+if (Test-Path (Join-Path $BinDir "fathom.exe")) {
+    Write-Host "✔ Abyss, Sonar, Abyssfmt & Fathom installed successfully to $InstallDir!"
+    if (-not $env:FATHOM_Z3 -and -not (Get-Command z3.exe -ErrorAction SilentlyContinue)) {
+        Write-Host "Fathom proofs require Z3 on PATH or FATHOM_Z3 set to its executable."
+    }
+} else {
+    Write-Host "✔ Abyss, Sonar & Abyssfmt installed successfully to $InstallDir!"
+}
 Write-Host "Binaries available in: $BinDir"
 Write-Host "Please restart your PowerShell session to apply PATH changes."

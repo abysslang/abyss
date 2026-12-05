@@ -1,10 +1,11 @@
-# Tooling & Workflow: `abyssc`, `sonar`, and `abyssfmt`
+# Tooling & Workflow
 
-The Abyss toolchain is three programs:
+The Abyss toolchain includes four programs:
 
 1. **`abyssc`** — the compiler. It interprets AIR, runs native code through its JIT, or emits C99 and ELF objects.
 2. **`sonar`** — the package manager and build driver for pods.
 3. **`abyssfmt`** — the canonical source formatter.
+4. **`fathom`** — the standalone [proof checker](../../pods/fathom/README.md).
 
 ---
 
@@ -16,13 +17,15 @@ The Abyss toolchain is three programs:
 curl -fsSL https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.sh | bash
 ```
 
-The installer downloads the latest release archive, extracts `abyssc`, `sonar`, and `abyssfmt` into `~/.abyss/bin`, and adds that directory to your shell's `PATH`. Set `ABYSS_INSTALL_DIR` to install elsewhere and `ABYSS_VERSION` to pin a release. The script currently checks for Linux `x86_64`; on other hosts build the toolchain from source (see [Architecture](../01-overview/architecture.md)).
+The installer downloads the latest release archive, extracts the tools into `~/.abyss/bin`, and adds that directory to your shell's `PATH`. Set `ABYSS_INSTALL_DIR` to install elsewhere and `ABYSS_VERSION` to pin a release. The script currently checks for Linux `x86_64`; on other hosts build the toolchain from source (see [Architecture](../01-overview/architecture.md)).
 
 ### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 | iex
 ```
+
+The Linux and Windows installers include Fathom when the release archive contains it. Install Z3 separately and put it on `PATH`, or set `FATHOM_Z3` to the solver executable.
 
 ### From a local checkout
 
@@ -33,7 +36,7 @@ On Linux, run these commands from the repository root:
 export PATH="$HOME/.abyss/bin:$PATH"
 ```
 
-This builds `abyssc`, `sonar`, and `abyssfmt` from your current checkout, including local changes, with `-O3` in both Abyss and GCC. It installs them with their bundled pods. Use `ABYSS_INSTALL_DIR=/path/to/prefix ./abyss install` to keep a separate installation. Put that prefix’s `bin` directory on your `PATH` and export `ABYSS_INSTALL_DIR` so the tools can find its bundled pods.
+This builds `abyssc`, `sonar`, `abyssfmt`, and `fathom` from your current checkout, including local changes, with `-O3` in both Abyss and GCC. It installs them with their bundled pods. Use `ABYSS_INSTALL_DIR=/path/to/prefix ./abyss install` to keep a separate installation. Put that prefix’s `bin` directory on your `PATH` and export `ABYSS_INSTALL_DIR` so the tools can find its bundled pods.
 
 ### Verifying the installation
 
@@ -44,6 +47,7 @@ abyssc --version
 abyssc --help
 sonar help
 abyssfmt --help
+fathom --help
 ```
 
 ## 2. Run Source Directly

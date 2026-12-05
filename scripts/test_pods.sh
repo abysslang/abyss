@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="${1:-${ROOT_DIR}/abyssc}"
 source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
+cd "${ROOT_DIR}"
 export ABYSS_DEV="${ROOT_DIR}"
 export ABYSS_COMPILER="${COMPILER}"
 
@@ -42,6 +43,12 @@ fi
 for POD_NAME in "${PODS[@]}"; do
     run_pod_test "${POD_NAME}"
 done
+
+if [[ $(uname -s) == Linux && "${ABYSS_TEST_WINE:-false}" != true ]]; then
+    FATHOM_POLICY=optional
+    if [[ "${ABYSS_REQUIRE_Z3:-false}" == true ]]; then FATHOM_POLICY=required; fi
+    bash "${ROOT_DIR}/scripts/test_fathom.sh" "${COMPILER}" "${2:-}" "${FATHOM_POLICY}"
+fi
 
 POD_MAPS=(
     --map "test=${ROOT_DIR}/pods/test"
