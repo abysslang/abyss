@@ -18,6 +18,8 @@ Sort :: enum {
     slice
     pointer
     heap
+    region
+    carved
 }
 
 Shape :: struct {
@@ -457,8 +459,16 @@ type_text :: fn(arena &Arena, db &Nexus, ty Shape) Str {
         record, enumeration, slice, union_ { ret fmt(arena, "T_{}", .(ty.id)).as_str() }
         pointer { ret "Ptr" }
         heap { ret "Mem" }
+        region { ret "(Array (_ BitVec 64) Bool)" }
+        carved { ret "(Array (_ BitVec 64) (Array (_ BitVec 64) Bool))" }
         else { ret "" }
     }
+}
+
+empty_region :: fn() Str { "((as const (Array (_ BitVec 64) Bool)) false)" }
+
+empty_carved :: fn() Str {
+    "((as const (Array (_ BitVec 64) (Array (_ BitVec 64) Bool))) ((as const (Array (_ BitVec 64) Bool)) false))"
 }
 
 default_term :: fn(arena &Arena, db &Nexus, ty Shape) Str {
@@ -526,6 +536,19 @@ disjoin :: fn(arena &Arena, left, right Str) Str {
     if left.eq("false") { ret right }
     if right.eq("false") { ret left }
     binary(arena, "or", left, right)
+}
+
+choose :: fn(arena &Arena, test, yes, no Str) Str {
+    if test.eq("true") or yes.eq(no) { ret yes }
+    if test.eq("false") { ret no }
+    fmt(arena, "(ite {} {} {})", .(test, yes, no)).as_str()
+}
+
+quantify :: fn(arena &Arena, kind, binder, sort, body, pattern Str) Str {
+    formula := if pattern.len == 0 { body } else {
+        fmt(arena, "(! {} :pattern ({}))", .(body, pattern)).as_str()
+    }
+    fmt(arena, "({} (({} {})) {})", .(kind, binder, sort, formula)).as_str()
 }
 
 compare :: fn(op Str, signed bool) Str {

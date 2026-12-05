@@ -3,6 +3,30 @@ TokenStream :: @import("compiler/token").TokenStream
 Ascii :: @import("std/ascii").Ascii
 Nexus :: @import("compiler/nexus/nexus").Nexus
 
+whitespace :: fn(byte u8) bool { Ascii.is_whitespace(byte) or Ascii.is_newline(byte) }
+
+struct_head :: fn(source Str, begin, end u32) (u32, u32) {
+    cursor := begin as u64
+    limit := end as u64
+    while cursor < limit and source.ptr[cursor] != '{' { cursor = cursor + 1 }
+    if cursor == limit { ret .(end, end) }
+    cursor = cursor + 1
+    start := cursor
+    while cursor < limit {
+        if whitespace(source.ptr[cursor]) {
+            cursor = cursor + 1
+            cont
+        }
+        if cursor + 1 == limit or source.ptr[cursor] != '-' or source.ptr[cursor + 1] != '-' {
+            break
+        }
+        while cursor < limit and not Ascii.is_newline(source.ptr[cursor]) {
+            cursor = cursor + 1
+        }
+    }
+    .(start as u32, cursor as u32)
+}
+
 Directive :: struct {
     offset u32
     text   Str
@@ -68,7 +92,39 @@ collect :: fn(source, path Str) Vec(Directive) {
         end = start + tokens.len(id)
     }
     tokens.destroy()
+    write: u64 = 0
+    for index in Range.new(0, result.len as i32) {
+        item := result.get(index as u64)
+        if write != 0 {
+            previous := result.ptr_at(write - 1)
+            start := (previous.offset as u64) + 3
+            cursor := start + previous.text.len
+            had_newline := false
+            while cursor < item.offset as u64 and whitespace(source.ptr[cursor]) {
+                if source.ptr[cursor] == '\n' {
+                    if had_newline { break }
+                    had_newline = true
+                }
+                cursor = cursor + 1
+            }
+            words: Words = .{ text: item.text, at: 0 }
+            if cursor == item.offset as u64 and not clause_start(words.next()) {
+                previous.text = source.sub(start, (item.offset as u64) + 3 + item.text.len - start)
+                cont
+            }
+        }
+        *result.ptr_at(write) = item
+        write = write + 1
+    }
+    result.reset(write)
     result
+}
+
+clause_start :: fn(word Str) bool {
+    word.eq("requires") or word.eq("ensures") or word.eq("assert") or word.eq("assume") or
+        word.eq("invariant") or word.eq("decreases") or word.eq("modifies") or
+        word.eq("may_alias") or word.eq("raw") or word.eq("ghost") or
+        word.eq("invalidates") or word.eq("consumes") or word.eq("consumes_region")
 }
 
 Words :: struct {
@@ -76,14 +132,27 @@ Words :: struct {
     at   u64
 
     next :: fn(self &Self) Str {
-        while self.at < self.text.len and Ascii.is_whitespace(self.text.ptr[self.at]) {
-            self.at = self.at + 1
+        while self.at < self.text.len {
+            if whitespace(self.text.ptr[self.at]) {
+                self.at = self.at + 1
+                cont
+            }
+            if self.at + 2 < self.text.len and self.text.ptr[self.at] == '-' and
+                self.text.ptr[self.at + 1] == '-' and self.text.ptr[self.at + 2] == ':' {
+                self.at = self.at + 3
+                cont
+            }
+            break
         }
         start := self.at
         if start == self.text.len { ret "" }
         first := self.text.ptr[start]
         self.at = start + 1
-        if Ascii.is_alpha(first) or Ascii.is_digit(first) or first == '_' {
+        if self.text.len - start >= 4 and self.text.sub(start, 4).eq("<==>") {
+            self.at = start + 4
+        } else if self.text.len - start >= 3 and self.text.sub(start, 3).eq("==>") {
+            self.at = start + 3
+        } else if Ascii.is_alpha(first) or Ascii.is_digit(first) or first == '_' {
             while self.at < self.text.len and
                 (Ascii.is_alphanumeric(self.text.ptr[self.at]) or self.text.ptr[self.at] == '_') {
                 self.at = self.at + 1
@@ -91,7 +160,7 @@ Words :: struct {
         } else if self.at < self.text.len {
             next := self.text.ptr[self.at]
             if ((first == '=' or first == '!' or first == '<' or first == '>') and next == '=') or
-                ((first == '<' or first == '>' or first == '.') and next == first) {
+                ((first == '<' or first == '>' or first == '.' or first == ':') and next == first) {
                 self.at = self.at + 1
             }
         }

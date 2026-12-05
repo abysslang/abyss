@@ -15,8 +15,78 @@ memory :: @import("./memory")
 infer :: @import("./infer")
 functions :: @import("./functions")
 coverage :: @import("./coverage")
+ghost :: @import("./ghost")
 
 items :: functions.items
+
+MethodFlags :: struct {
+    raw       bool
+    torn_down bool
+}
+
+method_flags :: fn(ctx &Context, region proof.Header, scope Slice(Binding)) MethodFlags {
+    result: MethodFlags = .{ raw: false, torn_down: false }
+    func := ctx.db.get_fn_node(ctx.active)
+    for item in ctx.directives.at(region.file).as_slice() {
+        if item.offset < region.start { cont }
+        if item.offset >= region.end { break }
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if kind.eq("raw") or kind.eq("invalidates") or kind.eq("consumes") {
+            receiver := expressions.binding(scope, "self")
+            owner := ctx.self_ty(ctx.active)
+            is_method := functions.func_has_self(ctx.db, func) and
+                ctx.invariant_header(owner) != (0 as &proof.Header)
+            valid := if kind.eq("raw") {
+                not result.raw and words.next().len == 0
+            } else {
+                not result.torn_down and receiver.shape.sort == smt.Sort.pointer and
+                    words.next().eq("(") and words.next().eq("self") and
+                    words.next().eq(")") and words.next().len == 0
+            }
+            if not is_method or not valid {
+                ctx.diagnostic_at(region.file, item.offset, "invalid annotation", "expected a valid invariant method directive")
+                break
+            }
+            if kind.eq("raw") { result.raw = true } else { result.torn_down = true }
+            cont
+        }
+        if not (kind.eq("requires") or kind.eq("ensures") or kind.eq("decreases") or
+            kind.eq("modifies") or kind.eq("may_alias")) { break }
+    }
+    result
+}
+
+method_invariant :: fn(
+    ctx &Context
+    node u32
+    scope Slice(Binding)
+    message Str
+    assume, post bool
+) {
+    if ctx.stopped or ctx.path.eq("false") { ret }
+    ty := ctx.self_ty(ctx.active)
+    if ctx.invariant_header(ty) == (0 as &proof.Header) { ret }
+    receiver := expressions.binding(scope, "self")
+    if receiver.shape.sort == smt.Sort.pointer and receiver.shape.id == ty {
+        env := ctx.make_env(ctx.file, scope, false, Slice(Binding).empty(), 0 as &expressions.OwnershipTracker)
+        parsed := expressions.eval_read_ptr(&env, memory.state(ctx), receiver, ty, "true")
+        if parsed.value.shape.sort != smt.Sort.record {
+            ctx.unsupported(node, "invariant receiver is outside the memory model")
+            ret
+        }
+        if assume and post {
+            ctx.path = smt.conjoin(ctx.arena, ctx.path, parsed.safe)
+            {}
+        } else {
+            ctx.require(ctx.db.get_hir_span(node).start, parsed.safe, "invariant receiver can be invalid or uninitialized", coverage.Property.memory)
+            {}
+        }
+        ctx.invariant(parsed.value, node, message, assume)
+    } else if not post and receiver.shape.sort == smt.Sort.record and receiver.shape.id == ty {
+        ctx.invariant(receiver, node, message, assume)
+    }
+}
 
 header :: fn(db &Nexus, body u32) proof.Header {
     span := db.get_hir_span(body)
@@ -26,14 +96,26 @@ header :: fn(db &Nexus, body u32) proof.Header {
 }
 
 check_directives :: fn(ctx &Context, file, begin, end u32) {
-    if ctx.stack_slots.len == 0 {
-        ctx.directives_between(file, begin, end, ctx.bindings.as_slice())
-        ret
+    directives := ctx.directives.at(file)
+    for index in Range.new(0, directives.len as i32) {
+        item := directives.ptr_at(index as u64)
+        if item.used or item.offset < begin { cont }
+        if item.offset >= end { break }
+        item.used = true
+        if ctx.stopped { cont }
+        scope := Vec(Binding).new()
+        memory.sync_stack_bindings(ctx, &scope)
+        words: annotations.Words = .{ text: item.text, at: 0 }
+        kind := words.next()
+        if kind.eq("assert") {
+            ctx.assertion(file, item.offset, item.text, words, scope.as_slice())
+        } else if kind.eq("ghost") {
+            ghost.statement(ctx, file, item.offset, words, scope.as_slice())
+        } else {
+            ctx.diagnostic_at(file, item.offset, "invalid annotation", "expected an assert or ghost statement")
+        }
+        scope.destroy()
     }
-    scope := Vec(Binding).new()
-    memory.sync_stack_bindings(ctx, &scope)
-    ctx.directives_between(file, begin, end, scope.as_slice())
-    scope.destroy()
 }
 
 block :: fn(ctx &Context, node u32) smt.Term {
@@ -475,8 +557,15 @@ assign_place :: fn(ctx &Context, node, lhs, rhs u32, kind Kind) smt.Term {
                     rebuilt.text
                 )
             )
+            {}
         } else {
             rebuilt = record_update(ctx, step.container, step.field_key, rebuilt)
+            ctx.invariant(rebuilt, node, "field assignment can break struct invariant", false)
+            {}
+        }
+        if ctx.stopped {
+            steps.destroy()
+            ret smt.invalid_term()
         }
     }
     steps.destroy()
@@ -507,6 +596,10 @@ is_memory_place :: fn(ctx &Context, node u32) bool {
 }
 
 place_address :: fn(ctx &Context, node u32) smt.Term {
+    tracked_address(ctx, node, 0 as &Vec(smt.Term))
+}
+
+tracked_address :: fn(ctx &Context, node u32, containers &Vec(smt.Term)) smt.Term {
     if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
     db := ctx.db
     kind := db.hir.kind(node)
@@ -543,7 +636,7 @@ place_address :: fn(ctx &Context, node u32) smt.Term {
             if not memory.check_access(ctx, node, cur, base_ty) { ret smt.invalid_term() }
             cur
         } else {
-            inner := place_address(ctx, left)
+            inner := tracked_address(ctx, left, containers)
             if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
             if db.hir.kind(left) == Kind.unary_deref and
                 not memory.check_access(ctx, left, inner, base_ty) { ret smt.invalid_term() }
@@ -551,6 +644,14 @@ place_address :: fn(ctx &Context, node u32) smt.Term {
         }
         if not memory.static_sized_type(db, base_ty, 0) {
             ret ctx.unsupported(node, "member base type is outside the Fathom memory model")
+        }
+        if containers != (0 as &Vec(smt.Term)) and
+            ctx.invariant_header(base_ty) != (0 as &proof.Header) {
+            receiver := expressions.binding(ctx.inputs.as_slice(), "self")
+            is_self := functions.func_has_self(db, db.get_fn_node(ctx.active)) and
+                ctx.self_ty(ctx.active) == base_ty and receiver.shape.sort == smt.Sort.pointer and
+                receiver.text.eq(base_ptr.text)
+            if not is_self { containers.push(base_ptr) }
         }
         f_key := db.hir.lhs(db.hir.rhs(node))
         f_info := ctx.layout.field(db, base_ty, f_key, node, false)
@@ -578,7 +679,7 @@ place_address :: fn(ctx &Context, node u32) smt.Term {
             ret ptr_step(ctx, node, base_ptr, idx, false, true)
         }
         if lhs_shape.sort == smt.Sort.array {
-            base_ptr := place_address(ctx, left)
+            base_ptr := tracked_address(ctx, left, containers)
             if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
             ctx.require(
                 db.get_hir_span(node).start
@@ -618,21 +719,10 @@ assign :: fn(ctx &Context, node, lhs, rhs u32, kind Kind) smt.Term {
     db := ctx.db
     lhs_kind := db.hir.kind(lhs)
     if is_memory_place(ctx, lhs) {
-        addr := place_address(ctx, lhs)
-        if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
-        lhs_ty := db.get_node_type(lhs)
-        if kind == Kind.binary_assign {
-            value := eval(ctx, rhs)
-            if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
-            ret memory.write_typed(ctx, node, addr, lhs_ty, value)
-        }
-        old := memory.read_typed(ctx, node, addr, lhs_ty)
-        rhs_val := eval(ctx, rhs)
-        if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
-        op := hir.hir_kind_name(kind)
-        next := operation(ctx, node, old, rhs_val, op.sub(0, op.len - 1))
-        if ctx.stopped { ret smt.invalid_term() }
-        ret memory.write_typed(ctx, node, addr, lhs_ty, next)
+        containers := Vec(smt.Term).new()
+        result := assign_address(ctx, node, lhs, rhs, kind, &containers)
+        containers.destroy()
+        ret result
     }
     if lhs_kind == Kind.index or lhs_kind == Kind.member {
         ret assign_place(ctx, node, lhs, rhs, kind)
@@ -656,6 +746,30 @@ assign :: fn(ctx &Context, node, lhs, rhs u32, kind Kind) smt.Term {
         ret ctx.unsupported(node, "assignment changes the symbolic type")
     }
     replace_local(ctx, node, symbol, value)
+}
+
+assign_address :: fn(ctx &Context, node, lhs, rhs u32, kind Kind, containers &Vec(smt.Term)) smt.Term {
+    addr := tracked_address(ctx, lhs, containers)
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    ty := ctx.db.get_node_type(lhs)
+    old := if kind == Kind.binary_assign { smt.invalid_term() } else {
+        memory.read_typed(ctx, node, addr, ty)
+    }
+    value := eval(ctx, rhs)
+    if ctx.stopped or ctx.path.eq("false") { ret smt.unit_term() }
+    if kind != Kind.binary_assign {
+        op := hir.hir_kind_name(kind)
+        value = operation(ctx, node, old, value, op.sub(0, op.len - 1))
+    }
+    ctx.invariant(value, node, "assignment can break struct invariant", false)
+    if ctx.stopped { ret smt.invalid_term() }
+    result := memory.write_typed(ctx, node, addr, ty, value)
+    for container in containers.as_slice() {
+        if ctx.stopped { break }
+        record := memory.read_typed(ctx, node, container, container.shape.id)
+        ctx.invariant(record, node, "field assignment can break struct invariant", false)
+    }
+    result
 }
 
 replace_local :: fn(ctx &Context, node, symbol u32, value smt.Term) smt.Term {
@@ -780,6 +894,7 @@ record_expr :: fn(ctx &Context, node, node_ty, field_list, value_list u32) smt.T
         }
     }
     parts.destroy()
+    ctx.invariant(result, node, "struct invariant can fail on construction", false)
     result
 }
 
@@ -1083,6 +1198,40 @@ call :: fn(ctx &Context, node, callee, list u32) smt.Term {
     result
 }
 
+spec_call :: fn(state &u8, symbol u32, args Slice(smt.Term)) smt.Term {
+    ctx := state as &Context
+    db := ctx.db
+    caller := ctx.active
+    if ctx.stopped or caller == hir.hir_none() or symbol == caller or
+        symbol == ctx.contract.symbol or ctx.in_summary(symbol) or ctx.heap_effects.contains(symbol) {
+        ret smt.invalid_term()
+    }
+    origin := db.get_fn_node(caller)
+    function := db.get_fn_node(symbol)
+    if origin == hir.hir_none() or function == hir.hir_none() { ret smt.invalid_term() }
+    sig := functions.signature(db, symbol, function)
+    if db.types.kind(sig) != smt.TypeKind.func { ret smt.invalid_term() }
+    result_shape := smt.node_shape(db, db.types.func_return(sig))
+    if result_shape.sort == smt.Sort.unit or smt.has_pointer(db, result_shape) or
+        smt.has_slice(db, result_shape) { ret smt.invalid_term() }
+    for arg in args {
+        if smt.has_pointer(db, arg.shape) or smt.has_slice(db, arg.shape) { ret smt.invalid_term() }
+    }
+    prior := ctx.activate(symbol)
+    body := db.hir.extra(function)
+    result := smt.invalid_term()
+    if body != hir.hir_none() and infer.can_summarize(ctx, body) {
+        ctx.schedule(symbol)
+        ctx.edges.push(.{ from: caller, to: symbol, node: origin })
+        mark := ctx.summaries.mark()
+        ctx.summaries.push(caller)
+        result = apply_call(ctx, origin, symbol, args, false)
+        ctx.summaries.reset(mark)
+    }
+    ctx.activate(prior)
+    result
+}
+
 apply_call :: fn(ctx &Context, node, symbol u32, runtime Slice(smt.Term), modifies bool) smt.Term {
     db := ctx.db
     function := db.get_fn_node(symbol)
@@ -1204,6 +1353,10 @@ apply_call :: fn(ctx &Context, node, symbol u32, runtime Slice(smt.Term), modifi
                 callee_aliases.as_slice()
             )
         }
+        flags := method_flags(ctx, region, scope.as_slice())
+        if not flags.raw {
+            method_invariant(ctx, node, scope.as_slice(), "callee receiver invariant can fail", false, false)
+        }
         if not ctx.stopped {
             for cf in callee_frames.as_slice() {
                 if cf.is_heap {
@@ -1271,6 +1424,9 @@ apply_call :: fn(ctx &Context, node, symbol u32, runtime Slice(smt.Term), modifi
                     )
                 }
                 scope.push(.{ symbol: 0, name: "result", value: result, safe: "true" })
+                if not flags.torn_down {
+                    method_invariant(ctx, node, scope.as_slice(), "", true, true)
+                }
                 post_tracker := expressions.OwnershipTracker.new(false)
                 ctx.header_with(
                     region
@@ -2358,6 +2514,11 @@ returning :: fn(ctx &Context, node u32, result smt.Term) {
             choose(ctx, ctx.path, result, ctx.returned)
         }
         ret
+    }
+    scope := ctx.inputs.as_slice()
+    flags := method_flags(ctx, ctx.contract.region, scope)
+    if not flags.torn_down {
+        method_invariant(ctx, node, scope, "method can break struct invariant", false, true)
     }
     ctx.postcondition(result)
     memory.release_returned_ownership(ctx, result)

@@ -1,0 +1,129 @@
+annotations :: @import("./annotations")
+expressions :: @import("./expressions")
+proof :: @import("./proof")
+smt :: @import("./smt")
+memory :: @import("./memory")
+hir :: @import("compiler/hir")
+fmt :: @import("std/fmt").fmt
+coverage :: @import("./coverage")
+
+statement :: fn(ctx &proof.Context, file, offset u32, words annotations.Words, scope Slice(proof.Binding)) {
+    env := ctx.make_env(file, scope, false, Slice(proof.Binding).empty(), 0 as &expressions.OwnershipTracker)
+    parser: expressions.Parser = .{ words: words, token: "", nodes: Vec(expressions.Node).new() }
+    parser.take()
+    ok := execute(ctx, offset, &env, &parser)
+    parser.nodes.destroy()
+    if not ok and not ctx.stopped {
+        ctx.diagnostic_at(file, offset, "invalid annotation", "expected a local ghost region or ownership operation")
+    }
+}
+
+execute :: fn(ctx &proof.Context, offset u32, env &expressions.ExprEnv, parser &expressions.Parser) bool {
+    operation := parser.take()
+    zero := smt.bits(ctx.arena, 0, 64)
+    if parser.token.eq(":") {
+        parser.take()
+        name := parser.take()
+        if not expressions.identifier(operation) or ctx.named(operation).shape.sort != smt.Sort.invalid or
+            not parser.take().eq("=") { ret false }
+        ty := if name.eq("Region") { smt.Sort.region } else if name.eq("Carved") {
+            smt.Sort.carved
+        } else { smt.Sort.invalid }
+        if ty == smt.Sort.invalid { ret false }
+        empty := if ty == smt.Sort.region { smt.empty_region() } else { smt.empty_carved() }
+        val := expressions.parse_arg(parser, env, smt.shape(ty))
+        if not val.value.text.eq(empty) or val.value.shape.sort != ty or parser.token.len != 0 {
+            ret false
+        }
+        ctx.bindings.push(.{ symbol: hir.hir_none(), name: operation, value: val.value, safe: "true" })
+        ret true
+    }
+    if not parser.take().eq("(") { ret false }
+    target := slot(ctx, parser.take())
+    if target == (0 as &proof.Binding) { ret false }
+    if operation.eq("reset_carved") or operation.eq("consumes_region") {
+        if not parser.take().eq(")") or parser.token.len != 0 { ret false }
+        if operation.eq("reset_carved") {
+            if target.value.shape.sort != smt.Sort.carved { ret false }
+            if ctx.loop_depth != 0 { ret false }
+            target.value = smt.term(target.value.shape, smt.empty_carved())
+            ret true
+        }
+        if target.value.shape.sort != smt.Sort.region { ret false }
+        empty := smt.binary(ctx.arena, "=", target.value.text, smt.empty_region())
+        ctx.require(offset, empty, "ghost region still owns allocations", coverage.Property.memory)
+        ret true
+    }
+    if ctx.loop_depth != 0 or not parser.take().eq(",") or not ctx.uses_mem { ret false }
+    carve := operation.eq("carve_range")
+    pool := if carve { slot(ctx, parser.take()) } else { target }
+    if pool == (0 as &proof.Binding) or pool.value.shape.sort != smt.Sort.region { ret false }
+    if carve and (target.value.shape.sort != smt.Sort.carved or not parser.take().eq(",")) { ret false }
+    pointer := expressions.parse_arg(parser, env, smt.shape(smt.Sort.pointer))
+    if pointer.value.shape.sort != smt.Sort.pointer { ret false }
+    alloc := smt.ptr_alloc(ctx.arena, pointer.value.text)
+    off := smt.ptr_offset(ctx.arena, pointer.value.text)
+    member := memory.select(ctx.arena, pool.value.text, alloc)
+    if carve {
+        if not parser.take().eq(",") { ret false }
+        size := expressions.parse_arg(parser, env, smt.integer_term(64, false))
+        if not smt.same(size.value.shape, smt.integer_term(64, false)) or
+            not parser.take().eq(")") or parser.token.len != 0 { ret false }
+        guard := smt.conjoin(ctx.arena, pointer.safe, size.safe)
+        ctx.require(offset, guard, "ghost range expression can be undefined", coverage.Property.memory)
+        carve_bytes(ctx, offset, target, alloc, off, size.value.text, member)
+        ret true
+    }
+    acquire := operation.eq("region_acquire")
+    if not (acquire or operation.eq("region_release")) or
+        not parser.take().eq(")") or parser.token.len != 0 { ret false }
+    owned := memory.select(ctx.arena, memory.part(ctx, "owned"), alloc)
+    heap := memory.select(ctx.arena, memory.part(ctx, "heap_owned"), alloc)
+    claim := smt.conjoin(ctx.arena, pointer.safe, memory.live(ctx, alloc))
+    claim = smt.conjoin(ctx.arena, claim, heap)
+    claim = smt.conjoin(ctx.arena, claim, smt.binary(ctx.arena, "distinct", alloc, zero))
+    claim = smt.conjoin(ctx.arena, claim, smt.binary(ctx.arena, "=", off, zero))
+    claim = smt.conjoin(ctx.arena, claim, if acquire { owned } else { smt.negate(ctx.arena, owned) })
+    claim = smt.conjoin(ctx.arena, claim, if acquire { smt.negate(ctx.arena, member) } else { member })
+    message := if acquire { "cannot acquire pointer into ghost region" } else {
+        "cannot release pointer from ghost region"
+    }
+    ctx.require(offset, claim, message, coverage.Property.memory)
+    if ctx.stopped or ctx.path.eq("false") { ret true }
+    if acquire { ctx.escrow.push(.{ alloc: alloc, path: ctx.path }) }
+    target.value = ctx.define(smt.term(target.value.shape, memory.store(
+        ctx.arena, target.value.text, alloc, if acquire { "true" } else { "false" }
+    )))
+    memory.set_owned(ctx, alloc, if acquire { "false" } else { "true" })
+    true
+}
+
+slot :: fn(ctx &proof.Context, name Str) &proof.Binding {
+    index := ctx.bindings.len
+    while index != 0 {
+        index = index - 1
+        item := ctx.bindings.ptr_at(index)
+        if item.name.eq(name) { ret item }
+    }
+    0 as &proof.Binding
+}
+
+carve_bytes :: fn(ctx &proof.Context, offset u32, mask &proof.Binding, alloc, off, size, member Str) {
+    arena := ctx.arena
+    capacity := memory.select(arena, memory.part(ctx, "capacity"), alloc)
+    fits := smt.conjoin(arena, smt.binary(arena, "bvule", size, capacity),
+        smt.binary(arena, "bvule", off, smt.binary(arena, "bvsub", capacity, size)))
+    allowed := smt.conjoin(arena, member, smt.conjoin(arena, memory.live(ctx, alloc), fits))
+    ctx.require(offset, allowed, "ghost carve can escape its live region", coverage.Property.memory)
+    if ctx.stopped { ret }
+    row := memory.select(arena, mask.value.text, alloc)
+    at := "_carve_byte"
+    inside := smt.binary(arena, "bvult", smt.binary(arena, "bvsub", at, off), size)
+    was_set := memory.select(arena, row, at)
+    unused := smt.binary(arena, "=>", inside, smt.negate(arena, was_set))
+    ctx.require(offset, smt.quantify(arena, "forall", at, "(_ BitVec 64)", unused, was_set),
+        "ghost carve can overlap a previously carved range", coverage.Property.memory)
+    if ctx.stopped { ret }
+    updated := fmt(arena, "(lambda (({} (_ BitVec 64))) (or {} {}))", .(at, inside, was_set)).as_str()
+    mask.value = ctx.define(smt.term(mask.value.shape, memory.store(arena, mask.value.text, alloc, updated)))
+}

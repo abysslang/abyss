@@ -402,6 +402,21 @@ part :: fn(ctx &proof.Context, name Str) Str { mem_ir.part(ctx.arena, state(ctx)
 
 live :: fn(ctx &proof.Context, alloc Str) Str { select(ctx.arena, part(ctx, "active"), alloc) }
 
+set_owned :: fn(ctx &proof.Context, alloc, value Str) {
+    save_mem(
+        ctx
+        part(ctx, "active")
+        part(ctx, "heap_owned")
+        store(ctx.arena, part(ctx, "owned"), alloc, value)
+        part(ctx, "capacity")
+        part(ctx, "alignment")
+        part(ctx, "ready")
+        part(ctx, "contents")
+        part(ctx, "ptrs")
+        part(ctx, "is_ptr")
+    )
+}
+
 zero :: fn(ctx &proof.Context) smt.Term {
     p := smt.shape(smt.Sort.pointer)
     smt.term(p, smt.ptr_null(ctx.arena))
@@ -1361,6 +1376,20 @@ sync_stack_bindings :: fn(ctx &proof.Context, out &Vec(proof.Binding)) {
 no_leaks :: fn(ctx &proof.Context, offset u32) {
     if ctx.stopped or not ctx.uses_mem or ctx.path.eq("false") { ret }
     owned_map := part(ctx, "owned")
+    for item in ctx.escrow.as_slice() {
+        if ctx.stopped { ret }
+        held := smt.conjoin(
+            ctx.arena,
+            smt.conjoin(ctx.arena, item.path, live(ctx, item.alloc)),
+            smt.negate(ctx.arena, select(ctx.arena, owned_map, item.alloc))
+        )
+        ctx.require(
+            offset
+            smt.negate(ctx.arena, held)
+            "memory leak: ghost region still owns live allocations on return"
+            coverage.Property.memory
+        )
+    }
     for region in ctx.regions.as_slice() {
         ctx.require(
             offset

@@ -12,6 +12,7 @@ functions :: @import("./functions")
 coverage :: @import("./coverage")
 types :: @import("compiler/types")
 layout :: @import("compiler/air/layout")
+Nexus :: @import("compiler/nexus/nexus").Nexus
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 File :: @import("std/fs").File
@@ -84,6 +85,7 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
     )
     report := new_report(arena)
     directives := annotations.Table.new(db)
+    invariants := collect_invariants(db, &directives)
     heap_effects := memory.effects(db, &directives)
     scratch := Arena.new(16384)
     ctx: proof.Context = .{
@@ -134,6 +136,9 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         local_allocs: Vec(Str).new()
         owns_result: false
         has_modifies: false
+        invariants: &invariants
+        spec_call: evaluate.spec_call
+        escrow: Vec(proof.Escrow).new()
     }
     instantiated := HashSet(u32).new()
     for mono in db.mono_funcs.as_slice() {
@@ -152,6 +157,18 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         ctx.schedule(symbol)
     }
     instantiated.destroy()
+
+    for index in Range.new(0, db.types.kinds.len as i32) {
+        ty := index as u32
+        declared := ctx.invariant_header(ty)
+        if declared == (0 as &proof.Header) or not targets.contains(declared.file) { cont }
+        shape := smt.node_shape(db, ty)
+        if shape.sort != smt.Sort.record { cont }
+        ctx.file = declared.file
+        ctx.stopped = false
+        value := ctx.fresh("struct_spec", shape)
+        ctx.invariant(value, hir.hir_none(), "", false)
+    }
 
     visited := HashSet(u32).new()
     next: u64 = 0
@@ -184,6 +201,7 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         ctx.bindings.clear()
         ctx.inputs.clear()
         ctx.regions.clear()
+        ctx.escrow.clear()
         ctx.addressed.clear()
         ctx.stack_slots.clear()
         ctx.fn_frames.clear()
@@ -317,6 +335,12 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
                 if not ctx.stopped { memory.apply_entry_contract(&ctx, &entry_tracker) }
                 entry_tracker.destroy()
                 if not ctx.stopped {
+                    flags := evaluate.method_flags(&ctx, region, ctx.inputs.as_slice())
+                    if not flags.raw {
+                        evaluate.method_invariant(&ctx, body, ctx.inputs.as_slice(), "", true, false)
+                    }
+                }
+                if not ctx.stopped {
                     value := evaluate.block(&ctx, body)
                     evaluate.returning(&ctx, body, value)
                 }
@@ -402,6 +426,7 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
     ctx.summaries.destroy()
     ctx.sorts.destroy()
     ctx.regions.destroy()
+    ctx.escrow.destroy()
     ctx.transfers.destroy()
     ctx.stack_slots.destroy()
     ctx.addressed.destroy()
@@ -413,7 +438,31 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
     ctx.layout.destroy()
     scratch.destroy()
     directives.destroy()
+    invariants.destroy()
     heap_effects.destroy()
     targets.destroy()
     report
+}
+
+collect_invariants :: fn(db &Nexus, table &annotations.Table) HashMap(u32, proof.Header) {
+    result := HashMap(u32, proof.Header).new()
+    for index in Range.new(0, db.hir.len() as i32) {
+        node := index as u32
+        if db.hir.kind(node) != hir.hir_kind.struct_ { cont }
+        file := db.get_hir_file(node)
+        if (file as u64) >= db.file_paths.len or table.at(file).len == 0 { cont }
+        span := db.get_hir_span(node)
+        if span.start >= span.end { cont }
+        bounds := annotations.struct_head(db.get_file_source(file), span.start, span.end)
+        for directive in table.at(file).as_slice() {
+            if directive.offset < bounds.0 { cont }
+            if directive.offset >= bounds.1 { break }
+            words: annotations.Words = .{ text: directive.text, at: 0 }
+            if words.next().eq("invariant") {
+                result.insert(node, .{ file: file, start: bounds.0, end: bounds.1 })
+                break
+            }
+        }
+    }
+    result
 }
