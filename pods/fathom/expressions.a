@@ -565,7 +565,14 @@ quantified :: fn(
     local.binder = symbol
     local.trigger = &pattern
     local.tracker = 0 as &OwnershipTracker
+    pre := Vec(Binding).new()
+    if env.has_pre {
+        for item in env.pre { pre.push(item) }
+        pre.push(scope.get(scope.len - 1))
+        local.pre = pre.as_slice()
+    }
     body := eval(&local, nodes, scope.as_slice(), node.right, smt.shape(smt.Sort.boolean), in_pre)
+    pre.destroy()
     scope.destroy()
     if body.value.shape.sort != smt.Sort.boolean { ret invalid() }
     sort := smt.type_text(env.arena, env.db, ty)
@@ -1110,17 +1117,9 @@ ghost :: fn(
         ret .{ value: smt.boolean_term(span.valid), safe: left.safe }
     }
     if node.op.eq("init") {
-        span := mem_ir.valid_span_bytes(
-            arena
-            heap.text
-            left.value.text
-            smt.bits(arena, elem_layout.size as u64, 64)
-            elem_layout.align
-        )
-        ready_row := mem_ir.select(arena, mem_ir.part(arena, heap.text, "ready"), alloc)
-        all_ready := mem_ir.ghost_ready_at(arena, db, ready_row, offset, elem_ty)
-        if all_ready.eq("false") { ret invalid() }
-        ret .{ value: smt.boolean_term(smt.conjoin(arena, span.valid, all_ready)), safe: left.safe }
+        read := eval_read_ptr(env, heap, left.value, elem_ty, "true")
+        if read.value.shape.sort == smt.Sort.invalid { ret invalid() }
+        ret .{ value: smt.boolean_term(read.safe), safe: left.safe }
     }
     if node.op.eq("valid_range") or node.op.eq("init_range") {
         count := eval(env, nodes, bindings, node.right, smt.integer_term(64, false), in_pre)
@@ -1441,7 +1440,12 @@ parse_modifies_target :: fn(env &ExprEnv, nodes Slice(Node), id u32) ModifiesTar
         safe := smt.conjoin(arena, smt.conjoin(arena, left.safe, start.safe), end.safe)
         safe = smt.conjoin(arena, safe, smt.conjoin(arena, s_nonneg, ord))
         safe = smt.conjoin(arena, safe, smt.conjoin(arena, slice_ok, no_mul))
-        safe = smt.conjoin(arena, safe, smt.conjoin(arena, stepped.safe, span.valid))
+        empty := smt.binary(arena, "=", count_bv, zero_bv)
+        safe = smt.conjoin(
+            arena
+            safe
+            smt.disjoin(arena, empty, smt.conjoin(arena, stepped.safe, span.valid))
+        )
         ret .{
             ok: true
             is_heap: false

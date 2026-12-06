@@ -1,0 +1,33 @@
+mem :: @import("std/mem")
+
+Slab :: struct {
+    --: invariant used <= capacity
+    --: ghost pool: Region
+    --: ghost carved: Carved
+    used     u64
+    capacity u64
+
+    reserve :: fn(self &Self) u64 {
+        --: requires init(self)
+        --: requires self.used <= self.capacity and 7 <= self.capacity - self.used
+        --: modifies self.used
+        --: ensures result == old(self.used)
+        --: ensures self.used == result + 7
+        offset := self.used
+        self.used = offset + 7
+        offset
+    }
+}
+
+use :: fn() {
+    base := mem.malloc(16)
+    if base == 0 as &u8 { ret }
+    slab: Slab = .{ used: 0, capacity: 16 }
+    --: ghost region_acquire(slab.pool, base)
+    first := base + slab.reserve()
+    --: ghost carve_range(slab.carved, slab.pool, first, 8)
+    second := base + slab.reserve()
+    --: ghost carve_range(slab.carved, slab.pool, second, 8)
+    --: ghost region_release(slab.pool, base)
+    mem.free(base)
+}

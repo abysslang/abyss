@@ -24,12 +24,27 @@ MemWrite :: struct {
     is_ptr   Str
 }
 
+relative_to_workdir :: fn(path, workdir Str) Str {
+    if workdir.len != 0 and path.len > workdir.len and path.starts_with(workdir) {
+        if workdir.ptr[workdir.len - 1] == '/' {
+            ret path.sub(workdir.len, path.len - workdir.len)
+        }
+        if path.ptr[workdir.len] == '/' {
+            ret path.sub(workdir.len + 1, path.len - workdir.len - 1)
+        }
+    }
+    path
+}
+
 operation :: fn(db &Nexus, symbol u32) Str {
     if symbol == hir.hir_none() or db.sym_file(symbol) >= db.file_paths.len as u32 { ret "" }
     name := db.interner.get(db.sym_name(symbol))
     if not (name.eq("malloc") or name.eq("free") or name.eq("realloc")) { ret "" }
-    path := db.get_file_path(db.sym_file(symbol))
-    prelude := db.get_file_path(db.std_prelude)
+    function := db.get_fn_node(symbol)
+    if function == hir.hir_none() or db.hir.extra(function) != hir.hir_none() { ret "" }
+    path := relative_to_workdir(db.get_file_path(db.sym_file(symbol)), db.cwd)
+    prelude := relative_to_workdir(db.get_file_path(db.std_prelude), db.cwd)
+    if prelude.eq("std/prelude.a") and path.eq("pods/std/mem.a") { path = "std/mem.a" }
     if path.ends_with("/mem.a") and prelude.ends_with("/prelude.a") and
         path.sub(0, path.len - 5).eq(prelude.sub(0, prelude.len - 9)) and
         db.find_local_symbol(db.sym_file(symbol), db.sym_name(symbol)) == symbol {
@@ -1637,11 +1652,11 @@ havoc_alloc_row :: fn(
         old_c := select(arena, *bytes_map, alloc)
         old_p := select(arena, *ptrs_map, alloc)
         old_ip := select(arena, *is_ptr_map, alloc)
-        in_rng := smt.binary(
+        end_off := smt.binary(arena, "bvadd", start_off, byte_len)
+        in_rng := smt.conjoin(
             arena
-            "bvult"
-            smt.binary(arena, "bvsub", "_off", start_off)
-            byte_len
+            smt.binary(arena, "bvule", start_off, "_off")
+            smt.binary(arena, "bvult", "_off", end_off)
         )
         *ready_map = store(
             arena

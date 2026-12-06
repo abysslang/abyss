@@ -231,6 +231,8 @@ expect_failure loop_unframed_index "loop memory writes require an explicit '--: 
 expect_failure quantifier_undefined 'annotation arithmetic can be undefined'
 expect_failure guarded_ownership 'invalid annotation'
 expect_failure inline_directive 'invalid annotation'
+expect_failure reachable_trap 'execution can reach @trap()'
+"$fathom" --coverage "$fixtures/unreachable_trap.a" | rg -F 'safe: memory proved, termination proved, logic proved'
 expect_failure struct_invariant_constructor 'struct invariant can fail on construction'
 expect_failure struct_invariant_method 'method can break struct invariant'
 expect_failure struct_invariant_mutation 'field assignment can break struct invariant'
@@ -240,6 +242,10 @@ expect_failure ghost_overlap 'ghost carve can overlap a previously carved range'
 expect_failure ghost_leak 'memory leak: ghost region still owns live allocations on return'
 expect_failure ghost_struct_leak 'memory leak: ghost region still owns live allocations on return'
 expect_failure ghost_struct_bad_field 'expected a unique ghost field'
+"$fathom" --coverage "$fixtures/user_custom_allocator.a" > "$work/coverage"
+rg -q -F 'Slab.reserve: memory proved, termination proved, logic proved' "$work/coverage"
+rg -q -F 'use: memory proved, termination proved, logic proved' "$work/coverage"
+expect_failure user_custom_allocator_bug 'ghost carve can overlap a previously carved range'
 
 {
     printf 'wide :: fn() u32 {\n    --: ensures result == 1'

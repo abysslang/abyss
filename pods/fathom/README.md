@@ -101,6 +101,8 @@ Local proof code can declare `--: ghost pool: Region = Region.empty()` and `--: 
 
 Ghost fields are available through named locals only. They are not carried through calls, returned records, aliases, or `self`; struct invariants cannot refer to them. Region updates inside loops and inductive proofs of linked ownership are unsupported.
 
+The [slab allocator fixture](tests/user_custom_allocator.a) combines a verified receiver method that advances the allocation cursor with caller-local ghost ownership. The [negative fixture](tests/user_custom_allocator_bug.a) advances seven bytes for an eight-byte allocation; the second carve exposes the overlap.
+
 ## Loops
 
 ```abyss
@@ -138,5 +140,9 @@ Fathom models stack and heap storage uniformly via `(alloc_id, byte_offset)` `Pt
 The model tracks allocation failure, heap identity (`heap_owned`), linear ownership transfer (`owned` via `owns(p)` / `consumes(p)` / `owns(result)`), extent, base alignment, lexical stack lifetimes (marking stack allocations inactive upon block exit), byte-level liveness/contents/initialization, and a shadow pointer store preserving symbolic provenance across pointer stores. Contract expressions support unary `*p`, indexing `p[i]`, member access `p.field`, pointer casts (`0 as &T`, `p as &U`), `old(expr)`, `valid(p)`, `valid_range(p, count)`, `init(p)`, `init_range(p, count)`, `cap_bytes(p)`, `disjoint(p, q)`, and `disjoint_ranges(p, n, q, m)`. Every memory access proves non-nullness, liveness, overflow-safe byte bounds, ABI alignment (`@alignof(T)` within allocation alignment), frame containment, and per-field byte initialization on reads using compiler `LayoutCache` offsets. `free` and `realloc` additionally prove ownership, heap origin, and zero interior offset (`offset == 0`). Loops support `--: modifies <targets>` (inferring an unambiguous single static pointer target when omitted, while rejecting unframed dynamic indexed or multi-target writes and forbidding `malloc`/`free`/`realloc` inside loops) and preserve untouched memory via quantifier-free range framing. `&Self` method calls mirror compiler auto-addressing and auto-dereferencing cleanly, requiring explicit preconditions (`valid`/`init`) on `&Self` receivers.
 
 Indirect calls, local nested functions, global initializers, custom iterators, floating-point arithmetic, external C layouts, and concurrent execution remain outside the proof model. Coverage is a report on analyzed functions and instances, not a certificate for executables, native dependencies, or the entire language.
+
+`@trap()` is a defined runtime abort. Fathom requires it to be unreachable under the verified preconditions. A reachable trap refutes verification, including an abort on an allocation failure. Assertions after an unconditional trap cannot turn the function into a proof.
+
+A zero-length `modifies` range permits no byte writes and does not require a live pointer. Nonempty ranges must fit in live, aligned storage. `init(p)` checks the complete typed representation, including pointer provenance. The byte-operation contracts in `std/mem.a` specify empty ranges and byte-by-byte effects; Z3 may still time out on the quantified loop obligations. The verifier does not certify the standard allocator or vector as a whole.
 
 Use `fathom.verify(arena, path, source, executable, timeout_ms)` to check a source buffer or `fathom.verify_files(arena, paths, executable, timeout_ms)` to check a list of paths together. Report strings are allocated in the supplied arena. Call `report.destroy()` when done to release its coverage vector. Frontend errors retain the compiler's fatal behavior.
