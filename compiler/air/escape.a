@@ -1,0 +1,40 @@
+next_byte :: fn(raw Slice(u8), backtick bool, index u64) (u8, u64) {
+    --: requires index < raw.len
+    --: ensures result.1 > index and result.1 <= raw.len
+    position := index + 1
+    byte := raw.get(index)
+    if byte != 92 or position == raw.len { ret .(byte, position) }
+    escape := raw.get(position)
+    if backtick {
+        if escape == 96 { ret .(96 as u8, position + 1) }
+        ret .(byte, position)
+    }
+    position = position + 1
+    if escape == 'n' { ret .(10 as u8, position) }
+    if escape == 'r' { ret .(13 as u8, position) }
+    if escape == 't' { ret .(9 as u8, position) }
+    if escape >= '0' and escape <= '7' {
+        byte = escape - '0'
+        digits: u32 = 1
+        while digits < 3 and position < raw.len {
+            --: invariant digits >= 1 and digits <= 3
+            --: invariant position > index and position <= raw.len
+            --: decreases 3 - digits
+            digit := raw.get(position)
+            if digit < '0' or digit > '7' { break }
+            byte = (byte << 3) | (digit - '0')
+            position = position + 1
+            digits = digits + 1
+        }
+        ret .(byte, position)
+    }
+    if escape == 'x' and raw.len - position >= 2 {
+        ret .(hex(raw.get(position)) * 16 + hex(raw.get(position + 1)), position + 2)
+    }
+    .(escape, position)
+}
+
+hex :: fn(byte u8) u8 {
+    if byte >= '0' and byte <= '9' { ret byte - '0' }
+    (byte | 32) - 'a' + 10
+}

@@ -11,6 +11,7 @@ Shape :: storage.Shape
 Field :: storage.Field
 LayoutCache :: storage.LayoutCache
 abi :: @import("./abi")
+escape :: @import("./escape")
 AbiField :: @import("pods/keel/abi_types").Field
 types :: @import("compiler/types")
 Nexus :: @import("compiler/nexus/nexus").Nexus
@@ -260,7 +261,7 @@ Module :: struct {
         self.ensure_symbol_slot(real)
         cached := self.symbols.get(real as u64)
         if cached != Symbol.none { ret cached }
-        replacement := self.heap.replacement(db, real)
+        replacement := if self.comptime { none() } else { self.heap.replacement(db, real) }
         if replacement != none() {
             key := self.register(replacement, node)
             self.symbols.set(real as u64, key)
@@ -1030,10 +1031,14 @@ literal_text :: fn(ctx &Context, node u32, c_string bool, dest Val) Val {
         ret string_from_sym(ctx, sym, raw.len, false, node, dest)
     }
     out := ctx.module.arena.alloc(raw.len + 1) as &u8
+    if out == (0 as &u8) { storage.error(ctx.db, node, "cannot allocate string literal") }
+    input := Slice(u8).new(raw.ptr, raw.len)
     out_len: u64 = 0
     index: u64 = 0
     while index < raw.len {
-        out[out_len] = next_literal_byte(raw, backtick, &index)
+        decoded := escape.next_byte(input, backtick, index)
+        out[out_len] = decoded.0
+        index = decoded.1
         out_len = out_len + 1
     }
     text_len := out_len
@@ -1044,42 +1049,6 @@ literal_text :: fn(ctx &Context, node u32, c_string bool, dest Val) Val {
     sym := ctx.module.intern_data(Str.new(out, out_len))
     ctx.module.literals.set(cache_idx, .{ symbol: sym, len: text_len })
     string_from_sym(ctx, sym, text_len, c_string, node, dest)
-}
-
-next_literal_byte :: fn(raw Str, backtick bool, index &u64) u8 {
-    i := *index
-    ch := raw.ptr[i]
-    i = i + 1
-    if ch == 92 and i < raw.len {
-        escape := raw.ptr[i]
-        if escape == 96 and backtick {
-            ch = 96
-            i = i + 1
-        } else if not backtick {
-            i = i + 1
-            if escape == 'n' { ch = 10 } else if escape == 'r' { ch = 13 } else if escape == 't' {
-                ch = 9
-            } else if escape >= '0' and escape <= '7' {
-                ch = escape - '0'
-                digits: u32 = 1
-                while digits < 3 and i < raw.len and raw.ptr[i] >= '0' and raw.ptr[i] <= '7' {
-                    ch = (ch << 3) | (raw.ptr[i] - '0')
-                    i = i + 1
-                    digits = digits + 1
-                }
-            } else if escape == 'x' and i + 1 < raw.len {
-                ch = hex(raw.ptr[i]) * 16 + hex(raw.ptr[i + 1])
-                i = i + 2
-            } else { ch = escape }
-        }
-    }
-    *index = i
-    ch
-}
-
-hex :: fn(ch u8) u8 {
-    if ch >= '0' and ch <= '9' { ret ch - '0' }
-    (ch | 32) - 'a' + 10
 }
 
 record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
