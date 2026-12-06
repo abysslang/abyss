@@ -16,6 +16,10 @@ Fathom is included in Linux and Windows release bundles and is installed from a 
 
 `--project` scans `.a` files under the given directory and checks them together in one compiler session. It skips hidden directories, directories named `tmp`, and symlinks. Both single-file and project mode verify the requested files and check imported functions on demand, including dependencies outside the project directory. Unreferenced functions in those dependencies are skipped. Either mode exits nonzero for a refutation, missing proof, or tool error. The compiler emits its own frontend diagnostics and stops on invalid Abyss. Runtime global initializers in the requested files are reported separately and are not included in function coverage.
 
+`--strict` also rejects an empty function set. Use `./abyss test compiler-memory` to apply the strict check to the compiler source tree. Set `ABYSS_TEST_COMPILER_MEMORY=true` to include it in an unfiltered compiler test run; `ABYSS_FATHOM_TIMEOUT_MS` sets its per-query budget. The full scan is opt-in while the compiler has unproved code. The proof integration tests always check the compiler's literal decoder and parser binding powers when Z3 is available.
+
+Fathom can use scalar integer and Boolean constants already resolved by the frontend, including imports. Enum-to-integer casts use the enum's backing width and signedness. Integer-to-enum casts with unmodeled values remain unsupported.
+
 ## Contracts
 
 ```abyss

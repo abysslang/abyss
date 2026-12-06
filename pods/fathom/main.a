@@ -11,6 +11,7 @@ Settings :: struct {
     timeout  u64
     coverage bool
     project  bool
+    strict   bool
 }
 
 collect :: fn(arena &Arena, paths &Vec(Str), path Str) bool {
@@ -62,7 +63,14 @@ run :: fn(arena &Arena, settings Settings) i32 {
     if settings.coverage or settings.project {
         coverage.show(report.units.as_slice(), settings.coverage)
     }
-    complete := report.failed == 0
+    if settings.strict and report.units.len == 0 {
+        sys.write_stderr("fathom: no checked functions in the verification scope\n")
+    }
+    complete := report.failed == 0 and
+        (
+            not settings.strict or
+                (report.functions != 0 and report.functions as u64 == report.units.len)
+        )
     paths.destroy()
     report.destroy()
     if complete { 0 } else { 1 }
@@ -71,10 +79,11 @@ run :: fn(arena &Arena, settings Settings) i32 {
 main :: fn() i32 {
     arena := Arena.new(16384)
     Option :: cli.Option(Settings)
-    options: [4]Option = .[
+    options: [5]Option = .[
         cli.arg(Settings, "source", "PATH", "Abyss source file or project directory").require()
         cli.flag(Settings, "coverage", "--coverage", "Show each function and its proof status")
         cli.flag(Settings, "project", "--project", "Scan source files recursively under PATH")
+        cli.flag(Settings, "strict", "--strict", "Require a nonempty set of proved functions")
         cli.value(
             Settings
             u64
@@ -90,13 +99,14 @@ main :: fn() i32 {
         "Check proof obligations in Abyss modules"
         "fathom 0.1.0"
         Slice(cli.Command).empty()
-        Slice(Option).new(&options[0], 4)
+        Slice(Option).new(&options[0], options.len)
     )
     settings: Settings = .{
         source: cli.Token.defaulted("")
         timeout: 3000
         coverage: false
         project: false
+        strict: false
     }
     result := app.parse(cli.process_args(), 0, &settings)
     status := match result.status {

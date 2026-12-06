@@ -19,6 +19,7 @@ fi
 rg -q -F -- '--timeout-ms' "$work/help"
 rg -q -F -- '--coverage' "$work/help"
 rg -q -F -- '--project' "$work/help"
+rg -q -F -- '--strict' "$work/help"
 
 FATHOM_Z3="${FATHOM_Z3:-${ABYSS_TEST_Z3:-$(command -v z3 || true)}}"
 export FATHOM_Z3
@@ -45,6 +46,19 @@ expect_failure() {
 }
 
 "$fathom" --timeout-ms 3000 "$fixtures/safe.a" | rg -F '7/7 obligations proved across 5 checked functions'
+"$fathom" --strict --coverage compiler/air/escape.a > "$work/coverage"
+rg -q -F 'next_byte: memory proved, termination proved, logic proved' "$work/coverage"
+"$fathom" --strict --coverage compiler/parser/prec.a > "$work/coverage"
+rg -q -F 'Memory safety: 3/3 proved (100%)' "$work/coverage"
+printf 'Value :: 1\n' > "$work/constants.a"
+if "$fathom" --strict "$work/constants.a" > "$work/result" 2>&1; then
+    printf 'Expected strict verification to reject an empty coverage set\n' >&2
+    exit 1
+fi
+rg -q -F 'no checked functions in the verification scope' "$work/result"
+"$fathom" --strict "$fixtures/enum_casts.a"
+expect_failure enum_cast_bad 'postcondition can fail'
+"$fathom" --strict "$fixtures/constant_values.a"
 "$fathom" "$fixtures/library.a" | rg -F '5/5 obligations proved across 2 checked functions'
 "$fathom" "$fixtures/contracts.a" | rg -F '15/15 obligations proved across 4 checked functions'
 "$fathom" "$fixtures/aggregates.a" | rg -F '14/14 obligations proved across 4 checked functions'
