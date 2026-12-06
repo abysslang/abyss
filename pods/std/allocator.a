@@ -1,8 +1,15 @@
-free :: @import("std/mem").free
-malloc :: @import("std/mem").malloc
-mem_copy :: @import("std/mem").mem_copy
+mem :: @import("std/mem")
+free :: mem.free
+malloc :: mem.malloc
+mem_copy :: mem.mem_copy
+
+max_aligned :: ~(0 as u64) - 7
 
 align_up :: fn(n u64) u64 {
+    --: requires n <= ~(0 as u64) - 7
+    --: ensures result >= n
+    --: ensures result - n <= 7
+    --: ensures (result & 7) == 0
     (n + 7) & ~7
 }
 
@@ -12,21 +19,25 @@ ArenaChunk :: struct {
     offset     u64
     cap        u64
     size :: fn() u64 {
-        32
+        @sizeof(Self)
     }
 
     new :: fn(cap u64, next_chunk &u8) &Self {
-        chunk := malloc(ArenaChunk.size()) as &Self
-        mem := malloc(cap)
+        chunk := mem.malloc(Self.size()) as &Self
+        if chunk == 0 as &Self { ret 0 as &Self }
+        buffer := mem.malloc(if cap == 0 { 1 } else { cap })
+        if buffer == 0 as &u8 {
+            mem.free(chunk as &u8)
+            ret 0 as &Self
+        }
 
-        (*chunk).next_chunk = next_chunk
-        (*chunk).memory = mem
-        (*chunk).offset = 0
-        (*chunk).cap = cap
+        chunk.next_chunk = next_chunk
+        chunk.memory = buffer
+        chunk.offset = 0
+        chunk.cap = cap
 
         chunk
     }
-
 }
 
 Arena :: struct {
@@ -39,16 +50,16 @@ Arena :: struct {
     }
 
     alloc :: fn(self &Self, s u64) &u8 {
+        if s > max_aligned { ret 0 as &u8 }
         aligned_size := align_up(s)
         curr := self.current
 
-        if curr.offset + aligned_size > curr.cap {
-            new_cap := self.default_chunk_size
-
-            if aligned_size > new_cap {
-                new_cap = aligned_size
+        if curr == (0 as &ArenaChunk) or aligned_size > curr.cap - curr.offset {
+            new_cap := if aligned_size > self.default_chunk_size { aligned_size } else {
+                self.default_chunk_size
             }
             new_chunk := ArenaChunk.new(new_cap, curr as &u8)
+            if new_chunk == 0 as &ArenaChunk { ret 0 as &u8 }
             self.current = new_chunk
             curr = new_chunk
         }
@@ -67,6 +78,7 @@ Arena :: struct {
     }
 
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        if new_size > max_aligned { ret 0 as &u8 }
         if new_size <= old_size {
             ret old_ptr
         }
@@ -74,19 +86,19 @@ Arena :: struct {
         aligned_new := align_up(new_size)
         curr := self.current
 
-        if (curr != (0 as &ArenaChunk)) and ((*curr).offset >= aligned_old) {
-            last_alloc_ptr := (*curr).memory + ((*curr).offset - aligned_old)
+        if curr != (0 as &ArenaChunk) and curr.offset >= aligned_old {
+            last_alloc_ptr := curr.memory + (curr.offset - aligned_old)
             if old_ptr == last_alloc_ptr {
                 diff := aligned_new - aligned_old
-                if (*curr).offset + diff <= (*curr).cap {
-                    (*curr).offset = (*curr).offset + diff
+                if diff <= curr.cap - curr.offset {
+                    curr.offset = curr.offset + diff
                     ret old_ptr
                 }
             }
         }
         new_ptr := self.alloc(new_size)
-        if (old_ptr != (0 as &u8)) and (old_size > 0) {
-            mem_copy(new_ptr, old_ptr, old_size)
+        if new_ptr != (0 as &u8) and old_ptr != (0 as &u8) and old_size > 0 {
+            mem.mem_copy(new_ptr, old_ptr, old_size)
         }
         new_ptr
     }
@@ -95,13 +107,12 @@ Arena :: struct {
         curr := self.current
 
         while (curr as &u8) != 0 as &u8 {
-            next_chunk := (*curr).next_chunk as &ArenaChunk
-            free((*curr).memory)
-            free(curr as &u8)
+            next_chunk := curr.next_chunk as &ArenaChunk
+            mem.free(curr.memory)
+            mem.free(curr as &u8)
             curr = next_chunk
         }
 
         self.current = 0 as &ArenaChunk
     }
 }
-

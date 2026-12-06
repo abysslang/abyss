@@ -103,6 +103,40 @@ test_vec_structs :: fn(t &Test) {
     vs.destroy()
 }
 
+test_vec_reserve :: fn(t &Test) {
+    values := Vec(u32).empty()
+    values.reserve(0)
+    t.assert_eq(u64, values.cap, 0, "")
+    values.push(7)
+    values.reserve(257)
+    t.assert_true(values.cap >= 258, "")
+    t.assert_eq(u64, values.len, 1, "")
+    t.assert_eq(u32, values.get(0), 7, "")
+    values.push(11)
+    t.assert_eq(u32, values.pop(), 11, "")
+    values.destroy()
+}
+
+test_arena_bounds_and_reuse :: fn(t &Test) {
+    arena := Arena.new(0)
+    largest := ~(0 as u64)
+    t.assert_true(arena.alloc(largest) == (0 as &u8), "")
+    first := arena.alloc(8)
+    *first = 42
+    t.assert_true(arena.realloc(first, 8, largest) == (0 as &u8), "")
+    t.assert_eq(u8, *first, 42, "")
+    moved := arena.realloc(first, 8, 16)
+    t.assert_eq(u8, *moved, 42, "")
+    arena.reset()
+    t.assert_true(arena.alloc(8) == moved, "")
+    arena.destroy()
+    arena.destroy()
+    second := arena.alloc(8)
+    *second = 19
+    t.assert_eq(u8, *second, 19, "")
+    arena.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std Vec Collection Test Suite")
@@ -110,6 +144,8 @@ main :: fn() {
     suite.add("vec_capacity_and_clear", test_vec_capacity_and_clear)
     suite.add("vec_algorithms", test_vec_algorithms)
     suite.add("vec_structs", test_vec_structs)
+    suite.add("vec_reserve", test_vec_reserve)
+    suite.add("arena_bounds_and_reuse", test_arena_bounds_and_reuse)
     suite.run_and_exit()
     arena.destroy()
 }
