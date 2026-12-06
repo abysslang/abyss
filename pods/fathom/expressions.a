@@ -180,7 +180,8 @@ unary_builtin_1 :: fn(op Str) bool {
     op.eq("alive") or op.eq("valid") or op.eq("init") or op.eq("cap_bytes") or op.eq("owns") or
         op.eq("consumes") or
         op.eq("old") or
-        op.eq("region_alive")
+        op.eq("region_alive") or
+        op.eq("readable")
 }
 
 unary_builtin_2 :: fn(op Str) bool {
@@ -419,6 +420,7 @@ hint :: fn(env &ExprEnv, nodes Slice(Node), bindings Slice(Binding), id u32) smt
         node.op.eq("valid_range") or
         node.op.eq("init") or
         node.op.eq("init_range") or
+        node.op.eq("readable") or
         node.op.eq("disjoint") or
         node.op.eq("disjoint_ranges") or
         node.op.eq("owns") or
@@ -629,6 +631,23 @@ eval :: fn(
     }
     if op.eq("forall") or op.eq("exists") { ret quantified(env, nodes, bindings, id, in_pre) }
     if op.eq("call") { ret spec_call(env, nodes, bindings, node, in_pre) }
+    if op.eq("readable") {
+        access := nodes.get(node.left as u64)
+        if access.left == missing() or
+            not (
+                access.op.eq("[") or access.op.eq(".") or
+                    (access.op.eq("*") and access.right == missing())
+            ) {
+            ret invalid()
+        }
+        local := *env
+        local.guarded = true
+        local.tracker = 0 as &OwnershipTracker
+        local.context = 0 as &u8
+        result := eval(&local, nodes, bindings, node.left, inferred, in_pre)
+        if result.value.shape.sort == smt.Sort.invalid { ret invalid() }
+        ret total(smt.boolean_term(result.safe))
+    }
     if op.eq("sizeof") or op.eq("alignof") {
         arg := nodes.get(node.left as u64)
         name := if arg.op.eq("&") { nodes.get(arg.left as u64).op } else { arg.op }

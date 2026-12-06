@@ -8,6 +8,7 @@ coverage :: @import("./coverage")
 
 Settings :: struct {
     source   cli.Token
+    modules  Vec(Str)
     timeout  u64
     coverage bool
     project  bool
@@ -54,7 +55,13 @@ run :: fn(arena &Arena, settings Settings) i32 {
     } else {
         paths.push(settings.source.text)
     }
-    report := fathom.verify_files(arena, paths.as_slice(), solver, settings.timeout as u32)
+    report := fathom.verify_roots(
+        arena
+        paths.as_slice()
+        settings.modules.as_slice()
+        solver
+        settings.timeout as u32
+    )
     if report.failed != 0 { sys.write_stderr(report.messages.as_str()) }
     printf(
         "Fathom: {}/{} obligations proved across {} checked functions\n"
@@ -79,11 +86,20 @@ run :: fn(arena &Arena, settings Settings) i32 {
 main :: fn() i32 {
     arena := Arena.new(16384)
     Option :: cli.Option(Settings)
-    options: [5]Option = .[
+    options: [6]Option = .[
         cli.arg(Settings, "source", "PATH", "Abyss source file or project directory").require()
         cli.flag(Settings, "coverage", "--coverage", "Show each function and its proof status")
         cli.flag(Settings, "project", "--project", "Scan source files recursively under PATH")
         cli.flag(Settings, "strict", "--strict", "Require a nonempty set of proved functions")
+        cli.repeated(
+            Settings
+            Str
+            "modules"
+            "--module"
+            "NAME"
+            "Check all functions in an additional module (repeatable)"
+            cli.text_value
+        )
         cli.value(
             Settings
             u64
@@ -103,6 +119,7 @@ main :: fn() i32 {
     )
     settings: Settings = .{
         source: cli.Token.defaulted("")
+        modules: Vec(Str).new()
         timeout: 3000
         coverage: false
         project: false
@@ -115,6 +132,7 @@ main :: fn() i32 {
         cli.Status.version { print("fathom 0.1.0"), 0 }
         else { sys.write_stderr(result.message(&arena)), sys.write_stderr("\n"), 1 }
     }
+    settings.modules.destroy()
     arena.destroy()
     status
 }

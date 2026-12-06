@@ -417,8 +417,7 @@ if [[ "${FILTER}" == compiler-memory || ( -z "${FILTER}" && "${ABYSS_TEST_COMPIL
     TOTAL=$((TOTAL + 1))
     source "${ROOT_DIR}/scripts/build_host_tool.sh"
     if build_host_tool "${COMPILER}" pods/fathom/main.a "${WORK_DIR}/fathom" -O2 &&
-        "${WORK_DIR}/fathom" --strict --project --coverage \
-            --timeout-ms "${ABYSS_FATHOM_TIMEOUT_MS:-3000}" compiler; then
+        bash scripts/test_memory_safety.sh "${WORK_DIR}/fathom"; then
         printf "  ${GREEN}✔ PASS${RESET}  %s\n" "compiler-memory"
         PASSED=$((PASSED + 1))
     else

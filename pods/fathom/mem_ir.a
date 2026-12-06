@@ -115,10 +115,11 @@ valid_span_bytes :: fn(
     non_null := smt.binary(arena, "distinct", alloc, zero_bv)
     live := select(arena, part(arena, mem_text, "active"), alloc)
     cap := select(arena, part(arena, mem_text, "capacity"), alloc)
+    end := smt.binary(arena, "bvadd", offset, byte_len)
     in_bounds := smt.conjoin(
         arena
-        smt.binary(arena, "bvule", offset, cap)
-        smt.binary(arena, "bvule", byte_len, smt.binary(arena, "bvsub", cap, offset))
+        smt.binary(arena, "bvule", offset, end)
+        smt.binary(arena, "bvule", end, cap)
     )
     aligned := if align > 1 {
         align_bv := smt.bits(arena, align as u64, 64)
@@ -490,11 +491,11 @@ init_range_expr :: fn(
     all_ready := if stride == 0 {
         ghost_ready_at(arena, db, ready_row, base_off, elem_ty)
     } else if packed_scalar {
-        b_slot := smt.binary(arena, "bvadd", base_off, "_b")
+        end := smt.binary(arena, "bvadd", base_off, byte_len)
         fmt(
             arena
-            "(forall ((_b (_ BitVec 64))) (=> (bvult _b {}) (select {} {})))"
-            .(byte_len, ready_row, b_slot)
+            "(forall ((_b (_ BitVec 64))) (=> (and (bvule {} _b) (bvult _b {})) (select {} _b)))"
+            .(base_off, end, ready_row)
         ).as_str()
     } else {
         elem_off := if stride == 1 {

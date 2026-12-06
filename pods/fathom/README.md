@@ -16,7 +16,9 @@ Fathom is included in Linux and Windows release bundles and is installed from a 
 
 `--project` scans `.a` files under the given directory and checks them together in one compiler session. It skips hidden directories, directories named `tmp`, and symlinks. Both single-file and project mode verify the requested files and check imported functions on demand, including dependencies outside the project directory. Unreferenced functions in those dependencies are skipped. Either mode exits nonzero for a refutation, missing proof, or tool error. The compiler emits its own frontend diagnostics and stops on invalid Abyss. Runtime global initializers in the requested files are reported separately and are not included in function coverage.
 
-`--strict` also rejects an empty function set. Use `./abyss test compiler-memory` to apply the strict check to the compiler source tree. Set `ABYSS_TEST_COMPILER_MEMORY=true` to include it in an unfiltered compiler test run; `ABYSS_FATHOM_TIMEOUT_MS` sets its per-query budget. The full scan is opt-in while the compiler has unproved code. The proof integration tests always check the compiler's literal decoder and parser binding powers when Z3 is available.
+Repeat `--module NAME` to make additional modules full verification targets in the same compilation graph, even if no other target imports them. For example, `./fathom --strict --project --coverage compiler --module std/mem --module std/allocator` checks the compiler and both named library modules. Names use the compiler's normal module and platform resolution; relative names use the directory of the first requested source file.
+
+`--strict` also rejects an empty function set. Use `./abyss test compiler-memory` to check the compiler source tree and the host's standard library modules in one strict run. The check selects the host platform's implementations and excludes the stdlib test fixtures. Set `ABYSS_TEST_COMPILER_MEMORY=true` to include it in an unfiltered compiler test run; `ABYSS_FATHOM_TIMEOUT_MS` sets its per-query budget. The full scan is opt-in while the project has unproved code. The proof integration tests check the compiler's literal decoder, lexer lookahead, and parser binding powers using Z3.
 
 Fathom can use scalar integer and Boolean constants already resolved by the frontend, including imports. Enum-to-integer casts use the enum's backing width and signedness. Integer-to-enum casts with unmodeled values remain unsupported.
 
@@ -77,11 +79,13 @@ Fathom uses the compiler's typed snapshot for each concrete specialization in th
 
 ```abyss
 first_or :: fn(T type, values Slice(T), fallback T) T {
+    --: requires values.len == 0 or readable(values[0])
     if values.len == 0 { ret fallback }
     values[0]
 }
 
 read_word :: fn(values Slice(u32)) u32 {
+    --: requires values.len == 0 or readable(values[0])
     first_or(u32, values, 0)
 }
 ```
@@ -90,7 +94,9 @@ Calls to concrete generic helpers use their checked contracts or an inferred res
 
 Expressions support parentheses, Boolean literals and short-circuit `and`, `or`, and `not`, signed and unsigned comparisons, arithmetic, bitwise operators, shifts, integer `as` casts, decimal literals, and member access on modeled values. Integer arithmetic follows the operand's width and signedness, including wrapping and masked shift counts. Annotation expressions that may divide by zero or overflow signed division also fail verification. A type without a width inferred from an operand defaults to `i32`. Assignments to whole locals create fresh symbolic versions and merge across branches.
 
-Fathom models Booleans, fixed-width integers through 64 bits, character literals, compile-time `@sizeof`, fixed arrays of any modeled type, records, tuples (`.0`/`.1` indexing and destructuring), enum values, tagged unions (`@is`, checked `as` casts, and exhaustive `match` with payload binders), nested value mutations on local places, stack and heap pointers `(alloc_id, byte_offset)`, pointer arithmetic (`ptr + k`, `ptr - k`), auto-dereferenced field/index places, and memory-backed slices (`Slice(T)`). Reads and writes on initialized local arrays and nested struct/array fields generate bounds checks and trigger loop havoc across loop-modified aggregates. Struct and tuple literals must initialize every field. Struct methods—both static and value-receiver `self` methods on concrete and generic types—use the same `requires`, `ensures`, `decreases`, summary, and dependency pipeline as free functions. Enum and union `match` expressions check each guarded arm and proof of exhaustiveness. A `Slice(T)` stores `(ptr, len)` backed by the unified memory model; slice parameters enter with a borrowed immutable region of `len * @sizeof(T)` initialized bytes, and slices built inside functions are checked against live initialized backing memory.
+Fathom models Booleans, fixed-width integers through 64 bits, character literals, compile-time `@sizeof`, fixed arrays of any modeled type, records, tuples (`.0`/`.1` indexing and destructuring), enum values, tagged unions (`@is`, checked `as` casts, and exhaustive `match` with payload binders), nested value mutations on local places, stack and heap pointers `(alloc_id, byte_offset)`, pointer arithmetic (`ptr + k`, `ptr - k`), auto-dereferenced field/index places, and memory-backed slices (`Slice(T)`). Reads and writes on initialized local arrays and nested struct/array fields generate bounds checks and trigger loop havoc across loop-modified aggregates. Struct and tuple literals must initialize every field. Struct methods—both static and value-receiver `self` methods on concrete and generic types—use the same `requires`, `ensures`, `decreases`, summary, and dependency pipeline as free functions. Enum and union `match` expressions check each guarded arm and proof of exhaustiveness. A `Slice(T)` stores `(ptr, len)` backed by the unified memory model; slice parameters retain their real backing pointer and may alias other arguments. A nonempty length does not imply valid or initialized storage. Declare the bytes a function reads with a precondition such as `--: requires data.len == 0 or init_range(data.ptr, data.len)`. Fathom checks this contract at every call. Use `init(slot) and init(*slot)` when reading through a pointer to a pointer: initializing the slot and initializing its pointee are separate obligations.
+
+`readable(place)` tests whether an index, field, or dereference can be read safely, without reading its value. It checks the applicable bounds, lifetime, alignment, initialization, and pointer provenance. For example, `--: requires readable(data[index])` lets callers establish only the element the function reads. Calls inside the place expression are unsupported.
 
 ## Struct invariants and ghost ownership
 
@@ -148,5 +154,7 @@ Indirect calls, local nested functions, global initializers, custom iterators, f
 `@trap()` is a defined runtime abort. Fathom requires it to be unreachable under the verified preconditions. A reachable trap refutes verification, including an abort on an allocation failure. Assertions after an unconditional trap cannot turn the function into a proof.
 
 A zero-length `modifies` range permits no byte writes and does not require a live pointer. Nonempty ranges must fit in live, aligned storage. `init(p)` checks the complete typed representation, including pointer provenance. The byte-operation contracts in `std/mem.a` specify empty ranges and byte-by-byte effects; Z3 may still time out on the quantified loop obligations. The verifier does not certify the standard allocator or vector as a whole.
+
+A `modifies` clause grants permission to write; it does not promise that a write occurs or that the affected bytes are initialized afterwards. Use a checked postcondition such as `ensures init(p)` when callers need that guarantee. A frame that overlaps any byte of a stored pointer can also change that pointer's provenance.
 
 Use `fathom.verify(arena, path, source, executable, timeout_ms)` to check a source buffer or `fathom.verify_files(arena, paths, executable, timeout_ms)` to check a list of paths together. Report strings are allocated in the supplied arena. Call `report.destroy()` when done to release its coverage vector. Frontend errors retain the compiler's fatal behavior.

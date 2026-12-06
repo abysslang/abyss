@@ -29,8 +29,17 @@ verify :: fn(arena &Arena, path, source, executable Str, timeout_ms u32) Report 
 }
 
 verify_files :: fn(arena &Arena, paths Slice(Str), executable Str, timeout_ms u32) Report {
+    verify_roots(arena, paths, Slice(Str).empty(), executable, timeout_ms)
+}
+
+verify_roots :: fn(
+    arena &Arena
+    paths, modules Slice(Str)
+    executable Str
+    timeout_ms u32
+) Report {
     eng := open_engine(arena)
-    files := Vec(u32).with_cap(paths.len)
+    files := Vec(u32).with_cap(paths.len + modules.len)
     errors := new_report(arena)
     if paths.len == 0 {
         errors.failed = 1
@@ -49,6 +58,11 @@ verify_files :: fn(arena &Arena, paths Slice(Str), executable Str, timeout_ms u3
     }
     report := if errors.failed != 0 { errors } else {
         errors.destroy()
+        origin := files.get(0)
+        base := eng.nexus.get_file_path(origin)
+        for module in modules {
+            files.push(eng.load_module(origin, 0, base, module))
+        }
         verify_loaded(&eng, files.as_slice(), executable, timeout_ms)
     }
     files.destroy()
@@ -256,7 +270,7 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
             memory.collect_addressed(&ctx, body)
             if memory.needs_mem(db, symbol, body, &heap_effects) or ctx.addressed.len != 0 {
                 memory.begin(&ctx)
-                if db.types.kind(sig) == smt.TypeKind.func and memory.has_ptr_param(db, params) {
+                if db.types.kind(sig) == smt.TypeKind.func and memory.has_mem_param(db, params) {
                     memory.seed_entry_heap(&ctx)
                 }
             }
@@ -282,7 +296,7 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
                     }
                     ctx.bind(ident, value)
                 } else {
-                    memory.parameter(&ctx, ident, ty)
+                    ctx.parameter(ident, ty)
                 }
                 if ctx.stopped { break }
             }

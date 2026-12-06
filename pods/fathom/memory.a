@@ -366,9 +366,10 @@ seed_entry_heap :: fn(ctx &proof.Context) {
     ctx.entry_mem = state(ctx)
 }
 
-has_ptr_param :: fn(db &Nexus, params Slice(u32)) bool {
+has_mem_param :: fn(db &Nexus, params Slice(u32)) bool {
     for p_ty in params {
-        if smt.has_pointer(db, smt.node_shape(db, p_ty)) { ret true }
+        shape := smt.node_shape(db, p_ty)
+        if smt.has_pointer(db, shape) or smt.has_slice(db, shape) { ret true }
     }
     false
 }
@@ -566,118 +567,24 @@ check_frame_write :: fn(
     check_frame_span(ctx, node, alloc, offset, smt.bits(ctx.arena, size_bytes, 64), allow_null)
 }
 
-seed_slice_region :: fn(ctx &proof.Context, node, ty u32, len_text Str) smt.Term {
-    ctx.declare(smt.node_shape(ctx.db, ty))
-    elem_ty := smt.slice_elem_ty(ctx.db, ty)
-    elem_shape := ctx.layout.shape(ctx.db, elem_ty, node)
-    elem_size := elem_shape.size as u64
-    elem_align := if elem_shape.align == 0 { 1 as u64 } else { elem_shape.align as u64 }
-    if elem_size > 1 {
-        max_len := (~(0 as u64)) / elem_size
-        ctx.setup.push_str(
-            fmt(
-                ctx.arena
-                "(assert {})\n"
-                .(smt.binary(ctx.arena, "bvule", len_text, smt.bits(ctx.arena, max_len, 64)))
-            ).as_str()
-        )
-    }
-    id := next_alloc_bv(ctx)
-    cap := if elem_size == 0 {
-        smt.bits(ctx.arena, 0, 64)
-    } else if elem_size == 1 {
-        len_text
-    } else {
-        smt.binary(ctx.arena, "bvmul", len_text, smt.bits(ctx.arena, elem_size, 64))
-    }
-    bytes_name := fmt(ctx.arena, "slice_bytes_{}", .(ctx.serial)).as_str()
-    ctx.serial = ctx.serial + 1
-    decl := fmt(ctx.arena, "(declare-const {} (Array (_ BitVec 64) (_ BitVec 8)))\n", .(bytes_name))
-    ctx.setup.push_str(decl.as_str())
-    all_ready := "((as const (Array (_ BitVec 64) Bool)) true)"
+open_region :: fn(ctx &proof.Context, alloc, capacity, alignment, active Str, heap bool) {
+    arena := ctx.arena
+    owned := if heap { active } else { "false" }
+    empty_flags := "((as const (Array (_ BitVec 64) Bool)) false)"
+    empty_bytes := "((as const (Array (_ BitVec 64) (_ BitVec 8))) (_ bv0 8))"
+    empty_ptrs := "((as const (Array (_ BitVec 64) Ptr)) (ptr (_ bv0 64) (_ bv0 64)))"
     save_mem(
         ctx
-        store(ctx.arena, part(ctx, "active"), id, "true")
-        store(ctx.arena, part(ctx, "heap_owned"), id, "false")
-        store(ctx.arena, part(ctx, "owned"), id, "false")
-        store(ctx.arena, part(ctx, "capacity"), id, cap)
-        store(ctx.arena, part(ctx, "alignment"), id, smt.bits(ctx.arena, elem_align, 64))
-        store(ctx.arena, part(ctx, "ready"), id, all_ready)
-        store(ctx.arena, part(ctx, "contents"), id, bytes_name)
-        part(ctx, "ptrs")
-        part(ctx, "is_ptr")
+        store(arena, part(ctx, "active"), alloc, active)
+        store(arena, part(ctx, "heap_owned"), alloc, owned)
+        store(arena, part(ctx, "owned"), alloc, owned)
+        store(arena, part(ctx, "capacity"), alloc, capacity)
+        store(arena, part(ctx, "alignment"), alloc, alignment)
+        store(arena, part(ctx, "ready"), alloc, empty_flags)
+        store(arena, part(ctx, "contents"), alloc, empty_bytes)
+        store(arena, part(ctx, "ptrs"), alloc, empty_ptrs)
+        store(arena, part(ctx, "is_ptr"), alloc, empty_flags)
     )
-    ptr_text := smt.ptr_make(ctx.arena, id, smt.bits(ctx.arena, 0, 64))
-    smt.term(
-        smt.node_shape(ctx.db, ty)
-        smt.slice_make(ctx.arena, ctx.db, ty, ptr_text, len_text)
-    )
-}
-
-build_param_value :: fn(
-    ctx &proof.Context
-    node u32
-    prefix Str
-    shape smt.Shape
-    ty u32
-) smt.Term {
-    ctx.declare(shape)
-    if shape.sort == smt.Sort.slice {
-        len_term := ctx.fresh(
-            fmt(ctx.arena, "{}_len", .(prefix)).as_str()
-            smt.integer_term(64, false)
-        )
-        ret seed_slice_region(ctx, node, ty, len_term.text)
-    }
-    if shape.sort == smt.Sort.record and smt.has_slice(ctx.db, shape) {
-        fields := ctx.db.types.get_struct_fields(shape.id)
-        if fields.len == 0 {
-            ret smt.term(shape, smt.constructor(ctx.arena, shape.id))
-        }
-        out := String.new(ctx.arena)
-        out.append("(").append(smt.constructor(ctx.arena, shape.id))
-        for pair in fields.chunks(2) {
-            f_name := ctx.db.interner.get(pair.get(0))
-            f_ty := pair.get(1)
-            f_shape := smt.node_shape(ctx.db, f_ty)
-            sub_prefix := fmt(ctx.arena, "{}_{}", .(prefix, f_name)).as_str()
-            f_val := build_param_value(ctx, node, sub_prefix, f_shape, f_ty)
-            out.append(" ").append(f_val.text)
-        }
-        out.append(")")
-        ret smt.term(shape, out.as_str())
-    }
-    sym_name := fmt(ctx.arena, "{}", .(prefix)).as_str()
-    sort_text := smt.type_text(ctx.arena, ctx.db, shape)
-    ctx.setup.push_str(fmt(ctx.arena, "(declare-const {} {})\n", .(sym_name, sort_text)).as_str())
-    ctx.assume_view(smt.term(shape, sym_name))
-}
-
-parameter :: fn(ctx &proof.Context, node, ty u32) {
-    shape := smt.node_shape(ctx.db, ty)
-    sort := smt.type_text(ctx.arena, ctx.db, shape)
-    if sort.len == 0 {
-        ctx.unsupported(node, "parameter type is outside the Fathom subset")
-        ret
-    }
-    if smt.has_slice(ctx.db, shape) and not static_sized_type(ctx.db, ty, 0) {
-        ctx.unsupported(node, "slice element type is outside the Fathom subset")
-        ret
-    }
-    name := ctx.db.interner.get(ctx.db.hir.lhs(node))
-    symbol := fmt(ctx.arena, "arg_{}", .(name)).as_str()
-    if smt.has_slice(ctx.db, shape) and
-        (shape.sort == smt.Sort.slice or shape.sort == smt.Sort.record) {
-        val := build_param_value(ctx, node, symbol, shape, ty)
-        ctx.setup.push_str(
-            fmt(ctx.arena, "(define-fun {} () {} {})\n", .(symbol, sort, val.text)).as_str()
-        )
-        ctx.bind(node, smt.term(shape, symbol))
-        ret
-    }
-    ctx.declare(shape)
-    ctx.setup.push_str(fmt(ctx.arena, "(declare-const {} {})\n", .(symbol, sort)).as_str())
-    ctx.bind(node, ctx.assume_view(smt.term(shape, symbol)))
 }
 
 promote_param :: fn(ctx &proof.Context, node, ty u32, init_val smt.Term) {
@@ -705,17 +612,13 @@ alloc_stack :: fn(
     alloc := next_alloc_bv(ctx)
     ctx.local_allocs.push(alloc)
     align := if shape.align == 0 { 1 as u64 } else { shape.align as u64 }
-    save_mem(
+    open_region(
         ctx
-        store(ctx.arena, part(ctx, "active"), alloc, "true")
-        store(ctx.arena, part(ctx, "heap_owned"), alloc, "false")
-        part(ctx, "owned")
-        store(ctx.arena, part(ctx, "capacity"), alloc, smt.bits(ctx.arena, shape.size as u64, 64))
-        store(ctx.arena, part(ctx, "alignment"), alloc, smt.bits(ctx.arena, align, 64))
-        part(ctx, "ready")
-        part(ctx, "contents")
-        part(ctx, "ptrs")
-        part(ctx, "is_ptr")
+        alloc
+        smt.bits(ctx.arena, shape.size as u64, 64)
+        smt.bits(ctx.arena, align, 64)
+        "true"
+        false
     )
     ctx.stack_slots.push(.{ symbol: symbol, name: name, alloc: alloc, ty: ty, is_param: false })
     if init_val.shape.sort != smt.Sort.invalid and init_val.shape.sort != smt.Sort.unit {
@@ -800,18 +703,7 @@ allocate :: fn(ctx &proof.Context, node u32, size smt.Term) smt.Term {
     success := ctx.fresh("allocation_succeeds", smt.shape(smt.Sort.boolean))
     ctx.regions.push(id)
     ctx.local_allocs.push(id)
-    save_mem(
-        ctx
-        store(ctx.arena, part(ctx, "active"), id, success.text)
-        store(ctx.arena, part(ctx, "heap_owned"), id, success.text)
-        store(ctx.arena, part(ctx, "owned"), id, success.text)
-        store(ctx.arena, part(ctx, "capacity"), id, size.text)
-        store(ctx.arena, part(ctx, "alignment"), id, smt.bits(ctx.arena, 16, 64))
-        part(ctx, "ready")
-        part(ctx, "contents")
-        part(ctx, "ptrs")
-        part(ctx, "is_ptr")
-    )
+    open_region(ctx, id, size.text, smt.bits(ctx.arena, 16, 64), success.text, true)
     byte_ty := ctx.db.types.alloc_uint(8)
     ptr_shape := smt.node_shape(ctx.db, ctx.db.types.alloc_ptr(byte_ty))
     ok_ptr := smt.ptr_make(ctx.arena, id, smt.bits(ctx.arena, 0, 64))
@@ -1088,11 +980,10 @@ check_access :: fn(ctx &proof.Context, node u32, pointer smt.Term, ty u32) bool 
         smt.binary(arena, "bvult", offset, capacity)
     } else {
         size_bv := smt.bits(arena, shape.size as u64, 64)
-        remaining := smt.binary(arena, "bvsub", capacity, offset)
         smt.conjoin(
             arena
-            smt.binary(arena, "bvule", offset, capacity)
-            smt.binary(arena, "bvule", size_bv, remaining)
+            smt.binary(arena, "bvule", size_bv, capacity)
+            smt.binary(arena, "bvule", offset, smt.binary(arena, "bvsub", capacity, size_bv))
         )
     }
     ctx.require(span_start, within, "memory access can be out of bounds", coverage.Property.memory)
@@ -1631,12 +1522,22 @@ havoc_alloc_row :: fn(
         old_c := select(arena, *bytes_map, alloc)
         old_p := select(arena, *ptrs_map, alloc)
         old_ip := select(arena, *is_ptr_map, alloc)
-        end_off := smt.binary(arena, "bvadd", start_off, byte_len)
-        in_rng := smt.conjoin(
+        in_rng := fmt(
             arena
-            smt.binary(arena, "bvule", start_off, "_off")
-            smt.binary(arena, "bvult", "_off", end_off)
-        )
+            "(and (bvule {} _off) (bvult (bvsub _off {}) {}))"
+            .(start_off, start_off, byte_len)
+        ).as_str()
+        overlaps_ptr := fmt(
+            arena
+            "(or {} (and (distinct {} (_ bv0 64)) (bvult _off {}) (bvult (bvsub {} _off) {})))"
+            .(
+                in_rng
+                byte_len
+                start_off
+                start_off
+                smt.bits(arena, ctx.layout.pointer_bytes as u64, 64)
+            )
+        ).as_str()
         *ready_map = store(
             arena
             *ready_map
@@ -1664,7 +1565,7 @@ havoc_alloc_row :: fn(
             fmt(
                 arena
                 "(lambda ((_off (_ BitVec 64))) (ite {} (select {} _off) (select {} _off)))"
-                .(in_rng, new_p, old_p)
+                .(overlaps_ptr, new_p, old_p)
             ).as_str()
         )
         *is_ptr_map = store(
@@ -1674,7 +1575,7 @@ havoc_alloc_row :: fn(
             fmt(
                 arena
                 "(lambda ((_off (_ BitVec 64))) (ite {} (select {} _off) (select {} _off)))"
-                .(in_rng, new_ip, old_ip)
+                .(overlaps_ptr, new_ip, old_ip)
             ).as_str()
         )
         ret
@@ -1687,7 +1588,6 @@ havoc_alloc_row :: fn(
 
 havoc_frame :: fn(
     ctx &proof.Context
-    node u32
     targets Slice(proof.ModifiesTarget)
     spans Slice(ParamSpan)
 ) {
@@ -1715,32 +1615,17 @@ havoc_frame :: fn(
             }
             cont
         }
-        if target.is_range or target.ty == 0 {
-            havoc_alloc_row(
-                ctx
-                target.alloc
-                target.offset
-                target.byte_len
-                true
-                &ready_map
-                &bytes_map
-                &ptrs_map
-                &is_ptr_map
-            )
-            cont
-        }
-        fresh_val := ctx.fresh("havoc", smt.node_shape(ctx.db, target.ty))
-        w: MemWrite = .{
-            ready: select(arena, ready_map, target.alloc)
-            contents: select(arena, bytes_map, target.alloc)
-            ptrs: select(arena, ptrs_map, target.alloc)
-            is_ptr: select(arena, is_ptr_map, target.alloc)
-        }
-        write_value_at(ctx, node, &w, target.offset, target.ty, fresh_val)
-        ready_map = store(arena, ready_map, target.alloc, w.ready)
-        bytes_map = store(arena, bytes_map, target.alloc, w.contents)
-        ptrs_map = store(arena, ptrs_map, target.alloc, w.ptrs)
-        is_ptr_map = store(arena, is_ptr_map, target.alloc, w.is_ptr)
+        havoc_alloc_row(
+            ctx
+            target.alloc
+            target.offset
+            target.byte_len
+            true
+            &ready_map
+            &bytes_map
+            &ptrs_map
+            &is_ptr_map
+        )
     }
     if not ctx.stopped {
         save_mem(

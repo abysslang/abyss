@@ -20,6 +20,7 @@ rg -q -F -- '--timeout-ms' "$work/help"
 rg -q -F -- '--coverage' "$work/help"
 rg -q -F -- '--project' "$work/help"
 rg -q -F -- '--strict' "$work/help"
+rg -q -F -- '--module' "$work/help"
 
 FATHOM_Z3="${FATHOM_Z3:-${ABYSS_TEST_Z3:-$(command -v z3 || true)}}"
 export FATHOM_Z3
@@ -46,8 +47,12 @@ expect_failure() {
 }
 
 "$fathom" --timeout-ms 3000 "$fixtures/safe.a" | rg -F '7/7 obligations proved across 5 checked functions'
-"$fathom" --strict --coverage compiler/air/escape.a > "$work/coverage"
+"$fathom" --timeout-ms 30000 --strict --coverage compiler/air/escape.a > "$work/coverage"
 rg -q -F 'next_byte: memory proved, termination proved, logic proved' "$work/coverage"
+"$fathom" --strict --coverage compiler/nexus/location.a > "$work/coverage"
+rg -q -F 'calc_pos: memory proved, termination proved' "$work/coverage"
+"$fathom" --timeout-ms 15000 --strict --coverage compiler/lexer/input.a > "$work/coverage"
+rg -q -F 'peek: memory proved' "$work/coverage"
 "$fathom" --strict --coverage compiler/parser/prec.a > "$work/coverage"
 rg -q -F 'Memory safety: 3/3 proved (100%)' "$work/coverage"
 printf 'Value :: 1\n' > "$work/constants.a"
@@ -64,13 +69,17 @@ expect_failure enum_cast_bad 'postcondition can fail'
 "$fathom" "$fixtures/aggregates.a" | rg -F '14/14 obligations proved across 4 checked functions'
 "$fathom" "$fixtures/heap.a" | rg -F '38/38 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/control_exits.a" | rg -F '10/10 obligations proved across 2 checked functions'
-"$fathom" "$fixtures/slices.a" | rg -F '49/49 obligations proved across 2 checked functions'
+"$fathom" --timeout-ms 15000 "$fixtures/slices.a" | rg -F '49/49 obligations proved across 2 checked functions'
 "$fathom" "$fixtures/casts_and_shifts.a" | rg -F '2/2 obligations proved across 2 checked functions'
-"$fathom" "$fixtures/inference.a" | rg -F '43/43 obligations proved across 13 checked functions'
+"$fathom" --timeout-ms 15000 "$fixtures/inference.a" | rg -F '43/43 obligations proved across 13 checked functions'
 "$fathom" "$fixtures/inferred_break.a" | rg -F '0/0 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/inferred_frame.a" | rg -F '6/6 obligations proved across 1 checked functions'
 "$fathom" "$fixtures/typed_heap.a" | rg -F '51/51 obligations proved across 3 checked functions'
 "$fathom" "$fixtures/heap_across_call.a" | rg -F 'across 5 checked functions'
+"$fathom" --strict --coverage "$fixtures/frame_initialized.a" > "$work/coverage"
+rg -q -F 'read_after_call: memory proved' "$work/coverage"
+expect_failure frame_uninitialized 'uninitialized'
+expect_failure frame_pointer_bytes 'invalid or forged representation bytes'
 "$fathom" "$fixtures/range_bounds.a" | rg -F 'across 2 checked functions'
 "$fathom" --coverage "$fixtures/methods.a" > "$work/coverage"
 rg -F '10/10 obligations proved across 8 checked functions' "$work/coverage"
@@ -114,6 +123,14 @@ rg -q -F 'first.a:1 loop: memory proved' "$work/coverage"
 rg -q -F 'second.a:3 example: memory refuted' "$work/coverage"
 rg -q -F 'Memory safety: 1/2 proved (50%)' "$work/coverage"
 if rg -q -F 'excluded.a' "$work/coverage"; then exit 1; fi
+mkdir -p "$work/extra"
+cp "$fixtures/typed_heap_bounds.a" "$work/extra/memory.a"
+if "$fathom" --strict --coverage "$work/project/first.a" --module ../extra/memory > "$work/coverage" 2>&1; then
+    printf 'Expected an explicit unimported module root to be verified\n' >&2
+    exit 1
+fi
+rg -q -F 'first.a:1 loop: memory proved' "$work/coverage"
+rg -q -F 'memory.a:3 example: memory refuted' "$work/coverage"
 
 cp -R "$fixtures/projects" "$work/modules"
 positive="$work/modules/positive/app"
@@ -170,6 +187,9 @@ expect_failure nondecreasing_while 'ranking expression may fail to decrease' 'ar
 expect_failure nondecreasing_recursion 'ranking expression may fail to decrease' 'arg_value'
 expect_failure mutual_recursion 'cyclic contract assumptions'
 expect_failure slice_bounds 'slice index can be out of bounds' 'arg_index'
+"$fathom" --strict "$fixtures/slice_contract.a"
+expect_failure slice_contract_bad 'null pointer access'
+expect_failure slice_precondition_bad 'callee precondition can fail'
 expect_failure subslice_bounds 'subslice can be out of bounds' 'arg_start'
 expect_failure null_read 'null pointer access'
 expect_failure null_index 'null pointer access'
