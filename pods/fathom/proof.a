@@ -436,6 +436,25 @@ Context :: struct {
         self.invariants.get(node)
     }
 
+    contains_invariant :: fn(self &Self, ty u32) bool {
+        if self.invariants.len == 0 { ret false }
+        if self.invariant_header(ty) != (0 as &Header) { ret true }
+        table := &self.db.types
+        kind := table.kind(ty)
+        if kind == types.TyKind.array { ret self.contains_invariant(table.get_array_type(ty)) }
+        if kind == types.TyKind.union_ {
+            for part in table.union_members(ty) {
+                if self.contains_invariant(part) { ret true }
+            }
+        }
+        if kind == types.TyKind.nominal or kind == types.TyKind.struct_ {
+            for pair in table.get_struct_fields(ty).chunks(2) {
+                if self.contains_invariant(pair.get(1)) { ret true }
+            }
+        }
+        false
+    }
+
     invariant :: fn(self &Self, value smt.Term, node u32, message Str, assume bool) {
         if self.stopped or self.path.eq("false") or value.shape.sort != smt.Sort.record { ret }
         region := self.invariant_header(value.shape.id)
@@ -444,12 +463,14 @@ Context :: struct {
         scope := Vec(Binding).new()
         for pair in self.db.types.get_struct_fields(value.shape.id).chunks(2) {
             name := self.db.interner.get(pair.get(0))
-            scope.push(.{
-                symbol: hir.hir_none()
-                name: name
-                value: smt.field(self.arena, self.db, value, name)
-                safe: "true"
-            })
+            scope.push(
+                .{
+                    symbol: hir.hir_none()
+                    name: name
+                    value: smt.field(self.arena, self.db, value, name)
+                    safe: "true"
+                }
+            )
         }
         scope.push(.{ symbol: hir.hir_none(), name: "self", value: value, safe: "true" })
         for index in Range.new(0, self.directives.at(region.file).len as i32) {
@@ -461,16 +482,29 @@ Context :: struct {
             item.used = true
             self.specified = true
             env := self.make_env(
-                region.file, scope.as_slice(), false, Slice(Binding).empty(), 0 as &expressions.OwnershipTracker
+                region.file
+                scope.as_slice()
+                false
+                Slice(Binding).empty()
+                0 as &expressions.OwnershipTracker
             )
             env.self_ty = value.shape.id
             parsed := expressions.parse_in_env(&env, words)
             if parsed.value.shape.sort != smt.Sort.boolean {
-                self.diagnostic_at(region.file, item.offset, "invalid annotation", "expected a Boolean struct invariant")
+                self.diagnostic_at(
+                    region.file
+                    item.offset
+                    "invalid annotation"
+                    "expected a Boolean struct invariant"
+                )
                 break
             }
             if assume {
-                self.path = smt.conjoin(self.arena, self.path, smt.conjoin(self.arena, parsed.safe, parsed.value.text))
+                self.path = smt.conjoin(
+                    self.arena
+                    self.path
+                    smt.conjoin(self.arena, parsed.safe, parsed.value.text)
+                )
                 cont
             }
             if message.len != 0 {
@@ -506,6 +540,7 @@ Context :: struct {
             tracker: tracker
             binder: ""
             trigger: 0 as &Str
+            guarded: false
             context: self as &u8
             invoke: self.spec_call
         }
@@ -619,10 +654,23 @@ Context :: struct {
             if mode == ContractMode.entry { item.used = true }
             if kind.eq("consumes") and (mode == ContractMode.entry or mode == ContractMode.call) {
                 full: annotations.Words = .{ text: item.text, at: 0 }
-                value := self.clause_at_with(region.file, item.offset, full, scope, false, Slice(Binding).empty(), tracker)
+                value := self.clause_at_with(
+                    region.file
+                    item.offset
+                    full
+                    scope
+                    false
+                    Slice(Binding).empty()
+                    tracker
+                )
                 if self.stopped { break }
                 if value.shape.sort != smt.Sort.boolean {
-                    self.diagnostic_at(region.file, item.offset, "invalid annotation", "expected consumes(self)")
+                    self.diagnostic_at(
+                        region.file
+                        item.offset
+                        "invalid annotation"
+                        "expected consumes(self)"
+                    )
                     break
                 }
                 if mode == ContractMode.entry {
@@ -768,7 +816,10 @@ Context :: struct {
                 if not (
                     kind.eq("requires") or kind.eq("ensures") or kind.eq("decreases") or
                         kind.eq("modifies") or
-                        kind.eq("may_alias") or kind.eq("raw") or kind.eq("invalidates") or kind.eq("consumes")
+                        kind.eq("may_alias") or
+                        kind.eq("raw") or
+                        kind.eq("invalidates") or
+                        kind.eq("consumes")
                 ) { break }
                 if not kind.eq("decreases") { cont }
                 loc := if mode == ContractMode.entry { item.offset } else { offset }
@@ -861,7 +912,13 @@ Context :: struct {
         scope.destroy()
     }
 
-    assertion :: fn(self &Self, file, offset u32, text Str, words annotations.Words, scope Slice(Binding)) {
+    assertion :: fn(
+        self &Self
+        file, offset u32
+        text Str
+        words annotations.Words
+        scope Slice(Binding)
+    ) {
         self.specified = true
         value := self.clause_at(file, offset, words, scope)
         if self.stopped { ret }
@@ -874,6 +931,11 @@ Context :: struct {
             )
             ret
         }
-        self.diagnostic_at(file, offset, "invalid annotation", "expected a Boolean assert between statements")
+        self.diagnostic_at(
+            file
+            offset
+            "invalid annotation"
+            "expected a Boolean assert between statements"
+        )
     }
 }

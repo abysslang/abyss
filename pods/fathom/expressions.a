@@ -71,6 +71,7 @@ ExprEnv :: struct {
     tracker  &OwnershipTracker
     binder   Str
     trigger  &Str
+    guarded  bool
     context  &u8
     invoke   SpecCall
 }
@@ -97,6 +98,18 @@ binding :: fn(bindings Slice(Binding), name Str) smt.Term {
     found := lookup_binding(bindings, name)
     if found.is_some() { ret found.unwrap().value }
     smt.invalid_term()
+}
+
+ghost_key :: fn(arena &Arena, symbol u32, field Str) Str {
+    fmt(arena, "$ghost_{}.{}", .(symbol, field)).as_str()
+}
+
+ghost_field :: fn(env &ExprEnv, bindings Slice(Binding), name, field Str) Maybe(Binding) {
+    base := lookup_binding(bindings, name)
+    if base.is_none() or base.unwrap().symbol == hir.hir_none() {
+        ret Maybe(Binding).none()
+    }
+    lookup_binding(bindings, ghost_key(env.arena, base.unwrap().symbol, field))
 }
 
 cast_shape :: fn(name Str) smt.Shape {
@@ -166,7 +179,8 @@ power :: fn(op Str) u32 {
 unary_builtin_1 :: fn(op Str) bool {
     op.eq("alive") or op.eq("valid") or op.eq("init") or op.eq("cap_bytes") or op.eq("owns") or
         op.eq("consumes") or
-        op.eq("old") or op.eq("region_alive")
+        op.eq("old") or
+        op.eq("region_alive")
 }
 
 unary_builtin_2 :: fn(op Str) bool {
@@ -264,7 +278,11 @@ Parser :: struct {
             if not self.take().eq("empty") or not self.take().eq("(") or not self.take().eq(")") {
                 ret missing()
             }
-            self.push(if op.eq("Region") { "$empty_region" } else { "$empty_carved" }, missing(), missing())
+            self.push(
+                if op.eq("Region") { "$empty_region" } else { "$empty_carved" }
+                missing()
+                missing()
+            )
         } else if self.token.eq("(") and identifier(op) {
             self.take()
             args := missing()
@@ -366,6 +384,12 @@ hint :: fn(env &ExprEnv, nodes Slice(Node), bindings Slice(Binding), id u32) smt
         ret cast_shape(r_node.op)
     }
     if node.op.eq(".") {
+        root := nodes.get(node.left as u64)
+        name := nodes.get(node.right as u64).op
+        if root.left == missing() {
+            ghost := ghost_field(env, bindings, root.op, name)
+            if ghost.is_some() { ret ghost.unwrap().value.shape }
+        }
         base := hint(env, nodes, bindings, node.left)
         if base.sort == smt.Sort.pointer {
             cur := base.id
@@ -375,7 +399,7 @@ hint :: fn(env &ExprEnv, nodes Slice(Node), bindings Slice(Binding), id u32) smt
             if cur == types.ty_id_none() { ret smt.shape(smt.Sort.invalid) }
             base = smt.node_shape(env.db, cur)
         }
-        ret smt.field_shape(env.db, base, nodes.get(node.right as u64).op)
+        ret smt.field_shape(env.db, base, name)
     }
     if node.op.eq("cap_bytes") or node.op.eq("sizeof") or node.op.eq("alignof") {
         ret smt.integer_term(64, false)
@@ -386,8 +410,9 @@ hint :: fn(env &ExprEnv, nodes Slice(Node), bindings Slice(Binding), id u32) smt
         if yes.sort != smt.Sort.invalid { ret yes }
         ret hint(env, nodes, bindings, arms.right)
     }
-    if node.op.eq("forall") or node.op.eq("exists") or node.op.eq("==>") or
-        node.op.eq("<==>") { ret smt.shape(smt.Sort.boolean) }
+    if node.op.eq("forall") or node.op.eq("exists") or node.op.eq("==>") or node.op.eq("<==>") {
+        ret smt.shape(smt.Sort.boolean)
+    }
     if node.op.eq("not") or node.op.eq("!") or node.op.eq("and") or node.op.eq("or") or
         node.op.eq("alive") or
         node.op.eq("valid") or
@@ -425,7 +450,9 @@ spec_call :: fn(
     sym := spec_symbol(env, nodes.get(node.left as u64).op)
     if sym == hir.hir_none() { ret invalid() }
     sig := functions.signature(db, sym, db.get_fn_node(sym))
-    if db.types.kind(sig) != smt.TypeKind.func or db.types.func_has_type_param(sig) { ret invalid() }
+    if db.types.kind(sig) != smt.TypeKind.func or db.types.func_has_type_param(sig) {
+        ret invalid()
+    }
     params := db.types.func_params(sig)
     args := Vec(smt.Term).with_cap(params.len)
     cursor := node.right
@@ -530,17 +557,22 @@ quantified :: fn(
     symbol := fmt(env.arena, "bound_{}", .(id)).as_str()
     scope := Vec(Binding).with_cap(bindings.len + 1)
     for item in bindings { scope.push(item) }
-    scope.push(.{ symbol: hir.hir_none(), name: binder.op, value: smt.term(ty, symbol), safe: "true" })
+    scope.push(
+        .{ symbol: hir.hir_none(), name: binder.op, value: smt.term(ty, symbol), safe: "true" }
+    )
     pattern: Str = ""
     local := *env
     local.binder = symbol
     local.trigger = &pattern
+    local.tracker = 0 as &OwnershipTracker
     body := eval(&local, nodes, scope.as_slice(), node.right, smt.shape(smt.Sort.boolean), in_pre)
     scope.destroy()
     if body.value.shape.sort != smt.Sort.boolean { ret invalid() }
     sort := smt.type_text(env.arena, env.db, ty)
     .{
-        value: smt.boolean_term(smt.quantify(env.arena, node.op, symbol, sort, body.value.text, pattern))
+        value: smt.boolean_term(
+            smt.quantify(env.arena, node.op, symbol, sort, body.value.text, pattern)
+        )
         safe: if body.safe.eq("true") { "true" } else {
             smt.quantify(env.arena, "forall", symbol, sort, body.safe, "")
         }
@@ -566,8 +598,12 @@ eval :: fn(
     } else { smt.integer_term(32, true) }
     if node.left == missing() {
         if op.eq("true") or op.eq("false") { ret total(smt.boolean_term(op)) }
-        if op.eq("$empty_region") { ret total(smt.term(smt.shape(smt.Sort.region), smt.empty_region())) }
-        if op.eq("$empty_carved") { ret total(smt.term(smt.shape(smt.Sort.carved), smt.empty_carved())) }
+        if op.eq("$empty_region") {
+            ret total(smt.term(smt.shape(smt.Sort.region), smt.empty_region()))
+        }
+        if op.eq("$empty_carved") {
+            ret total(smt.term(smt.shape(smt.Sort.carved), smt.empty_carved()))
+        }
         if op.eq("null") {
             null_ty := if expected.sort == smt.Sort.pointer { expected } else {
                 smt.shape(smt.Sort.pointer)
@@ -598,18 +634,28 @@ eval :: fn(
         ret total(smt.term(smt.integer_term(64, false), smt.bits(arena, value as u64, 64)))
     }
     if op.eq("if") {
-        test := eval(env, nodes, bindings, node.left, smt.shape(smt.Sort.boolean), in_pre)
+        local := *env
+        local.guarded = true
+        test := eval(&local, nodes, bindings, node.left, smt.shape(smt.Sort.boolean), in_pre)
         if test.value.shape.sort != smt.Sort.boolean { ret invalid() }
         arms := nodes.get(node.right as u64)
         target := if inferred.sort != smt.Sort.invalid { inferred } else { expected }
-        yes := eval(env, nodes, bindings, arms.left, target, in_pre)
-        no := eval(env, nodes, bindings, arms.right, yes.value.shape, in_pre)
-        if not smt.same(yes.value.shape, no.value.shape) or yes.value.shape.sort == smt.Sort.invalid {
+        yes := eval(&local, nodes, bindings, arms.left, target, in_pre)
+        no := eval(&local, nodes, bindings, arms.right, yes.value.shape, in_pre)
+        if not smt.same(yes.value.shape, no.value.shape) or
+            yes.value.shape.sort == smt.Sort.invalid {
             ret invalid()
         }
         ret .{
-            value: smt.term(yes.value.shape, smt.choose(arena, test.value.text, yes.value.text, no.value.text))
-            safe: smt.conjoin(arena, test.safe, smt.choose(arena, test.value.text, yes.safe, no.safe))
+            value: smt.term(
+                yes.value.shape
+                smt.choose(arena, test.value.text, yes.value.text, no.value.text)
+            )
+            safe: smt.conjoin(
+                arena
+                test.safe
+                smt.choose(arena, test.value.text, yes.safe, no.safe)
+            )
         }
     }
     if op.eq("old") {
@@ -670,7 +716,9 @@ eval :: fn(
         other := hint(env, nodes, bindings, node.right)
         if other.sort == smt.Sort.integer or other.sort == smt.Sort.pointer { other } else { ty }
     } else { ty }
-    left := eval(env, nodes, bindings, node.left, operand_type, in_pre)
+    local := *env
+    local.guarded = local.guarded or op.eq("==>") or op.eq("<==>")
+    left := eval(&local, nodes, bindings, node.left, operand_type, in_pre)
     if left.value.shape.sort == smt.Sort.invalid { ret invalid() }
     if op.eq("region_contains") or op.eq("region_alive") {
         if left.value.shape.sort != smt.Sort.region { ret invalid() }
@@ -692,7 +740,9 @@ eval :: fn(
         owned := mem_ir.select(arena, mem_ir.part(arena, heap.text, "heap_owned"), "_region_id")
         claim := smt.binary(arena, "=>", member, smt.conjoin(arena, active, owned))
         ret .{
-            value: smt.boolean_term(smt.quantify(arena, "forall", "_region_id", "(_ BitVec 64)", claim, member))
+            value: smt.boolean_term(
+                smt.quantify(arena, "forall", "_region_id", "(_ BitVec 64)", claim, "")
+            )
             safe: left.safe
         }
     }
@@ -742,7 +792,9 @@ eval :: fn(
             elem := smt.elem_shape(db, left.value.shape)
             val_text := mem_ir.select(arena, left.value.text, smt.index_bits(arena, idx.value))
             if env.binder.len != 0 and idx.value.text.eq(env.binder) and
-                nodes.get(node.left as u64).left == missing() and not in_pre {
+                left.value.text.starts_with("arg_") and
+                nodes.get(node.left as u64).left == missing() and
+                not in_pre {
                 *env.trigger = val_text
             }
             ret .{ value: smt.term(elem, val_text), safe: smt.conjoin(arena, base_safe, in_b) }
@@ -751,6 +803,11 @@ eval :: fn(
     }
     if op.eq(".") {
         field_name := nodes.get(node.right as u64).op
+        root := nodes.get(node.left as u64)
+        if root.left == missing() {
+            ghost := ghost_field(env, bindings, root.op, field_name)
+            if ghost.is_some() { ret total(ghost.unwrap().value) }
+        }
         if left.value.shape.sort == smt.Sort.pointer {
             heap := binding(bindings, "$heap")
             if heap.shape.sort != smt.Sort.heap { ret invalid() }
@@ -808,7 +865,7 @@ eval :: fn(
         }
         ret invalid()
     }
-    right := eval(env, nodes, bindings, node.right, operand_type, in_pre)
+    right := eval(&local, nodes, bindings, node.right, operand_type, in_pre)
     if right.value.shape.sort == smt.Sort.invalid { ret invalid() }
     safe := smt.conjoin(arena, left.safe, right.safe)
     if op.eq("and") or op.eq("or") or op.eq("==>") or op.eq("<==>") {
@@ -821,15 +878,20 @@ eval :: fn(
         }
         connective := if op.eq("==>") { "=>" } else if op.eq("<==>") { "=" } else { op }
         ret .{
-            value: smt.boolean_term(smt.binary(arena, connective, left.value.text, right.value.text))
+            value: smt.boolean_term(
+                smt.binary(arena, connective, left.value.text, right.value.text)
+            )
             safe: safe
         }
     }
     comparison := smt.compare(op, left.value.shape.signed)
     if comparison.len != 0 {
         comparable := smt.same(left.value.shape, right.value.shape) or
-            (left.value.shape.sort == smt.Sort.pointer and right.value.shape.sort == smt.Sort.pointer and
-                (left.value.shape.id == 0 or right.value.shape.id == 0))
+            (
+                left.value.shape.sort == smt.Sort.pointer and
+                    right.value.shape.sort == smt.Sort.pointer and
+                    (left.value.shape.id == 0 or right.value.shape.id == 0)
+            )
         if not comparable or
             (
                 left.value.shape.sort != smt.Sort.integer and
@@ -988,6 +1050,10 @@ ghost :: fn(
         }
     }
     if node.op.eq("owns") or node.op.eq("consumes") {
+        if env.binder.len != 0 and node.op.eq("consumes") { ret invalid() }
+        if env.guarded and env.tracker != (0 as &OwnershipTracker) and not in_pre {
+            ret invalid()
+        }
         owned := mem_ir.part(arena, heap.text, "owned")
         heap_owned := mem_ir.part(arena, heap.text, "heap_owned")
         root_ok := smt.conjoin(
@@ -1059,7 +1125,7 @@ ghost :: fn(
     if node.op.eq("valid_range") or node.op.eq("init_range") {
         count := eval(env, nodes, bindings, node.right, smt.integer_term(64, false), in_pre)
         if count.value.shape.sort != smt.Sort.integer { ret invalid() }
-        if env.tracker != (0 as &OwnershipTracker) and not in_pre {
+        if env.tracker != (0 as &OwnershipTracker) and not env.guarded and not in_pre {
             env.tracker.valid_ranges.push(
                 .{ ptr: left.value, count: count.value, elem_ty: elem_ty }
             )
@@ -1480,6 +1546,7 @@ parse :: fn(arena &Arena, db &Nexus, words annotations.Words, bindings Slice(Bin
         tracker: 0 as &OwnershipTracker
         binder: ""
         trigger: 0 as &Str
+        guarded: false
         context: 0 as &u8
         invoke: 0 as SpecCall
     }

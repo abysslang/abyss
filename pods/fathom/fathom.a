@@ -6,6 +6,7 @@ annotations :: @import("./annotations")
 expressions :: @import("./expressions")
 proof :: @import("./proof")
 evaluate :: @import("./evaluate")
+ghost :: @import("./ghost")
 memory :: @import("./memory")
 smt :: @import("./smt")
 functions :: @import("./functions")
@@ -166,6 +167,8 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
         if shape.sort != smt.Sort.record { cont }
         ctx.file = declared.file
         ctx.stopped = false
+        ghost.fields(&ctx, ty, hir.hir_none())
+        if ctx.stopped { cont }
         value := ctx.fresh("struct_spec", shape)
         ctx.invariant(value, hir.hir_none(), "", false)
     }
@@ -337,7 +340,18 @@ verify_loaded :: fn(eng &engine.Engine, files Slice(u32), executable Str, timeou
                 if not ctx.stopped {
                     flags := evaluate.method_flags(&ctx, region, ctx.inputs.as_slice())
                     if not flags.raw {
-                        evaluate.method_invariant(&ctx, body, ctx.inputs.as_slice(), "", true, false)
+                        evaluate.method_invariant(
+                            &ctx
+                            body
+                            ctx.inputs.as_slice()
+                            ""
+                            true
+                            false
+                        )
+                        if not ctx.stopped and
+                            ctx.invariant_header(ctx.self_ty(symbol)) != (0 as &proof.Header) {
+                            ctx.consistent(region.start)
+                        }
                     }
                 }
                 if not ctx.stopped {
@@ -458,7 +472,8 @@ collect_invariants :: fn(db &Nexus, table &annotations.Table) HashMap(u32, proof
             if directive.offset < bounds.0 { cont }
             if directive.offset >= bounds.1 { break }
             words: annotations.Words = .{ text: directive.text, at: 0 }
-            if words.next().eq("invariant") {
+            kind := words.next()
+            if kind.eq("invariant") or kind.eq("ghost") {
                 result.insert(node, .{ file: file, start: bounds.0, end: bounds.1 })
                 break
             }

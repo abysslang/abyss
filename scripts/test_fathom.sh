@@ -223,6 +223,32 @@ expect_failure interproc_leak 'memory leak: allocated region was not freed' 'arg
 expect_failure interproc_uaf 'use after free' 'arg_x'
 expect_failure null_self_method 'callee precondition can fail'
 expect_failure loop_unframed_index "loop memory writes require an explicit '--: modifies' clause"
+"$fathom" --coverage "$fixtures/rich_specs.a" | rg -F 'ordered: memory proved, termination proved, logic proved'
+"$fathom" --coverage "$fixtures/struct_invariants.a" | rg -F 'use: memory proved, termination proved, logic proved'
+"$fathom" --coverage "$fixtures/generic_struct_invariant.a" | rg -F 'use: memory proved, termination proved, logic proved'
+"$fathom" --coverage "$fixtures/ghost_regions.a" | rg -F 'two_slots: memory proved, termination proved, logic proved'
+"$fathom" --coverage "$fixtures/ghost_struct.a" | rg -F 'two_slots: memory proved, termination proved, logic proved'
+expect_failure quantifier_undefined 'annotation arithmetic can be undefined'
+expect_failure guarded_ownership 'invalid annotation'
+expect_failure inline_directive 'invalid annotation'
+expect_failure struct_invariant_constructor 'struct invariant can fail on construction'
+expect_failure struct_invariant_method 'method can break struct invariant'
+expect_failure struct_invariant_mutation 'field assignment can break struct invariant'
+expect_failure struct_invariant_pointer 'field assignment can break struct invariant'
+expect_failure struct_invariant_alias 'cannot take the address of an invariant-protected field'
+expect_failure ghost_overlap 'ghost carve can overlap a previously carved range'
+expect_failure ghost_leak 'memory leak: ghost region still owns live allocations on return'
+expect_failure ghost_struct_leak 'memory leak: ghost region still owns live allocations on return'
+expect_failure ghost_struct_bad_field 'expected a unique ghost field'
+
+{
+    printf 'wide :: fn() u32 {\n    --: ensures result == 1'
+    for (( clause = 0; clause < 150; clause++ )); do
+        printf '\n    --: and 1 == 1'
+    done
+    printf '\n    1\n}\n'
+} > "$work/wide.a"
+"$fathom" --coverage "$work/wide.a" | rg -F 'wide: memory proved, termination proved, logic proved'
 
 cat > "$work/solver" <<'EOF'
 #!/usr/bin/env bash
@@ -258,6 +284,7 @@ for mode in truncated_unsat partial_footer stdout_noise stderr_noise crash signa
 done
 FAKE_Z3=truncated_sat FATHOM_Z3="$work/solver" expect_failure contradiction 'Z3 did not return a complete result'
 FAKE_Z3=timeout FATHOM_Z3="$work/solver" expect_failure inference 'Z3 could not establish an inferred fact'
+FAKE_Z3=timeout FATHOM_Z3="$work/solver" expect_failure rich_specs 'inconclusive'
 FAKE_Z3=truncated_model FATHOM_Z3="$work/solver" expect_failure zero_divisor 'did not return a model'
 if rg -q -F 'Concrete inputs' "$work/result"; then exit 1; fi
 if FAKE_Z3=timeout FATHOM_Z3="$work/solver" "$fathom" --timeout-ms 1 "$fixtures/zero_divisor.a" > "$work/result" 2>&1; then

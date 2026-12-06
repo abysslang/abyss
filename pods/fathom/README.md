@@ -51,6 +51,22 @@ divided :: fn(value u32) u32 {
 
 Fathom checks direct recursion using the lexicographic order of the original integer parameters unless the function declares `decreases`. The inferred order uses each parameter's width and signedness. An explicit rank must remain nonnegative and decrease strictly. Mutually recursive groups are rejected, including across files.
 
+## Specification expressions
+
+Specifications support implication (`==>`), equivalence (`<==>`), conditional expressions, `@sizeof(T)`, `@alignof(T)`, and `null`. A clause can continue on adjacent `--:` lines. A line that starts with a directive keyword begins a new clause.
+
+```abyss
+check :: fn(values [4]u32) {
+    --: requires forall i: u64 :: i < 4 ==> values[i] == 7
+    --: ensures exists i: u64 :: i < 4
+    --:     and values[i] == 7
+}
+```
+
+Quantifiers bind fixed width integers, Booleans, or an opaque `Ptr`. Fathom checks that the quantified expression is defined for every bound value. Put a bounds check on the left of `==>` in a universal quantifier, or before a read in a short-circuit `and` for an existential. Simple reads from array parameters at the bound index use an explicit solver trigger. An inconclusive solver response fails verification.
+
+A specification can call a named, nonrecursive helper that Fathom can summarize. Fathom proves the helper's preconditions and checks the helper independently. Calls in quantified expressions, calls that pass or return pointers or slices, and effectful calls are unsupported. A helper call must be well-defined even in a conditional specification.
+
 ## Generics
 
 Fathom uses the compiler's typed snapshot for each concrete specialization in the checked source. Explicit and inferred type arguments are both supported. Fixed-width integer and Boolean `cmpt` parameters bind to the compiler's concrete values and can be referenced by contracts. The same proof annotations are checked independently in every specialization.
@@ -71,6 +87,19 @@ Calls to concrete generic helpers use their checked contracts or an inferred res
 Expressions support parentheses, Boolean literals and short-circuit `and`, `or`, and `not`, signed and unsigned comparisons, arithmetic, bitwise operators, shifts, integer `as` casts, decimal literals, and member access on modeled values. Integer arithmetic follows the operand's width and signedness, including wrapping and masked shift counts. Annotation expressions that may divide by zero or overflow signed division also fail verification. A type without a width inferred from an operand defaults to `i32`. Assignments to whole locals create fresh symbolic versions and merge across branches.
 
 Fathom models Booleans, fixed-width integers through 64 bits, character literals, compile-time `@sizeof`, fixed arrays of any modeled type, records, tuples (`.0`/`.1` indexing and destructuring), enum values, tagged unions (`@is`, checked `as` casts, and exhaustive `match` with payload binders), nested value mutations on local places, stack and heap pointers `(alloc_id, byte_offset)`, pointer arithmetic (`ptr + k`, `ptr - k`), auto-dereferenced field/index places, and memory-backed slices (`Slice(T)`). Reads and writes on initialized local arrays and nested struct/array fields generate bounds checks and trigger loop havoc across loop-modified aggregates. Struct and tuple literals must initialize every field. Struct methods—both static and value-receiver `self` methods on concrete and generic types—use the same `requires`, `ensures`, `decreases`, summary, and dependency pipeline as free functions. Enum and union `match` expressions check each guarded arm and proof of exhaustiveness. A `Slice(T)` stores `(ptr, len)` backed by the unified memory model; slice parameters enter with a borrowed immutable region of `len * @sizeof(T)` initialized bytes, and slices built inside functions are checked against live initialized backing memory.
+
+## Struct invariants and ghost ownership
+
+Put `--: invariant <condition>` at the top of a nominal struct. Refer to fields by name or through `self`. Fathom checks the invariant on literals, on direct field mutations outside the receiver's method, and at method boundaries. A pointer receiver may temporarily break its invariant, but every normal return must restore it. `--: raw` omits the entry assumption; `--: invalidates(self)` omits the exit guarantee. Ordinary calls still check the receiver invariant. Fathom rejects casts and interior pointer escapes that bypass these checks when it recognizes the affected invariant-bearing type.
+
+Local proof code can declare `--: ghost pool: Region = Region.empty()` and `--: ghost carved: Carved = Carved.empty()`. A nominal struct may also declare ghost slots at the top of its body, for example `--: ghost pool: Region`. An initialized local binding of that type gets its own empty proof slots. Access them as `local.pool`. They occupy no runtime storage. Copying a runtime value does not copy its proof slots or transfer ownership.
+
+- `--: ghost region_acquire(pool, p)` moves a live, locally owned heap allocation into the pool. `region_release(pool, p)` returns ownership so it can be freed.
+- `region_contains(pool, p)` and `region_alive(pool)` are Boolean expressions for checking membership and liveness.
+- `--: ghost carve_range(carved, pool, p, n)` checks that the byte range fits a live member and does not overlap any previous carve in that mask. `reset_carved(carved)` clears the mask and permits reuse. It does not free storage or invalidate the runtime pointer.
+- `--: consumes_region(pool)` proves the pool is empty at that point. Returning with a live allocation still held by any pool is a memory leak, including when the pool's binding is already out of scope.
+
+Ghost fields are available through named locals only. They are not carried through calls, returned records, aliases, or `self`; struct invariants cannot refer to them. Region updates inside loops and inductive proofs of linked ownership are unsupported.
 
 ## Loops
 
