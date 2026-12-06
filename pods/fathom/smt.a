@@ -108,6 +108,13 @@ type_shape_at :: fn(db &Nexus, ty, depth u32, visiting &Vec(u32)) Shape {
         }
     }
     if kind == TypeKind.enum_ and db.types.enum_variant_count(ty) != 0 {
+        backing := db.types.enum_backing(ty)
+        backing_kind := db.types.kind(backing)
+        width := db.types.payload(backing)
+        if (backing_kind != TypeKind.int and backing_kind != TypeKind.uint) or
+            (width != 8 and width != 16 and width != 32 and width != 64) {
+            ret shape(Sort.invalid)
+        }
         result := shape(Sort.enumeration)
         result.id = ty
         ret result
@@ -255,9 +262,35 @@ variant_text :: fn(arena &Arena, ty, discriminant u32) Str {
     fmt(arena, "variant_{}_{}", .(ty, discriminant)).as_str()
 }
 
+enum_discriminant :: fn(db &Nexus, ty, value u32) u32 {
+    width := db.types.payload(db.types.enum_backing(ty))
+    if width < 32 { ret value & ((1 as u32 << width) - 1) }
+    value
+}
+
 variant :: fn(arena &Arena, db &Nexus, ty, name u32) Term {
     if not db.types.enum_has_variant(ty, name) { ret invalid_term() }
-    term(node_shape(db, ty), variant_text(arena, ty, db.types.enum_variant_val(ty, name)))
+    number := enum_discriminant(db, ty, db.types.enum_variant_val(ty, name))
+    term(node_shape(db, ty), variant_text(arena, ty, number))
+}
+
+enum_bits :: fn(arena &Arena, db &Nexus, value Term) Term {
+    ty := value.shape.id
+    backing := node_shape(db, db.types.enum_backing(ty))
+    if backing.sort != Sort.integer { ret invalid_term() }
+    variants := db.types.enum_variants(ty)
+    pos := variants.len
+    result := ""
+    while pos != 0 {
+        pos = pos - 2
+        discriminant := enum_discriminant(db, ty, variants.get(pos + 1))
+        encoded := bits(arena, discriminant as u64, backing.width)
+        result = if result.len == 0 { encoded } else {
+            variant := variant_text(arena, ty, discriminant)
+            choose(arena, binary(arena, "=", value.text, variant), encoded, result)
+        }
+    }
+    term(backing, result)
 }
 
 constructor :: fn(arena &Arena, ty u32) Str { fmt(arena, "make_{}", .(ty)).as_str() }
@@ -363,7 +396,7 @@ declare :: fn(out &String, db &Nexus, seen &HashSet(u32), ty Shape) {
     if ty.sort == Sort.enumeration {
         used := HashSet(u32).new()
         for pair in db.types.enum_variants(ty.id).chunks(2) {
-            number := pair.get(1)
+            number := enum_discriminant(db, ty.id, pair.get(1))
             if used.contains(number) { cont }
             used.insert(number)
             out.push_str(fmt(arena, "({})", .(variant_text(arena, ty.id, number))).as_str())
@@ -478,7 +511,7 @@ default_term :: fn(arena &Arena, db &Nexus, ty Shape) Str {
         pointer { ret ptr_null(arena) }
         enumeration {
             variants := db.types.enum_variants(ty.id)
-            ret variant_text(arena, ty.id, variants.get(1))
+            ret variant_text(arena, ty.id, enum_discriminant(db, ty.id, variants.get(1)))
         }
         array {
             elem := node_shape(db, ty.id)

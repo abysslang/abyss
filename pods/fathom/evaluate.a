@@ -947,6 +947,24 @@ record_expr :: fn(ctx &Context, node, node_ty, field_list, value_list u32) smt.T
     result
 }
 
+scalar_constant :: fn(ctx &Context, node, node_ty u32) smt.Term {
+    db := ctx.db
+    symbol := db.resolve_sym(db.get_hir_symbol(node))
+    if not db.is_sym_const(symbol) or db.global_var(symbol) != hir.hir_none() {
+        ret smt.invalid_term()
+    }
+    declaration := db.get_sym_hir(symbol)
+    source := if db.has_const_val(node) { node } else if db.has_const_val(declaration) {
+        declaration
+    } else {
+        db.binding_value(symbol)
+    }
+    if not db.has_const_val(source) or db.get_node_type(source) != node_ty {
+        ret smt.invalid_term()
+    }
+    functions.constant(ctx.arena, smt.node_shape(db, node_ty), db.get_const_val(source))
+}
+
 member :: fn(ctx &Context, node, node_ty, lhs, rhs u32) smt.Term {
     db := ctx.db
     key := db.hir.lhs(rhs)
@@ -954,6 +972,10 @@ member :: fn(ctx &Context, node, node_ty, lhs, rhs u32) smt.Term {
         db.types.kind(node_ty) == smt.TypeKind.enum_ {
         ctx.declare(smt.node_shape(db, node_ty))
         ret smt.variant(ctx.arena, db, node_ty, key)
+    }
+    if db.module_receiver(lhs) != hir.hir_none() and db.is_const(lhs) {
+        value := scalar_constant(ctx, node, node_ty)
+        if value.shape.sort != smt.Sort.invalid { ret value }
     }
     if db.get_auto_deref_depth(node) != 0 or is_memory_place(ctx, node) {
         addr := place_address(ctx, node)
@@ -2458,7 +2480,12 @@ eval_raw :: fn(ctx &Context, node, node_ty u32) smt.Term {
             }
             value := ctx.lookup(sym)
             if value.shape.sort == smt.Sort.invalid {
-                ret ctx.unsupported(node, "only local values and parameters can be referenced")
+                constant := scalar_constant(ctx, node, node_ty)
+                if constant.shape.sort != smt.Sort.invalid { ret constant }
+                ret ctx.unsupported(
+                    node
+                    "reference is not a local value or a resolved scalar constant"
+                )
             }
             ret value
         }
@@ -2550,6 +2577,9 @@ eval_raw :: fn(ctx &Context, node, node_ty u32) smt.Term {
                     ret ctx.unsupported(node, "pointer cast can bypass a struct invariant")
                 }
                 ret smt.term(target, value.text)
+            }
+            if value.shape.sort == smt.Sort.enumeration and target.sort == smt.Sort.integer {
+                value = smt.enum_bits(ctx.arena, db, value)
             }
             if value.shape.sort != smt.Sort.integer or target.sort != smt.Sort.integer {
                 ret ctx.unsupported(node, "only integer casts are supported")
