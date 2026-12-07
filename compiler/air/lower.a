@@ -798,15 +798,20 @@ binary_op :: fn(kind HirExprKind) Op {
 }
 
 binary_expr :: fn(ctx &Context, node, left, right u32) Val {
-    db := ctx.db
-    op := binary_op(db.hir.kind(node))
     lhs := expr(ctx, left)
     rhs := expr(ctx, right)
     if not ctx.open() { ret Val.none }
+    emit_binary(ctx, node, left, binary_op(ctx.db.hir.kind(node)), lhs, rhs)
+}
+
+emit_binary :: fn(ctx &Context, node, left u32, op Op, lhs, rhs Val) Val {
+    db := ctx.db
     ty := ctx.out.value_type(lhs)
     if ty == Ty.ptr and (op == Op.iadd or op == Op.sub) {
         elem := db.types.payload(db.get_node_type(left))
-        index := if op == Op.sub { ctx.out.unary(Op.neg, rhs) } else { rhs }
+        index := if op == Op.sub {
+            ctx.out.unary(Op.neg, ctx.out.cast(Ty.u64_, rhs))
+        } else { rhs }
         ret ctx.element(lhs, index, elem, node)
     }
     rhs_ty := ctx.out.value_type(rhs)
@@ -1453,11 +1458,25 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if ctx.open() { unpack(ctx, table.lhs(left), db.get_node_type(extra), value) }
             ret Val.none
         }
-        binary_assign {
+        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
             address := place(ctx, left)
+            if not ctx.open() { ret Val.none }
+            target := db.get_node_type(left)
+            compound := kind != k.binary_assign
+            old := if compound { ctx.read(target, node, address, Val.none) } else { Val.none }
             value := expr(ctx, right)
             if not ctx.open() { ret Val.none }
-            ctx.write(db.get_node_type(left), node, address, value)
+            if compound {
+                value = emit_binary(
+                    ctx
+                    node
+                    left
+                    binary_op(hir.compound_operator(kind))
+                    old
+                    value
+                )
+            }
+            ctx.write(target, node, address, value)
             ret ctx.fit(value, ty, node, dest)
         }
         binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_lt_eq, binary_gt, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {

@@ -177,7 +177,7 @@ synth_unary_deref :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     }
 }
 
-synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
+synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, compound bool) {
     slot := db.unify.get_slot(id)
     if slot == slot_none() {
         slot = db.unify.new_slot(id)
@@ -203,9 +203,7 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
             (lhs_k == type_defs.TyKind.untyped_float)
         rhs_num := rhs_int or (rhs_k == type_defs.TyKind.float) or
             (rhs_k == type_defs.TyKind.untyped_float)
-        op := tbl.kind(id)
-
-        if op == hir.hir_kind.binary_bit_or {
+        if not compound and op == hir.hir_kind.binary_bit_or {
             lhs_val := db.get_const_type(lhs)
             rhs_val := db.get_const_type(rhs)
             if (lhs_val != type_defs.ty_id_none()) and (rhs_val != type_defs.ty_id_none()) {
@@ -222,19 +220,22 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
                 db.bind_type(slot, lhs_ty)
                 ret
             }
-            if (rhs_k == type_defs.TyKind.ptr) and lhs_int and (op == hir.hir_kind.binary_add) {
+            if not compound and rhs_k == type_defs.TyKind.ptr and lhs_int and
+                op == hir.hir_kind.binary_add {
                 db.bind_type(slot, rhs_ty)
                 ret
             }
         } else if lhs_num and rhs_num {
-            bitwise := (op == hir.hir_kind.binary_bit_and) or (op == hir.hir_kind.binary_bit_or) or
+            integer_only := (op == hir.hir_kind.binary_mod) or
+                (op == hir.hir_kind.binary_bit_and) or
+                (op == hir.hir_kind.binary_bit_or) or
                 (op == hir.hir_kind.binary_bit_xor) or
                 (op == hir.hir_kind.binary_shl) or
                 (op == hir.hir_kind.binary_shr)
-            if (not bitwise) or (lhs_int and rhs_int) {
+            if (not integer_only) or (lhs_int and rhs_int) {
                 db.union(lhs_slot, rhs_slot)
                 db.union(slot, lhs_slot)
-                if db.is_const(lhs) and db.is_const(rhs) {
+                if not compound and db.is_const(lhs) and db.is_const(rhs) {
                     db.set_is_const(id, true)
                 }
                 ret
@@ -252,8 +253,35 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     }
 }
 
-synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    slot := db.unify.new_slot(id)
+writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
+    kind := tbl.kind(node)
+    match kind {
+        ident {
+            sym := db.resolve_sym(db.get_hir_symbol(node))
+            ret sym != id_none() and not db.is_sym_const(sym)
+        }
+        unary_deref { ret true }
+        member, index {
+            if kind == hir.hir_kind.member and db.global_var(db.get_hir_symbol(node)) != id_none() {
+                ret true
+            }
+            base := tbl.lhs(node)
+            base_kind := db.types.kind(db.get_node_type(base))
+            ret base_kind == type_defs.TyKind.ptr or
+                (
+                    kind == hir.hir_kind.index and
+                        (
+                            base_kind == type_defs.TyKind.struct_ or
+                                base_kind == type_defs.TyKind.nominal
+                        )
+                ) or
+                writable_place(db, tbl, base)
+        }
+        else { ret false }
+    }
+}
+
+synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
 
@@ -277,6 +305,15 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
         print("")
         #fall
     }
+    if kind != hir.hir_kind.binary_assign {
+        if not writable_place(db, tbl, lhs) {
+            db.type_error(lhs, "compound assignment requires a writable target")
+        }
+        synth_binary(db, tbl, id, hir.compound_operator(kind), true)
+        ret
+    }
+
+    slot := db.unify.new_slot(id)
     lhs_slot := db.unify.get_slot(lhs)
     rhs_slot := db.unify.get_slot(rhs)
 
