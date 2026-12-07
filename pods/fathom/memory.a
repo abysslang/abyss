@@ -227,7 +227,14 @@ scan_addressed :: fn(ctx &proof.Context, node u32) {
         }
         call {
             callee := functions.resolve_call(db, node, left)
-            func := if callee != hir.hir_none() { db.get_fn_node(callee) } else { hir.hir_none() }
+            is_slice_op := false
+            if callee != hir.hir_none() and functions.core_method(db, callee, "Slice") {
+                m_name := db.interner.get(db.sym_name(functions.origin(db, callee)))
+                is_slice_op = m_name.eq("get") or m_name.eq("sub")
+            }
+            func := if not is_slice_op and callee != hir.hir_none() {
+                db.get_fn_node(callee)
+            } else { hir.hir_none() }
             if func != hir.hir_none() and functions.has_self_receiver(db, left, func) {
                 recv_node := db.hir.lhs(left)
                 recv_ty := db.get_node_type(recv_node)
@@ -980,10 +987,11 @@ check_access :: fn(ctx &proof.Context, node u32, pointer smt.Term, ty u32) bool 
         smt.binary(arena, "bvult", offset, capacity)
     } else {
         size_bv := smt.bits(arena, shape.size as u64, 64)
+        end := smt.binary(arena, "bvadd", offset, size_bv)
         smt.conjoin(
             arena
-            smt.binary(arena, "bvule", size_bv, capacity)
-            smt.binary(arena, "bvule", offset, smt.binary(arena, "bvsub", capacity, size_bv))
+            smt.binary(arena, "bvule", offset, end)
+            smt.binary(arena, "bvule", end, capacity)
         )
     }
     ctx.require(span_start, within, "memory access can be out of bounds", coverage.Property.memory)
