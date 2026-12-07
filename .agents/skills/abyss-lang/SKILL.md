@@ -121,6 +121,8 @@ count: u64 = 100        -- Explicit type annotation
 PI :: 3.14159           -- Constant binding (evaluated at comptime)
 ```
 
+Use `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=` to update a writable target with the corresponding binary operator. Compound assignment evaluates the target once, reads its old value before evaluating the right-hand side, and returns the stored value. For example, `items[next_index()] += delta` calls `next_index()` once.
+
 ### Tuples
 
 Use `(i32, Str)` for a structural type, `Pair :: struct(i32, Str)` for a nominal declaration, and `.(12, "label")` for a literal. Nominal types retain binding identity. A literal can initialize a nominal tuple in context.
@@ -169,7 +171,7 @@ val := if cond { 10 } else { 20 }
 while i < len {
     if should_skip(i) { cont }
     if should_stop(i) { break }
-    i = i + 1
+    i += 1
 }
 
 -- For loop over iterators

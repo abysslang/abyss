@@ -35,14 +35,14 @@ big_counter: u64 = 4_000_000_000
 precise: f32 = 1.4142135
 ```
 
-Bindings are mutable; assign with `=`:
+Bindings are mutable. Use `=` to replace a value or a compound assignment to update it:
 
 ```abyss
 score := 100
-score = score + 50
+score += 50
 ```
 
-There is no `var`, `let`, or `const` keyword, and there are no compound assignment operators. Write `score = score + 1`, not `score += 1`.
+There is no `var`, `let`, or `const` keyword.
 
 ### Declaring Without a Value
 

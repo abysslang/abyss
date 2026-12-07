@@ -86,7 +86,7 @@ There is no `union`, `void`, `let`, `var`, `const`, `null`, `return`, or `contin
 
 From lowest to highest binding:
 
-1. Assignment: `=`
+1. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
 2. `or`
 3. `and`
 4. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
@@ -121,7 +121,9 @@ From lowest to highest binding:
 
 `=` assigns. `:=` declares a mutable binding, `:` with `=` declares with an explicit type, and `::` declares a compile-time constant.
 
-`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=` are tokenized but not supported: the parser rejects them with `unsupported binary operator`. Write `x = x + 1`.
+Compound assignment uses the corresponding binary operator and writes its result back to the target. The target must be writable and the result must fit its type. Remainder, bitwise operations, and shifts take integer operands. Pointer targets also support `+=` and `-=` with an integer offset in elements.
+
+The compiler finds the target and reads its previous value before evaluating the right-hand side. In `values[next_index()] += delta()`, each function is called once, in that order. Assignment expressions return the stored value and group from right to left.
 
 ### Cast and Access
 

@@ -11,7 +11,8 @@ This reference details the grammar, tokenization, type system, and AST/HIR rules
 
 ### Operators & Delimiters
 - Comments: `--` (single-line only, up to the end of the line)
-- Assignment: `:=` (declaration), `=` (assignment), `::` (compile-time binding / function definition)
+- Bindings: `:=` (mutable declaration), `::` (compile-time binding / function definition)
+- Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. These group from right to left and return the stored value. Compound assignment resolves the target and loads its old value once before evaluating the right-hand side.
 - Arithmetic: `+`, `-`, `*`, `/`, `%`
 - Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
 - Logical: `and`, `or`, `not`
