@@ -81,7 +81,7 @@ FfiLibrary :: struct {
     types           [12]&FfiType
 }
 
-ffi_library: &FfiLibrary = 0 as &FfiLibrary
+ffi_library: &FfiLibrary
 
 FFI_STRUCT :: 13
 MAX_PARAMS :: 255
@@ -100,9 +100,9 @@ ffi_error :: fn(message, name Str) {
 }
 
 ffi_scope :: fn(slot &&u8) &FfiScope {
-    if *slot == (0 as &u8) {
+    if *slot == null() {
         *slot = mem.malloc(@sizeof(FfiScope))
-        if *slot == (0 as &u8) { ffi_error("foreign call allocation failed", Str.empty()) }
+        if *slot == null() { ffi_error("foreign call allocation failed", Str.empty()) }
         mem.mem_set(*slot, 0, @sizeof(FfiScope))
     }
     *slot as &FfiScope
@@ -112,7 +112,7 @@ ffi_alloc :: fn(slot &&u8, size u64) &u8 {
     scope := ffi_scope(slot)
     header := @sizeof(FfiAllocation)
     item := mem.malloc(header + size) as &FfiAllocation
-    if item == (0 as &FfiAllocation) { ffi_error("foreign call allocation failed", Str.empty()) }
+    if item == null() { ffi_error("foreign call allocation failed", Str.empty()) }
     item.next = scope.allocations
     scope.allocations = item
     data := (item as &u8) + header
@@ -122,25 +122,25 @@ ffi_alloc :: fn(slot &&u8, size u64) &u8 {
 
 ffi_symbol_address :: fn(name &u8) u64 {
     address := loader.find_symbol(name)
-    if address != (0 as &u8) { ret address as u64 }
+    if address != null() { ret address as u64 }
     ffi_error("undefined external symbol", Str.of(name))
     0
 }
 
 ffi_load :: fn(handle, name &u8) &u8 {
     address := loader.load_symbol(handle, name)
-    if address == (0 as &u8) { ffi_error("missing libffi symbol", Str.of(name)) }
+    if address == null() { ffi_error("missing libffi symbol", Str.of(name)) }
     address
 }
 
 ffi_pointer :: @import("pods/keel/target/bindings").function
 
 ffi_init :: fn() &FfiLibrary {
-    if ffi_library != (0 as &FfiLibrary) { ret ffi_library }
+    if ffi_library != null() { ret ffi_library }
     handle := loader.load_libffi()
-    if handle == (0 as &u8) { ffi_error("VM foreign calls require libffi", Str.empty()) }
+    if handle == null() { ffi_error("VM foreign calls require libffi", Str.empty()) }
     library := mem.malloc(@sizeof(FfiLibrary)) as &FfiLibrary
-    if library == (0 as &FfiLibrary) { ffi_error("foreign call allocation failed", Str.empty()) }
+    if library == null() { ffi_error("foreign call allocation failed", Str.empty()) }
     library.prepare = ffi_pointer(FfiPrepare, ffi_load(handle, c"ffi_prep_cif"))
     library.call = ffi_pointer(FfiCall, ffi_load(handle, c"ffi_call"))
     library.closure_alloc = ffi_pointer(ClosureAlloc, ffi_load(handle, c"ffi_closure_alloc"))
@@ -199,7 +199,7 @@ ffi_type :: fn(slot &&u8, library &FfiLibrary, cursor &&u32) &FfiType {
         ret layout
     }
     ffi_error("unsupported C ABI type in VM foreign call", Str.empty())
-    0 as &FfiType
+    null()
 }
 
 ffi_abi :: fn() u32 {
@@ -212,11 +212,11 @@ ffi_abi :: fn() u32 {
 }
 
 ffi_signature :: fn(slot &&u8, key &u32) &FfiSignature {
-    if key == (0 as &u32) { ffi_error("foreign call has no function signature", Str.empty()) }
+    if key == null() { ffi_error("foreign call has no function signature", Str.empty()) }
     library := ffi_init()
     scope := ffi_scope(slot)
     cached := scope.signatures
-    while cached != (0 as &FfiSignature) {
+    while cached != null() {
         if cached.key == key { ret cached }
         cached = cached.next
     }
@@ -383,7 +383,7 @@ ffi_callback :: fn(slot &&u8, invoke Callback, chunk &u8, entry u32, key &u32) u
     sig := ffi_signature(slot, key)
     scope := ffi_scope(slot)
     cached := scope.closures
-    while cached != (0 as &FfiClosure) {
+    while cached != null() {
         if cached.chunk == chunk and cached.entry == entry and cached.signature == sig {
             ret cached.address as u64
         }
@@ -398,7 +398,7 @@ ffi_callback :: fn(slot &&u8, invoke Callback, chunk &u8, entry u32, key &u32) u
     library := ffi_init()
     closure.context = library.closure_alloc(CLOSURE_STORAGE_BYTES, &closure.address)
     callback: FfiTrampoline = ffi_invoke
-    if closure.context == (0 as &u8) or
+    if closure.context == null() or
         library.closure_prepare(
             closure.context
             &sig.cif[0] as &u8
@@ -423,10 +423,9 @@ ffi_call :: fn(
     key &u32
     args &u64
 ) u64 {
-    if name != (0 as &u8) { address = ffi_symbol_address(name) }
+    if name != null() { address = ffi_symbol_address(name) }
     if address == 0 { ffi_error("null foreign function pointer", Str.empty()) }
-    if name != (0 as &u8) and key != (0 as &u32) and key[0] == 1 and
-        key[1] == (FfiKind.i32_ as u32) and
+    if name != null() and key != null() and key[0] == 1 and key[1] == (FfiKind.i32_ as u32) and
         key[2] == (FfiKind.pointer as u32) {
         text := Str.of(name)
         if text.eq("puts") or text.eq("remove") {
@@ -475,16 +474,16 @@ ffi_call :: fn(
 }
 
 ffi_destroy :: fn(ptr &u8) {
-    if ptr == (0 as &u8) { ret }
+    if ptr == null() { ret }
     scope := ptr as &FfiScope
     closure := scope.closures
-    while closure != (0 as &FfiClosure) {
+    while closure != null() {
         library := ffi_init()
         library.closure_free(closure.context)
         closure = closure.next
     }
     item := scope.allocations
-    while item != (0 as &FfiAllocation) {
+    while item != null() {
         next := item.next
         mem.free(item as &u8)
         item = next

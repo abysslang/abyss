@@ -41,15 +41,17 @@ main :: fn() {
 }
 ```
 
-Abyss has no `null` keyword. A null pointer is the integer `0` cast to a pointer type, `0 as &T`:
+Use `null()` to construct or test a null pointer:
 
 ```abyss
 main :: fn() {
-    empty: &i32 = 0 as &i32
-    print(empty == (0 as &i32))
-    print(empty != (0 as &i32))
+    empty: &i32 = null()
+    print(empty == null())
+    print(empty != null())
 }
 ```
+
+`null` is a generic function in the core prelude. The type annotation tells the first call to produce an `&i32`; the comparisons get the same type from `empty`. If there is no pointer type to infer from, annotate the result.
 
 Pointers support arithmetic and indexing over contiguous memory:
 
@@ -260,7 +262,7 @@ The collections are covered in full in the [Collections reference](../04-referen
 | :--- | :--- | :--- |
 | **Field access** | `ptr.field` | `(*ptr).field` or `ptr->field` |
 | **Deep access** | `a.b.c.d` | Nested `(*(*a).b).c` |
-| **Null test** | `ptr == (0 as &T)` | Sentinel integers |
+| **Null test** | `ptr == null()` | Sentinel integers |
 | **Phase memory** | One `arena.destroy()` | Scattered `free()` calls |
 | **Owned collections** | `vec.destroy()` | Leaking backing storage |
 

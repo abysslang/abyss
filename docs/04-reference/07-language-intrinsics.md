@@ -78,7 +78,7 @@ The list above is the full set of reserved words. Several other names are resolv
 | `Self` | The enclosing struct or enum type, inside a type body. |
 | `self` | A first parameter with exactly this name makes the function a method. |
 
-There is no `union`, `void`, `let`, `var`, `const`, `null`, `return`, or `continue` keyword. A null pointer is `0 as &T`; the tagged union is written with `|`; "no return value" is an omitted return type; and early exit uses `ret`.
+There is no `union`, `void`, `let`, `var`, `const`, `null`, `return`, or `continue` keyword. Use the prelude function `null()` for a null pointer. The tagged union is written with `|`, an omitted return type means no return value, and early exit uses `ret`.
 
 ## 3. Operators
 
@@ -163,7 +163,7 @@ multi-line`
 | `.(v1, v2)`, `.()` | tuple | Structural or contextual nominal tuple literal. |
 | `.[v1, v2]` | array | Contextual fixed-size array literal. |
 
-A null pointer has no literal; write `0 as &T`.
+A null pointer has no literal. The generic prelude function `null()` uses the surrounding pointer type, as in `ptr: &u8 = null()`.
 
 Integer literals are limited to 32 bits at parse time, so a value like `10000000000` wraps before it is used. Build large constants from smaller pieces at compile time:
 

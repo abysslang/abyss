@@ -7,7 +7,9 @@ This reference details the grammar, tokenization, type system, and AST/HIR rules
 ## 1. Keywords & Tokens
 
 ### Keywords
-`fn`, `struct`, `enum`, `union`, `as`, `if`, `else`, `while`, `for`, `in`, `match`, `ret`, `break`, `cont`, `cmpt`, `Self`, `true`, `false`, `null`.
+`fn`, `struct`, `enum`, `union`, `as`, `if`, `else`, `while`, `for`, `in`, `match`, `ret`, `break`, `cont`, `cmpt`, `Self`, `true`, `false`.
+
+`null()` calls a generic function from the core prelude. A surrounding pointer type supplies the pointee type.
 
 ### Operators & Delimiters
 - Comments: `--` (single-line only, up to the end of the line)

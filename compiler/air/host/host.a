@@ -21,11 +21,11 @@ Host :: struct {
 
     new :: fn() Self {
         .{
-            scope: 0 as &u8
+            scope: null()
             dirs: Vec(platform.HostDirSlot).new()
             signatures: Vec(&u32).new()
             names: Vec(&u8).new()
-            bindings: 0 as &Bindings
+            bindings: null()
         }
     }
 
@@ -52,11 +52,11 @@ Host :: struct {
     }
 
     c_name :: fn(self &Self, symbol Symbol, name Str) &u8 {
-        if symbol == Symbol.none { ret 0 as &u8 }
+        if symbol == Symbol.none { ret null() }
         index := symbol as u64
-        while self.names.len <= index { self.names.push(0 as &u8) }
+        while self.names.len <= index { self.names.push(null()) }
         value := self.names.get(index)
-        if value != (0 as &u8) { ret value }
+        if value != null() { ret value }
         value = mem.malloc(name.len + 1)
         @memcpy(value, name.ptr, name.len)
         value[name.len] = 0
@@ -66,9 +66,9 @@ Host :: struct {
 
     signature :: fn(self &Self, program &Program, key u32) &u32 {
         if key == 0 { interp.fail("missing C function signature") }
-        while self.signatures.len <= key as u64 { self.signatures.push(0 as &u32) }
+        while self.signatures.len <= key as u64 { self.signatures.push(null()) }
         value := self.signatures.get(key as u64)
-        if value != (0 as &u32) { ret value }
+        if value != null() { ret value }
         words := Vec(u32).new()
         append_signature(program, &words, program.abi_type(key))
         self.signatures.set(key as u64, words.ptr)
@@ -156,7 +156,7 @@ dispatch :: fn(
         interp.fail("C headers are unavailable during interpretation")
     }
     bound: u64 = 0
-    if symbol != Symbol.none and runtime.bindings != (0 as &Bindings) {
+    if symbol != Symbol.none and runtime.bindings != null() {
         bound = runtime.bindings.resolve(runtime.c_name(symbol, name))
     }
     if key == 0 {
@@ -200,7 +200,7 @@ dispatch :: fn(
         value = platform.dispatch_host_call(&runtime.dirs, name, raw_args)
         if value.is_some() { ret value.value as u128 }
     }
-    cname := if bound == 0 { runtime.c_name(symbol, name) } else { 0 as &u8 }
+    cname := if bound == 0 { runtime.c_name(symbol, name) } else { null() }
     invoke: native.Callback = callback
     value := native.ffi_call(
         &runtime.scope
