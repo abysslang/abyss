@@ -15,7 +15,7 @@ async function activate() {
     client = new LanguageClient(
         "abyssls",
         "Abyss Language Server",
-        { command, args: ["--stdio"], transport: TransportKind.stdio, options: { cwd } },
+        { command, transport: TransportKind.stdio, options: { cwd } },
         {
             documentSelector: [{ scheme: "file", language: "abyss" }],
             initializationOptions: {
