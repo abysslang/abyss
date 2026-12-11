@@ -230,6 +230,8 @@ Command | Purpose
 `./abyss promote [n]` | Verify and promote compiler binary to `./abyssc`.
 `./abyss fmt [--width N] <path> ...` | Format files or directories in place. The default target is 100 columns.
 `./abyss b-fmt` | Rebuild the native formatter after changing `pods/fmt`.
+`./abyss b-abyssls` | Build the language server in `tmp/abyssls`. `./abyss install` installs it with the toolchain.
+`./abyss test-abyssls` | Test editor diagnostics, navigation, and standard I/O framing against the shared compiler.
 `./abyss sonar <cmd>` | Sonar package manager (or invoke `./sonar` directly): `init`, `add`, `update`, `vendor`, `build`, `run`.
 `./abyss sonar-test` | Run Sonar automated unit and integration test suite.
 `./abyss wasm` | Build the WebAssembly compiler with embedded core and std pods (`dist/abyssc.wasm`).

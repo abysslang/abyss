@@ -71,6 +71,7 @@ The single source of truth for the compilation session:
 - **HirTable**: Flat pool of HIR nodes (kind, left, right, type).
 - **Types**: Unified type table containing primitive, struct, union, and pointer types.
 - **Diagnostics**: A lazy flat buffer of file IDs, byte spans, and message data. The lexer and parser record errors without rendering them. Recovery keeps a failed declaration's name with an error HIR node; the typer uses the error type to stop checking dependent declarations without repeating the error. Read `nexus.diagnostics` after building an entry and gate AIR lowering on an empty buffer. The CLI renders the buffer to stderr once.
+- **Language server**: `pods/abyssls` calls `Engine.build_entry` directly. Supply a slice of module source overlays for unsaved buffers, and use Nexus symbol and type metadata for editor queries. Use `diagnostics.format_message` for CLI-compatible text; convert byte spans to UTF-16 positions at the protocol boundary.
 
 ### 2. Module Loading (`compiler/modules.a`)
 
