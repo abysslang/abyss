@@ -182,6 +182,12 @@ The formatter indents with four spaces, separates statements with newlines, and 
 
 Run the formatter before committing. A file that is already formatted is left unchanged, so a second run with no diff is a good check.
 
+## 6. Editor Completion
+
+Open the project folder in VS Code with the Abyss Language Server extension enabled. In a trusted workspace, type `.` after a value, type, or module to see its available members. Use **Ctrl+Space** inside a function to list the bindings in scope.
+
+Start typing a name to search unopened project files. Accepting a suggestion labelled with its module path inserts the import at the top of the file. Choose the package suggestion to import a namespace such as `std`, or choose a binding to import it directly. Prelude bindings such as `print` are available without an import; if your project defines other bindings with that name, their module paths distinguish them.
+
 ---
 
 [Previous: Whirlwind Tour](whirlwind-tour.md) | [Next: Basics →](../03-the-guide/01-basics.md)
