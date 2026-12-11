@@ -96,7 +96,15 @@ Driver :: struct {
         profile.start(self.config.profiling)
         read := profile.enter(Phase.driver_read)
         path := self.config.source.text
-        source := fs.read_file(self.arena, path.ptr)
+        input := fs.File.read_to_string(self.arena, path)
+        if input.is_none() {
+            sys.write_stderr("cannot open source file: ")
+            sys.write_stderr(path)
+            sys.write_stderr("\n")
+            sys.exit_process(1)
+            ret
+        }
+        source := input.unwrap()
         profile.leave(read)
         setup := profile.enter(Phase.driver_setup)
         eng := Engine.new(self.arena)
@@ -121,6 +129,12 @@ Driver :: struct {
             not self.config.emit_object or (executable and self.config.hosted)
         )
         sym_id := eng.build_entry(fid, executable)
+        if eng.nexus.diagnostics.len != 0 {
+            eng.nexus.print_diagnostics()
+            eng.destroy()
+            sys.exit_process(1)
+            ret
+        }
 
         program := air.lower_level(
             &eng.nexus
@@ -131,6 +145,13 @@ Driver :: struct {
             self.config.level()
             interpreted
         )
+        if eng.nexus.diagnostics.len != 0 {
+            program.destroy()
+            eng.nexus.print_diagnostics()
+            eng.destroy()
+            sys.exit_process(1)
+            ret
+        }
         if running {
             shift := self.config.source.index
             if self.config.tail != 0 {

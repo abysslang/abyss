@@ -31,6 +31,12 @@ parse_ident :: fn(p &Parser) u32 {
     ident_hir
 }
 
+parse_reference :: fn(p &Parser) u32 {
+    ident := parse_ident(p)
+    p.hir.set_extra(ident, hir.ident_reference)
+    ident
+}
+
 parse_lit_int :: fn(p &Parser) u32 {
     k := hir.hir_kind
     sp := p.span()
@@ -117,6 +123,7 @@ parse_unary :: fn(parser &Parser, operator Token) u32 {
     start := parser.span()
     parser.bump()
     body := parse_expr(parser, Precedence.unary as u8)
+    if body == hir.hir_none() { parser.error("expected an operand") }
     end := parse_common.span_of_hir(parser, body)
     kind := match operator {
         minus { kinds.unary_neg }
@@ -134,6 +141,7 @@ parse_binary :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
     kinds := hir.hir_kind
     start := parse_common.span_of_hir(parser, lhs)
     rhs := parse_expr(parser, right_bp)
+    if rhs == hir.hir_none() { parser.error("expected a right-hand operand") }
     end := parse_common.span_of_hir(parser, rhs)
     kind := match operator {
         eq { kinds.binary_assign }
@@ -198,10 +206,12 @@ parse_builtin :: fn(p &Parser) u32 {
             }
             if p.is_eof() {
                 p.error_at("unclosed builtin call, expected ')'", sp_start)
+                break
             }
             arg := parse_expr(p, 0 as u8)
             if arg == hir.hir_none() {
                 p.error("expected argument in builtin call")
+                break
             }
             args.push(arg)
 

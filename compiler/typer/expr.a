@@ -1,4 +1,4 @@
-fall :: @import("std/sys").fall
+fmt :: @import("std/fmt").fmt
 
 Engine :: @import("compiler/engine").Engine
 c_abi :: @import("compiler/c_abi")
@@ -95,10 +95,8 @@ synth_unary_num :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
             ret
         }
     }
-    printf("\n[type error] invalid unary operand\n       --> ", .())
-    db.print_loc(id)
-    print("")
-    #fall
+    db.type_error(id, "invalid unary operand")
+    ret
 }
 
 synth_unary_not :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
@@ -169,10 +167,8 @@ synth_unary_deref :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
             u8_ty := db.types.alloc_uint(8 as u16)
             db.bind_type(slot, u8_ty)
         } else {
-            printf("\n[type error] cannot dereference non-pointer\n       --> ", .())
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "cannot dereference non-pointer")
+            ret
         }
     }
 }
@@ -241,15 +237,11 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, com
                 ret
             }
         }
-        printf("\n[type error] invalid arithmetic operands\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.type_error(id, "invalid arithmetic operands")
+        ret
     } else {
-        printf("\n[type error] missing arithmetic operand\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.type_error(id, "missing arithmetic operand")
+        ret
     }
 }
 
@@ -290,20 +282,13 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
         if sym != id_none() {
             real_sym := db.resolve_sym(sym)
             if db.is_sym_const(real_sym) {
-                printf(
-                    "\n\033[1;31m[type error]\033[0m cannot assign to constant\n       --> "
-                    .()
-                )
-                db.print_loc(id)
-                print("")
-                #fall
+                db.type_error(id, "cannot assign to constant")
+                ret
             }
         }
     } else if db.is_const(lhs) {
-        printf("\n\033[1;31m[type error]\033[0m cannot assign to constant\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.type_error(id, "cannot assign to constant")
+        ret
     }
     if kind != hir.hir_kind.binary_assign {
         if not writable_place(db, tbl, lhs) {
@@ -363,16 +348,12 @@ synth_binary_comp :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
             }
         }
         if not valid {
-            printf("\n[type error] invalid comparison operands\n       --> ", .())
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "invalid comparison operands")
+            ret
         }
     } else {
-        printf("\n[type error] invalid comparison operands\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.type_error(id, "invalid comparison operands")
+        ret
     }
     db.bind_type(slot, type_defs.ty_id_bool())
     if db.is_const(lhs) and db.is_const(rhs) {
@@ -445,10 +426,8 @@ synth_cast :: fn(eng &Engine, id u32) {
                 db.bind_type(slot, rhs_type)
                 ret
             }
-            printf("\n[type error] union does not contain target type in cast\n       --> ", .())
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "union does not contain target type in cast")
+            ret
         }
         if (src == type_defs.TyKind.enum_) or (dst == type_defs.TyKind.enum_) {
             src_valid := src_int or (src == type_defs.TyKind.enum_)
@@ -465,17 +444,13 @@ synth_cast :: fn(eng &Engine, id u32) {
                 ((src == type_defs.TyKind.ptr) and dst_int) or
                 ((src == type_defs.TyKind.ptr) and (dst == type_defs.TyKind.bool))
         ) {
-            printf("\n[type error] invalid cast\n       --> ", .())
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "invalid cast")
+            ret
         }
         db.bind_type(slot, rhs_type)
     } else {
-        printf("\n[type error] cast target is not a type\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.type_error(id, "cast target is not a type")
+        ret
     }
 }
 
@@ -544,11 +519,13 @@ import_path :: fn(eng &Engine, id u32) Str {
         (binding and db.is_sym_const(db.get_hir_symbol(id)))
     if db.get_node_type(id) != ty or not constant {
         db.type_error(id, "@import path must be a compile-time Str")
+        ret Str.empty()
     }
     tyck.process_mono_funcs(eng)
     bits := eval_const(db, id)
     if bits == 0 {
         db.type_error(id, "@import path must be a compile-time Str")
+        ret Str.empty()
     }
     Str.new(
         reflection.reflection_read(db, bits, ty, "ptr") as &u8
@@ -560,11 +537,14 @@ synth_import :: fn(eng &Engine, id, slot u32, args Slice(u32)) {
     db := &eng.nexus
     if args.len != 1 {
         db.type_error(id, "@import expects one path")
+        ret
     }
     arg := args.ptr[0]
     path := import_path(eng, arg)
+    if db.type_failed { ret }
     fid := db.get_hir_file(id)
-    module := eng.load_module(fid, db.get_hir_span(arg).start, db.get_file_path(fid), path)
+    module := eng.load_module(fid, db.get_hir_span(arg), db.get_file_path(fid), path)
+    if module == id_none() { ret }
     ty := db.module_type(module)
     db.bind_type(slot, ty)
     db.set_is_const(id, true)
@@ -590,7 +570,10 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         ret
     }
     if name.eq("c_value") {
-        if args.len != 3 { db.type_error(id, "@c_value expects a header, name and integer type") }
+        if args.len != 3 {
+            db.type_error(id, "@c_value expects a header, name and integer type")
+            ret
+        }
         header := c_literal(db, args.ptr[0])
         symbol := c_literal(db, args.ptr[1])
         if not c_abi.header_path(header) {
@@ -608,7 +591,7 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         ret
     }
     if name.eq("source_location") {
-        if args.len != 0 { db.type_error(id, "@source_location expects no arguments") }
+        if args.len != 0 { db.type_error(id, "@source_location expects no arguments"), ret }
         synth_source_location(eng, id, slot)
         ret
     }
@@ -616,12 +599,15 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         ret
     }
     if name.eq("trap") {
-        if args.len != 0 { db.type_error(id, "@trap expects no arguments") }
+        if args.len != 0 { db.type_error(id, "@trap expects no arguments"), ret }
         db.bind_type(slot, type_defs.ty_id_unit())
         ret
     }
     if name.eq("memcpy") {
-        if args.len != 3 { db.type_error(id, "@memcpy expects destination, source and byte count") }
+        if args.len != 3 {
+            db.type_error(id, "@memcpy expects destination, source and byte count")
+            ret
+        }
         bytes := db.types.alloc_ptr(db.types.alloc_uint(8))
         type_common.check_value(db, args.ptr[0], bytes)
         type_common.check_value(db, args.ptr[1], bytes)
@@ -631,24 +617,14 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
     }
     if name.eq("sizeof") {
         if args.len != 1 {
-            printf(
-                "\n\033[1;31m[type error]\033[0m @sizeof expects exactly 1 argument\n       --> "
-                .()
-            )
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "@sizeof expects exactly 1 argument")
+            ret
         }
         arg_node := *(args.ptr + 0)
         target_ty := synth_type_node(eng, arg_node)
         if target_ty == type_defs.ty_id_none() {
-            printf(
-                "\n\033[1;31m[type error]\033[0m @sizeof argument must be a type\n       --> "
-                .()
-            )
-            db.print_loc(arg_node)
-            print("")
-            #fall
+            db.type_error(arg_node, "@sizeof argument must be a type")
+            ret
         }
         u64_ty := (&(*types_ptr)).alloc_uint(64)
         (&(*db).unify).bind_type(&(*db).types, slot, u64_ty)
@@ -658,13 +634,8 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
     }
     if name.eq("typeof") {
         if args.len != 1 {
-            printf(
-                "\n\033[1;31m[type error]\033[0m @typeof expects exactly 1 argument\n       --> "
-                .()
-            )
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "@typeof expects exactly 1 argument")
+            ret
         }
         arg_node := *(args.ptr + 0)
         tyck.synth_node(eng, arg_node)
@@ -677,13 +648,8 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
             arg_ty = db.get_const_type(arg_node)
         }
         if arg_ty == type_defs.ty_id_none() {
-            printf(
-                "\n\033[1;31m[type error]\033[0m cannot determine type for @typeof\n       --> "
-                .()
-            )
-            db.print_loc(arg_node)
-            print("")
-            #fall
+            db.type_error(arg_node, "cannot determine type for @typeof")
+            ret
         }
         (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_type())
         db.set_const_type(id, arg_ty)
@@ -692,26 +658,16 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
     }
     if name.eq("is") {
         if args.len != 2 {
-            printf(
-                "\n\033[1;31m[type error]\033[0m @is expects exactly 2 arguments (val, Type)\n       --> "
-                .()
-            )
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "@is expects exactly 2 arguments (val, Type)")
+            ret
         }
         val_node := *(args.ptr + 0)
         ty_node := *(args.ptr + 1)
         tyck.synth_node(eng, val_node)
         target_ty := synth_type_node(eng, ty_node)
         if target_ty == type_defs.ty_id_none() {
-            printf(
-                "\n\033[1;31m[type error]\033[0m second argument to @is must be a type\n       --> "
-                .()
-            )
-            db.print_loc(ty_node)
-            print("")
-            #fall
+            db.type_error(ty_node, "second argument to @is must be a type")
+            ret
         }
         (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_bool())
         db.set_const_type(id, target_ty)
@@ -719,13 +675,8 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
     }
     if name.eq("tag") {
         if args.len != 1 {
-            printf(
-                "\n\033[1;31m[type error]\033[0m @tag expects exactly 1 argument\n       --> "
-                .()
-            )
-            db.print_loc(id)
-            print("")
-            #fall
+            db.type_error(id, "@tag expects exactly 1 argument")
+            ret
         }
         val_node := *(args.ptr + 0)
         tyck.synth_node(eng, val_node)
@@ -733,15 +684,13 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         (&(*db).unify).bind_type(&(*db).types, slot, u32_ty)
         ret
     }
-    printf("\n\033[1;31m[type error]\033[0m unknown builtin function '@{}'\n       --> ", .(name))
-    db.print_loc(id)
-    print("")
-    #fall
+    db.type_error(id, fmt(&db.comptime_arena, "unknown builtin function '@{}'", .(name)).as_str())
 }
 
 c_literal :: fn(db &Nexus, node u32) Str {
     if db.hir.kind(node) != hir.hir_kind.lit_str {
         db.type_error(node, "expected a C binding string literal")
+        ret Str.empty()
     }
     db.interner.get(db.hir.lhs(node)).trim_quotes()
 }
@@ -756,10 +705,8 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     elem_node := tbl.rhs(id)
     elem_ty := synth_type_node(eng, elem_node)
     if elem_ty == type_defs.ty_id_none() {
-        printf("\n[type error] invalid array element type\n       --> ", .())
-        db.print_loc(elem_node)
-        print("")
-        #fall
+        db.type_error(elem_node, "invalid array element type")
+        ret type_defs.ty_id_error()
     }
     tyck.synth_node(eng, len_node)
     if not db.is_const(len_node) and tbl.kind(len_node) == hir.hir_kind.ident {
@@ -778,10 +725,8 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     }
     len_val := eval_const(db, len_node)
     if len_val == 0 {
-        printf("\n[type error] array length must be a constant integer > 0\n       --> ", .())
-        db.print_loc(len_node)
-        print("")
-        #fall
+        db.type_error(len_node, "array length must be a constant integer > 0")
+        ret type_defs.ty_id_error()
     }
     arr_ty := types_ptr.alloc_array(elem_ty, len_val as u32)
     db.set_const_type(id, arr_ty)
@@ -849,10 +794,8 @@ synth_index :: fn(eng &Engine, id u32) {
     if (idx_k != type_defs.TyKind.int) and (idx_k != type_defs.TyKind.uint) and
         (idx_k != type_defs.TyKind.untyped_int) and
         (idx_k != type_defs.TyKind.infer) {
-        printf("\n[type error] array index must be an integer\n       --> ", .())
-        db.print_loc(idx)
-        print("")
-        #fall
+        db.type_error(idx, "array index must be an integer")
+        ret
     }
     if (idx_k == type_defs.TyKind.untyped_int) or (idx_k == type_defs.TyKind.infer) {
         db.bind_type(idx_slot, types_ptr.alloc_uint(64))
@@ -875,10 +818,8 @@ synth_index :: fn(eng &Engine, id u32) {
         if db.has_const_val(idx) or (tbl.kind(idx) == hir.hir_kind.lit_int) {
             idx_val := eval_const(db, idx)
             if idx_val >= (arr_len as u64) {
-                printf("\n[type error] array index out of bounds\n       --> ", .())
-                db.print_loc(idx)
-                print("")
-                #fall
+                db.type_error(idx, "array index out of bounds")
+                ret
             }
         }
         res_slot := unify_ptr.new_slot(id)
@@ -926,8 +867,6 @@ synth_index :: fn(eng &Engine, id u32) {
             ret
         }
     }
-    printf("\n[type error] cannot index non-array type\n       --> ", .())
-    db.print_loc(lhs)
-    print("")
-    #fall
+    db.type_error(lhs, "cannot index non-array type")
+    ret
 }

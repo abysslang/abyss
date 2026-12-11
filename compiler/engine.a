@@ -3,13 +3,14 @@ Phase :: profile.Phase
 Os :: @import("core/target").Os
 Arena :: @import("std/allocator").Arena
 Path :: @import("std/path").Path
-fall :: @import("std/sys").fall
+diagnostics :: @import("./diagnostics")
 current_dir :: @import("std/sys/current_dir").current_dir
 
 hir :: @import("./hir")
 modules :: @import("./modules")
 lex :: @import("./lexer").lex
 Nexus :: @import("./nexus/nexus").Nexus
+Span :: @import("./nexus/nexus").Span
 id_none :: @import("./nexus/pool").id_none
 Parser :: @import("./parser/core").Parser
 parse_file :: @import("./parser/parser").parse_file
@@ -46,7 +47,7 @@ Engine :: struct {
         self.tokens.clear()
         source := db.get_file_source(fid)
         profile.source(source)
-        lex(&self.tokens, source, db.get_file_path(fid))
+        lex(&self.tokens, source, db, fid, id_none())
         span := profile.enter(Phase.frontend_parse)
         parser := Parser.new(
             db
@@ -62,10 +63,10 @@ Engine :: struct {
         profile.leave(span)
     }
 
-    load_module :: fn(self &Self, fid u32, offset u32, base, path Str) u32 {
+    load_module :: fn(self &Self, fid u32, site Span, base, path Str) u32 {
         count := self.nexus.file_paths.len as u32
         span := profile.enter(Phase.frontend_modules)
-        module := modules.resolve_module(&self.nexus, self.arena, fid, offset, base, path)
+        module := modules.resolve_module(&self.nexus, self.arena, fid, site, base, path)
         profile.leave(span)
         if module == count {
             self.parse_module(module)
@@ -86,17 +87,18 @@ Engine :: struct {
         if known != id_none() { ret known }
         fid := db.add_file(normalized, source, key)
         self.parse_module(fid)
-        db.core_prelude = self.load_module(fid, 0, Str.empty(), "core/prelude")
-        db.std_prelude = self.load_module(fid, 0, Str.empty(), "std/prelude")
+        site: Span = .{ start: 0, end: 0 }
+        db.core_prelude = self.load_module(fid, site, Str.empty(), "core/prelude")
+        db.std_prelude = self.load_module(fid, site, Str.empty(), "std/prelude")
         if db.native_output and c_runtime {
             wasi := db.target_os == Os.wasi
             if wasi {
-                self.load_module(fid, 0, Str.empty(), "std/sys/memory")
+                self.load_module(fid, site, Str.empty(), "std/sys/memory")
             }
             runtime := if wasi and db.native_executable { "std/sys/start" } else {
                 "std/sys/process"
             }
-            self.load_module(fid, 0, Str.empty(), runtime)
+            self.load_module(fid, site, Str.empty(), runtime)
         }
         fid
     }
@@ -112,18 +114,26 @@ Engine :: struct {
         hir_end := self.nexus.sym_hir_end(sym_id)
         dirty_mark := self.nexus.unify.dirty_mark()
 
+        db := &self.nexus
+        outer_failed := db.type_failed
+        db.type_failed = false
         tyck.type_check(self, hir_start, hir_end)
         global := self.nexus.global_var(sym_id)
-        if global != hir.hir_none() {
+        if global != hir.hir_none() and not db.type_failed {
             timing := profile.enter(Phase.type_check_globals)
             check_global_var(self, global)
             profile.leave(timing)
         }
         fn_node := self.nexus.get_fn_node(sym_id)
-        if fn_node != id_none() {
+        if fn_node != id_none() and not db.type_failed {
             tyck.finalize_inferred_types_range(self, fn_node, dirty_mark)
         }
         self.nexus.unify.truncate_dirty(dirty_mark)
+        if db.type_failed {
+            db.poison(db.get_sym_hir(sym_id))
+            db.poison(fn_node)
+        }
+        db.type_failed = outer_failed
     }
 
     predeclare_nominal :: fn(self &Self, sym_id u32) {
@@ -263,19 +273,22 @@ Engine :: struct {
 
     validate_main :: fn(self &Self, sym_id u32) {
         ty := self.type_of(sym_id)
-        types := &self.nexus.types
+        db := &self.nexus
+        node := db.get_sym_hir(sym_id)
+        types := &db.types
+        if ty == type_defs.ty_id_error() { ret }
         if types.kind(ty) != type_defs.TyKind.func {
-            print("\n[type error] main must be a function")
-            #fall
+            db.type_error(node, "main must be a function")
+            ret
         }
         if ((&(*types)).func_params_len(ty) != 0) or (&(*types)).func_is_extern(ty) {
-            print("\n[type error] main must be a defined function with no arguments")
-            #fall
+            db.type_error(node, "main must be a defined function with no arguments")
+            ret
         }
         result := types.func_return(ty)
         if types.kind(result) != type_defs.TyKind.unit and result != types.alloc_int(32) {
-            print("\n[type error] main must return i32 or no value")
-            #fall
+            db.type_error(node, "main must return i32 or no value")
+            ret
         }
     }
 
@@ -296,16 +309,24 @@ Engine :: struct {
         if executable {
             symbol := db.find_local_symbol(fid, db.interner.intern("main"))
             if symbol == id_none() {
-                print("\n[syntax error] symbol not found")
-                #fall
+                db.report(
+                    diagnostics.Kind.syntax
+                    fid
+                    .{ start: 0, end: 0 }
+                    "symbol not found: main"
+                    Str.empty()
+                )
+            } else {
+                global := db.global_var(symbol)
+                if global != hir.hir_none() {
+                    db.type_error(global, "main must be a function declaration")
+                } else {
+                    self.ensure_resolved(symbol)
+                    self.validate_main(symbol)
+                    entry = db.resolve_sym(symbol)
+                }
             }
-            global := db.global_var(symbol)
-            if global != hir.hir_none() {
-                db.type_error(global, "main must be a function declaration")
-            }
-            self.ensure_resolved(symbol)
-            self.validate_main(symbol)
-            entry = db.resolve_sym(symbol)
+            db.type_failed = false
         }
 
         exports := HashMap(u32, u32).new()
@@ -313,6 +334,7 @@ Engine :: struct {
         while true {
             if index == self.nexus.sym_count() {
                 tyck.process_mono_funcs(self)
+                db.type_failed = false
                 if index == self.nexus.sym_count() { break }
             }
             i := index
@@ -332,6 +354,7 @@ Engine :: struct {
                 cont
             }
             name := self.nexus.extern_link_name(i, node)
+            db.type_failed = false
             if executable and self.nexus.interner.get(name).eq("main") {
                 self.nexus.type_error(
                     node
@@ -344,6 +367,7 @@ Engine :: struct {
             exports.insert(name, i)
         }
         exports.destroy()
+        db.type_failed = false
         entry
     }
 }

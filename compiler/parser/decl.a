@@ -206,7 +206,7 @@ parse_type_params :: fn(p &Parser) u32 {
 }
 
 finish_params :: fn(p &Parser, args &Vec(u32)) u32 {
-    p.consume(Token.c_paren)
+    if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
     list := if args.len == 0 { hir.hir_none() } else { parse_common.add_list(p, args) }
     args.destroy()
     list
@@ -232,7 +232,7 @@ parse_callable_type :: fn(p &Parser) u32 {
     start := p.span()
     p.bump()
     p.consume(Token.kw_fn)
-    p.consume(Token.o_paren)
+    if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     saved := p.toplv_sym
     p.toplv_sym = id_none()
     params := parse_type_params(p)
@@ -244,7 +244,7 @@ parse_callable_type :: fn(p &Parser) u32 {
 parse_named_signature :: fn(p &Parser) u32 {
     start := p.span()
     p.consume(Token.kw_fn)
-    p.consume(Token.o_paren)
+    if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     sym := p.toplv_sym
     p.toplv_sym = id_none()
     params := parse_named_params(p)
@@ -256,6 +256,7 @@ parse_named_signature :: fn(p &Parser) u32 {
 parse_fn_body :: fn(p &Parser, node u32) {
     if p.peek() != Token.o_brace {
         p.error("expected function body; use '&fn' for a function type")
+        ret
     }
     body := parse_block(p)
     p.hir.set_rhs(body, node)
@@ -278,6 +279,7 @@ parse_fn :: fn(p &Parser) u32 {
 extern_string :: fn(p &Parser) Str {
     if p.peek() != Token.lit_str {
         p.error("expected a string in extern declaration")
+        ret Str.empty()
     }
     raw := p.text()
     p.bump()
@@ -423,7 +425,7 @@ parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool) u32 {
             "expected ',' or newline between tuple elements"
         )
     }
-    p.consume(t.c_paren)
+    if not p.consume(t.c_paren) { p.error("expected ')' after tuple elements") }
     list := parse_common.add_list(p, &values)
     node := if kind == hir.hir_kind.struct_init {
         fields := tuple_fields(p, values.as_slice())
@@ -511,10 +513,12 @@ parse_call :: fn(p &Parser, lhs u32) u32 {
             }
             if p.is_eof() {
                 p.error_at("unclosed call, expected ')'", sp_lhs)
+                break
             }
             arg := parse_expr(p, 0 as u8)
             if arg == hir.hir_none() {
                 p.error("expected call argument")
+                break
             }
             args.push(arg)
 
@@ -684,6 +688,7 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     rhs := parse_expr(p, right_bp)
     if rhs == hir.hir_none() {
         p.error("expected a member name after '.'")
+        ret hir.hir_none()
     }
     sp_rhs := parse_common.span_of_hir(p, rhs)
 
@@ -701,6 +706,7 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         }
         if dot_pos >= text.len {
             p.error_at("member name must be an identifier", sp_rhs)
+            ret hir.hir_none()
         }
         part1 := text.sub(0, dot_pos)
         part2 := text.sub(dot_pos + 1, text.len - dot_pos - 1)
@@ -708,6 +714,7 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         p2 := parse_u32(part2)
         if p1.is_none() or p2.is_none() {
             p.error_at("member name must be an identifier", sp_rhs)
+            ret hir.hir_none()
         }
         idx1 := p1.unwrap()
         idx2 := p2.unwrap()

@@ -18,6 +18,7 @@ Host :: struct {
     signatures Vec(&u32)
     names      Vec(&u8)
     bindings   &Bindings
+    output     &platform.Output
 
     new :: fn() Self {
         .{
@@ -26,6 +27,7 @@ Host :: struct {
             signatures: Vec(&u32).new()
             names: Vec(&u8).new()
             bindings: null()
+            output: null()
         }
     }
 
@@ -195,9 +197,24 @@ dispatch :: fn(
             env.abyss_process_set_args(words[0] as i32, words[1] as &&u8)
             ret 0
         }
-        value := sys.host_call(name, raw_args)
+        if machine.recover {
+            if name.eq("exit") or name.eq("_exit") or name.eq("proc_exit") or
+                name.eq("ExitProcess") or
+                name.eq("abort") {
+                machine.stop("compile-time execution exited")
+                ret 0
+            }
+            if name.eq("write") {
+                ret runtime.output.write(words[0] as i64, words[1] as &u8, words[2]) as u128
+            }
+        }
+        value := if runtime.output != null() and (name.eq("fd_write") or name.eq("WriteFile")) {
+            platform.dispatch_host_call(&runtime.dirs, runtime.output, name, raw_args)
+        } else {
+            sys.host_call(name, raw_args)
+        }
         if value.is_some() { ret value.value as u128 }
-        value = platform.dispatch_host_call(&runtime.dirs, name, raw_args)
+        value = platform.dispatch_host_call(&runtime.dirs, runtime.output, name, raw_args)
         if value.is_some() { ret value.value as u128 }
     }
     cname := if bound == 0 { runtime.c_name(symbol, name) } else { null() }

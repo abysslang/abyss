@@ -375,6 +375,8 @@ Machine :: struct {
     foreign   Foreign
     frames    Vec(&Frame)
     depth     u64
+    recover   bool
+    failure   Str
 
     new :: fn(program &Program) Self {
         Self.with_foreign(program, 0 as &u8, no_foreign)
@@ -388,6 +390,8 @@ Machine :: struct {
             foreign: foreign
             frames: Vec(&Frame).empty()
             depth: 0
+            recover: false
+            failure: Str.empty()
         }
     }
 
@@ -438,6 +442,7 @@ Machine :: struct {
     }
 
     run :: fn(self &Self, symbol Symbol, args Slice(u128)) u128 {
+        if self.failure.len != 0 { ret 0 }
         decl := self.program.get(symbol)
         if decl.kind == air.Kind.external {
             ret self.foreign(self.context, self as &u8, symbol, 0, decl.abi_signature, args)
@@ -462,6 +467,11 @@ Machine :: struct {
         result := execute(self, body, frame)
         self.depth = self.depth - 1
         result
+    }
+
+    stop :: fn(self &Self, message Str) {
+        if not self.recover { fail(message) }
+        self.failure = message
     }
 }
 
@@ -633,12 +643,22 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
         value := match op {
             constant { normalize(body.value_type(result), body.constant_bits(inst) as u128) }
             iadd, sub, mul, div, rem, eq, ne, lt, le, gt, ge, band, bor, bxor, shl, shr {
-                arithmetic(
-                    op
-                    body.value_type(first)
-                    left
-                    regs[body.operand_at(inst, op, 1) as u64]
-                )
+                ty := body.value_type(first)
+                right := regs[body.operand_at(inst, op, 1) as u64]
+                if (op == Op.div or op == Op.rem) and machine.recover and width(ty) != 0 and
+                    ty != Ty.f32_ and
+                    ty != Ty.f64_ {
+                    if right == 0 {
+                        machine.stop("integer division by zero")
+                        ret 0
+                    }
+                    sign := (1 as u128) << ((width(ty) - 1) as u128)
+                    if ops.signed(ty) and left == sign and right == mask(width(ty)) {
+                        machine.stop("signed division overflow")
+                        ret 0
+                    }
+                }
+                arithmetic(op, ty, left, right)
             }
             neg, invert { arithmetic(op, body.value_type(first), left, 0) }
             rol { arithmetic(op, body.value_type(first), left, body.payload(inst, 1) as u128) }
@@ -706,7 +726,7 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
                     cursor = cursor + 1
                 }
                 args := Slice(u128).new(frame.scratch.ptr, count)
-                if op == Op.call {
+                called := if op == Op.call {
                     normalize(body.value_type(result), machine.run(key as Symbol, args))
                 } else if (left as u64 & tag_mask()) != 0 {
                     machine.run((left as u64 & ~tag_mask()) as Symbol, args)
@@ -723,9 +743,11 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
                         )
                     )
                 }
+                if machine.failure.len != 0 { ret 0 }
+                called
             }
             jump, branch, ret_ { 0 as u128 }
-            trap { fail("trap"), 0 as u128 }
+            trap { machine.stop("trap"), ret 0 }
             abi_size { abi_size(machine.program, body.payload(inst, 0)) as u128 }
             abi_field {
                 abi_shape(
@@ -735,8 +757,8 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
                 ).offset as u128
             }
             c_value {
-                fail("C headers are unavailable during interpretation")
-                0 as u128
+                machine.stop("C headers are unavailable during interpretation")
+                ret 0
             }
         }
         if result != Val.none { regs[result as u64] = value }

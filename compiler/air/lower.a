@@ -1746,6 +1746,10 @@ mark_addressed :: fn(ctx &Context, node u32) {
 lower_body_impl :: fn(module &Module, pending Pending) {
     db := module.db
     sym := pending.source
+    if db.mono_failed(sym) {
+        db.type_failed = true
+        ret
+    }
     node := db.get_fn_node(sym)
     if db.is_mono_sym(sym) { db.restore_mono_func(sym) }
     sig := func_type(db, sym, node)
@@ -1810,8 +1814,11 @@ lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
         &module.init_dirty
     )
     ctx.out.begin(ctx.out.block())
-    while *index < module.globals.len or *prepared < module.metadata.len or
-        *lowered < module.pending.len {
+    while not module.db.type_failed and
+        (
+            *index < module.globals.len or *prepared < module.metadata.len or
+                *lowered < module.pending.len
+        ) {
         if *lowered < module.pending.len {
             lower_body(module, module.pending.get(*lowered))
             *lowered = *lowered + 1
@@ -1894,9 +1901,11 @@ lower_impl :: fn(
         lower_body(&module, module.pending.get(index))
         index = index + 1
     }
-    lower_globals(&module, &index)
+    if not db.type_failed { lower_globals(&module, &index) }
     module.destroy_scratch()
-    opt.run_level(&module.air, if db.target_arch == Arch.wasm32 { 4 } else { 8 }, level)
+    if not db.type_failed {
+        opt.run_level(&module.air, if db.target_arch == Arch.wasm32 { 4 } else { 8 }, level)
+    }
     module.air
 }
 

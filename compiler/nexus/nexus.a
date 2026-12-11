@@ -1,7 +1,7 @@
 target_info :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Interner :: @import("std/interner").Interner
-fall :: @import("std/sys").fall
+diagnostics :: @import("compiler/diagnostics")
 
 ir :: @import("compiler/hir")
 type_defs :: @import("compiler/types")
@@ -15,6 +15,7 @@ MonoFunc :: struct {
     mono_sym   u32
     snap_start u32
     snap_len   u32
+    failed     bool
 }
 
 MonoNominal :: struct {
@@ -93,6 +94,8 @@ Nexus :: struct {
     types                     type_defs.TypeStorage
     unify                     unification.UnifyStorage
     type_error_origin         u32
+    type_failed               bool
+    diagnostics               Vec(diagnostics.Diagnostic)
     import_dirs               Vec(Str)
     map_keys                  Vec(Str)
     map_values                Vec(Str)
@@ -146,6 +149,8 @@ Nexus :: struct {
             types: type_defs.TypeStorage.new()
             unify: unification.UnifyStorage.new()
             type_error_origin: ir.hir_none()
+            type_failed: false
+            diagnostics: Vec(diagnostics.Diagnostic).new()
             import_dirs: Vec(Str).new()
             map_keys: Vec(Str).new()
             map_values: Vec(Str).new()
@@ -194,6 +199,7 @@ Nexus :: struct {
     }
 
     destroy :: fn(self &Self) {
+        self.diagnostics.destroy()
         self.const_types.destroy()
         self.splice_scopes.destroy()
         self.module_types.destroy()
@@ -648,30 +654,27 @@ Nexus :: struct {
     report_unify_failure :: fn(self &Self) {
         failure := self.unify.failure
         if failure == unification.UnifyFailure.none { ret }
+        self.unify.failure = unification.UnifyFailure.none
+        if self.type_failed { ret }
+        id := self.type_error_origin
         if failure == unification.UnifyFailure.recursive {
-            print("\n[type error] recursive generic inference would create an infinite type")
+            self.type_error(id, "recursive generic inference would create an infinite type")
         } else {
-            expected := self.unify.expected
-            actual := self.unify.actual
-            printf("\n\033[1;31m[type error]\033[0m type mismatch: cannot unify '", .())
-            self.types.print_type(expected)
-            printf("' with '", .())
-            self.types.print_type(actual)
-            print("'")
-            if self.types.kind(expected) == type_defs.TyKind.nominal or
-                self.types.kind(actual) == type_defs.TyKind.nominal {
-                print(
-                    "       Named structs require the same declaration; only an anonymous struct literal may initialize one."
-                )
-            }
+            self.type_failed = true
+            span := self.get_hir_span(id)
+            self.diagnostics.push(
+                .{
+                    kind: diagnostics.Kind.mismatch
+                    file: self.get_hir_file(id)
+                    start: span.start
+                    end: span.end
+                    message: "type mismatch: cannot unify '"
+                    detail: Str.empty()
+                    expected: self.unify.expected
+                    actual: self.unify.actual
+                }
+            )
         }
-        if self.type_error_origin != ir.hir_none() {
-            printf("       --> ", .())
-            self.print_loc(self.type_error_origin)
-            print("")
-        }
-        print("")
-        #fall
     }
 
     ensure_slot :: fn(self &Self, id u32) u32 {
@@ -682,11 +685,48 @@ Nexus :: struct {
         s
     }
 
-    type_error :: fn(self &Self, id u32, msg Str) {
-        printf("\n\033[1;31m[type error]\033[0m {}\n       --> ", .(msg))
-        self.print_loc(id)
-        print("")
-        #fall
+    report :: fn(self &Self, kind diagnostics.Kind, file u32, span Span, message, detail Str) {
+        self.diagnostics.push(
+            .{
+                kind: kind
+                file: file
+                start: span.start
+                end: span.end
+                message: message
+                detail: detail
+                expected: 0
+                actual: 0
+            }
+        )
+    }
+
+    type_error :: fn(self &Self, id u32, message Str) {
+        if self.type_failed { ret }
+        self.type_failed = true
+        self.report(
+            diagnostics.Kind.type_
+            self.get_hir_file(id)
+            self.get_hir_span(id)
+            message
+            Str.empty()
+        )
+    }
+
+    print_diagnostics :: fn(self &Self) {
+        diagnostics.render(
+            self.diagnostics.as_slice()
+            self.file_paths.as_slice()
+            self.file_sources.as_slice()
+            &self.types
+        )
+    }
+
+    poison :: fn(self &Self, node u32) {
+        if node == ir.hir_none() { ret }
+        slot := self.unify.new_slot(node)
+        self.unify.types.set(slot as u64, type_defs.ty_id_error())
+        self.set_const_type(node, type_defs.ty_id_error())
+        self.set_is_const(node, false)
     }
 
     set_method_owner :: fn(self &Self, hir_id u32, struct_id u32) {
@@ -1130,6 +1170,7 @@ Nexus :: struct {
                 mono_sym: sym_id
                 snap_start: 0
                 snap_len: 0
+                failed: false
             }
         )
         self.sym_to_mono.set_safe(sym_id, idx, pool.id_none())
@@ -1214,6 +1255,15 @@ Nexus :: struct {
 
     is_mono_sym :: fn(self &Self, sym u32) bool {
         self.mono_index(sym) != pool.id_none()
+    }
+
+    mono_failed :: fn(self &Self, sym u32) bool {
+        index := self.mono_index(sym)
+        index != pool.id_none() and self.mono_funcs.get(index as u64).failed
+    }
+
+    fail_mono :: fn(self &Self, sym u32) {
+        self.mono_funcs.ptr_at(self.mono_index(sym) as u64).failed = true
     }
 
     find_mono_nominal :: fn(self &Self, sym u32, args Slice(u32)) u32 {

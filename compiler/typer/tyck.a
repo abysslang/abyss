@@ -1,6 +1,6 @@
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
-fall :: @import("std/sys").fall
+diagnostics :: @import("compiler/diagnostics")
 
 Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
@@ -30,6 +30,7 @@ synth_node :: fn(eng &Engine, id u32) {
 
 synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
     db := &eng.nexus
+    if db.type_failed { ret }
     db.type_error_origin = id
     tbl := &db.hir
     match kind {
@@ -201,6 +202,7 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
             (child_ty != str_ty) and
             (tbl.kind(child) != hir.hir_kind.lit_str) {
             db.type_error(id, "macro expression must evaluate to Str")
+            ret
         }
         process_mono_funcs(eng)
         val := eval_const(db, child)
@@ -218,15 +220,17 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     }
     tokens := &eng.splice_tokens
     tokens.clear()
-    lex(tokens, macro_src, "<splice>")
+    fid := db.get_hir_file(id)
+    mark := db.diagnostics.len
+    lex(tokens, macro_src, db, fid, id)
     parsing := profile.enter(Phase.frontend_parse)
     tok_count := tokens.count() as u32
     if tok_count > 1 {
         tok_count = tok_count - 1
     }
-    fid := db.get_hir_file(id)
     macro_sym := db.get_hir_symbol(id)
     sub_p := Parser.new(db, tokens, tbl, fid, macro_sym, 0, tok_count)
+    sub_p.expansion = id
     sub_p.restore_splice_scope(id)
 
     node_start := tbl.len()
@@ -254,20 +258,25 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     sub_p.env.destroy()
     profile.leave(parsing)
 
+    if sub_p.failed or db.diagnostics.len != mark {
+        db.type_failed = true
+        ret
+    }
     if parsed_node == hir.hir_none() {
-        printf("\n[syntax error] macro expansion produced no expression\n       --> ", .())
-        db.print_loc(id)
-        print("")
-        #fall
+        db.report(
+            diagnostics.Kind.syntax
+            fid
+            db.get_hir_span(id)
+            "macro expansion produced no expression"
+            Str.empty()
+        )
+        db.type_failed = true
+        ret
     }
     tbl.set_extra(id, parsed_node)
     db.set_expansion_loc(node_start, node_end, id)
-    control.prepare_match_bindings(eng, node_start, node_end)
-    m_idx := node_start
-    while m_idx < node_end {
-        synth_node(eng, m_idx)
-        m_idx = m_idx + 1
-    }
+    type_check(eng, node_start, node_end)
+    if db.type_failed { ret }
     parsed_slot := unify_ptr.get_slot(parsed_node)
     if parsed_slot != slot_none() {
         db.union(slot, parsed_slot)
@@ -330,7 +339,7 @@ type_check :: fn(eng &Engine, start u32, len u32) {
     profile.leave(matches)
     synthesis := profile.enter(Phase.type_check_synth)
     i := start
-    while i < len {
+    while i < len and not db.type_failed {
         curr := tbl.kind(i)
         synth_kind(eng, i, curr)
         if curr == k.function {
@@ -389,7 +398,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
     epoch := db.unify.next_dirty_epoch(tbl.len() as u64)
     total := db.unify.dirty_nodes.len
     idx := dirty_mark
-    while idx < total {
+    while idx < total and not db.type_failed {
         node := db.unify.dirty_nodes.get(idx)
         idx = idx + 1
         if (node <= func_id) or (node > body) {
@@ -469,7 +478,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     if db.is_sym_resolving(sym_id) {
         ret
     }
-    if db.has_mono_snapshot(sym_id) {
+    if db.has_mono_snapshot(sym_id) or db.mono_failed(sym_id) {
         ret
     }
     orig_sym := db.get_mono_orig_sym(sym_id)
@@ -493,6 +502,8 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     if db.types.has_infer(mono_func_ty) {
         ret
     }
+    outer_failed := db.type_failed
+    db.type_failed = false
     db.set_mono_type(sym_id, mono_func_ty)
     db.set_sym_resolving(sym_id, true)
     db.set_sym_mono_resolving(real_sym, true)
@@ -662,7 +673,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
         }
         type_check(eng, func_id + 1, body_id + 1)
     }
-    finalize_inferred_types_range(eng, func_id, dirty_mark)
+    if not db.type_failed { finalize_inferred_types_range(eng, func_id, dirty_mark) }
     db.unify.truncate_dirty(dirty_mark)
 
     if has_type_param {
@@ -671,7 +682,8 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
         db.types.func_has_type_param(saved_orig_ty) {
         db.set_const_type(func_id, saved_orig_ty)
     }
-    db.snapshot_mono_func(sym_id)
+    if db.type_failed { db.fail_mono(sym_id) } else { db.snapshot_mono_func(sym_id) }
+    db.type_failed = outer_failed
     db.set_sym_mono_resolving(real_sym, false)
     db.set_sym_resolving(sym_id, false)
 }
@@ -684,19 +696,20 @@ process_mono_funcs :: fn(eng &Engine) {
 
 process_mono_funcs_impl :: fn(eng &Engine) {
     db := &eng.nexus
+    if db.type_failed { ret }
     changed := true
     while changed {
         changed = false
         mono_i := db.mono_first_pending
         while mono_i < db.mono_funcs.len {
             mono_sym := db.mono_funcs.get(mono_i).mono_sym
-            if not db.has_mono_snapshot(mono_sym) {
+            done := db.has_mono_snapshot(mono_sym) or db.mono_failed(mono_sym)
+            if not done {
                 tyck_mono_function(eng, mono_sym)
-                if db.has_mono_snapshot(mono_sym) {
-                    changed = true
-                }
+                done = db.has_mono_snapshot(mono_sym) or db.mono_failed(mono_sym)
+                if done { changed = true }
             }
-            if mono_i == db.mono_first_pending and db.has_mono_snapshot(mono_sym) {
+            if mono_i == db.mono_first_pending and done {
                 db.mono_first_pending = mono_i + 1
             }
             mono_i = mono_i + 1

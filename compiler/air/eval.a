@@ -21,7 +21,7 @@ eval_const :: fn(db &Nexus, id u32) u64 {
 }
 
 eval_const_impl :: fn(db &Nexus, id u32) u64 {
-    if id == hir.hir_none() {
+    if db.type_failed or id == hir.hir_none() {
         ret 0
     }
     if db.has_const_val(id) {
@@ -171,7 +171,7 @@ eval_const_impl :: fn(db &Nexus, id u32) u64 {
     }
     folded := fold_hir(db, id, 12)
     value := if folded.is_some() { folded.value } else { run(db, id) }
-    db.set_const_val(id, value)
+    if not db.type_failed { db.set_const_val(id, value) }
     value
 }
 
@@ -235,6 +235,7 @@ integer :: fn(db &Nexus, ty u32) bool {
 Session :: struct {
     module lower.Module
     host host.Host
+    output @import("./host/platform").Output
     machine interp.Machine
     lowered, global_count, metadata_count u64
 
@@ -246,11 +247,32 @@ Session :: struct {
         state.module.comptime = true
         state.module.interpreted = true
         state.host = host.Host.new()
+        state.output = @import("./host/platform").Output.new(arena)
+        state.host.output = &state.output
         state.machine = state.host.machine(&state.module.air)
+        state.machine.recover = true
         state.lowered = 0
         state.global_count = 0
         state.metadata_count = 0
         state
+    }
+
+    destroy :: fn(self &Self) {
+        self.machine.destroy()
+        self.host.destroy()
+        self.module.air.destroy()
+        self.module.destroy_scratch()
+    }
+
+    report_failure :: fn(self &Self, db &Nexus, node u32) {
+        output := if self.output.stdout.len != 0 {
+            self.output.stdout.as_str()
+        } else {
+            self.output.stderr.as_str()
+        }
+        line := @import("compiler/diagnostics").line_end(output, 0)
+        message := if line != 0 { output.sub(0, line) } else { self.machine.failure }
+        db.type_error(node, message)
     }
 }
 
@@ -266,7 +288,12 @@ run :: fn(db &Nexus, node u32) u64 {
     module := &state.module
     ty := db.get_node_type(node)
     aggregate := storage.aggregate(db, ty)
-    if module.native_layout(ty) { db.type_error(node, "C headers require a hosted native target") }
+    if module.native_layout(ty) {
+        db.type_error(node, "C headers require a hosted native target")
+        db.comptime_depth = db.comptime_depth - 1
+        profile.leave(lowering)
+        ret 0
+    }
     scalar := if aggregate { Ty.void_ } else { storage.scalar(db, ty, node) }
     pointer := Ty.ptr
     signature := if aggregate { Slice(Ty).new(&pointer, 1) } else { Slice(Ty).empty() }
@@ -278,17 +305,25 @@ run :: fn(db &Nexus, node u32) u64 {
     lower.mark_addressed(&ctx, node)
     lower.returning(&ctx, node)
     module.air.define(symbol, ctx.out)
-    while state.lowered < module.pending.len {
+    while state.lowered < module.pending.len and not db.type_failed {
         lower.lower_body(module, module.pending.get(state.lowered))
         state.lowered = state.lowered + 1
     }
-    init := lower.lower_initializers(
-        module
-        &state.lowered
-        &state.global_count
-        &state.metadata_count
-    )
+    init := if db.type_failed { interp.Symbol.none } else {
+        lower.lower_initializers(
+            module
+            &state.lowered
+            &state.global_count
+            &state.metadata_count
+        )
+    }
     profile.leave(lowering)
+    if db.type_failed {
+        if not nested { db.comptime_air = null() }
+        state.destroy()
+        db.comptime_depth = db.comptime_depth - 1
+        ret 0
+    }
     execution := profile.enter(profile.Phase.comptime_air)
     empty := Slice(u128).empty()
     if init != interp.Symbol.none { state.machine.run(init, empty) }
@@ -296,12 +331,19 @@ run :: fn(db &Nexus, node u32) u64 {
         address := db.comptime_arena.alloc(module.shape(ty, node).size as u64)
         arg := (address as u64) as u128
         state.machine.run(symbol, Slice(u128).new(&arg, 1))
-        pack(module, ty, node, address)
+        if state.machine.failure.len != 0 { 0 } else { pack(module, ty, node, address) }
     } else {
         state.machine.run(symbol, empty) as u64
     }
     profile.leave(execution)
     db.comptime_depth = db.comptime_depth - 1
+    if state.machine.failure.len != 0 {
+        state.report_failure(db, node)
+        if not nested { db.comptime_air = null() }
+        state.destroy()
+        ret 0
+    }
+    state.output.flush()
     value
 }
 
@@ -310,7 +352,10 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
     if not storage.aggregate(db, ty) {
         result: u64 = 0
         size := module.shape(ty, node).size as u64
-        if size > 8 { db.type_error(node, "compile-time result exceeds 64 bits") }
+        if size > 8 {
+            db.type_error(node, "compile-time result exceeds 64 bits")
+            ret 0
+        }
         @memcpy(&result as &u8, address, size)
         ret result
     }

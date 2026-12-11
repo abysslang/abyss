@@ -1,4 +1,5 @@
-fall :: @import("std/sys").fall
+diagnostics :: @import("compiler/diagnostics")
+id_none :: @import("compiler/nexus/pool").id_none
 
 HirTable :: @import("compiler/hir").HirTable
 nexus :: @import("compiler/nexus/nexus")
@@ -14,6 +15,9 @@ Parser :: struct {
     file_id    u32
     toplv_sym  u32
     file_scope bool
+    failed     bool
+    resume_at  u32
+    expansion  u32
     env        ScopeEnv
 
     new :: fn(
@@ -34,6 +38,9 @@ Parser :: struct {
             file_id: file_id
             toplv_sym: toplv_sym
             file_scope: false
+            failed: false
+            resume_at: 0
+            expansion: id_none()
             env: ScopeEnv.new()
         }
     }
@@ -127,13 +134,15 @@ Parser :: struct {
     }
 
     error_at :: fn(self &Self, message Str, span nexus.Span) {
-        path := self.db.get_file_path(self.file_id)
-        source := self.db.get_file_source(self.file_id)
-        pos := nexus.calc_pos(source, span.start)
-        printf(
-            "\n\033[1;31m[syntax error]\033[0m {}\n       --> {}:{}:{}\n\n"
-            .(message, path, pos.line, pos.col)
-        )
-        #fall
+        if self.failed { ret }
+        if self.peek() != token.Token.unknown {
+            site := if self.expansion == id_none() { span } else {
+                self.db.get_hir_span(self.expansion)
+            }
+            self.db.report(diagnostics.Kind.syntax, self.file_id, site, message, Str.empty())
+        }
+        self.failed = true
+        self.resume_at = self.cursor
+        self.cursor = self.end
     }
 }

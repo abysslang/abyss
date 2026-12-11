@@ -1,4 +1,4 @@
-fall :: @import("std/sys").fall
+fmt :: @import("std/fmt").fmt
 
 Nexus :: @import("./nexus/nexus").Nexus
 type_defs :: @import("./types")
@@ -18,25 +18,20 @@ topo_dfs :: fn(
     states &Vec(u8)
     ty_id u32
 ) {
-    if (ty_id as u64) >= (*states).len {
+    if db.type_failed or (ty_id as u64) >= states.len {
         ret
     }
     st := states.get(ty_id as u64)
     if st == (1 as u8) {
-        printf("\n[type error] recursive value type has infinite size: '", .())
-        types.print_type(ty_id)
-        printf("'; use a pointer for the recursive field\n", .())
+        node := type_defs.ty_id_none()
         if types.kind(ty_id) == type_defs.TyKind.nominal {
-            origin := types.nominal_origin(ty_id)
-            node := origin
-            if (origin & 2147483648) != 0 {
-                node = types.get_nominal_struct_node(origin)
-            }
-            printf("       --> ", .())
-            db.print_loc(node)
-            print("")
+            node = types.nominal_origin(ty_id)
+            if (node & 2147483648) != 0 { node = types.get_nominal_struct_node(node) }
         }
-        #fall
+        message := fmt(&db.comptime_arena, "recursive value type has infinite size: '", .())
+        types.format_type(&message, ty_id, false)
+        db.type_error(node, message.append("'; use a pointer for the recursive field").as_str())
+        ret
     }
     if st != (0 as u8) {
         ret

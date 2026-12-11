@@ -10,24 +10,63 @@ precedence :: @import("./prec")
 Precedence :: precedence.Precedence
 stmt :: @import("./stmt")
 
+recover_declaration :: fn(parser &Parser, start u32) {
+    parser.failed = false
+    parser.cursor = if parser.resume_at == parser.end or parser.resume_at <= start {
+        start + 1
+    } else {
+        parser.resume_at
+    }
+    source := parser.db.get_file_source(parser.file_id)
+    first := parser.tokens.start(start) as u64
+    indent := first - location.line_start(source, first)
+    while not parser.is_eof() {
+        if (parser.at_line_break() or parser.tokens.kind(parser.cursor - 1) == Token.comma) and
+            parser.begins_declaration() {
+            offset := parser.tokens.start(parser.cursor) as u64
+            if not parser.at_line_break() or
+                offset - location.line_start(source, offset) <= indent { ret }
+        }
+        parser.bump()
+    }
+}
+
+location :: @import("compiler/diagnostics")
+
 parse_file :: fn(parser &Parser) {
     parser.file_scope = true
     db := parser.db
     while not parser.is_eof() {
-        if parser.peek() == Token.comma {
-            parser.error("expected declaration before ','")
-        }
+        token_start := parser.cursor
         if not parser.begins_declaration() {
-            parser.error("expected a top-level declaration")
+            message := if parser.peek() == Token.comma { "expected declaration before ','" } else {
+                "expected a top-level declaration"
+            }
+            parser.error(message)
+            recover_declaration(parser, token_start)
+            cont
         }
         name := db.interner.intern(parser.text())
         if db.find_local_symbol(parser.file_id, name) != id_none() {
             parser.error("duplicate declaration")
+            recover_declaration(parser, token_start)
+            cont
         }
-        sym := db.alloc_symbol(parser.file_id, name, parser.cursor)
+        sym := db.alloc_symbol(parser.file_id, name, token_start)
         parser.toplv_sym = sym
         start := db.hir.len()
         root := parse_expr(parser, 0)
+        parser.separator(Token.eof, "expected ',' or newline between top-level declarations")
+        if parser.failed {
+            node := db.hir.push(hir.hir_kind.error, hir.hir_none(), hir.hir_none(), hir.hir_none())
+            parse_common.set_span(parser, node, parser.token_span(token_start))
+            db.set_sym_hir(sym, node)
+            db.set_sym_hir_range(sym, node, node + 1)
+            db.poison(node)
+            parser.env.reset(0)
+            recover_declaration(parser, token_start)
+            cont
+        }
         db.set_sym_hir_range(sym, start, db.hir.len())
         if db.hir.kind(root) == hir.hir_kind.binding {
             db.set_sym_is_const(sym, true)
@@ -38,10 +77,6 @@ parse_file :: fn(parser &Parser) {
                 db.hir.set_extra(value, sym)
             }
         }
-        parser.separator(
-            Token.eof
-            "expected ',' or newline between top-level declarations"
-        )
     }
 }
 
@@ -71,7 +106,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
         lit_cstr { expressions.parse_cstr(parser) }
         kw_true { expressions.parse_bool(parser, true) }
         kw_false { expressions.parse_bool(parser, false) }
-        ident { expressions.parse_ident(parser) }
+        ident { expressions.parse_reference(parser) }
         o_paren { decl.parse_paren(parser) }
         o_brace { stmt.parse_block(parser) }
         o_bracket { expressions.parse_array_type(parser) }

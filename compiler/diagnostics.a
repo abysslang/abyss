@@ -1,0 +1,138 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+sys :: @import("std/sys")
+terminal :: @import("std/sys/terminal")
+location :: @import("./nexus/location")
+types :: @import("./types")
+
+Kind :: enum u8 {
+    lexical
+    syntax
+    type_
+    import_
+    mismatch
+}
+
+Diagnostic :: struct {
+    kind             Kind
+    file, start, end u32
+    message, detail  Str
+    expected, actual u32
+}
+
+line_start :: fn(source Str, offset u64) u64 {
+    index := offset
+    while index > 0 and source.ptr[index - 1] != '\n' { index = index - 1 }
+    index
+}
+
+line_end :: fn(source Str, offset u64) u64 {
+    index := offset
+    while index < source.len and source.ptr[index] != '\n' { index = index + 1 }
+    index
+}
+
+source_text :: fn(out &String, source Str, start, end u64, marker u8, column u32) u32 {
+    index := start
+    while index < end {
+        byte := source.ptr[index]
+        if byte == '\t' {
+            spaces := 4 - (column % 4)
+            for _ in Range.new(0, spaces as i32) {
+                out.push_char(if marker == 0 { ' ' } else { marker })
+            }
+            column = column + spaces
+        } else if byte != '\r' {
+            if marker != 0 {
+                if (byte & 0xc0) != 0x80 { out.push_char(marker) }
+            } else {
+                out.push_char(if byte < 32 or byte == 127 { '?' } else { byte })
+            }
+            if (byte & 0xc0) != 0x80 { column = column + 1 }
+        }
+        index = index + 1
+    }
+    column
+}
+
+excerpt :: fn(out &String, item Diagnostic, source Str, color bool) {
+    offset := if (item.start as u64) < source.len { item.start as u64 } else { source.len }
+    start := line_start(source, offset)
+    end := line_end(source, offset)
+    stop := if (item.end as u64) > end { end } else if item.end <= item.start { offset } else {
+        item.end as u64
+    }
+    if start > 0 {
+        out.append("       | ")
+        source_text(out, source, line_start(source, start - 1), start - 1, 0, 0)
+        out.push_char('\n')
+    }
+    out.append("       | ")
+    column := source_text(out, source, start, offset, 0, 0)
+    if color { out.append("\033[1;31m") }
+    after := source_text(out, source, offset, stop, 0, column)
+    if color { out.append("\033[0m") }
+    source_text(out, source, stop, end, 0, after)
+    out.append("\n       | ")
+    source_text(out, source, start, offset, ' ', 0)
+    if color { out.append("\033[1;31m") }
+    out.push_char('^')
+    while after > column + 1 {
+        out.push_char('~')
+        after = after - 1
+    }
+    if color { out.append("\033[0m") }
+    out.push_char('\n')
+    if end + 1 < source.len {
+        out.append("       | ")
+        source_text(out, source, end + 1, line_end(source, end + 1), 0, 0)
+        out.push_char('\n')
+    }
+}
+
+render :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.TypeStorage) {
+    if items.len == 0 { ret }
+    arena := Arena.new(4096)
+    out := String.new(&arena)
+    color := terminal.supports_color(2)
+    for item in items {
+        out.len = 0
+        label := match item.kind {
+            lexical { "[lex error]" }
+            syntax { "[syntax error]" }
+            import_ { "[import error]" }
+            else { "[type error]" }
+        }
+        if color { out.append("\033[1;31m") }
+        out.append(label)
+        if color { out.append("\033[0m") }
+        out.append(" ").append(item.message)
+        if item.detail.len != 0 { out.append(": ").append(item.detail) }
+        if item.kind == Kind.mismatch {
+            store.format_type(&out, item.expected, false)
+            out.append("' with '")
+            store.format_type(&out, item.actual, false)
+            out.append("'")
+        }
+        out.push_char('\n')
+        if (item.file as u64) < paths.len {
+            source := sources.get(item.file as u64)
+            pos := location.calc_pos(source, item.start)
+            out.append("       --> ").append(paths.get(item.file as u64)).append(":")
+            out.append_u32(pos.line).append(":").append_u32(pos.col).append("\n")
+            excerpt(&out, item, source, color)
+        }
+        if item.kind == Kind.mismatch and
+            (
+                store.kind(item.expected) == types.TyKind.nominal or
+                    store.kind(item.actual) == types.TyKind.nominal
+            ) {
+            out.append(
+                "       Named structs require the same declaration; only an anonymous struct literal may initialize one.\n"
+            )
+        }
+        out.push_char('\n')
+        sys.write_stderr(out.as_str())
+    }
+    arena.destroy()
+}

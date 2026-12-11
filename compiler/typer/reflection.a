@@ -2,7 +2,6 @@ profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
 Convert :: @import("std/convert").Convert
 String :: @import("std/string").String
-fall :: @import("std/sys").fall
 
 Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
@@ -12,13 +11,6 @@ id_none :: @import("compiler/nexus/pool").id_none
 type_defs :: @import("compiler/types")
 tyck :: @import("./tyck")
 synth_type_node :: @import("./var").synth_type_node
-
-reflection_error :: fn(db &Nexus, id u32, message &u8) {
-    printf("\n[type error] {}\n       --> ", .( message ))
-    db.print_loc(id)
-    print("")
-    #fall
-}
 
 reflection_core_type :: fn(eng &Engine, name Str) u32 {
     db := &eng.nexus
@@ -38,7 +30,8 @@ reflection_target :: fn(eng &Engine, node u32) u32 {
         ty = synth_type_node(eng, node)
     }
     if db.types.has_infer(ty) {
-        reflection_error(db, node, c"reflection requires a fully resolved type")
+        db.type_error(node, "reflection requires a fully resolved type")
+        ret type_defs.ty_id_error()
     }
     ty
 }
@@ -175,23 +168,28 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
     if name.eq("type_from_id") {
         db := &eng.nexus
         if args.len != 1 {
-            reflection_error(db, id, c"@type_from_id expects exactly 1 argument")
+            db.type_error(id, "@type_from_id expects exactly 1 argument")
+            ret true
         }
         arg := *(args.ptr)
         tyck.synth_node(eng, arg)
         if not db.is_const(arg) {
-            reflection_error(db, arg, c"@type_from_id requires a compile-time constant")
+            db.type_error(arg, "@type_from_id requires a compile-time constant")
+            ret true
         }
         arg_kind := db.types.kind(db.get_node_type(arg))
         if (arg_kind != type_defs.TyKind.int) and (arg_kind != type_defs.TyKind.uint) and (arg_kind != type_defs.TyKind.untyped_int) {
-            reflection_error(db, arg, c"@type_from_id requires an integer type id")
+            db.type_error(arg, "@type_from_id requires an integer type id")
+            ret true
         }
         value := eval_const(db, arg)
         if value >= db.types.len() as u64 {
-            reflection_error(db, arg, c"invalid reflected type id")
+            db.type_error(arg, "invalid reflected type id")
+            ret true
         }
         if db.types.has_infer(value as u32) {
-            reflection_error(db, arg, c"invalid reflected type id")
+            db.type_error(arg, "invalid reflected type id")
+            ret true
         }
         slot := db.unify.new_slot(id)
         db.bind_type(slot, type_defs.ty_id_type())
@@ -212,7 +210,8 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
         expected = 2
     }
     if args.len != expected {
-        reflection_error(db, id, c"invalid number of reflection builtin arguments")
+        db.type_error(id, "invalid number of reflection builtin arguments")
+        ret true
     }
     target := reflection_target(eng, *(args.ptr))
     slot := db.unify.new_slot(id)
@@ -248,11 +247,13 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
             result = db.types.get_array_type(target)
         }
         if result == type_defs.ty_id_none() {
-            reflection_error(db, id, c"@element_type requires an array or pointer type")
+            db.type_error(id, "@element_type requires an array or pointer type")
+            ret true
         }
     } else {
         if (kind != type_defs.TyKind.nominal) and (kind != type_defs.TyKind.struct_) {
-            reflection_error(db, id, c"@field_type requires a struct or tuple type")
+            db.type_error(id, "@field_type requires a struct or tuple type")
+            ret true
         }
         key := *(args.ptr + 1)
         tyck.synth_node(eng, key)
@@ -269,11 +270,13 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
             }
         } else {
             if not db.is_const(key) {
-                reflection_error(db, key, c"reflection field index must be a compile-time constant")
+                db.type_error(key, "reflection field index must be a compile-time constant")
+                ret true
             }
             index_kind := db.types.kind(db.get_node_type(key))
             if (index_kind != type_defs.TyKind.int) and (index_kind != type_defs.TyKind.uint) and (index_kind != type_defs.TyKind.untyped_int) {
-                reflection_error(db, key, c"reflection field index must be an integer or string literal")
+                db.type_error(key, "reflection field index must be an integer or string literal")
+                ret true
             }
             index := eval_const(db, key)
             if index < fields.len / 2 {
@@ -282,7 +285,8 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
         }
         ordered_fields.destroy()
         if result == type_defs.ty_id_none() {
-            reflection_error(db, id, c"reflection field does not exist")
+            db.type_error(id, "reflection field does not exist")
+            ret true
         }
     }
     db.bind_type(slot, type_defs.ty_id_type())

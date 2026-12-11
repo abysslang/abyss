@@ -1,9 +1,9 @@
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
 Ascii :: @import("std/ascii").Ascii
-fall :: @import("std/sys").fall
-
-calc_pos :: @import("./nexus/nexus").calc_pos
+nexus :: @import("./nexus/nexus")
+diagnostics :: @import("./diagnostics")
+id_none :: @import("./nexus/pool").id_none
 token :: @import("./token")
 input :: @import("./lexer/input")
 Tk :: token.Token
@@ -156,12 +156,23 @@ utf8_len :: fn(b0 u8) u32 {
 }
 
 Lexer :: struct {
-    source, path Str
+    source       Str
+    db           &nexus.Nexus
+    file, origin u32
     cursor       u64
     had_newline  bool
+    invalid      bool
 
-    new :: fn(source, path Str) Self {
-        .{ source: source, path: path, cursor: 0, had_newline: true }
+    new :: fn(source Str, db &nexus.Nexus, file, origin u32) Self {
+        .{
+            source: source
+            db: db
+            file: file
+            origin: origin
+            cursor: 0
+            had_newline: true
+            invalid: false
+        }
     }
 
     is_eof :: fn(self &Self) bool {
@@ -198,15 +209,28 @@ Lexer :: struct {
     }
 
     error :: fn(self &Self, msg Str, offset u64) {
-        pos := calc_pos(self.source, offset as u32)
-        printf("\n[lex error] {}\n       --> {}:{}:{}\n", .(msg, self.path, pos.line, pos.col))
-        #fall
+        if self.db != null() and not self.invalid {
+            start := offset as u32
+            end := self.cursor as u32
+            site := if self.origin == id_none() {
+                nexus.span_new(start, if end > start { end } else { start + 1 })
+            } else { self.db.get_hir_span(self.origin) }
+            self.db.report(diagnostics.Kind.lexical, self.file, site, msg, Str.empty())
+        }
+        self.invalid = true
     }
 
     emit :: fn(self &Self, stream &TokenStream, kind Tk, offset u64) {
         len := (self.cursor - offset) as u32
         text := Str.new(self.source.ptr + offset, len as u64)
-        stream.push(kind, offset as u32, len, text, self.had_newline)
+        stream.push(
+            if self.invalid { Tk.unknown } else { kind }
+            offset as u32
+            len
+            text
+            self.had_newline
+        )
+        self.invalid = false
         self.had_newline = false
     }
 
@@ -308,6 +332,8 @@ Lexer :: struct {
         while (not self.is_eof()) and (self.current() != '"') {
             if Ascii.is_newline(self.current()) {
                 self.error("newline in string literal", offset)
+                self.emit(stream, Tk.unknown, offset)
+                ret
             }
             if self.current() == '\\' {
                 self.bump()
@@ -380,8 +406,11 @@ Lexer :: struct {
                 self.bump()
             }
         } else {
-            if self.is_eof() or (self.current() == '\'') {
+            if self.is_eof() or self.current() == '\'' or Ascii.is_newline(self.current()) {
                 self.error("invalid character literal", offset)
+                self.consume_char('\'')
+                self.emit(stream, Tk.unknown, offset)
+                ret
             }
             c := self.current()
             len := utf8_len(c)
@@ -393,6 +422,7 @@ Lexer :: struct {
             while i < len {
                 if self.is_eof() or ((self.current() & 0xC0) != 0x80) {
                     self.error("invalid utf-8 sequence in character literal", offset)
+                    break
                 }
                 self.bump()
                 i = i + 1
@@ -401,9 +431,12 @@ Lexer :: struct {
 
         if self.current() != '\'' {
             self.error("unterminated or oversized character literal", offset)
+            while not self.is_eof() and not Ascii.is_newline(self.current()) and
+                self.current() != '\'' {
+                self.bump()
+            }
         }
-        self.bump()
-
+        self.consume_char('\'')
         self.emit(stream, Tk.lit_char, offset)
     }
 
@@ -509,14 +542,14 @@ Lexer :: struct {
     }
 }
 
-lex :: fn(stream &TokenStream, source Str, path Str) {
+lex :: fn(stream &TokenStream, source Str, db &nexus.Nexus, file, origin u32) {
     timing := profile.enter(Phase.frontend_lex)
-    lex_impl(stream, source, path)
+    lex_impl(stream, source, db, file, origin)
     profile.leave(timing)
 }
 
-lex_impl :: fn(stream &TokenStream, source Str, path Str) {
-    lexer := Lexer.new(source, path)
+lex_impl :: fn(stream &TokenStream, source Str, db &nexus.Nexus, file, origin u32) {
+    lexer := Lexer.new(source, db, file, origin)
 
     while not lexer.is_eof() {
         c := lexer.current()

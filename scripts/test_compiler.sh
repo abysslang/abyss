@@ -333,6 +333,27 @@ if [[ -z "${FILTER}" || extern == *"${FILTER}"* ]]; then
     fi
 fi
 
+if [[ -z "${FILTER}" || diagnostics == *"${FILTER}"* ]]; then
+    TOTAL=$((TOTAL + 1))
+    DIAGNOSTICS_LOG="${WORK_DIR}/diagnostics.log"
+    DIAGNOSTICS_OUT="${WORK_DIR}/diagnostics.stdout"
+    DIAGNOSTICS_STATUS=0
+    NO_COLOR=1 timeout 30s "${COMPILER}" b tests/errors/diagnostics_multiple.a "${WORK_DIR}/diagnostics.c" \
+        >"${DIAGNOSTICS_OUT}" 2>"${DIAGNOSTICS_LOG}" || DIAGNOSTICS_STATUS=$?
+    if [[ ${DIAGNOSTICS_STATUS} -eq 1 && ! -s "${DIAGNOSTICS_OUT}" &&
+        ! -e "${WORK_DIR}/diagnostics.c" &&
+        $(rg -c '^\[(lex|syntax|type|import) error\]' "${DIAGNOSTICS_LOG}") -eq 7 ]] &&
+        rg -q '^       \| +\^~+' "${DIAGNOSTICS_LOG}" &&
+        ! rg -qF $'\033' "${DIAGNOSTICS_LOG}"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_stderr_and_recovery"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_stderr_and_recovery"
+        cat "${DIAGNOSTICS_LOG}"
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ -z "${FILTER}" || fall == *"${FILTER}"* ]]; then
     TOTAL=$((TOTAL + 1))
     if bash "${ROOT_DIR}/scripts/test_fall.sh" "${COMPILER}" "${C_COMPILER}" "${WORK_DIR}/fall"; then

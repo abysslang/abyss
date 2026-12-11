@@ -1,5 +1,31 @@
 mem :: @import("std/mem")
 sys :: @import("std/sys")
+String :: @import("std/string").String
+Arena :: @import("std/allocator").Arena
+
+Output :: struct {
+    stdout, stderr String
+
+    new :: fn(arena &Arena) Self {
+        .{ stdout: String.new(arena), stderr: String.new(arena) }
+    }
+
+    write :: fn(self &Self, handle i64, ptr &u8, len u64) i64 {
+        if self != null() and (handle == 1 or handle == 2) {
+            buffer := if handle == 1 { &self.stdout } else { &self.stderr }
+            buffer.push_str(Str.new(ptr, len))
+            ret len as i64
+        }
+        sys.write_handle(handle, ptr, len)
+    }
+
+    flush :: fn(self &Self) {
+        if self.stdout.len != 0 { sys.write_console(self.stdout.as_str()) }
+        if self.stderr.len != 0 { sys.write_stderr(self.stderr.as_str()) }
+        self.stdout.len = 0
+        self.stderr.len = 0
+    }
+}
 
 HostDirSlot :: struct {
     dir    sys.Directory
@@ -48,7 +74,7 @@ alloc_dir_slot :: fn(dirs &Vec(HostDirSlot), dir sys.Directory) u32 {
     (dirs.len as u32) - 1
 }
 
-dispatch_host_call :: fn(dirs &Vec(HostDirSlot), name Str, args &u64) Maybe(u64) {
+dispatch_host_call :: fn(dirs &Vec(HostDirSlot), output &Output, name Str, args &u64) Maybe(u64) {
     if name.eq("fd_prestat_get") {
         fd := args[0] as u32
         result := args[1] as &WasiPrestat
@@ -135,7 +161,7 @@ dispatch_host_call :: fn(dirs &Vec(HostDirSlot), name Str, args &u64) Maybe(u64)
         j: u32 = 0
         while j < count {
             iov := iovs + (j as u64)
-            n := sys.write_handle(fd as i64, iov.address, iov.len as u64)
+            n := output.write(fd as i64, iov.address, iov.len as u64)
             if n <= 0 { break }
             total = total + (n as u64)
             j = j + 1
@@ -264,7 +290,7 @@ dispatch_host_call :: fn(dirs &Vec(HostDirSlot), name Str, args &u64) Maybe(u64)
         buf := args[1] as &u8
         count := args[2] as u32
         sent := args[3] as &u32
-        n := sys.write_handle(h, buf, count as u64)
+        n := output.write(h, buf, count as u64)
         if n < 0 { ret Maybe(u64).some(0) }
         if sent != null() { sent[0] = n as u32 }
         ret Maybe(u64).some(1)

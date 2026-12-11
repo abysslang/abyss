@@ -67,6 +67,7 @@ specialize_nominal_from_creator :: fn(eng &Engine, callee_sym u32, concrete_args
     }
     if db.type_specialization_depth >= 128 {
         db.type_error(func_node, "generic type specialization exceeded recursion limit")
+        ret type_defs.ty_id_error()
     }
     timing := profile.enter(profile.Phase.type_specialize_nominal)
     result := specialize_nominal_impl(eng, callee_sym, concrete_args, func_node)
@@ -158,7 +159,7 @@ specialize_nominal_impl :: fn(
 
         fields_vec := Vec(u32).new()
         f_i: u64 = 0
-        while f_i < types_len {
+        while f_i < types_len and not db.type_failed {
             f_name_id := db.tuple_field_name(f_i as u32)
             if not is_nom_tuple {
                 names := db.get_list(names_list)
@@ -187,6 +188,13 @@ specialize_nominal_impl :: fn(
             fields_vec.push(f_name_id)
             fields_vec.push(f_ty)
             f_i = f_i + 1
+        }
+
+        if db.type_failed {
+            fields_vec.destroy()
+            fn_params_vec.destroy()
+            db.type_specialization_depth = db.type_specialization_depth - 1
+            ret type_defs.ty_id_error()
         }
 
         f_ptr := null()
@@ -256,6 +264,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
         ret type_defs.ty_id_none()
     }
     db := &eng.nexus
+    if db.type_failed { ret type_defs.ty_id_error() }
     tbl := &db.hir
     k := hir.hir_kind
     curr := tbl.kind(id)

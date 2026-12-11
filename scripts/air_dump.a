@@ -1,7 +1,7 @@
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 fs :: @import("std/fs")
-fall :: @import("std/sys").fall
+sys :: @import("std/sys")
 Engine :: @import("compiler/engine").Engine
 id_none :: @import("compiler/nexus/pool").id_none
 lower :: @import("compiler/air/lower").lower
@@ -9,7 +9,7 @@ keel :: @import("pods/keel")
 process_mono_funcs :: @import("compiler/typer/tyck").process_mono_funcs
 
 main :: fn() {
-    if Env.args_len() < 2 { #fall }
+    if Env.args_len() < 2 { #sys.fall }
     arena := Arena.new(1024 * 1024 * 16)
     engine := Engine.new(&arena)
     path := Str.of(Env.arg(1))
@@ -23,14 +23,24 @@ main :: fn() {
         engine.ensure_resolved(symbol)
         if db.get_fn_node(symbol) == id_none() {
             printf("[air error] function '{}' not found\n", .(name))
-            #fall
+            #sys.fall
         }
         process_mono_funcs(&engine)
     } else {
         root := db.find_local_symbol(file, db.interner.intern("main"))
         entry = engine.build_entry(file, root != id_none())
     }
+    if db.diagnostics.len != 0 {
+        db.print_diagnostics()
+        sys.exit_process(1)
+        ret
+    }
     program := lower(db, &arena, file, entry, symbol)
+    if db.diagnostics.len != 0 {
+        db.print_diagnostics()
+        sys.exit_process(1)
+        ret
+    }
     if name.len != 0 and program.air_single() {
         keel.dump(name, program.functions.ptr_at(0))
     } else {

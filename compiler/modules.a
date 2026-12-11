@@ -4,7 +4,7 @@ Env :: @import("std/env").Env
 fs :: @import("std/fs")
 Path :: @import("std/path").Path
 String :: @import("std/string").String
-fall :: @import("std/sys").fall
+diagnostics :: @import("./diagnostics")
 
 nexus :: @import("./nexus/nexus")
 id_none :: @import("./nexus/pool").id_none
@@ -23,13 +23,10 @@ lookup_embedded :: fn(mod_path Str) Str {
     #make_embedded_fn()
 }
 
-import_error :: fn(db &nexus.Nexus, fid u32, offset u32, message, detail Str) {
-    pos := nexus.calc_pos(db.get_file_source(fid), offset)
-    printf(
-        "\n[import error] {}: {}\n       --> {}:{}:{}\n\n"
-        .(message, detail, db.get_file_path(fid), pos.line, pos.col)
-    )
-    #fall
+import_error :: fn(db &nexus.Nexus, fid u32, site nexus.Span, message, detail Str) u32 {
+    db.report(diagnostics.Kind.import_, fid, site, message, detail)
+    db.type_failed = true
+    id_none()
 }
 
 is_embedded_path :: fn(path Str) bool {
@@ -171,14 +168,20 @@ load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str) u32 {
     db.add_file(path, source, key)
 }
 
-resolve_module :: fn(db &nexus.Nexus, arena &Arena, fid u32, offset u32, base, request Str) u32 {
+resolve_module :: fn(
+    db &nexus.Nexus
+    arena &Arena
+    fid u32
+    site nexus.Span
+    base, request Str
+) u32 {
     if request.len == 0 {
-        import_error(db, fid, offset, "empty module path", request)
+        ret import_error(db, fid, site, "empty module path", request)
     }
 
     for byte in request {
         if byte == 0 {
-            import_error(db, fid, offset, "module path contains a NUL byte", request)
+            ret import_error(db, fid, site, "module path contains a NUL byte", request)
         }
     }
     relative := request.starts_with("./") or request.starts_with("../") or
@@ -189,7 +192,7 @@ resolve_module :: fn(db &nexus.Nexus, arena &Arena, fid u32, offset u32, base, r
     } else {
         logical := Path.normalize(arena, request)
         if is_embedded_path(request) and not is_embedded_path(logical) {
-            import_error(db, fid, offset, "embedded import escapes library root", request)
+            ret import_error(db, fid, site, "embedded import escapes library root", request)
         }
         path := remap_module(db, arena, logical)
         if is_embedded_path(base) and not is_embedded_path(path) {
@@ -201,10 +204,10 @@ resolve_module :: fn(db &nexus.Nexus, arena &Arena, fid u32, offset u32, base, r
         }
     }
     if is_embedded_path(base) and not is_embedded_path(stem) {
-        import_error(db, fid, offset, "embedded import escapes library root", request)
+        ret import_error(db, fid, site, "embedded import escapes library root", request)
     }
     if stem.len == 0 {
-        import_error(db, fid, offset, "empty module path", request)
+        ret import_error(db, fid, site, "empty module path", request)
     }
     direct := Path.ensure_ext(arena, stem, ".a")
     key := (db.interner.intern(stem) as u64) * 2 + (if relative { 1 } else { 0 })
@@ -235,6 +238,5 @@ resolve_module :: fn(db &nexus.Nexus, arena &Arena, fid u32, offset u32, base, r
     message := if is_embedded_path(direct) { "embedded module not found" } else {
         "cannot open module"
     }
-    import_error(db, fid, offset, message, request)
-    id_none()
+    import_error(db, fid, site, message, request)
 }

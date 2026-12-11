@@ -101,6 +101,7 @@ LayoutCache :: struct {
             sorted := topo.topo_sort(db, &queue)
             sorted.destroy()
             queue.destroy()
+            if db.type_failed { ret Shape.new(0, 1) }
         }
         res := match table.kind(ty) {
             nominal {
@@ -112,7 +113,10 @@ LayoutCache :: struct {
             array {
                 item := self.shape_at(db, table.get_array_type(ty), node, depth + 1)
                 size := item.size as u64 * table.get_array_len(ty) as u64
-                if size > 4294967295 as u64 { error(db, node, "AIR object exceeds 4 GiB") }
+                if size > 4294967295 as u64 {
+                    db.type_error(node, "object size exceeds 4 GiB")
+                    ret Shape.new(0, 1)
+                }
                 Shape.new(size as u32, item.align)
             }
             struct_ {
@@ -296,6 +300,7 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
         sorted := topo.topo_sort(db, &queue)
         sorted.destroy()
         queue.destroy()
+        if db.type_failed { ret Shape.new(0, 1) }
     }
     match table.kind(ty) {
         nominal {
@@ -307,7 +312,10 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
         array {
             item := shape_at(db, table.get_array_type(ty), node, depth + 1)
             size := item.size as u64 * table.get_array_len(ty) as u64
-            if size > 4294967295 as u64 { error(db, node, "AIR object exceeds 4 GiB") }
+            if size > 4294967295 as u64 {
+                db.type_error(node, "object size exceeds 4 GiB")
+                ret Shape.new(0, 1)
+            }
             ret .{ size: size as u32, align: item.align }
         }
         struct_ {

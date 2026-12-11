@@ -185,6 +185,14 @@ parse_cont :: fn(p &Parser) u32 {
     parse_common.set_span(p, node, sp)
 }
 
+parse_match_pattern :: fn(p &Parser) u32 {
+    pattern := parse_expr(p, Precedence.logic_or as u8)
+    if pattern != hir.hir_none() and p.hir.kind(pattern) == hir.hir_kind.ident {
+        p.hir.set_extra(pattern, 0)
+    }
+    pattern
+}
+
 parse_match :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
@@ -203,6 +211,7 @@ parse_match :: fn(p &Parser) u32 {
                 p.db.get_hir_span(first)
             )
         }
+        p.hir.set_extra(first, 0)
         value = second
         binder_name = p.hir.push(k.match_binding, p.hir.lhs(first), hir.hir_none(), hir.hir_none())
         parse_common.set_span(p, binder_name, p.db.get_hir_span(first))
@@ -221,7 +230,7 @@ parse_match :: fn(p &Parser) u32 {
             p.bump()
             is_else = true
         } else {
-            patterns.push(parse_expr(p, Precedence.logic_or as u8))
+            patterns.push(parse_match_pattern(p))
             while (p.peek() != t.o_brace) and (not p.is_eof()) {
                 p.separator(
                     t.o_brace
@@ -230,7 +239,7 @@ parse_match :: fn(p &Parser) u32 {
                 if p.peek() == t.o_brace {
                     break
                 }
-                patterns.push(parse_expr(p, Precedence.logic_or as u8))
+                patterns.push(parse_match_pattern(p))
             }
         }
 
