@@ -76,9 +76,9 @@ Every formal release publishes a deterministic, curated set of artifacts:
 
 | Artifact | Target Platform | Description |
 | :--- | :--- | :--- |
-| `abyss-linux-x86_64.tar.gz` | Linux (x86_64) | Toolchain archive: `abyssc`, `sonar`, `abyssfmt`, `fathom`, and bundled pods. |
+| `abyss-linux-x86_64.tar.gz` | Linux (x86_64) | Toolchain archive: `abyssc`, `sonar`, `abyssfmt`, and bundled pods. |
 | `abyss-linux-x86_64.tar.gz.sha256` | Linux (x86_64) | SHA-256 checksum for the Linux archive. |
-| `abyss-windows-x86_64.zip` | Windows (x86_64) | Toolchain archive: `abyssc.exe`, `sonar.exe`, `abyssfmt.exe`, `fathom.exe`, and bundled pods. |
+| `abyss-windows-x86_64.zip` | Windows (x86_64) | Toolchain archive: `abyssc.exe`, `sonar.exe`, `abyssfmt.exe`, and bundled pods. |
 | `abyss-windows-x86_64.zip.sha256` | Windows (x86_64) | SHA-256 checksum for the Windows archive. |
 | `abyssc.wasm` | WebAssembly (WASI) | Standalone WebAssembly compiler with pure compile-time embedded standard library; zero external file dependencies. |
 | `abyss-bootstrap-c.tar.gz` | Multi-Platform | Standalone ISO C99 bootstrap sources for Linux, macOS (Darwin), Windows, and WebAssembly with build documentation. |
