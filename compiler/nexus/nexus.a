@@ -54,6 +54,10 @@ Span :: struct {
     start, end u32
 }
 
+ScopeProbe :: struct {
+    offset, node, scope u32
+}
+
 location :: @import("./location")
 Pos :: location.Pos
 
@@ -119,6 +123,7 @@ Nexus :: struct {
     file_paths                Vec(Str)
     node_locs                 Vec(NodeLoc)
     splice_scopes             HashMap(u32, u32)
+    scope_probe               &ScopeProbe
     type_specialization_depth u32
     mono_funcs                Vec(MonoFunc)
     mono_first_pending        u64
@@ -178,6 +183,7 @@ Nexus :: struct {
             file_paths: Vec(Str).new()
             node_locs: Vec(NodeLoc).new()
             splice_scopes: HashMap(u32, u32).new()
+            scope_probe: null()
             type_specialization_depth: 0
             mono_funcs: Vec(MonoFunc).new()
             mono_first_pending: 0
@@ -302,6 +308,30 @@ Nexus :: struct {
         ty := self.get_node_type(node)
         if ty == type_defs.ty_id_type() { ret self.module_file(self.get_const_type(node)) }
         self.module_file(self.types.unwrap_ptr(ty))
+    }
+
+    member_site :: fn(self &Self, ty u32) u32 {
+        kind := self.types.kind(ty)
+        if kind != type_defs.TyKind.nominal and kind != type_defs.TyKind.enum_ {
+            ret ir.hir_none()
+        }
+        origin := self.types.nominal_origin(ty)
+        specialized := self.types.get_nominal_struct_node(origin)
+        if specialized != ir.hir_none() { ret specialized }
+        if origin >= self.hir.len() { ret ir.hir_none() }
+        if self.hir.kind(origin) == ir.hir_kind.binding { ret self.hir.extra(origin) }
+        origin
+    }
+
+    type_members :: fn(self &Self, ty u32) Slice(u32) {
+        site := self.member_site(ty)
+        if site == ir.hir_none() { ret Slice(u32).empty() }
+        list := self.hir.extra(site)
+        if self.types.kind(ty) == type_defs.TyKind.enum_ and list != ir.hir_none() {
+            list = self.get_list(list).get(1)
+        }
+        if list == ir.hir_none() { ret Slice(u32).empty() }
+        self.get_list(list)
     }
 
     find_symbol :: fn(self &Self, file_id u32, name_id u32) u32 {
