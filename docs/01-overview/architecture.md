@@ -51,6 +51,10 @@ Nexus holds diagnostics as file IDs, byte ranges, and message data. The lexer re
 
 The CLI prints the collected diagnostics to standard error, with a source excerpt and terminal color when available. If there are frontend errors, the compiler exits with status 1 before lowering the program. Tools that embed the compiler can read `engine.nexus.diagnostics` directly.
 
+`abyssls` feeds document edits into the same frontend. It retains analyzed snapshots for open documents, along with the files and import candidate paths consulted by each snapshot. An edit or a file watcher event invalidates the snapshots that may observe it. Hover and definition use a name index built once per snapshot; temporary completion probes use separate snapshots. The server shares cached source text and tokens when it rebuilds affected roots.
+
+An opt-in CLI cache reuses valid outputs and function-local AIR optimization results. A miss still runs type checking and lowering; typed Nexus state is owned by its analysis snapshot and is not persisted. Cross-function optimization and code emission run on the newly assembled program after an edit.
+
 ## 3. Direct Execution and Comptime
 
 `abyssc r main.a` parses, type-checks, lowers to AIR, and runs in one process. The register file is indexed by SSA value. Branches copy incoming block arguments in parallel, and repeated calls reuse frame storage.

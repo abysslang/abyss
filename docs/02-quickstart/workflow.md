@@ -81,6 +81,15 @@ gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 out.c -o my_program
 
 If you omit the output path, `abyssc` writes `out.c`. Use `--library` to emit a library-shaped translation unit instead of an executable entry point.
 
+On Linux, pass `--incremental` to reuse compiler work across builds:
+
+```sh
+abyssc b --incremental main.a out.c
+abyssc b --incremental --emit-obj --hosted main.a out.o
+```
+
+The compiler keeps disposable data in `.abyss/cache` under the working directory. It can reuse the full C99 or ELF output if the compiler, settings, source, and resolved inputs are unchanged. After an edit, it reuses tokens and eligible function-local AIR optimizations. Builds that execute compile-time AIR still re-run the frontend, since it can observe external state. The flag affects compiler output; linking and downstream C compilation still run separately. Builds without the flag do not use the disk cache.
+
 ### Cross-compilation
 
 `--target` and `--arch` select the output platform, and the flags may appear anywhere on the command line:

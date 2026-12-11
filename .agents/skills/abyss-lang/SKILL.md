@@ -27,6 +27,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Resolution tries `name.a` first and then `name/name.a`. Pass an explicit `.a` path to select a file directly.
    - Imports work in any expression. Module values are nominal structs with static members, so `@typeof(@import("path"))` is usable as a parameter or return type.
    - The compiler caches modules by resolved path. Aliases share state, and module cycles are valid when their declarations can be resolved independently.
+   - Use `abyssc b --incremental main.a out.c` on Linux to reuse build outputs, tokens, and eligible local AIR optimizations through `.abyss/cache`. Compile-time AIR execution bypasses whole-output reuse. `abyssls` retains frontend snapshots for open documents and invalidates them through source overlays and file watcher events.
 
 3. **No Semicolons for Top-Level & Match Arms:**
    - Declarations and statements are separated by newlines or commas.
