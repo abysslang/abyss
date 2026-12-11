@@ -95,6 +95,28 @@ build_wasi() {
     echo "Built ${dist_dir}/abyssc.wasm"
 }
 
+install_vscode() {
+    local prefix="$1" work="$2" vscode="$ROOT_DIR/pods/abyssls/vscode" tool
+    if ! command -v code >/dev/null 2>&1; then
+        printf 'Skipped VS Code setup: add the code command to PATH, then rerun ./abyss install.\n'
+        return
+    fi
+    for tool in npm python3; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            printf 'Skipped VS Code setup: install %s, then rerun ./abyss install.\n' "$tool" >&2
+            return
+        fi
+    done
+    if cp "$vscode/package.json" "$vscode/package-lock.json" "$vscode/extension.js" "$work/" &&
+        npm --prefix "$work" ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline &&
+        python3 "$ROOT_DIR/scripts/package_vscode.py" "$work" "$prefix/bin/abyssls" &&
+        code --install-extension "$work/abyssls.vsix" --force; then
+        printf 'Set up the Abyss Language Server in VS Code. Open an .a file in a trusted workspace.\n'
+    else
+        printf 'VS Code setup failed. The toolchain is installed; rerun ./abyss install to retry.\n' >&2
+    fi
+}
+
 install_local() (
     local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work
     [[ "${prefix}" = /* ]] || prefix="${ORIG_PWD}/${prefix}"
@@ -116,13 +138,15 @@ install_local() (
         *":${prefix}/bin:"*) ;;
         *) printf 'For this shell: export PATH=%q:"$PATH"\n' "${prefix}/bin" ;;
     esac
+    mkdir -p -- "${work}/vscode"
+    install_vscode "${prefix}" "${work}/vscode"
 )
 
 case "${CMD}" in
     install)
         case "${1:-}" in
             -h|--help)
-                printf 'Usage: ./abyss install\nBuild abyssc, sonar, abyssfmt, and abyssls at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\n'
+                printf 'Usage: ./abyss install\nBuild abyssc, sonar, abyssfmt, and abyssls at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\nSet up the Abyss Language Server in VS Code when code, npm, and python3 are available.\n'
                 ;;
             *)
                 if [ "$#" -ne 0 ]; then
@@ -466,7 +490,7 @@ EOF
         echo "  b [file]          Build in release mode (auto-rebuilds compiler if sources changed)"
         echo "  br [file]         Build and run in release mode"
         echo "  emit [args]       Run the compiler directly (supports --target, --arch and --library)"
-        echo "  install           Build and install the local toolchain (default: ~/.abyss)"
+        echo "  install           Install the local toolchain and VS Code client"
         echo "  fmt [--width N] [path]...  Format Abyss files or directories"
         echo "  b-fmt             Build standalone native abyssfmt binary"
         echo "  b-abyssls         Build the Abyss language server in tmp/"
