@@ -83,14 +83,14 @@ TokenStream :: struct {
     kinds           Vec(u8)
     starts          Vec(u32)
     lens            Vec(u32)
-    texts           Vec(Str)
+    source          Str
     newline_befores Vec(bool)
     new :: fn() TokenStream {
         .{
             kinds: Vec(u8).new()
             starts: Vec(u32).new()
             lens: Vec(u32).new()
-            texts: Vec(Str).new()
+            source: Str.empty()
             newline_befores: Vec(bool).new()
         }
     }
@@ -99,7 +99,7 @@ TokenStream :: struct {
         self.kinds.clear()
         self.starts.clear()
         self.lens.clear()
-        self.texts.clear()
+        self.source = Str.empty()
         self.newline_befores.clear()
     }
 
@@ -107,15 +107,13 @@ TokenStream :: struct {
         self.kinds.destroy()
         self.starts.destroy()
         self.lens.destroy()
-        self.texts.destroy()
         self.newline_befores.destroy()
     }
 
-    push :: fn(self &Self, kind Token, start, len u32, text Str, newline_before bool) {
+    push :: fn(self &Self, kind Token, start, len u32, newline_before bool) {
         self.kinds.push(kind as u8)
         self.starts.push(start)
         self.lens.push(len)
-        self.texts.push(text)
         self.newline_befores.push(newline_before)
     }
 
@@ -136,7 +134,9 @@ TokenStream :: struct {
     }
 
     text :: fn(self &Self, idx u32) Str {
-        self.texts.get(idx as u64)
+        len := self.len(idx)
+        if len == 0 { ret Str.empty() }
+        self.source.sub(self.start(idx) as u64, len as u64)
     }
 
     newline_before :: fn(self &Self, idx u32) bool {

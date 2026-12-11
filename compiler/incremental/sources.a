@@ -1,0 +1,80 @@
+Arena :: @import("std/allocator").Arena
+Path :: @import("std/path").Path
+File :: @import("std/fs").File
+String :: @import("std/string").String
+digest :: @import("./record").digest
+
+Source :: struct {
+    arena                  Arena
+    path, normalized, text Str
+    valid                  bool
+}
+
+Sources :: struct {
+    files Vec(Source)
+    index HashMap(u64, u64)
+
+    new :: fn() Self {
+        .{ files: Vec(Source).new(), index: HashMap(u64, u64).new() }
+    }
+
+    destroy :: fn(self &Self) {
+        for file in self.files.iter_ref() {
+            if file.valid { file.arena.destroy() }
+        }
+        self.files.destroy()
+        self.index.destroy()
+    }
+
+    invalidate :: fn(self &Self, path Str) {
+        for file in self.files.iter_ref() {
+            if file.valid and touches(file.normalized, path) {
+                file.arena.destroy()
+                file.valid = false
+            }
+        }
+    }
+
+    read :: fn(self &Self, arena &Arena, path Str) Str {
+        key := digest(path)
+        if self.files.len == 4096 and self.index.get(key) == null() {
+            self.destroy()
+            *self = Self.new()
+        }
+        index := self.index.get(key)
+        if index == null() {
+            self.index.insert(key, self.files.len)
+            self.files.push(
+                .{
+                    arena: .{ current: null(), default_chunk_size: 0 }
+                    path: Str.empty()
+                    normalized: Str.empty()
+                    text: Str.empty()
+                    valid: false
+                }
+            )
+            index = self.index.get(key)
+        }
+        file := self.files.ptr_at(*index)
+        if not file.valid or not file.path.eq(path) {
+            if file.valid { file.arena.destroy() }
+            file.arena = Arena.new(256)
+            file.path = String.of(Str, &file.arena, path).as_str()
+            file.normalized = Path.normalize(&file.arena, file.path)
+            file.text = File.read_to_string(&file.arena, file.path).unwrap_or(Str.empty())
+            file.valid = true
+        }
+        if file.text.ptr == null() { ret Str.empty() }
+        as_bytes := arena.alloc(file.text.len + 1)
+        @memcpy(as_bytes, file.text.ptr, file.text.len + 1)
+        Str.new(as_bytes, file.text.len)
+    }
+}
+
+touches :: fn(candidate, path Str) bool {
+    candidate.eq(path) or
+        (
+            candidate.len > path.len and candidate.starts_with(path) and
+                candidate.ptr[path.len] == '/'
+        )
+}

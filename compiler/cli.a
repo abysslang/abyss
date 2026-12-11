@@ -17,7 +17,7 @@ Config :: struct {
     command u32
     source, output cli.Token
     tail i32
-    jit, interp, emit_object, hosted, library bool
+    jit, interp, emit_object, hosted, library, incremental bool
     imports Vec(Str)
     maps Vec(Map)
     os Maybe(target.Os)
@@ -122,12 +122,18 @@ parse :: fn(arena &Arena) Config {
         "Time phases"
         read_profile
     )
-    options: [13]Option = .[
+    options: [14]Option = .[
         cli.flag(Config, "jit", "--jit", "Run using the native JIT")
         cli.flag(Config, "interp", "--interp", "Run using the AIR interpreter (default)")
         cli.flag(Config, "emit_object", "--emit-obj", "Emit a Linux x86-64 ELF object")
         cli.flag(Config, "hosted", "--hosted", "Emit an object for linking with libc")
         cli.flag(Config, "library", "--library", "Build without a program entry point")
+        cli.flag(
+            Config
+            "incremental"
+            "--incremental"
+            "Reuse build results in .abyss/cache"
+        ).in_command(BUILD)
         cli.optional(Config, Os, "os", "--target", OS_NAMES, "Target OS", platform.parse_os)
         cli.optional(Config, Arch, "arch", "--arch", ARCH_NAMES, "Target CPU", platform.parse_arch)
         cli.optional(Config, Level, "optimization", "-O", "0..3", "Optimize code", read_level)
@@ -142,7 +148,7 @@ parse :: fn(arena &Arena) Config {
         "Compile and run Abyss programs"
         "abyssc target-aware"
         Slice(Command).new(&commands[0], 2)
-        Slice(Option).new(&options[0], 13)
+        Slice(Option).new(&options[0], 14)
     )
     config: Config = .{
         command: 0
@@ -152,6 +158,7 @@ parse :: fn(arena &Arena) Config {
         emit_object: false
         hosted: false
         library: false
+        incremental: false
         source: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_SRC", c"main.a")))
         output: cli.Token.defaulted(Str.of(Env.get_or(c"ABYSS_OUT", c"out.c")))
         imports: Vec(Str).empty()

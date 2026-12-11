@@ -1,0 +1,65 @@
+Arena :: @import("std/allocator").Arena
+Path :: @import("std/path").Path
+File :: @import("std/fs").File
+String :: @import("std/string").String
+sources :: @import("./sources")
+
+Kind :: enum u8 {
+    disk
+    overlay
+}
+
+Probe :: struct {
+    path Str
+    text Str
+    kind Kind
+}
+
+Inputs :: struct {
+    probes         Vec(Probe)
+    volatile       bool
+    watch_overlays bool
+    sources        &sources.Sources
+
+    new :: fn(watch_overlays bool) Self {
+        .{
+            probes: Vec(Probe).new()
+            volatile: false
+            watch_overlays: watch_overlays
+            sources: null()
+        }
+    }
+
+    destroy :: fn(self &Self) { self.probes.destroy() }
+
+    observe :: fn(self &Self, path, text Str, kind Kind) {
+        self.probes.push(.{ path: path, text: text, kind: kind })
+    }
+
+    affects :: fn(self &Self, path Str, disk bool) bool {
+        if disk and self.volatile { ret true }
+        for probe in self.probes {
+            if (disk or probe.kind == Kind.overlay) and sources.touches(probe.path, path) {
+                ret true
+            }
+        }
+        false
+    }
+}
+
+read :: fn(arena &Arena, inputs &Inputs, cwd, path Str) Str {
+    if inputs == null() { ret File.read_to_string(arena, path).unwrap_or(Str.empty()) }
+    absolute := if Path.is_absolute(path) {
+        String.of(Str, arena, path).as_str()
+    } else {
+        Path.join(arena, cwd, path)
+    }
+    text := if inputs.sources == null() {
+        File.read_to_string(arena, path).unwrap_or(Str.empty())
+    } else {
+        inputs.sources.read(arena, absolute)
+    }
+    observed := if inputs.watch_overlays { Path.normalize(arena, absolute) } else { absolute }
+    inputs.observe(observed, text, Kind.disk)
+    text
+}

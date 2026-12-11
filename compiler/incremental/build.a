@@ -1,0 +1,112 @@
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+Path :: @import("std/path").Path
+String :: @import("std/string").String
+fs :: @import("std/fs")
+current_dir :: @import("std/sys/current_dir").current_dir
+platform :: @import("../platform")
+Os :: @import("core/target").Os
+record :: @import("./record")
+Inputs :: @import("./inputs").Inputs
+
+Cache :: struct {
+    root, syntax, artifact, bodies, key Str
+
+    disabled :: fn() Self {
+        .{
+            root: Str.empty()
+            syntax: Str.empty()
+            artifact: Str.empty()
+            bodies: Str.empty()
+            key: Str.empty()
+        }
+    }
+
+    open :: fn(arena &Arena, settings Str) Self {
+        if platform.host_os() != Os.linux { ret Self.disabled() }
+        scratch := Arena.new(4096)
+        executable := fs.File.read_to_string(&scratch, "/proc/self/exe").unwrap_or(Str.empty())
+        identity := record.digest(executable)
+        scratch.destroy()
+        if executable.len == 0 { ret Self.disabled() }
+        root := ".abyss/cache"
+        if not directory(arena, ".abyss") or not directory(arena, root) { ret Self.disabled() }
+        name := String.new(arena)
+        name.append("syntax-").append_u64(identity)
+        syntax := Path.join(arena, root, name.as_str())
+        if not directory(arena, syntax) { ret Self.disabled() }
+        key := String.new(arena)
+        key.append("abyss-cache-1")
+        record.word(&key, identity)
+        record.field(&key, current_dir(arena))
+        record.field(&key, Env.abyss_home(arena))
+        record.field(&key, Str.of(Env.get(c"ABYSS_DEV")))
+        record.field(&key, Str.of(Env.arg(0)))
+        record.field(&key, settings)
+        name = String.new(arena)
+        name.append("build-").append_u64(record.digest(key.as_str()))
+        artifact := Path.join(arena, root, name.as_str())
+        name.append(".air")
+        .{
+            root: root
+            syntax: syntax
+            artifact: artifact
+            bodies: Path.join(arena, root, name.as_str())
+            key: key.as_str()
+        }
+    }
+
+    load :: fn(self &Self, arena &Arena, source Str) Maybe(Str) {
+        file := fs.File.read_to_string(arena, self.artifact)
+        if file.is_none() { ret Maybe(Str).none() }
+        reader := record.Reader.open(file.unwrap())
+        if not reader.field().eq(self.key) or not reader.field().eq(source) or not reader.valid {
+            ret Maybe(Str).none()
+        }
+        count := reader.word()
+        scratch := Arena.new(4096)
+        valid := true
+        idx: u64 = 0
+        while idx < count and reader.valid {
+            path := reader.field()
+            exists := reader.word()
+            text := reader.field()
+            if not reader.valid or path.len == 0 or exists > 1 { valid = false, break }
+            actual := fs.File.read_to_string(&scratch, path)
+            if actual.is_some() != (exists == 1) or
+                (actual.is_some() and not actual.unwrap().eq(text)) {
+                valid = false
+                break
+            }
+            scratch.reset()
+            idx = idx + 1
+        }
+        scratch.destroy()
+        output := reader.field()
+        if valid and reader.done() and output.len != 0 { Maybe(Str).some(output) } else {
+            Maybe(Str).none()
+        }
+    }
+
+    save :: fn(self &Self, source, output Str, inputs &Inputs) {
+        if inputs.volatile { ret }
+        scratch := Arena.new(4096)
+        buffer := String.new(&scratch)
+        record.field(&buffer, self.key)
+        record.field(&buffer, source)
+        record.word(&buffer, inputs.probes.len)
+        for probe in inputs.probes {
+            record.field(&buffer, probe.path)
+            record.word(&buffer, if probe.text.ptr == null() { 0 } else { 1 })
+            record.field(&buffer, probe.text)
+        }
+        record.field(&buffer, output)
+        fs.File.write_string(self.artifact, record.seal(&buffer))
+        scratch.destroy()
+    }
+}
+
+directory :: fn(arena &Arena, path Str) bool {
+    name := fs.to_cstr(arena, path)
+    fs.Dir.exists(name) or fs.Dir.create(name) or fs.Dir.exists(name)
+}

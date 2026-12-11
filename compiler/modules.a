@@ -2,6 +2,7 @@ target :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 fs :: @import("std/fs")
+inputs :: @import("./incremental/inputs")
 Path :: @import("std/path").Path
 String :: @import("std/string").String
 diagnostics :: @import("./diagnostics")
@@ -62,16 +63,16 @@ try_load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
     candidate.push_char('.')
     candidate.push_str(arch)
     candidate.push_str(".a")
-    source := load_source(arena, candidate.as_str())
+    source := load_source(db, arena, candidate.as_str())
     if source.ptr != null() { ret source }
     candidate.len = stem.len + 1 + os.len
     candidate.push_str(".a")
-    source = load_source(arena, candidate.as_str())
+    source = load_source(db, arena, candidate.as_str())
     if source.ptr != null() { ret source }
-    load_source(arena, target_path)
+    load_source(db, arena, target_path)
 }
 
-load_source :: fn(arena &Arena, target_path Str) Str {
+load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
     embedded := lookup_embedded(target_path)
     if embedded.ptr != null() {
         ret embedded
@@ -83,16 +84,12 @@ load_source :: fn(arena &Arena, target_path Str) Str {
             dev_str := Str.of(env_dev)
             if (not dev_str.eq("1")) and (not dev_str.eq("true")) {
                 dev_pod := Path.join(arena, dev_str, pod_rel)
-                opt_dp := fs.File.read_to_string(arena, dev_pod)
-                if opt_dp.is_some() {
-                    ret opt_dp.unwrap()
-                }
+                text := inputs.read(arena, db.inputs, db.cwd, dev_pod)
+                if text.ptr != null() { ret text }
             }
         }
-        opt_pod := fs.File.read_to_string(arena, pod_rel)
-        if opt_pod.is_some() {
-            ret opt_pod.unwrap()
-        }
+        text := inputs.read(arena, db.inputs, db.cwd, pod_rel)
+        if text.ptr != null() { ret text }
         if Env.args_len() > 0 {
             arg0 := Env.arg(0)
             if arg0 != null() {
@@ -103,34 +100,32 @@ load_source :: fn(arena &Arena, target_path Str) Str {
                         arena
                         Path.join(arena, bin_dir, "..")
                     )
-                    opt_parent := fs.File.read_to_string(
+                    parent := inputs.read(
                         arena
+                        db.inputs
+                        db.cwd
                         Path.join(arena, cand_parent, pod_rel)
                     )
-                    if opt_parent.is_some() {
-                        ret opt_parent.unwrap()
-                    }
+                    if parent.ptr != null() { ret parent }
                     cand_bin := Path.join(arena, bin_dir, pod_rel)
-                    opt_bin := fs.File.read_to_string(arena, cand_bin)
-                    if opt_bin.is_some() {
-                        ret opt_bin.unwrap()
-                    }
+                    bin := inputs.read(arena, db.inputs, db.cwd, cand_bin)
+                    if bin.ptr != null() { ret bin }
                 }
             }
         }
         install_dir := Env.abyss_home(arena)
         if install_dir.len > 0 {
-            installed := fs.File.read_to_string(arena, Path.join(arena, install_dir, pod_rel))
-            if installed.is_some() { ret installed.unwrap() }
+            installed := inputs.read(
+                arena
+                db.inputs
+                db.cwd
+                Path.join(arena, install_dir, pod_rel)
+            )
+            if installed.ptr != null() { ret installed }
         }
         ret Str.empty()
     }
-    file_opt := fs.File.read_to_string(arena, target_path)
-    if file_opt.is_some() {
-        file_opt.unwrap()
-    } else {
-        Str.empty()
-    }
+    inputs.read(arena, db.inputs, db.cwd, target_path)
 }
 
 remap_module :: fn(db &nexus.Nexus, arena &Arena, path Str) Str {
@@ -167,10 +162,19 @@ load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str, overlays Slice(Sou
     key := file_key(db, arena, path)
     known := db.find_file_id(key)
     if known != id_none() { ret known }
-    if overlays.len != 0 {
+    watching := db.inputs != null() and db.inputs.watch_overlays
+    if overlays.len != 0 or watching {
         full := if Path.is_absolute(path) { path } else { Path.join(arena, db.cwd, path) }
+        if watching {
+            db.inputs.observe(Path.normalize(arena, full), Str.empty(), inputs.Kind.overlay)
+        }
         for overlay in overlays {
-            if overlay.path.eq(full) { ret db.add_file(path, overlay.source, key) }
+            if overlay.path.eq(full) {
+                text := if watching { String.of(Str, arena, overlay.source).as_str() } else {
+                    overlay.source
+                }
+                ret db.add_file(path, text, key)
+            }
         }
     }
     source := try_load_source(db, arena, path)

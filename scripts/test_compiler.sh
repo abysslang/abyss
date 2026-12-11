@@ -434,6 +434,18 @@ if [[ -z "${FILTER}" || compiler_cli == *"${FILTER}"* ]]; then
     fi
 fi
 
+if [[ "${ABYSS_TEST_WINE:-false}" != true && "$(uname -s)" == Linux &&
+    ( -z "${FILTER}" || incremental == *"${FILTER}"* ) ]] && command -v python3 >/dev/null; then
+    TOTAL=$((TOTAL + 1))
+    if python3 "${ROOT_DIR}/scripts/test_incremental.py" "${COMPILER}" "${WORK_DIR}/incremental"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[CLI]${RESET}\n" "incremental"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${DIM}[CLI]${RESET}\n" "incremental"
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ "${ABYSS_TEST_WINE:-false}" != true && ( "${FILTER}" == abyssls || ( -z "${FILTER}" && "${FULL_TEST}" == true ) ) ]]; then
     TOTAL=$((TOTAL + 1))
     if bash "${ROOT_DIR}/scripts/test_abyssls.sh" "${COMPILER}"; then

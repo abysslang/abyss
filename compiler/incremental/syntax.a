@@ -1,0 +1,132 @@
+Arena :: @import("std/allocator").Arena
+fs :: @import("std/fs")
+Path :: @import("std/path").Path
+String :: @import("std/string").String
+record :: @import("./record")
+token :: @import("../token")
+TokenStream :: token.TokenStream
+Token :: token.Token
+vector :: record.vector
+
+Syntax :: struct {
+    arena   Arena
+    paths   Str
+    entries Vec(TokenStream)
+    index   HashMap(u64, u64)
+    bytes   u64
+
+    new :: fn(paths Str) Self {
+        .{
+            arena: Arena.new(16384)
+            paths: paths
+            entries: Vec(TokenStream).new()
+            index: HashMap(u64, u64).new()
+            bytes: 0
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        for stream in self.entries { stream.destroy() }
+        self.entries.destroy()
+        self.index.destroy()
+        self.arena.destroy()
+    }
+
+    lookup :: fn(self &Self, key u64, source Str) &TokenStream {
+        index := self.index.get(key)
+        if index == null() { ret null() }
+        stream := self.entries.ptr_at(*index)
+        if stream.source.eq(source) { stream } else { null() }
+    }
+
+    remember :: fn(self &Self, key u64, stream &TokenStream) {
+        bytes := stream.source.len + stream.count() * 20
+        if bytes > 32 * 1024 * 1024 { ret }
+        if self.bytes + bytes > 32 * 1024 * 1024 {
+            paths := self.paths
+            self.destroy()
+            *self = Self.new(paths)
+        }
+        saved := TokenStream.new()
+        saved.source = String.of(Str, &self.arena, stream.source).as_str()
+        count := stream.count()
+        saved.kinds.extend(stream.kinds.ptr, count)
+        saved.starts.extend(stream.starts.ptr, count)
+        saved.lens.extend(stream.lens.ptr, count)
+        saved.newline_befores.extend(stream.newline_befores.ptr, count)
+        self.index.insert(key, self.entries.len)
+        self.entries.push(saved)
+        self.bytes = self.bytes + bytes
+    }
+
+    load :: fn(self &Self, key u64, source Str, stream &TokenStream) bool {
+        if self.paths.len == 0 { ret false }
+        scratch := Arena.new(4096)
+        path := self.path(&scratch, key)
+        data := fs.File.read_to_string(&scratch, path).unwrap_or(Str.empty())
+        result := decode(data, source, stream)
+        scratch.destroy()
+        result
+    }
+
+    save :: fn(self &Self, key u64, stream &TokenStream) {
+        if self.paths.len == 0 { ret }
+        scratch := Arena.new(4096)
+        out := String.new(&scratch)
+        record.field(&out, stream.source)
+        codec(stream, &out, null())
+        fs.File.write_string(self.path(&scratch, key), record.seal(&out))
+        scratch.destroy()
+    }
+
+    path :: fn(self &Self, arena &Arena, key u64) Str {
+        name := String.new(arena)
+        name.append_u64(key)
+        Path.join(arena, self.paths, name.as_str())
+    }
+}
+
+decode :: fn(data, source Str, stream &TokenStream) bool {
+    reader := record.Reader.open(data)
+    if not reader.field().eq(source) or not reader.valid { ret false }
+    codec(stream, null(), &reader)
+    if reader.done() and valid(source, stream) {
+        stream.source = source
+        ret true
+    }
+    stream.clear()
+    false
+}
+
+codec :: fn(stream &TokenStream, out &String, read &record.Reader) {
+    vector(&stream.kinds, out, read)
+    vector(&stream.starts, out, read)
+    vector(&stream.lens, out, read)
+    vector(&stream.newline_befores, out, read)
+}
+
+valid :: fn(source Str, stream &TokenStream) bool {
+    count := stream.count()
+    if count == 0 or count != stream.starts.len or count != stream.lens.len or
+        count != stream.newline_befores.len {
+        ret false
+    }
+    end: u64 = 0
+    index: u64 = 0
+    flags := stream.newline_befores.ptr as &u8
+    while index < count {
+        start := stream.starts.get(index) as u64
+        len := stream.lens.get(index) as u64
+        kind := stream.kinds.get(index)
+        if (kind > Token.lit_cstr as u8) or kind == Token.unknown as u8 or start < end or
+            start + len > source.len or
+            flags[index] > 1 { ret false }
+        if kind == Token.eof as u8 {
+            ret index + 1 == count and len == 0 and start == source.len
+        }
+        if len == 0 { ret false }
+        end = start + len
+        index = index + 1
+    }
+    false
+}

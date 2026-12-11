@@ -1,0 +1,92 @@
+String :: @import("std/string").String
+
+digest :: fn(bytes Str) u64 {
+    hash: u64 = 14695981039346656037 ^ bytes.len
+    index: u64 = 0
+    while bytes.len - index >= 8 {
+        word: u64
+        @memcpy(&word as &u8, bytes.ptr + index, 8)
+        hash = (hash ^ word) * 1099511628211
+        index = index + 8
+    }
+    while index < bytes.len {
+        hash = (hash ^ bytes.ptr[index] as u64) * 1099511628211
+        index = index + 1
+    }
+    hash
+}
+
+word :: fn(out &String, value u64) {
+    out.push_str(Str.new(&value as &u8, 8))
+}
+
+field :: fn(out &String, value Str) {
+    word(out, value.len)
+    out.push_str(value)
+}
+
+seal :: fn(out &String) Str {
+    word(out, digest(out.as_str()))
+    out.as_str()
+}
+
+vector :: fn(T type, items &Vec(T), out &String, read &Reader) {
+    if out != null() {
+        field(out, Str.new(items.ptr as &u8, items.len * @sizeof(T)))
+        ret
+    }
+    bytes := read.field()
+    if not read.valid or bytes.len == 0 { ret }
+    if bytes.len % @sizeof(T) != 0 {
+        read.valid = false
+        ret
+    }
+    count := bytes.len / @sizeof(T)
+    items.reserve(count)
+    @memcpy(items.ptr as &u8, bytes.ptr, bytes.len)
+    items.len = count
+}
+
+Reader :: struct {
+    bytes Str
+    index u64
+    valid bool
+
+    open :: fn(data Str) Self {
+        reader: Self = .{ bytes: data, index: 0, valid: data.len >= 8 }
+        if reader.valid {
+            reader.bytes.len = reader.bytes.len - 8
+            checksum: u64
+            @memcpy(&checksum as &u8, data.ptr + reader.bytes.len, 8)
+            reader.valid = checksum == digest(reader.bytes)
+        }
+        reader
+    }
+
+    take :: fn(self &Self, count u64) Str {
+        if not self.valid or count > self.bytes.len - self.index {
+            self.valid = false
+            ret Str.empty()
+        }
+        result := self.bytes.sub(self.index, count)
+        self.index = self.index + count
+        result
+    }
+
+    word :: fn(self &Self) u64 {
+        data := self.take(8)
+        if not self.valid { ret 0 }
+        value: u64
+        @memcpy(&value as &u8, data.ptr, 8)
+        value
+    }
+
+    field :: fn(self &Self) Str {
+        count := self.word()
+        self.take(count)
+    }
+
+    done :: fn(self &Self) bool {
+        self.valid and self.index == self.bytes.len
+    }
+}

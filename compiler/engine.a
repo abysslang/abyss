@@ -19,6 +19,9 @@ check_global_var :: @import("./typer/global").check_global_var
 tyck :: @import("./typer/tyck")
 type_defs :: @import("./types")
 slot_none :: @import("./unify").slot_none
+syntax :: @import("./incremental/syntax")
+record :: @import("./incremental/record")
+eval :: @import("./air/eval")
 
 Engine :: struct {
     nexus         Nexus
@@ -26,6 +29,7 @@ Engine :: struct {
     tokens        TokenStream
     splice_tokens TokenStream
     overlays      Slice(modules.SourceOverlay)
+    syntax        &syntax.Syntax
     new :: fn(arena &Arena) Self {
         res: Self = .{
             nexus: Nexus.new()
@@ -33,6 +37,7 @@ Engine :: struct {
             tokens: TokenStream.new()
             splice_tokens: TokenStream.new()
             overlays: Slice(modules.SourceOverlay).empty()
+            syntax: null()
         }
         res.nexus.init_tuple_names()
         res
@@ -41,24 +46,52 @@ Engine :: struct {
     destroy :: fn(self &Self) {
         self.tokens.destroy()
         self.splice_tokens.destroy()
+        eval.release(&self.nexus)
         self.nexus.destroy()
     }
 
     parse_module :: fn(self &Self, fid u32) {
         db := &self.nexus
-        self.tokens.clear()
         source := db.get_file_source(fid)
         profile.source(source)
-        lex(&self.tokens, source, db, fid, id_none())
+        tokens := &self.tokens
+        key: u64 = 0
+        if self.syntax != null() {
+            key = record.digest(source)
+            saved := self.syntax.lookup(key, source)
+            if saved != null() {
+                borrowed := *saved
+                borrowed.source = source
+                self.parse_tokens(fid, &borrowed)
+                ret
+            }
+        }
+        tokens.clear()
+        if self.syntax == null() or not self.syntax.load(key, source, tokens) {
+            before := db.diagnostics.len
+            lex(tokens, source, db, fid, id_none())
+            if self.syntax != null() and before == db.diagnostics.len {
+                if self.syntax.paths.len == 0 {
+                    self.syntax.remember(key, tokens)
+                } else {
+                    self.syntax.save(key, tokens)
+                }
+            }
+        }
+        self.parse_tokens(fid, tokens)
+    }
+
+    parse_tokens :: fn(self &Self, fid u32, tokens &TokenStream) {
+        db := &self.nexus
         span := profile.enter(Phase.frontend_parse)
         parser := Parser.new(
             db
-            &self.tokens
+            tokens
             &db.hir
             fid
             id_none()
             0
-            (self.tokens.count() as u32) - 1
+            (tokens.count() as u32) - 1
         )
         parse_file(&parser)
         parser.env.destroy()

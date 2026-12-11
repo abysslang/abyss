@@ -1,0 +1,154 @@
+Arena :: @import("std/allocator").Arena
+File :: @import("std/fs").File
+String :: @import("std/string").String
+Function :: @import("pods/keel/ir").Function
+opt :: @import("pods/keel/opt/pipeline")
+Workspace :: @import("pods/keel/opt/workspace").Workspace
+record :: @import("./record")
+Reader :: record.Reader
+vector :: record.vector
+
+Part :: struct {
+    input, output Str
+}
+
+Bodies :: struct {
+    arena    Arena
+    scratch  Arena
+    path     Str
+    previous HashMap(u64, Part)
+    next     HashMap(u64, Part)
+    bytes    u64
+    dirty    bool
+
+    new :: fn(path Str) Self {
+        .{
+            arena: Arena.new(4096)
+            scratch: Arena.new(4096)
+            path: path
+            previous: HashMap(u64, Part).new()
+            next: HashMap(u64, Part).new()
+            bytes: 0
+            dirty: false
+        }
+    }
+
+    load :: fn(self &Self) {
+        data := File.read_to_string(&self.arena, self.path).unwrap_or(Str.empty())
+        reader := Reader.open(data)
+        while reader.valid and not reader.done() {
+            input := reader.field()
+            output := reader.field()
+            if reader.valid and input.len != 0 and output.len != 0 {
+                self.previous.insert(record.digest(input), .{ input: input, output: output })
+            }
+        }
+    }
+
+    save :: fn(self &Self) {
+        if not self.dirty or self.next.len == 0 { ret }
+        self.scratch.reset()
+        out := String.new(&self.scratch)
+        out.reserve(self.bytes)
+        index: u64 = 0
+        while index < self.next.cap {
+            if self.next.occupied[index] {
+                part := self.next.values[index]
+                record.field(&out, part.input)
+                record.field(&out, part.output)
+            }
+            index = index + 1
+        }
+        File.write_string(self.path, record.seal(&out))
+    }
+
+    destroy :: fn(self &Self) {
+        self.previous.destroy()
+        self.next.destroy()
+        self.scratch.destroy()
+        self.arena.destroy()
+    }
+
+    interface :: fn(self &Self) opt.LocalCache {
+        .{ context: self as &u8, optimize: optimize }
+    }
+}
+
+optimize :: fn(context &u8, body &Function, pointer_bytes u32, ws &Workspace) {
+    cache := context as &Bodies
+    cache.scratch.reset()
+    input := String.new(&cache.scratch)
+    record.word(&input, pointer_bytes as u64)
+    record.word(&input, body.current as u64)
+    record.word(&input, body.fold_on_emit as u64)
+    codec(body, &input, null())
+    bytes := input.as_str()
+    hash := record.digest(bytes)
+    part := cache.next.get(hash)
+    if part == null() or not part.input.eq(bytes) {
+        part = cache.previous.get(hash)
+    }
+    if part != null() and part.input.eq(bytes) and restore(body, part.output) {
+        remember(cache, hash, *part)
+        ret
+    }
+    opt.optimize_body(body, pointer_bytes, ws, true)
+    if cache.bytes + bytes.len >= 32 * 1024 * 1024 { ret }
+    output := String.new(&cache.scratch)
+    record.word(&output, body.current as u64)
+    record.word(&output, body.fold_on_emit as u64)
+    codec(body, &output, null())
+    if cache.bytes + bytes.len + output.len >= 32 * 1024 * 1024 { ret }
+    cache.dirty = true
+    remember(
+        cache
+        hash
+        .{
+            input: String.of(Str, &cache.arena, bytes).as_str()
+            output: String.of(Str, &cache.arena, output.as_str()).as_str()
+        }
+    )
+}
+
+remember :: fn(cache &Bodies, hash u64, part Part) {
+    if cache.next.get(hash) != null() or
+        cache.bytes + part.input.len + part.output.len >= 32 * 1024 * 1024 { ret }
+    cache.next.insert(hash, part)
+    cache.bytes = cache.bytes + part.input.len + part.output.len
+}
+
+restore :: fn(body &Function, bytes Str) bool {
+    reader: Reader = .{ bytes: bytes, index: 0, valid: true }
+    saved := Function.new()
+    saved.current = reader.word() as @typeof(saved.current)
+    saved.fold_on_emit = reader.word() != 0
+    codec(&saved, null(), &reader)
+    if not reader.done() {
+        saved.destroy()
+        ret false
+    }
+    body.destroy()
+    *body = saved
+    true
+}
+
+codec :: fn(body &Function, out &String, read &Reader) {
+    graph := &body.graph
+    vector(&graph.ops, out, read)
+    vector(&graph.words, out, read)
+    vector(&graph.results, out, read)
+    vector(&graph.types, out, read)
+    vector(&graph.defs, out, read)
+    vector(&graph.param_start, out, read)
+    vector(&graph.param_count, out, read)
+    vector(&graph.param_space, out, read)
+    vector(&graph.params, out, read)
+    vector(&graph.targets, out, read)
+    vector(&graph.arg_start, out, read)
+    vector(&graph.arg_count, out, read)
+    vector(&graph.arg_space, out, read)
+    vector(&graph.uses.heads, out, read)
+    vector(&graph.uses.links, out, read)
+    vector(&body.layout.blocks, out, read)
+    vector(&body.layout.links, out, read)
+}

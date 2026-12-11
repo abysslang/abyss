@@ -22,6 +22,11 @@ Level :: enum u8 {
     o3
 }
 
+LocalCache :: struct {
+    context  &u8
+    optimize &fn(&u8, &ir.Function, u32, &Workspace)
+}
+
 ValueKey :: struct {
     left, right u32
     op          Op
@@ -155,9 +160,13 @@ run :: fn(program &Program, pointer_bytes u32) {
 }
 
 run_level :: fn(program &Program, pointer_bytes u32, level Level) {
+    run_cached(program, pointer_bytes, level, null())
+}
+
+run_cached :: fn(program &Program, pointer_bytes u32, level Level, cache &LocalCache) {
     if level == Level.o0 { ret }
     timing := profile.enter(Phase.backend_optimize)
-    run_impl(program, pointer_bytes, level)
+    run_impl(program, pointer_bytes, level, cache)
     profile.leave(timing)
 }
 
@@ -177,10 +186,14 @@ optimize_body :: fn(body &ir.Function, pointer_bytes u32, ws &Workspace, do_mem2
     }
 }
 
-run_impl :: fn(program &Program, pointer_bytes u32, level Level) {
+run_impl :: fn(program &Program, pointer_bytes u32, level Level, cache &LocalCache) {
     ws := Workspace.new()
     for body in program.functions.iter_ref() {
-        optimize_body(body, pointer_bytes, &ws, true)
+        if cache != null() and body.graph.ops.len >= 64 {
+            cache.optimize(cache.context, body, pointer_bytes, &ws)
+        } else {
+            optimize_body(body, pointer_bytes, &ws, true)
+        }
     }
     inlined := Vec(bool).new()
     if level != Level.o1 and inline.run_program(program, &inlined, level == Level.o3) {

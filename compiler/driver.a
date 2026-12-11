@@ -13,6 +13,13 @@ jit_symbols :: @import("compiler/air/host/jit_symbols")
 jit :: @import("pods/keel/target/jit")
 profile :: @import("pods/keel/profile")
 cli :: @import("./cli")
+build_cache :: @import("./incremental/build")
+record :: @import("./incremental/record")
+Syntax :: @import("./incremental/syntax").Syntax
+Inputs :: @import("./incremental/inputs").Inputs
+Bodies :: @import("./incremental/bodies").Bodies
+LocalCache :: @import("pods/keel/opt/pipeline").LocalCache
+String :: @import("std/string").String
 Phase :: profile.Phase
 
 system_malloc :: extern "malloc" fn(size u64) &u8
@@ -41,6 +48,25 @@ Entry :: &fn() i32
 report_profile :: fn(arena &Arena) {
     profile.stop()
     profile.report(arena)
+}
+
+cache_settings :: fn(arena &Arena, config &cli.Config) Str {
+    settings := String.new(arena)
+    record.field(&settings, config.source.text)
+    record.word(&settings, config.target_os() as u64)
+    record.word(&settings, config.target_arch() as u64)
+    record.word(&settings, config.level() as u64)
+    record.word(&settings, config.emit_object as u64)
+    record.word(&settings, config.hosted as u64)
+    record.word(&settings, config.library as u64)
+    record.word(&settings, config.imports.len)
+    for dir in config.imports { record.field(&settings, dir) }
+    record.word(&settings, config.maps.len)
+    for mapping in config.maps {
+        record.field(&settings, mapping.0)
+        record.field(&settings, mapping.1)
+    }
+    settings.as_str()
 }
 
 run_jit :: fn(arena &Arena, program &Program, has_result bool) i32 {
@@ -106,8 +132,31 @@ Driver :: struct {
         }
         source := input.unwrap()
         profile.leave(read)
+        cache := build_cache.Cache.disabled()
+        if self.config.incremental {
+            cache = build_cache.Cache.open(self.arena, cache_settings(self.arena, &self.config))
+            if cache.root.len != 0 {
+                scratch := Arena.new(4096)
+                cached := cache.load(&scratch, source)
+                if cached.is_some() {
+                    fs.write_file(self.config.output.text.ptr, cached.unwrap())
+                    scratch.destroy()
+                    report_profile(self.arena)
+                    ret
+                }
+                scratch.destroy()
+            }
+        }
+        syntax: Syntax
+        inputs: Inputs
         setup := profile.enter(Phase.driver_setup)
         eng := Engine.new(self.arena)
+        if cache.root.len != 0 {
+            syntax = Syntax.new(cache.syntax)
+            inputs = Inputs.new(false)
+            eng.syntax = &syntax
+            eng.nexus.inputs = &inputs
+        }
         eng.nexus.target_os = self.config.target_os()
         eng.nexus.target_arch = self.config.target_arch()
         for dir in self.config.imports { eng.nexus.import_dirs.push(dir) }
@@ -136,6 +185,14 @@ Driver :: struct {
             ret
         }
 
+        bodies: Bodies
+        local: LocalCache
+        if cache.root.len != 0 and self.config.level() as u8 != 0 {
+            bodies = Bodies.new(cache.bodies)
+            bodies.load()
+            local = bodies.interface()
+            eng.nexus.local_cache = &local
+        }
         program := air.lower_level(
             &eng.nexus
             self.arena
@@ -188,6 +245,15 @@ Driver :: struct {
         }
         write := profile.enter(Phase.driver_write)
         fs.write_file(self.config.output.text.ptr, output)
+        if cache.root.len != 0 {
+            cache.save(source, output, &inputs)
+            if eng.nexus.local_cache != null() {
+                bodies.save()
+                bodies.destroy()
+            }
+            syntax.destroy()
+            inputs.destroy()
+        }
         profile.leave(write)
         cleanup := profile.enter(Phase.driver_cleanup)
         program.destroy()
