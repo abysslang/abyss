@@ -90,6 +90,17 @@ excerpt :: fn(out &String, item Diagnostic, source Str, color bool) {
     }
 }
 
+format_message :: fn(out &String, item Diagnostic, store &types.TypeStorage) {
+    out.append(item.message)
+    if item.detail.len != 0 { out.append(": ").append(item.detail) }
+    if item.kind == Kind.mismatch {
+        store.format_type(out, item.expected, false)
+        out.append("' with '")
+        store.format_type(out, item.actual, false)
+        out.append("'")
+    }
+}
+
 render :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.TypeStorage) {
     if items.len == 0 { ret }
     arena := Arena.new(4096)
@@ -106,14 +117,8 @@ render :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.Ty
         if color { out.append("\033[1;31m") }
         out.append(label)
         if color { out.append("\033[0m") }
-        out.append(" ").append(item.message)
-        if item.detail.len != 0 { out.append(": ").append(item.detail) }
-        if item.kind == Kind.mismatch {
-            store.format_type(&out, item.expected, false)
-            out.append("' with '")
-            store.format_type(&out, item.actual, false)
-            out.append("'")
-        }
+        out.append(" ")
+        format_message(&out, item, store)
         out.push_char('\n')
         if (item.file as u64) < paths.len {
             source := sources.get(item.file as u64)

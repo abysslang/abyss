@@ -25,12 +25,14 @@ Engine :: struct {
     arena         &Arena
     tokens        TokenStream
     splice_tokens TokenStream
+    overlays      Slice(modules.SourceOverlay)
     new :: fn(arena &Arena) Self {
         res: Self = .{
             nexus: Nexus.new()
             arena: arena
             tokens: TokenStream.new()
             splice_tokens: TokenStream.new()
+            overlays: Slice(modules.SourceOverlay).empty()
         }
         res.nexus.init_tuple_names()
         res
@@ -66,7 +68,15 @@ Engine :: struct {
     load_module :: fn(self &Self, fid u32, site Span, base, path Str) u32 {
         count := self.nexus.file_paths.len as u32
         span := profile.enter(Phase.frontend_modules)
-        module := modules.resolve_module(&self.nexus, self.arena, fid, site, base, path)
+        module := modules.resolve_module(
+            &self.nexus
+            self.arena
+            fid
+            site
+            base
+            path
+            self.overlays
+        )
         profile.leave(span)
         if module == count {
             self.parse_module(module)

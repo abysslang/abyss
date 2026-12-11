@@ -20,28 +20,76 @@ JsonVal :: struct {
     int_val  i64
     keys     Vec(Str)
     vals     Vec(JsonVal)
+    destroy :: fn(self &Self) {
+        for value in self.vals { value.destroy() }
+        self.keys.destroy()
+        self.vals.destroy()
+    }
+
     null :: fn() Self {
-        .{ kind: JsonKind.null_val, str_val: Str.empty(), bool_val: false, int_val: 0, keys: Vec(Str).new(), vals: Vec(JsonVal).new() }
+        .{
+            kind: JsonKind.null_val
+            str_val: Str.empty()
+            bool_val: false
+            int_val: 0
+            keys: Vec(Str).new()
+            vals: Vec(JsonVal).new()
+        }
     }
 
     from_bool :: fn(v bool) Self {
-        .{ kind: JsonKind.bool_val, str_val: Str.empty(), bool_val: v, int_val: 0, keys: Vec(Str).new(), vals: Vec(JsonVal).new() }
+        .{
+            kind: JsonKind.bool_val
+            str_val: Str.empty()
+            bool_val: v
+            int_val: 0
+            keys: Vec(Str).new()
+            vals: Vec(JsonVal).new()
+        }
     }
 
     from_num :: fn(v i64) Self {
-        .{ kind: JsonKind.num_val, str_val: Str.empty(), bool_val: false, int_val: v, keys: Vec(Str).new(), vals: Vec(JsonVal).new() }
+        .{
+            kind: JsonKind.num_val
+            str_val: Str.empty()
+            bool_val: false
+            int_val: v
+            keys: Vec(Str).new()
+            vals: Vec(JsonVal).new()
+        }
     }
 
     from_str :: fn(v Str) Self {
-        .{ kind: JsonKind.str_val, str_val: v, bool_val: false, int_val: 0, keys: Vec(Str).new(), vals: Vec(JsonVal).new() }
+        .{
+            kind: JsonKind.str_val
+            str_val: v
+            bool_val: false
+            int_val: 0
+            keys: Vec(Str).new()
+            vals: Vec(JsonVal).new()
+        }
     }
 
     from_arr :: fn(items Vec(JsonVal)) Self {
-        .{ kind: JsonKind.arr_val, str_val: Str.empty(), bool_val: false, int_val: 0, keys: Vec(Str).new(), vals: items }
+        .{
+            kind: JsonKind.arr_val
+            str_val: Str.empty()
+            bool_val: false
+            int_val: 0
+            keys: Vec(Str).new()
+            vals: items
+        }
     }
 
     from_obj :: fn(keys Vec(Str), vals Vec(JsonVal)) Self {
-        .{ kind: JsonKind.obj_val, str_val: Str.empty(), bool_val: false, int_val: 0, keys: keys, vals: vals }
+        .{
+            kind: JsonKind.obj_val
+            str_val: Str.empty()
+            bool_val: false
+            int_val: 0
+            keys: keys
+            vals: vals
+        }
     }
 
     get :: fn(self &Self, key Str) Maybe(JsonVal) {
@@ -96,8 +144,9 @@ JsonParser :: struct {
     src    Str
     cursor u64
     arena  &Arena
+    depth  u32
     new :: fn(arena &Arena, src Str) Self {
-        .{ src: src, cursor: 0, arena: arena }
+        .{ src: src, cursor: 0, arena: arena, depth: 0 }
     }
 
     peek :: fn(self &Self) u8 {
@@ -137,52 +186,86 @@ JsonParser :: struct {
             c := self.bump()
             if c == ('"' as u8) {
                 ret Maybe(Str).some(buf.as_str())
-            } else if c == ('\\' as u8) {
-                if self.cursor < self.src.len {
-                    esc := self.bump()
-                    if esc == ('n' as u8) {
-                        buf.push_char(10 as u8)
-                    } else if esc == ('t' as u8) {
-                        buf.push_char(9 as u8)
-                    } else if esc == ('r' as u8) {
-                        buf.push_char(13 as u8)
-                    } else {
-                        buf.push_char(esc)
+            } else if c == '\\' {
+                esc := self.bump()
+                if esc == 'u' {
+                    high := self.hex_quad()
+                    if high > 0xffff { break }
+                    cp := high
+                    if high >= 0xd800 and high <= 0xdbff {
+                        if self.bump() != '\\' or self.bump() != 'u' { break }
+                        low := self.hex_quad()
+                        if low < 0xdc00 or low > 0xdfff { break }
+                        cp = 0x10000 + ((high - 0xd800) << 10) + low - 0xdc00
+                    } else if high >= 0xdc00 and high <= 0xdfff {
+                        break
                     }
+                    buf.push_codepoint(cp)
+                } else if esc == 'n' or esc == 'r' or esc == 't' or esc == 'b' or esc == 'f' {
+                    byte: u8 = if esc == 'n' { 10 } else if esc == 'r' { 13 } else if esc == 't' {
+                        9
+                    } else if esc == 'b' { 8 } else { 12 }
+                    buf.push_char(byte)
+                } else if esc == '"' or esc == '\\' or esc == '/' {
+                    buf.push_char(esc)
+                } else {
+                    break
                 }
             } else {
+                if c < 32 { break }
                 buf.push_char(c)
             }
         }
         Maybe(Str).none()
     }
 
+    hex_quad :: fn(self &Self) u32 {
+        result: u32 = 0
+        for _ in Range.new(0, 4) {
+            byte := self.bump()
+            nibble := hex_digit(byte)
+            if nibble > 15 { ret 0x10000 }
+            result = result * 16 + nibble
+        }
+        result
+    }
+
     parse_number :: fn(self &Self) Maybe(JsonVal) {
-        self.skip_ws()
-        neg := false
-        if self.peek() == ('-' as u8) {
-            neg = true
-            self.bump()
-        }
-        val: i64 = 0
-        has_digits := false
-        while self.cursor < self.src.len {
-            c := self.peek()
-            if (c >= ('0' as u8)) and (c <= ('9' as u8)) {
-                val = val * 10 + ((c - ('0' as u8)) as i64)
-                has_digits = true
-                self.bump()
+        start := self.cursor
+        negative := self.peek() == '-'
+        if negative { self.bump() }
+        first := self.peek()
+        if not is_digit(first) { ret Maybe(JsonVal).none() }
+        magnitude: u64 = 0
+        limit := 0x7fffffffffffffff as u64 + (if negative { 1 } else { 0 })
+        fits := true
+        while is_digit(self.peek()) {
+            digit := (self.bump() - '0') as u64
+            if magnitude > (limit - digit) / 10 {
+                fits = false
             } else {
-                break
+                magnitude = magnitude * 10 + digit
             }
+            if first == '0' { break }
         }
-        if not has_digits {
-            ret Maybe(JsonVal).none()
+        integral := true
+        if self.peek() == '.' {
+            integral = false
+            self.bump()
+            if not is_digit(self.peek()) { ret Maybe(JsonVal).none() }
+            while is_digit(self.peek()) { self.bump() }
         }
-        if neg {
-            val = 0 - val
+        if self.peek() == 'e' or self.peek() == 'E' {
+            integral = false
+            self.bump()
+            if self.peek() == '+' or self.peek() == '-' { self.bump() }
+            if not is_digit(self.peek()) { ret Maybe(JsonVal).none() }
+            while is_digit(self.peek()) { self.bump() }
         }
-        Maybe(JsonVal).some(JsonVal.from_num(val))
+        bits := if negative { (0 as u64) - magnitude } else { magnitude }
+        value := JsonVal.from_num(if integral and fits { bits as i64 } else { 0 })
+        value.str_val = self.src.sub(start, self.cursor - start)
+        Maybe(JsonVal).some(value)
     }
 
     parse_array :: fn(self &Self) Maybe(JsonVal) {
@@ -191,12 +274,12 @@ JsonParser :: struct {
             ret Maybe(JsonVal).none()
         }
         items := Vec(JsonVal).new()
+        self.skip_ws()
+        if self.peek() == ']' {
+            self.bump()
+            ret Maybe(JsonVal).some(JsonVal.from_arr(items))
+        }
         while self.cursor < self.src.len {
-            self.skip_ws()
-            if self.peek() == (']' as u8) {
-                self.bump()
-                ret Maybe(JsonVal).some(JsonVal.from_arr(items))
-            }
             opt := self.parse_value()
             if opt.is_none() {
                 break
@@ -212,6 +295,8 @@ JsonParser :: struct {
                 break
             }
         }
+        for item in items { item.destroy() }
+        items.destroy()
         Maybe(JsonVal).none()
     }
 
@@ -222,12 +307,12 @@ JsonParser :: struct {
         }
         keys := Vec(Str).new()
         vals := Vec(JsonVal).new()
+        self.skip_ws()
+        if self.peek() == '}' {
+            self.bump()
+            ret Maybe(JsonVal).some(JsonVal.from_obj(keys, vals))
+        }
         while self.cursor < self.src.len {
-            self.skip_ws()
-            if self.peek() == ('}' as u8) {
-                self.bump()
-                ret Maybe(JsonVal).some(JsonVal.from_obj(keys, vals))
-            }
             key_opt := self.parse_string()
             if key_opt.is_none() {
                 break
@@ -253,10 +338,21 @@ JsonParser :: struct {
                 break
             }
         }
+        for value in vals { value.destroy() }
+        keys.destroy()
+        vals.destroy()
         Maybe(JsonVal).none()
     }
 
     parse_value :: fn(self &Self) Maybe(JsonVal) {
+        if self.depth == 128 { ret Maybe(JsonVal).none() }
+        self.depth = self.depth + 1
+        value := self.parse_atom()
+        self.depth = self.depth - 1
+        value
+    }
+
+    parse_atom :: fn(self &Self) Maybe(JsonVal) {
         self.skip_ws()
         c := self.peek()
         if c == ('{' as u8) {
@@ -272,11 +368,13 @@ JsonParser :: struct {
             if (self.cursor + 4 <= self.src.len) and self.src.sub(self.cursor, 4).eq("true") {
                 self.cursor = self.cursor + 4
                 ret Maybe(JsonVal).some(JsonVal.from_bool(true))
-            } else if (self.cursor + 5 <= self.src.len) and self.src.sub(self.cursor, 5).eq("false") {
+            } else if (self.cursor + 5 <= self.src.len) and
+                self.src.sub(self.cursor, 5).eq("false") {
                 self.cursor = self.cursor + 5
                 ret Maybe(JsonVal).some(JsonVal.from_bool(false))
             }
-        } else if (c == ('n' as u8)) and (self.cursor + 4 <= self.src.len) and self.src.sub(self.cursor, 4).eq("null") {
+        } else if (c == ('n' as u8)) and (self.cursor + 4 <= self.src.len) and
+            self.src.sub(self.cursor, 4).eq("null") {
             self.cursor = self.cursor + 4
             ret Maybe(JsonVal).some(JsonVal.null())
         } else if ((c >= ('0' as u8)) and (c <= ('9' as u8))) or (c == ('-' as u8)) {
@@ -288,5 +386,41 @@ JsonParser :: struct {
 
 parse_json :: fn(arena &Arena, src Str) Maybe(JsonVal) {
     p := JsonParser.new(arena, src)
-    p.parse_value()
+    result := p.parse_value()
+    p.skip_ws()
+    if result.is_some() and p.cursor != src.len {
+        value := result.unwrap()
+        value.destroy()
+        ret Maybe(JsonVal).none()
+    }
+    result
+}
+
+hex_digit :: fn(byte u8) u32 {
+    if byte >= '0' and byte <= '9' { ret (byte - '0') as u32 }
+    lower := byte | 32
+    if lower >= 'a' and lower <= 'f' { ret (lower - 'a') as u32 + 10 }
+    16
+}
+
+is_digit :: fn(byte u8) bool {
+    byte >= '0' and byte <= '9'
+}
+
+write_string :: fn(out &String, value Str) {
+    digits := "0123456789abcdef"
+    out.push_char('"')
+    for byte in Slice(u8).new(value.ptr, value.len) {
+        if byte == '"' or byte == '\\' {
+            out.push_char('\\')
+            out.push_char(byte)
+        } else if byte < 32 {
+            out.append("\\u00")
+            out.push_char(digits.ptr[(byte >> 4) as u64])
+            out.push_char(digits.ptr[(byte & 15) as u64])
+        } else {
+            out.push_char(byte)
+        }
+    }
+    out.push_char('"')
 }

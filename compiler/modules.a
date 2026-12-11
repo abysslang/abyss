@@ -159,10 +159,20 @@ file_key :: fn(db &nexus.Nexus, arena &Arena, path Str) u32 {
     db.interner.intern(if path.starts_with("../") { Path.normalize(arena, full) } else { full })
 }
 
-load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str) u32 {
+SourceOverlay :: struct {
+    path, source Str
+}
+
+load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str, overlays Slice(SourceOverlay)) u32 {
     key := file_key(db, arena, path)
     known := db.find_file_id(key)
     if known != id_none() { ret known }
+    if overlays.len != 0 {
+        full := if Path.is_absolute(path) { path } else { Path.join(arena, db.cwd, path) }
+        for overlay in overlays {
+            if overlay.path.eq(full) { ret db.add_file(path, overlay.source, key) }
+        }
+    }
     source := try_load_source(db, arena, path)
     if source.ptr == null() { ret id_none() }
     db.add_file(path, source, key)
@@ -174,6 +184,7 @@ resolve_module :: fn(
     fid u32
     site nexus.Span
     base, request Str
+    overlays Slice(SourceOverlay)
 ) u32 {
     if request.len == 0 {
         ret import_error(db, fid, site, "empty module path", request)
@@ -218,7 +229,7 @@ resolve_module :: fn(
     }
     for candidate in .[ direct, folder ] {
         if candidate.len == 0 { cont }
-        loaded := load_candidate(db, arena, candidate)
+        loaded := load_candidate(db, arena, candidate, overlays)
         if loaded == id_none() and not relative and not Path.is_absolute(candidate) and
             not is_embedded_path(candidate) {
             for dir in db.import_dirs {
@@ -226,6 +237,7 @@ resolve_module :: fn(
                     db
                     arena
                     Path.normalize(arena, Path.join(arena, dir, candidate))
+                    overlays
                 )
                 if loaded != id_none() { break }
             }
