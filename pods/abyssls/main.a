@@ -1,0 +1,49 @@
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+sys :: @import("std/sys")
+json :: @import("../json")
+stdio :: @import("./stdio")
+transport :: @import("./transport")
+Server :: @import("./server").Server
+
+main :: fn() i32 {
+    if Env.args_len() > 1 {
+        arg := Str.of(Env.arg(1))
+        if Env.args_len() == 2 and (arg.eq("--help") or arg.eq("-h")) {
+            print("Usage: abyssls [--stdio]")
+            print("Run the Abyss language server over standard input and output.")
+            ret 0
+        }
+        if Env.args_len() != 2 or not arg.eq("--stdio") {
+            sys.write_stderr("abyssls: expected --stdio or --help\n")
+            ret 1
+        }
+    }
+    fd := stdio.open_output()
+    stdin := stdio.open_input()
+    if fd < 0 or stdin < 0 {
+        sys.write_stderr("abyssls: cannot open stdio transport\n")
+        ret 1
+    }
+    input_arena := Arena.new(8192)
+    input := transport.Input.new(&input_arena, stdin)
+    server := Server.new(fd)
+    while server.state < 3 {
+        arena := Arena.new(4096)
+        frame := input.read(&arena)
+        if frame.is_none() { arena.destroy(), break }
+        parsed := json.parse_json(&arena, frame.unwrap())
+        if parsed.is_some() {
+            request := parsed.unwrap()
+            server.receive(&arena, request)
+            request.destroy()
+        } else {
+            server.error(&arena, json.JsonVal.null(), -32700, "Parse error")
+        }
+        arena.destroy()
+    }
+    state := server.state
+    server.destroy()
+    input_arena.destroy()
+    if state == 2 or state == 3 { 0 } else { 1 }
+}

@@ -1,0 +1,42 @@
+dup :: extern "_dup" fn(fd i32) i32
+dup2 :: extern "_dup2" fn(source, target i32) i32
+setmode :: extern "_setmode" fn(fd, mode i32) i32
+write_fd :: extern "_write" fn(fd i32, data &u8, size u32) i32
+read_fd :: extern "_read" fn(fd i32, data &u8, size u32) i32
+open_fd :: extern "_open" fn(path &u8, flags, mode i32) i32
+close_fd :: extern "_close" fn(fd i32) i32
+get_handle :: extern "GetStdHandle" fn(kind u32) &u8
+set_handle :: extern "SetStdHandle" fn(kind u32, handle &u8) i32
+binary_mode :: 0x8000
+
+open_output :: fn() i32 {
+    fd := dup(1)
+    if fd < 0 or setmode(fd, binary_mode) < 0 or dup2(2, 1) < 0 {
+        ret -1
+    }
+    if set_handle(-11 as u32, get_handle(-12 as u32)) == 0 { ret -1 }
+    fd
+}
+
+open_input :: fn() i32 {
+    fd := dup(0)
+    empty := open_fd(c"NUL", binary_mode, 0)
+    if fd < 0 or empty < 0 or setmode(fd, binary_mode) < 0 or dup2(empty, 0) < 0 { ret -1 }
+    close_fd(empty)
+    if set_handle(-10 as u32, null()) == 0 { ret -1 }
+    fd
+}
+
+read :: fn(fd i32, data &u8, size u64) i64 {
+    read_fd(fd, data, size as u32) as i64
+}
+
+write :: fn(fd i32, text Str) bool {
+    done: u64 = 0
+    while done < text.len {
+        count := write_fd(fd, text.ptr + done, (text.len - done) as u32)
+        if count <= 0 { ret false }
+        done = done + count as u64
+    }
+    true
+}

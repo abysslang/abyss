@@ -1,0 +1,370 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+Path :: @import("std/path").Path
+compiler :: @import("../../compiler/engine")
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+modules :: @import("../../compiler/modules")
+analysis :: @import("./analysis")
+source :: @import("./source")
+transport :: @import("./transport")
+json :: @import("../json")
+Json :: json.JsonVal
+nil :: Json.null
+
+field :: fn(value Json, key Str) Json { value.get(key).unwrap_or(nil()) }
+string :: fn(value Json, key Str) Str { value.get_str(key).unwrap_or(Str.empty()) }
+
+copy :: fn(arena &Arena, text Str) Str { String.of(Str, arena, text).as_str() }
+
+Document :: struct {
+    arena   Arena
+    uri     Str
+    file    modules.SourceOverlay
+    version Maybe(u64)
+
+    new :: fn(uri, path, text Str, version Json) Self {
+        arena := Arena.new(4096)
+        name := copy(&arena, uri)
+        file: modules.SourceOverlay = .{ path: copy(&arena, path), source: copy(&arena, text) }
+        .{
+            arena: arena
+            uri: name
+            file: file
+            version: source.number(version)
+        }
+    }
+}
+
+Publication :: struct {
+    uri     Str
+    version Maybe(u64)
+    items   Vec(Str)
+}
+
+Server :: struct {
+    fd          i32
+    state       u8
+    settings    Arena
+    imports     Vec(Str)
+    maps        Vec((Str, Str))
+    documents   Vec(Document)
+    published   Vec(Str)
+    publication Arena
+
+    new :: fn(fd i32) Self {
+        .{
+            fd: fd
+            state: 0
+            settings: Arena.new(4096)
+            imports: Vec(Str).new()
+            maps: Vec((Str, Str)).new()
+            documents: Vec(Document).new()
+            published: Vec(Str).new()
+            publication: Arena.new(4096)
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        for doc in self.documents { doc.arena.destroy() }
+        self.documents.destroy()
+        self.imports.destroy()
+        self.maps.destroy()
+        self.published.destroy()
+        self.publication.destroy()
+        self.settings.destroy()
+    }
+
+    document :: fn(self &Self, uri Str) Maybe(u64) {
+        index: u64 = 0
+        for doc in self.documents {
+            if doc.uri.eq(uri) { ret Maybe(u64).some(index) }
+            index = index + 1
+        }
+        Maybe(u64).none()
+    }
+
+    overlays :: fn(self &Self) Vec(modules.SourceOverlay) {
+        files := Vec(modules.SourceOverlay).with_cap(self.documents.len)
+        for doc in self.documents { files.push(doc.file) }
+        files
+    }
+
+    options :: fn(self &Self) analysis.Options {
+        .{ imports: self.imports.as_slice(), maps: self.maps.as_slice() }
+    }
+
+    configure :: fn(self &Self, params Json) {
+        root := source.uri_path(&self.settings, string(params, "rootUri"))
+        options := field(params, "initializationOptions")
+        paths := field(options, "importPaths")
+        for path in paths.vals {
+            if paths.kind == json.JsonKind.arr_val and path.kind == json.JsonKind.str_val {
+                self.imports.push(setting_path(&self.settings, root, path.str_val))
+            }
+        }
+        mappings := field(options, "moduleMappings")
+        if mappings.kind == json.JsonKind.obj_val {
+            index: u64 = 0
+            for key in mappings.keys {
+                path := mappings.vals.get(index)
+                if path.kind == json.JsonKind.str_val {
+                    self.maps.push(
+                        .(
+                            copy(&self.settings, key)
+                            setting_path(&self.settings, root, path.str_val)
+                        )
+                    )
+                }
+                index = index + 1
+            }
+        }
+    }
+
+    publish :: fn(self &Self, arena &Arena, bucket Publication) {
+        response := String.new(arena)
+        response.append(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
+        )
+        json.write_string(&response, bucket.uri)
+        if bucket.version.is_some() {
+            response.append(",\"version\":").append_u64(bucket.version.unwrap())
+        }
+        response.append(",\"diagnostics\":[")
+        separator := ""
+        for item in bucket.items {
+            response.append(separator).append(item)
+            separator = ","
+        }
+        response.append("]}}")
+        transport.send(self.fd, arena, response.as_str())
+    }
+
+    refresh :: fn(self &Self, arena &Arena) {
+        files := self.overlays()
+        batches := Vec(Publication).new()
+        for doc in self.documents {
+            batches.push(.{ uri: doc.uri, version: doc.version, items: Vec(Str).new() })
+        }
+        for doc in self.documents {
+            scratch := Arena.new(65536)
+            engine := compiler.Engine.new(&scratch)
+            fid := analysis.analyze(&engine, files.as_slice(), doc.file, self.options())
+            db := &engine.nexus
+            for item in db.diagnostics {
+                if item.file >= db.file_paths.len as u32 { cont }
+                uri := if item.file == fid { doc.uri } else {
+                    diagnostic_uri(arena, db, item.file, &self.documents)
+                }
+                if uri.len == 0 { cont }
+                bucket := publication_for(&batches, uri)
+                value := String.new(arena)
+                analysis.diagnostic(&value, arena, db, item)
+                rendered := value.as_str()
+                if not contains(bucket.items.as_slice(), rendered) { bucket.items.push(rendered) }
+            }
+            engine.destroy()
+            scratch.destroy()
+        }
+        files.destroy()
+        for uri in self.published {
+            present := false
+            for bucket in batches {
+                if bucket.uri.eq(uri) { present = true, break }
+            }
+            if not present {
+                self.publish(
+                    arena
+                    .{ uri: uri, version: Maybe(u64).none(), items: Vec(Str).new() }
+                )
+            }
+        }
+        self.published.clear()
+        self.publication.destroy()
+        self.publication = Arena.new(4096)
+        for bucket in batches {
+            self.publish(arena, bucket)
+            self.published.push(copy(&self.publication, bucket.uri))
+            bucket.items.destroy()
+        }
+        batches.destroy()
+    }
+
+    edit :: fn(self &Self, arena &Arena, method Str, params Json) {
+        ref := field(params, "textDocument")
+        uri := string(ref, "uri")
+        existing := self.document(uri)
+        if method.eq("textDocument/didOpen") {
+            path := source.uri_path(arena, uri)
+            text := ref.get_str("text")
+            if path.len == 0 or text.is_none() or existing.is_some() { ret }
+            self.documents.push(Document.new(uri, path, text.unwrap(), field(ref, "version")))
+        } else {
+            if existing.is_none() { ret }
+            index := existing.unwrap()
+            if method.eq("textDocument/didClose") {
+                removed := self.documents.swap_remove(index)
+                removed.arena.destroy()
+            } else {
+                changes := field(params, "contentChanges")
+                doc := self.documents.get(index)
+                version := field(ref, "version")
+                if changes.kind != json.JsonKind.arr_val or changes.vals.len == 0 or
+                    (
+                        source.number(version).is_some() and doc.version.is_some() and
+                            (version.int_val as u64) <= doc.version.unwrap()
+                    ) {
+                    ret
+                }
+                change := changes.vals.last()
+                if change.get("range").is_some() { ret }
+                text := change.get_str("text")
+                if text.is_none() { ret }
+                self.documents.set(
+                    index
+                    Document.new(doc.uri, doc.file.path, text.unwrap(), version)
+                )
+                doc.arena.destroy()
+            }
+        }
+        self.refresh(arena)
+    }
+
+    query :: fn(self &Self, out &String, arena &Arena, method Str, params Json) {
+        index := self.document(string(field(params, "textDocument"), "uri"))
+        if index.is_none() { out.append("null"), ret }
+        doc := self.documents.get(index.unwrap())
+        outline := method.eq("textDocument/documentSymbol")
+        offset: u64 = 0
+        if not outline {
+            pos := field(params, "position")
+            line := source.number(field(pos, "line"))
+            col := source.number(field(pos, "character"))
+            if line.is_none() or col.is_none() { out.append("null"), ret }
+            found := source.position_offset(doc.file.source, line.unwrap(), col.unwrap())
+            if found.is_none() { out.append("null"), ret }
+            offset = found.unwrap()
+        }
+        files := self.overlays()
+        engine := compiler.Engine.new(arena)
+        fid := analysis.analyze(&engine, files.as_slice(), doc.file, self.options())
+        db := &engine.nexus
+        if outline {
+            analysis.symbols(out, db, fid)
+        } else if method.eq("textDocument/definition") {
+            analysis.definition(out, arena, db, fid, offset)
+        } else {
+            analysis.hover(out, arena, db, fid, offset)
+        }
+        engine.destroy()
+        files.destroy()
+    }
+
+    receive :: fn(self &Self, arena &Arena, event Json) {
+        identifier := event.get("id")
+        id := identifier.unwrap_or(nil())
+        method := string(event, "method")
+        params := field(event, "params")
+        if not string(event, "jsonrpc").eq("2.0") or method.len == 0 or
+            (
+                id.kind != json.JsonKind.str_val and id.kind != json.JsonKind.num_val and
+                    id.kind != json.JsonKind.null_val
+            ) {
+            self.error(arena, nil(), -32600, "Invalid Request")
+            ret
+        }
+        if method.eq("exit") {
+            self.state = if self.state == 2 { 3 } else { 4 }
+            ret
+        }
+        if identifier.is_none() {
+            if self.state == 1 and
+                (
+                    method.eq("textDocument/didOpen") or method.eq("textDocument/didChange") or
+                        method.eq("textDocument/didClose")
+                ) {
+                self.edit(arena, method, params)
+            }
+            ret
+        }
+        body := String.new(arena)
+        if method.eq("initialize") and self.state == 0 {
+            self.configure(params)
+            self.state = 1
+            body.append(
+                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"abyssls\"}}"
+            )
+        } else if self.state == 0 {
+            self.error(arena, id, -32002, "Server not initialized")
+            ret
+        } else if self.state != 1 or method.eq("initialize") {
+            self.error(arena, id, -32600, "Invalid Request")
+            ret
+        } else if method.eq("shutdown") {
+            self.state = 2
+            body.append("null")
+        } else if method.eq("textDocument/definition") or method.eq("textDocument/hover") or
+            method.eq("textDocument/documentSymbol") {
+            self.query(&body, arena, method, params)
+        } else {
+            self.error(arena, id, -32601, "Method not found")
+            ret
+        }
+        self.reply(arena, id, "result", body.as_str())
+    }
+
+    reply :: fn(self &Self, arena &Arena, id Json, name, value Str) {
+        response := String.new(arena)
+        response.append("{\"jsonrpc\":\"2.0\",\"id\":")
+        match id.kind {
+            num_val { response.push_str(id.str_val) }
+            str_val { json.write_string(&response, id.str_val) }
+            else { response.push_str("null") }
+        }
+        response.append(",")
+        json.write_string(&response, name)
+        response.append(":").append(value).append("}")
+        transport.send(self.fd, arena, response.as_str())
+    }
+
+    error :: fn(self &Self, arena &Arena, id Json, code i32, message Str) {
+        body := String.new(arena)
+        body.append("{\"code\":-").append_u32((-code) as u32).append(",\"message\":")
+        json.write_string(&body, message)
+        body.push_char('}')
+        self.reply(arena, id, "error", body.as_str())
+    }
+}
+
+setting_path :: fn(arena &Arena, root, path Str) Str {
+    full := if Path.is_absolute(path) { path } else { Path.join(arena, root, path) }
+    copy(arena, Path.normalize(arena, full))
+}
+
+publication_for :: fn(batches &Vec(Publication), uri Str) &Publication {
+    index: u64 = 0
+    while index < batches.len {
+        bucket := batches.ptr_at(index)
+        if bucket.uri.eq(uri) { ret bucket }
+        index = index + 1
+    }
+    batches.push(.{ uri: uri, version: Maybe(u64).none(), items: Vec(Str).new() })
+    batches.ptr_at(index)
+}
+
+diagnostic_uri :: fn(arena &Arena, db &Nexus, file u32, docs &Vec(Document)) Str {
+    path := source.disk_path(arena, db.cwd, db.get_file_path(file), db.get_file_source(file))
+    if path.len == 0 { ret Str.empty() }
+    for doc in docs {
+        if doc.file.path.eq(path) { ret doc.uri }
+    }
+    uri := String.new(arena)
+    source.file_uri(&uri, path)
+    uri.as_str().sub(1, uri.len - 2)
+}
+
+contains :: fn(items Slice(Str), value Str) bool {
+    for item in items {
+        if item.eq(value) { ret true }
+    }
+    false
+}

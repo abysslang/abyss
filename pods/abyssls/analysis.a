@@ -1,0 +1,161 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+compiler :: @import("../../compiler/engine")
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+diagnostics :: @import("../../compiler/diagnostics")
+modules :: @import("../../compiler/modules")
+hir :: @import("../../compiler/hir")
+types :: @import("../../compiler/types")
+source :: @import("./source")
+json :: @import("../json")
+
+Options :: struct {
+    imports Slice(Str)
+    maps    Slice((Str, Str))
+}
+
+analyze :: fn(
+    engine &compiler.Engine
+    files Slice(modules.SourceOverlay)
+    file modules.SourceOverlay
+    options Options
+) u32 {
+    engine.overlays = files
+    engine.nexus.native_output = true
+    for path in options.imports { engine.nexus.import_dirs.push(path) }
+    for map in options.maps {
+        engine.nexus.map_keys.push(map.0)
+        engine.nexus.map_values.push(map.1)
+    }
+    fid := engine.add_file(file.path, file.source)
+    main := engine.nexus.interner.intern("main")
+    engine.build_entry(fid, engine.nexus.find_local_symbol(fid, main) != hir.hir_none())
+    fid
+}
+
+node_at :: fn(db &Nexus, file u32, offset u64) u32 {
+    best := hir.hir_none()
+    length := hir.hir_none()
+    node: u32 = 0
+    while node < db.hir.len() {
+        if db.get_hir_file(node) == file {
+            kind := db.hir.kind(node)
+            span := db.get_hir_span(node)
+            if kind == hir.hir_kind.member { span = db.get_hir_span(db.hir.rhs(node)) }
+            if (kind == hir.hir_kind.ident or kind == hir.hir_kind.member) and
+                span.start as u64 <= offset and
+                offset < span.end as u64 and
+                (span.end - span.start <= length) and
+                (db.get_hir_symbol(node) != hir.hir_none() or has_type(db, node)) {
+                best = node
+                length = span.end - span.start
+            }
+        }
+        node = node + 1
+    }
+    best
+}
+
+has_type :: fn(db &Nexus, node u32) bool {
+    kind := db.get_node_type(node)
+    kind != types.ty_id_none() and kind != types.ty_id_error()
+}
+
+definition :: fn(out &String, arena &Arena, db &Nexus, file u32, offset u64) {
+    node := node_at(db, file, offset)
+    if node != hir.hir_none() {
+        symbol := db.resolve_sym(db.get_hir_symbol(node))
+        decl := declaration_name(db, symbol)
+        target_file := db.get_hir_file(decl)
+        if target_file != hir.hir_none() {
+            text := db.get_file_source(target_file)
+            path := source.disk_path(arena, db.cwd, db.get_file_path(target_file), text)
+            if path.len != 0 {
+                span := db.get_hir_span(decl)
+                out.append("{\"uri\":")
+                source.file_uri(out, path)
+                out.append(",\"range\":")
+                source.range(out, text, span.start, span.end)
+                out.push_char('}')
+                ret
+            }
+        }
+    }
+    out.append("null")
+}
+
+hover :: fn(out &String, arena &Arena, db &Nexus, file u32, offset u64) {
+    node := node_at(db, file, offset)
+    if node == hir.hir_none() or not has_type(db, node) {
+        out.append("null")
+        ret
+    }
+    ty := db.get_node_type(node)
+    if ty == types.ty_id_type() {
+        concrete := db.get_const_type(node)
+        if concrete != types.ty_id_none() and concrete != types.ty_id_error() { ty = concrete }
+    }
+    description := String.new(arena)
+    db.types.format_type(&description, ty, false)
+    out.append("{\"contents\":{\"kind\":\"plaintext\",\"value\":")
+    json.write_string(out, description.as_str())
+    out.append("}}")
+}
+
+symbols :: fn(out &String, db &Nexus, file u32) {
+    out.push_char('[')
+    first := true
+    text := db.get_file_source(file)
+    symbol: u32 = 0
+    while symbol < db.sym_count() {
+        current := symbol
+        symbol = symbol + 1
+        if db.sym_file(current) != file or db.sym_tok_start(current) == hir.hir_none() { cont }
+        node := db.get_sym_hir(current)
+        if node == hir.hir_none() or db.hir.kind(node) == hir.hir_kind.error { cont }
+        last := db.sym_hir_end(current)
+        if last == hir.hir_none() or last == 0 { cont }
+        name_span := db.get_hir_span(declaration_name(db, current))
+        full := db.get_hir_span(last - 1)
+        symbol_kind: u32 = if db.get_fn_node(current) != hir.hir_none() { 12 } else {
+            type_id := db.get_const_type(node)
+            match db.types.kind(type_id) {
+                nominal { 23 }
+                enum_ { 10 }
+                else { if db.is_sym_const(current) { 14 } else { 13 } }
+            }
+        }
+        if not first { out.push_char(',') }
+        first = false
+        out.append("{\"name\":")
+        json.write_string(out, db.interner.get(db.sym_name(current)))
+        out.append(",\"kind\":").append_u32(symbol_kind).append(",\"range\":")
+        source.range(
+            out
+            text
+            name_span.start
+            if full.end >= name_span.end { full.end } else { name_span.end }
+        )
+        out.append(",\"selectionRange\":")
+        source.range(out, text, name_span.start, name_span.end)
+        out.push_char('}')
+    }
+    out.push_char(']')
+}
+
+declaration_name :: fn(db &Nexus, symbol u32) u32 {
+    start := db.sym_hir_start(symbol)
+    if start != hir.hir_none() and db.hir.kind(start) == hir.hir_kind.ident { ret start }
+    db.get_sym_hir(symbol)
+}
+
+diagnostic :: fn(out &String, arena &Arena, db &Nexus, item diagnostics.Diagnostic) {
+    text := db.get_file_source(item.file)
+    out.append("{\"range\":")
+    source.range(out, text, item.start, item.end)
+    out.append(",\"severity\":1,\"source\":\"abyssc\",\"message\":")
+    message := String.new(arena)
+    diagnostics.format_message(&message, item, &db.types)
+    json.write_string(out, message.as_str())
+    out.push_char('}')
+}

@@ -1,0 +1,148 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+Path :: @import("std/path").Path
+Env :: @import("std/env").Env
+fs :: @import("std/fs")
+target :: @import("core/target")
+json :: @import("../json")
+
+position_offset :: fn(text Str, line, column u64) Maybe(u64) {
+    offset: u64 = 0
+    remaining := line
+    while remaining > 0 and offset < text.len {
+        byte := text.ptr[offset]
+        offset = offset + 1
+        if byte == '\r' or byte == '\n' {
+            if byte == '\r' and offset < text.len and text.ptr[offset] == '\n' {
+                offset = offset + 1
+            }
+            remaining = remaining - 1
+        }
+    }
+    if remaining > 0 { ret Maybe(u64).none() }
+    units: u64 = 0
+    while units < column and offset < text.len {
+        byte := text.ptr[offset]
+        if byte == '\r' or byte == '\n' { break }
+        units = units + utf16_units(byte)
+        offset = offset + 1
+        while offset < text.len and (text.ptr[offset] & 0xc0) == 0x80 {
+            offset = offset + 1
+        }
+    }
+    if units == column { ret Maybe(u64).some(offset) }
+    Maybe(u64).none()
+}
+
+utf16_units :: fn(byte u8) u64 {
+    if byte >= 0xf0 { 2 } else if (byte & 0xc0) == 0x80 { 0 } else { 1 }
+}
+
+position :: fn(out &String, text Str, offset u32) {
+    stop := if offset as u64 > text.len { text.len } else { offset as u64 }
+    line: u64 = 0
+    column: u64 = 0
+    cursor: u64 = 0
+    while cursor < stop {
+        byte := text.ptr[cursor]
+        cursor = cursor + 1
+        if byte == '\r' or byte == '\n' {
+            if byte == '\r' and cursor < stop and text.ptr[cursor] == '\n' {
+                cursor = cursor + 1
+            }
+            line = line + 1
+            column = 0
+        } else {
+            column = column + utf16_units(byte)
+        }
+    }
+    out.append("{\"line\":").append_u64(line).append(",\"character\":").append_u64(column).append(
+        "}"
+    )
+}
+
+range :: fn(out &String, text Str, first, last u32) {
+    out.append("{\"start\":")
+    position(out, text, first)
+    out.append(",\"end\":")
+    position(out, text, last)
+    out.push_char('}')
+}
+
+uri_path :: fn(arena &Arena, uri Str) Str {
+    if not uri.starts_with("file://") { ret Str.empty() }
+    path := uri.sub(7, uri.len - 7)
+    if path.starts_with("localhost/") { path = path.sub(9, path.len - 9) }
+    if not path.starts_with("/") { ret Str.empty() }
+    decoded := String.new(arena)
+    index: u64 = 0
+    while index < path.len {
+        byte := path.ptr[index]
+        if byte == '%' {
+            if index + 2 >= path.len { ret Str.empty() }
+            high := json.hex_digit(path.ptr[index + 1])
+            low := json.hex_digit(path.ptr[index + 2])
+            if high > 15 or low > 15 { ret Str.empty() }
+            byte = (high * 16 + low) as u8
+            index = index + 2
+        }
+        if byte == 0 { ret Str.empty() }
+        decoded.push_char(byte)
+        index = index + 1
+    }
+    raw := decoded.as_str()
+    if target.target_os == target.Os.windows and raw.len >= 3 and raw.ptr[2] == ':' {
+        raw = raw.sub(1, raw.len - 1)
+    }
+    Path.normalize(arena, raw)
+}
+
+file_uri :: fn(out &String, path Str) {
+    out.append("\"file://")
+    if not path.starts_with("/") { out.push_char('/') }
+    digits := "0123456789ABCDEF"
+    for byte in Slice(u8).new(path.ptr, path.len) {
+        if (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or json.is_digit(byte) or
+            byte == '/' or
+            byte == ':' or
+            byte == '.' or
+            byte == '-' or
+            byte == '_' or
+            byte == '~' {
+            out.push_char(byte)
+        } else {
+            out.push_char('%')
+            out.push_char(digits.ptr[(byte >> 4) as u64])
+            out.push_char(digits.ptr[(byte & 15) as u64])
+        }
+    }
+    out.push_char('"')
+}
+
+number :: fn(value json.JsonVal) Maybe(u64) {
+    digits := value.str_val
+    if value.kind != json.JsonKind.num_val or digits.len == 0 or digits.len > 10 {
+        ret Maybe(u64).none()
+    }
+    for byte in Slice(u8).new(digits.ptr, digits.len) {
+        if not json.is_digit(byte) { ret Maybe(u64).none() }
+    }
+    result := value.int_val as u64
+    if result > 2147483647 { ret Maybe(u64).none() }
+    Maybe(u64).some(result)
+}
+
+disk_path :: fn(arena &Arena, cwd, path, text Str) Str {
+    if Path.is_absolute(path) { ret path }
+    if path.starts_with("std/") or path.starts_with("core/") {
+        dev := Str.of(Env.get(c"ABYSS_DEV"))
+        for root in .[ dev, Env.abyss_home(arena), cwd ] {
+            if root.len == 0 { cont }
+            full := Path.join(arena, root, Path.join(arena, "pods", path))
+            data := fs.File.read_to_string(arena, full)
+            if data.is_some() and data.unwrap().eq(text) { ret full }
+        }
+        ret Str.empty()
+    }
+    Path.normalize(arena, Path.join(arena, cwd, path))
+}

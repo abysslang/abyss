@@ -1,0 +1,26 @@
+sys :: @import("std/sys")
+
+dup :: extern fn(fd i32) i32
+dup2 :: extern fn(source, target i32) i32
+
+open_output :: fn() i32 {
+    fd := dup(1)
+    if fd < 0 or dup2(2, 1) < 0 { ret -1 }
+    fd
+}
+
+open_input :: fn() i32 {
+    fd := dup(0)
+    empty := sys.open_handle(c"/dev/null", sys.OpenMode.parse(c"r").unwrap()) as i32
+    if fd < 0 or empty < 0 or dup2(empty, 0) < 0 { ret -1 }
+    sys.close_handle(empty as i64)
+    fd
+}
+
+read :: fn(fd i32, data &u8, size u64) i64 {
+    sys.read_handle(fd as i64, data, size)
+}
+
+write :: fn(fd i32, text Str) bool {
+    sys.write_all(fd as i64, text.ptr, text.len) == text.len
+}

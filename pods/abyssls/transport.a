@@ -1,0 +1,102 @@
+sys :: @import("std/sys")
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+json :: @import("../json")
+stdio :: @import("./stdio")
+
+max_body :: 16 * 1024 * 1024
+
+Input :: struct {
+    fd         i32
+    data       &u8
+    start, end u64
+
+    new :: fn(arena &Arena, fd i32) Self { .{ fd: fd, data: arena.alloc(8192), start: 0, end: 0 } }
+
+    fill :: fn(self &Self) bool {
+        if self.start < self.end { ret true }
+        got := stdio.read(self.fd, self.data, 8192)
+        if got <= 0 { ret false }
+        self.start = 0
+        self.end = got as u64
+        true
+    }
+
+    line :: fn(self &Self, line &String) bool {
+        line.len = 0
+        while line.len < 8192 and self.fill() {
+            byte := self.data[self.start]
+            self.start = self.start + 1
+            if byte == '\n' {
+                if line.len == 0 or line.ptr[line.len - 1] != '\r' { ret false }
+                line.len = line.len - 1
+                ret true
+            }
+            line.push_char(byte)
+        }
+        false
+    }
+
+    read :: fn(self &Self, arena &Arena) Maybe(Str) {
+        header := String.new(arena)
+        length: u64 = 0
+        found := false
+        for _ in Range.new(0, 32) {
+            if not self.line(&header) { break }
+            if header.len == 0 {
+                if not found { break }
+                bytes := arena.alloc(length + 1)
+                done: u64 = 0
+                while done < length {
+                    if not self.fill() { ret Maybe(Str).none() }
+                    available := self.end - self.start
+                    count := if available < length - done { available } else { length - done }
+                    @memcpy(bytes + done, &self.data[self.start], count)
+                    done = done + count
+                    self.start = self.start + count
+                }
+                ret Maybe(Str).some(Str.new(bytes, length))
+            }
+            text := header.as_str()
+            at: u64 = 0
+            while at < text.len and text.ptr[at] != ':' { at = at + 1 }
+            if at == text.len { break }
+            key := text.sub(0, at)
+            if not is_length(key) { cont }
+            start := at + 1
+            end := text.len
+            while start < end and whitespace(text.ptr[start]) { start = start + 1 }
+            while end > start and whitespace(text.ptr[end - 1]) { end = end - 1 }
+            value := text.sub(start, end - start)
+            if found or value.len == 0 or value.len > 8 { break }
+            for byte in Slice(u8).new(value.ptr, value.len) {
+                if not json.is_digit(byte) { ret Maybe(Str).none() }
+                length = length * 10 + (byte - '0') as u64
+            }
+            if length > max_body { break }
+            found = true
+        }
+        Maybe(Str).none()
+    }
+}
+
+whitespace :: fn(byte u8) bool { byte == ' ' or byte == '\t' }
+
+is_length :: fn(key Str) bool {
+    name := "content-length"
+    if key.len != name.len { ret false }
+    index: u64 = 0
+    while index < key.len {
+        if (key.ptr[index] | 32) != name.ptr[index] { ret false }
+        index = index + 1
+    }
+    true
+}
+
+send :: fn(fd i32, arena &Arena, body Str) {
+    header := String.new(arena)
+    header.append("Content-Length: ").append_u64(body.len).append("\r\n\r\n")
+    if not stdio.write(fd, header.as_str()) or not stdio.write(fd, body) {
+        sys.exit_process(1)
+    }
+}
