@@ -56,6 +56,43 @@ def run(server, root, requests, status=0):
     return list(messages(process.stdout)), process.stderr
 
 
+def generic_hover(server, root):
+    source = root / "types.a"
+    uri = source.as_uri()
+    text = """Box :: fn(T type, N u64) type {
+    struct { value T }
+}
+
+main :: fn() i32 {
+    values := Vec(i32).new()
+    nested := Vec(Vec(i32)).new()
+    flags := Vec().new()
+    box: Box(i32, 4096) = .{ value: 0 }
+    flags.push(true)
+    values.destroy()
+    nested.destroy()
+    flags.destroy()
+    0
+}
+"""
+    source.write_text(text, encoding="utf-8")
+    requests = [message("initialize", {"rootUri": root.as_uri()}, 0), message("initialized"), opened(uri, text)]
+    expected = {"values": "Vec(i32)", "nested": "Vec(Vec(i32))", "flags": "Vec(bool)", "box": "Box(i32, 4096)"}
+    lines = text.splitlines()
+    for name in expected:
+        line = next(index for index, line in enumerate(lines) if line.startswith(f"    {name} ") or line.startswith(f"    {name}:"))
+        requests.append(lookup("hover", uri, name, line, lines[line].index(name)))
+    requests.extend([message("shutdown", request=1), message("exit")])
+    events, _ = run(server, root, requests)
+    for event in events:
+        if event.get("method") == "textDocument/publishDiagnostics":
+            assert not event["params"]["diagnostics"], event
+    replies = {event["id"]: event["result"] for event in events if event.get("id") in expected}
+    assert replies.keys() == expected.keys(), replies
+    for name, spelling in expected.items():
+        assert replies[name] == {"contents": {"kind": "plaintext", "value": spelling}}, (name, replies[name])
+
+
 def main(server, compiler):
     with tempfile.TemporaryDirectory(prefix="abyssls ") as tmp:
         root = Path(tmp)
@@ -125,6 +162,7 @@ def main(server, compiler):
         assert not dep_reports[-1]["diagnostics"]
         assert b"compiler output" in stderr, stderr
         run(server, root, [message("exit")], status=1)
+        generic_hover(server, root)
 
 
 if __name__ == "__main__":
