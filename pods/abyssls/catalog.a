@@ -1,0 +1,262 @@
+Arena :: @import("std/allocator").Arena
+Ascii :: @import("std/ascii").Ascii
+Env :: @import("std/env").Env
+fs :: @import("std/fs")
+Path :: @import("std/path").Path
+String :: @import("std/string").String
+compiler :: @import("../../compiler/engine")
+modules :: @import("../../compiler/modules")
+hir :: @import("../../compiler/hir")
+completion :: @import("./completion")
+json :: @import("../json")
+
+Candidate :: struct {
+    name, path, file Str
+    kind             u32
+    library          bool
+}
+
+Catalog :: struct {
+    memory Arena
+    items  Vec(Candidate)
+    ready  bool
+
+    new :: fn() Self {
+        .{ memory: Arena.new(16384), items: Vec(Candidate).new(), ready: false }
+    }
+
+    destroy :: fn(self &Self) {
+        self.items.destroy()
+        self.memory.destroy()
+    }
+
+    clear :: fn(self &Self) {
+        self.items.clear()
+        self.memory.reset()
+        self.ready = false
+    }
+
+    index :: fn(self &Self, root, cwd Str, imports Slice(Str), maps Slice((Str, Str))) {
+        if self.ready { ret }
+        self.ready = true
+        scratch := Arena.new(32768)
+        engine := compiler.Engine.new(&scratch)
+        if root.len != 0 {
+            self.walk(&engine, root, "", false, 0)
+        }
+        for path in imports {
+            if not path.eq(root) { self.walk(&engine, path, "", false, 0) }
+        }
+        for mapping in maps {
+            full := Path.ensure_ext(&scratch, mapping.1, ".a")
+            if fs.File.exists(full) {
+                self.disk(&engine, full, mapping.0, false)
+            } else {
+                nested := Path.join(
+                    &scratch
+                    mapping.1
+                    Path.ensure_ext(&scratch, Path.base(mapping.1), ".a")
+                )
+                if fs.File.exists(nested) { self.disk(&engine, nested, mapping.0, false) }
+                self.walk(&engine, mapping.1, mapping.0, false, 0)
+            }
+        }
+        for library in .[ "std", "core" ] {
+            for base in .[ Str.of(Env.get(c"ABYSS_DEV")), cwd, Env.abyss_home(&scratch) ] {
+                if base.len == 0 { cont }
+                path := Path.join(&scratch, base, Path.join(&scratch, "pods", library))
+                if fs.Dir.exists(fs.to_cstr(&scratch, path)) {
+                    self.walk(&engine, path, library, true, 0)
+                    break
+                }
+            }
+        }
+        engine.destroy()
+        scratch.destroy()
+    }
+
+    disk :: fn(self &Self, engine &compiler.Engine, file, path Str, library bool) {
+        text := fs.File.read_to_string(engine.arena, file)
+        if text.is_some() { self.add(engine, file, path, text.unwrap(), library) }
+    }
+
+    add :: fn(self &Self, engine &compiler.Engine, file, path, text Str, library bool) {
+        if path.eq("std/prelude") or path.eq("core/prelude") { ret }
+        file = owned(&self.memory, file)
+        path = owned(&self.memory, path)
+        basename := Path.base(path)
+        if basename.ends_with(".a") { basename = basename.sub(0, basename.len - 2) }
+        if identifier(basename) {
+            self.items.push(.{ name: basename, path: path, file: file, kind: 9, library: library })
+        }
+        db := &engine.nexus
+        first := db.sym_count()
+        fid := db.add_file(file, text, db.interner.intern(file))
+        engine.parse_module(fid)
+        for index in Range.new(first as i32, db.sym_count() as i32) {
+            id := index as u32
+            if db.sym_tok_start(id) == hir.hir_none() { cont }
+            binding := db.sym_hir_end(id)
+            if binding == hir.hir_none() or binding == 0 { cont }
+            node := binding - 1
+            if db.hir.kind(node) == hir.hir_kind.error { cont }
+            value := db.hir.extra(node)
+            if value == hir.hir_none() or value >= db.hir.len() { cont }
+            kind: u32 = match db.hir.kind(value) {
+                function { 3 }
+                struct_, nominal_tuple { 22 }
+                enum_ { 13 }
+                else { if db.is_sym_const(id) { 21 } else { 6 } }
+            }
+            name := db.interner.get(db.sym_name(id))
+            if name.eq("main") or not identifier(name) { cont }
+            self.items.push(
+                .{
+                    name: owned(&self.memory, name)
+                    path: path
+                    file: file
+                    kind: kind
+                    library: library
+                }
+            )
+        }
+    }
+
+    walk :: fn(self &Self, engine &compiler.Engine, dir, prefix Str, library bool, depth u32) {
+        if depth >= 32 { ret }
+        scratch := Arena.new(8192)
+        opened := fs.Dir.open(fs.to_cstr(&scratch, dir))
+        if opened.is_some() {
+            entries := opened.unwrap()
+            for entry in entries {
+                name := entry.name
+                if excluded(name) { cont }
+                full := Path.join(&scratch, dir, name)
+                if entry.is_dir() {
+                    if not library and prefix.eq("pods") and (name.eq("std") or name.eq("core")) {
+                        cont
+                    }
+                    self.walk(engine, full, Path.join(&scratch, prefix, name), library, depth + 1)
+                } else if entry.is_file() and name.ends_with(".a") {
+                    if contains_dot(name.sub(0, name.len - 2)) { cont }
+                    path := module_path(&scratch, prefix, name, dir)
+                    self.disk(engine, full, path, library)
+                }
+            }
+            entries.close()
+        }
+        scratch.destroy()
+    }
+}
+
+excluded :: fn(name Str) bool {
+    name.starts_with(".") or name.eq("tmp") or name.eq("build") or name.eq("dist") or
+        name.eq("node_modules") or
+        name.eq("vendor")
+}
+
+identifier :: fn(name Str) bool {
+    if name.len == 0 or not Ascii.is_alpha(name.ptr[0]) { ret false }
+    for byte in Slice(u8).new(name.ptr, name.len) {
+        if not Ascii.is_alphanumeric(byte) { ret false }
+    }
+    true
+}
+
+contains_dot :: fn(name Str) bool {
+    for byte in name { if byte == '.' { ret true } }
+    false
+}
+
+module_path :: fn(arena &Arena, prefix, file, dir Str) Str {
+    stem := file.sub(0, file.len - 2)
+    if prefix.len != 0 and Path.base(prefix).eq(stem) and
+        not fs.File.exists(Path.ensure_ext(arena, dir, ".a")) {
+        ret prefix
+    }
+    Path.join(arena, prefix, stem)
+}
+
+owned :: fn(arena &Arena, value Str) Str { String.of(Str, arena, value).as_str() }
+
+skip :: fn(file, current Str, overlays Slice(modules.SourceOverlay)) bool {
+    if file.eq(current) { ret true }
+    for overlay in overlays {
+        if overlay.path.eq(file) { ret true }
+    }
+    false
+}
+
+offer :: fn(
+    items &completion.Items
+    arena &Arena
+    candidates Slice(Candidate)
+    overlays Slice(modules.SourceOverlay)
+    current, namespace Str
+) {
+    for item in candidates {
+        if not item.name.starts_with(items.cursor.prefix) or skip(item.file, current, overlays) {
+            cont
+        }
+        if namespace.len != 0 {
+            if item.kind == 9 or not Path.base(item.path).eq(namespace) { cont }
+        } else {
+            name := items.keys.intern(item.name)
+            if items.occupied.contains(name) or (item.library and items.names.contains(name)) {
+                cont
+            }
+        }
+        edit := String.new(arena)
+        edit.append(if namespace.len != 0 { namespace } else { item.name }).append(" :: @import(")
+        json.write_string(&edit, item.path)
+        edit.push_char(')')
+        if namespace.len == 0 and item.kind != 9 { edit.append(".").append(item.name) }
+        edit.append(if has_crlf(items.text) { "\r\n" } else { "\n" })
+        key := String.new(arena)
+        key.append(edit.as_str()).append(item.name)
+        if not items.imports.insert(items.keys.intern(key.as_str())) { cont }
+        items.item(item.name, item.kind, item.path, edit.as_str())
+    }
+}
+
+has_crlf :: fn(text Str) bool {
+    for byte in text {
+        if byte == '\n' { ret false }
+        if byte == '\r' { ret true }
+    }
+    false
+}
+
+open_files :: fn(
+    result &Catalog
+    arena &Arena
+    overlays Slice(modules.SourceOverlay)
+    root, current Str
+) {
+    if root.len == 0 { ret }
+    prefix := if root.ends_with("/") { root } else {
+        String.new(arena).append(root).append("/").as_str()
+    }
+    engine := compiler.Engine.new(arena)
+    for file in overlays {
+        if file.path.eq(current) or not file.path.starts_with(prefix) or
+            not file.path.ends_with(".a") {
+            cont
+        }
+        rel := file.path.sub(prefix.len, file.path.len - prefix.len)
+        library := rel.starts_with("pods/std/") or rel.starts_with("pods/core/")
+        path := if library {
+            rel.sub(5, rel.len - 5)
+        } else {
+            rel
+        }
+        result.add(
+            &engine
+            file.path
+            module_path(arena, Path.dir(path), Path.base(path), Path.dir(file.path))
+            file.source
+            library
+        )
+    }
+    engine.destroy()
+}

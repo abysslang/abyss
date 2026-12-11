@@ -1,0 +1,204 @@
+Arena :: @import("std/allocator").Arena
+Ascii :: @import("std/ascii").Ascii
+String :: @import("std/string").String
+Interner :: @import("std/interner").Interner
+nexus :: @import("../../compiler/nexus/nexus")
+hir :: @import("../../compiler/hir")
+types :: @import("../../compiler/types")
+functions :: @import("../../compiler/typer/fn")
+reflection :: @import("../../compiler/typer/reflection")
+source :: @import("./source")
+json :: @import("../json")
+
+Cursor :: struct {
+    first, last u64
+    prefix      Str
+    member      bool
+
+    at :: fn(text Str, offset u64) Self {
+        first := offset
+        last := offset
+        while first > 0 and Ascii.is_alphanumeric(text.ptr[first - 1]) { first -= 1 }
+        while last < text.len and Ascii.is_alphanumeric(text.ptr[last]) { last += 1 }
+        dot := first
+        while dot > 0 and Ascii.is_whitespace(text.ptr[dot - 1]) { dot -= 1 }
+        .{
+            first: first
+            last: last
+            prefix: text.sub(first, offset - first)
+            member: dot > 0 and text.ptr[dot - 1] == '.'
+        }
+    }
+
+    probe_text :: fn(self &Self, arena &Arena, text Str) Str {
+        result := String.new(arena)
+        result.append(text.sub(0, self.first)).append("__abyssls_completion").append(
+            text.sub(self.last, text.len - self.last)
+        )
+        result.as_str()
+    }
+}
+
+Items :: struct {
+    out      &String
+    text     Str
+    cursor   Cursor
+    keys     Interner
+    names    HashSet(u32)
+    occupied HashSet(u32)
+    imports  HashSet(u32)
+    first    bool
+
+    start :: fn(out &String, text Str, cursor Cursor) Self {
+        out.push_char('[')
+        .{
+            out: out
+            text: text
+            cursor: cursor
+            keys: Interner.new()
+            names: HashSet(u32).new()
+            occupied: HashSet(u32).new()
+            imports: HashSet(u32).new()
+            first: true
+        }
+    }
+
+    finish :: fn(self &Self) {
+        self.out.push_char(']')
+        self.names.destroy()
+        self.occupied.destroy()
+        self.imports.destroy()
+        self.keys.destroy()
+    }
+
+    local :: fn(self &Self, name Str, kind u32, detail Str) {
+        if not name.starts_with(self.cursor.prefix) or
+            not self.names.insert(self.keys.intern(name)) { ret }
+        self.item(name, kind, detail, Str.empty())
+    }
+
+    item :: fn(self &Self, name Str, kind u32, detail, import_edit Str) {
+        out := self.out
+        if not self.first { out.push_char(',') }
+        self.first = false
+        out.append("{\"label\":")
+        json.write_string(out, name)
+        out.append(",\"kind\":").append_u32(kind).append(",\"detail\":")
+        json.write_string(out, detail)
+        out.append(",\"sortText\":")
+        out.append(
+            if import_edit.len == 0 { "\"0\"" } else if kind == 9 { "\"1\"" } else { "\"2\"" }
+        )
+        out.append(",\"textEdit\":{\"range\":")
+        source.range(out, self.text, self.cursor.first as u32, self.cursor.last as u32)
+        out.append(",\"newText\":")
+        json.write_string(out, name)
+        out.push_char('}')
+        if import_edit.len != 0 {
+            out.append(",\"additionalTextEdits\":[{\"range\":")
+            source.range(out, self.text, 0, 0)
+            out.append(",\"newText\":")
+            json.write_string(out, import_edit)
+            out.append("}]")
+        }
+        out.push_char('}')
+    }
+}
+
+type_detail :: fn(db &nexus.Nexus, ty u32) Str {
+    if ty == types.ty_id_none() or ty == types.ty_id_error() { ret Str.empty() }
+    reflection.reflection_name(db, ty)
+}
+
+symbol :: fn(items &Items, db &nexus.Nexus, id u32) {
+    name := db.interner.get(db.sym_name(id))
+    if not name.starts_with(items.cursor.prefix) or items.names.contains(items.keys.intern(name)) {
+        ret
+    }
+    target := db.resolve_sym(id)
+    node := db.get_sym_hir(target)
+    ty := db.get_node_type(node)
+    kind: u32 = if db.get_fn_node(target) != hir.hir_none() { 3 } else if ty == types.ty_id_type() {
+        if db.module_file(db.get_const_type(node)) != hir.hir_none() { 9 } else { 22 }
+    } else if db.is_sym_const(target) { 21 } else { 6 }
+    items.local(
+        name
+        kind
+        type_detail(db, if ty == types.ty_id_type() { db.get_const_type(node) } else { ty })
+    )
+}
+
+file_symbols :: fn(items &Items, db &nexus.Nexus, file u32) {
+    if file == hir.hir_none() { ret }
+    for index in Range.new(0, db.sym_count() as i32) {
+        id := index as u32
+        if db.sym_tok_start(id) != hir.hir_none() and db.sym_file(id) == file {
+            symbol(items, db, id)
+        }
+    }
+}
+
+scope :: fn(items &Items, db &nexus.Nexus, file u32, probe nexus.ScopeProbe) {
+    names := db.get_list(probe.scope)
+    index := names.len
+    while index > 0 {
+        index -= 1
+        symbol(items, db, names.get(index))
+    }
+    file_symbols(items, db, file)
+    for name in db.symbols {
+        if name.file == file and name.tok_start != hir.hir_none() {
+            items.occupied.insert(items.keys.intern(db.interner.get(name.name)))
+        }
+    }
+    for id in names { items.occupied.insert(items.keys.intern(db.interner.get(db.sym_name(id)))) }
+    file_symbols(items, db, db.core_prelude)
+    file_symbols(items, db, db.std_prelude)
+}
+
+receiver :: fn(db &nexus.Nexus, file, probe u32) u32 {
+    for index in Range.new((probe + 1) as i32, db.hir.len() as i32) {
+        node := index as u32
+        if db.get_hir_file(node) == file and db.hir.kind(node) == hir.hir_kind.member and
+            db.hir.rhs(node) == probe {
+            ret db.hir.lhs(node)
+        }
+    }
+    hir.hir_none()
+}
+
+members :: fn(items &Items, db &nexus.Nexus, node u32) {
+    if node == hir.hir_none() { ret }
+    module := db.module_receiver(node)
+    if module != hir.hir_none() { file_symbols(items, db, module), ret }
+    value_type := db.get_node_type(node)
+    is_type := value_type == types.ty_id_type()
+    ty := if is_type { db.get_const_type(node) } else { db.types.unwrap_ptr(value_type) }
+    kind := db.types.kind(ty)
+    if kind == types.TyKind.array and not is_type {
+        items.local("len", 5, "u64")
+        items.local("iter", 2, "")
+        items.local("iter_ref", 2, "")
+    }
+    if (kind == types.TyKind.struct_ or kind == types.TyKind.nominal) and not is_type {
+        fields := db.types.get_struct_fields(ty)
+        for field in fields.chunks(2) {
+            name := db.interner.get(field.get(0))
+            if name.starts_with(items.cursor.prefix) {
+                items.local(name, 5, type_detail(db, field.get(1)))
+            }
+        }
+    }
+    if kind == types.TyKind.enum_ and is_type {
+        for variant in db.types.enum_variants(ty).chunks(2) {
+            items.local(db.interner.get(variant.get(0)), 20, "")
+        }
+    }
+    for binding in db.type_members(ty) {
+        value := db.hir.extra(binding)
+        method := db.hir.kind(value) == hir.hir_kind.function
+        if method and functions.func_has_self(db, value) == is_type { cont }
+        name := db.interner.get(db.hir.lhs(db.hir.lhs(binding)))
+        items.local(name, if method { 2 } else { 21 }, "")
+    }
+}

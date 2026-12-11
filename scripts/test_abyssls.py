@@ -93,6 +93,99 @@ main :: fn() i32 {
         assert replies[name] == {"contents": {"kind": "plaintext", "value": spelling}}, (name, replies[name])
 
 
+def completions(server, compiler, root):
+    workspace = root / "workspace"
+    workspace.mkdir()
+    app = workspace / "main.a"
+    uri = app.as_uri()
+    (workspace / "first.a").write_text("print :: fn() i32 { 1 }\n", encoding="utf-8")
+    second = workspace / "second.a"
+    second.write_text("print :: fn() i32 { 2 }\n", encoding="utf-8")
+    fmt = workspace / "fmt"
+    fmt.mkdir()
+    (fmt / "fmt.a").write_text("format :: fn() i32 { 0 }\n", encoding="utf-8")
+    base = """lib :: @import("./first")
+Data :: struct {
+    count i32
+    read :: fn(self &Self) i32 { self.count }
+    make :: fn() Self { .{ count: 0 } }
+}
+run :: fn(parameter i32) i32 {
+    data := Data.make()
+    nearby: i32 = 1
+    { hidden := 2, hidden }
+    { nearby: bool = true, FRAGMENT }
+    future := 3
+    parameter + nearby + future
+}
+"""
+    cases = [
+        ("|", "scope"),
+        ("near|ZZ", "shadow"),
+        ("data.|", "members"),
+        ("data.re|mainder", "field_edit"),
+        ("Data.|", "static"),
+        ("lib.|", "module"),
+        ("pri|", "imports"),
+        ("fm|", "package"),
+        ("fmt.for|", "missing_module"),
+        ("st|", "stdlib"),
+        ("onl|", "overlay"),
+        ('"data.|"', "string"),
+        ("0 -- data.|", "comment"),
+    ]
+    requests = [
+        message("initialize", {"rootUri": workspace.as_uri()}, 0), message("initialized"),
+        opened(uri, base.replace("FRAGMENT", "0")),
+        opened(second.as_uri(), "print :: fn() i32 { 2 }\nonly_in_buffer :: fn() i32 { 3 }\n"),
+    ]
+    for index, (fragment, name) in enumerate(cases, 2):
+        line = next(index for index, line in enumerate(base.splitlines()) if "FRAGMENT" in line)
+        column = base.splitlines()[line].index("FRAGMENT") + fragment.index("|")
+        requests.extend([
+            changed(uri, index, base.replace("FRAGMENT", fragment.replace("|", ""))),
+            lookup("completion", uri, name, line, column),
+        ])
+    requests.extend([message("shutdown", request=1), message("exit")])
+    events, _ = run(server, workspace, requests)
+    replies = {event["id"]: event["result"] for event in events if isinstance(event.get("id"), str)}
+    assert replies.keys() == {name for _, name in cases}, replies
+    assert "." in next(event for event in events if event.get("id") == 0)["result"]["capabilities"]["completionProvider"]["triggerCharacters"]
+    items = {name: value["items"] for name, value in replies.items()}
+    labels = {name: {item["label"] for item in values} for name, values in items.items()}
+    assert {"parameter", "nearby", "data", "Data", "lib", "print"} <= labels["scope"], labels["scope"]
+    assert {"hidden", "future"}.isdisjoint(labels["scope"]), labels["scope"]
+    assert [item["detail"] for item in items["shadow"]] == ["bool"], items["shadow"]
+    assert labels["members"] == {"count", "read"}, items["members"]
+    assert labels["static"] == {"make"}, items["static"]
+    assert labels["module"] == {"print"}, items["module"]
+    assert labels["overlay"] == {"only_in_buffer"}, items["overlay"]
+    assert not items["string"] and not items["comment"]
+    edit = items["field_edit"][0]["textEdit"]
+    assert edit["newText"] == "read" and edit["range"]["end"]["character"] - edit["range"]["start"]["character"] == len("remainder"), edit
+
+    prints = [item for item in items["imports"] if item["label"] == "print"]
+    assert len(prints) == 3, prints
+    assert sum("additionalTextEdits" not in item for item in prints) == 1, prints
+    assert {item["detail"] for item in prints if "additionalTextEdits" in item} == {"first", "second"}, prints
+    choices = [
+        (next(item for item in prints if item["detail"] == "second"), 'print :: @import("second").print\n', "print()"),
+        (next(item for item in items["package"] if item["label"] == "fmt" and item["detail"] == "fmt"), 'fmt :: @import("fmt")\n', "fmt.format()"),
+        (next(item for item in items["missing_module"] if item["label"] == "format" and item["detail"] == "fmt"), 'fmt :: @import("fmt")\n', "fmt.format()"),
+        (next(item for item in items["stdlib"] if item["label"] == "std"), 'std :: @import("std")\n', "0"),
+    ]
+    for item, expected, expr in choices:
+        assert item["additionalTextEdits"] == [
+            {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": expected},
+        ], item
+        app.write_text(expected + f"main :: fn() i32 {{ {expr} }}\n", encoding="utf-8")
+        result = subprocess.run(
+            [compiler, "b", str(app), str(workspace / "app.c")],
+            cwd=workspace, capture_output=True, text=True, timeout=20,
+        )
+        assert result.returncode == 0, (expected, result.stderr)
+
+
 def main(server, compiler):
     with tempfile.TemporaryDirectory(prefix="abyssls ") as tmp:
         root = Path(tmp)
@@ -163,6 +256,7 @@ def main(server, compiler):
         assert b"compiler output" in stderr, stderr
         run(server, root, [message("exit")], status=1)
         generic_hover(server, root)
+        completions(server, compiler, root)
 
 
 if __name__ == "__main__":

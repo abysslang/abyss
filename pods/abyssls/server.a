@@ -2,9 +2,15 @@ Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 Path :: @import("std/path").Path
 compiler :: @import("../../compiler/engine")
-Nexus :: @import("../../compiler/nexus/nexus").Nexus
+nexus :: @import("../../compiler/nexus/nexus")
+Nexus :: nexus.Nexus
+ScopeProbe :: nexus.ScopeProbe
+hir_none :: @import("../../compiler/hir").hir_none
+hir :: @import("../../compiler/hir")
 modules :: @import("../../compiler/modules")
 analysis :: @import("./analysis")
+completion :: @import("./completion")
+catalog :: @import("./catalog")
 source :: @import("./source")
 transport :: @import("./transport")
 json :: @import("../json")
@@ -47,6 +53,8 @@ Server :: struct {
     settings    Arena
     imports     Vec(Str)
     maps        Vec((Str, Str))
+    root        Str
+    catalog     catalog.Catalog
     documents   Vec(Document)
     published   Vec(Str)
     publication Arena
@@ -58,6 +66,8 @@ Server :: struct {
             settings: Arena.new(4096)
             imports: Vec(Str).new()
             maps: Vec((Str, Str)).new()
+            root: Str.empty()
+            catalog: catalog.Catalog.new()
             documents: Vec(Document).new()
             published: Vec(Str).new()
             publication: Arena.new(4096)
@@ -69,6 +79,7 @@ Server :: struct {
         self.documents.destroy()
         self.imports.destroy()
         self.maps.destroy()
+        self.catalog.destroy()
         self.published.destroy()
         self.publication.destroy()
         self.settings.destroy()
@@ -95,6 +106,7 @@ Server :: struct {
 
     configure :: fn(self &Self, params Json) {
         root := source.uri_path(&self.settings, string(params, "rootUri"))
+        self.root = root
         options := field(params, "initializationOptions")
         paths := field(options, "importPaths")
         for path in paths.vals {
@@ -246,9 +258,23 @@ Server :: struct {
         }
         files := self.overlays()
         engine := compiler.Engine.new(arena)
-        fid := analysis.analyze(&engine, files.as_slice(), doc.file, self.options())
+        completing := method.eq("textDocument/completion")
+        cursor := completion.Cursor.at(doc.file.source, offset)
+        probe: ScopeProbe = .{
+            offset: cursor.first as u32
+            node: hir_none()
+            scope: 0
+        }
+        input := doc.file
+        if completing {
+            engine.nexus.scope_probe = &probe
+            input.source = cursor.probe_text(arena, input.source)
+        }
+        fid := analysis.analyze(&engine, files.as_slice(), input, self.options())
         db := &engine.nexus
-        if outline {
+        if completing {
+            self.complete(out, arena, db, fid, doc, cursor, probe, files.as_slice())
+        } else if outline {
             analysis.symbols(out, db, fid)
         } else if method.eq("textDocument/definition") {
             analysis.definition(out, arena, db, fid, offset)
@@ -257,6 +283,64 @@ Server :: struct {
         }
         engine.destroy()
         files.destroy()
+    }
+
+    complete :: fn(
+        self &Self
+        out &String
+        arena &Arena
+        db &Nexus
+        fid u32
+        doc Document
+        cursor completion.Cursor
+        probe ScopeProbe
+        files Slice(modules.SourceOverlay)
+    ) {
+        out.append("{\"isIncomplete\":").append(
+            if cursor.member { "false" } else { "true" }
+        ).append(",\"items\":")
+        items := completion.Items.start(out, doc.file.source, cursor)
+        if probe.node != hir_none() {
+            namespace := Str.empty()
+            if cursor.member {
+                node := completion.receiver(db, fid, probe.node)
+                completion.members(&items, db, node)
+                if node != hir_none() and db.hir.kind(node) == hir.hir_kind.ident and
+                    db.get_hir_symbol(node) == hir_none() {
+                    name := db.hir.lhs(node)
+                    if db.find_symbol(fid, name) == hir_none() {
+                        namespace = db.interner.get(name)
+                    }
+                }
+            } else {
+                completion.scope(&items, db, fid, probe)
+            }
+            if namespace.len != 0 or
+                (not cursor.member and cursor.prefix.len != 0 and cursor.first != 0) {
+                self.catalog.index(self.root, db.cwd, self.imports.as_slice(), self.maps.as_slice())
+                catalog.offer(
+                    &items
+                    arena
+                    self.catalog.items.as_slice()
+                    files
+                    doc.file.path
+                    namespace
+                )
+                opened := catalog.Catalog.new()
+                catalog.open_files(&opened, arena, files, self.root, doc.file.path)
+                catalog.offer(
+                    &items
+                    arena
+                    opened.items.as_slice()
+                    Slice(modules.SourceOverlay).empty()
+                    doc.file.path
+                    namespace
+                )
+                opened.destroy()
+            }
+        }
+        items.finish()
+        out.push_char('}')
     }
 
     receive :: fn(self &Self, arena &Arena, event Json) {
@@ -277,6 +361,7 @@ Server :: struct {
             ret
         }
         if identifier.is_none() {
+            if self.state == 1 and method.eq("textDocument/didSave") { self.catalog.clear() }
             if self.state == 1 and
                 (
                     method.eq("textDocument/didOpen") or method.eq("textDocument/didChange") or
@@ -291,7 +376,7 @@ Server :: struct {
             self.configure(params)
             self.state = 1
             body.append(
-                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"abyssls\"}}"
+                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"abyssls\"}}"
             )
         } else if self.state == 0 {
             self.error(arena, id, -32002, "Server not initialized")
@@ -303,7 +388,8 @@ Server :: struct {
             self.state = 2
             body.append("null")
         } else if method.eq("textDocument/definition") or method.eq("textDocument/hover") or
-            method.eq("textDocument/documentSymbol") {
+            method.eq("textDocument/documentSymbol") or
+            method.eq("textDocument/completion") {
             self.query(&body, arena, method, params)
         } else {
             self.error(arena, id, -32601, "Method not found")
