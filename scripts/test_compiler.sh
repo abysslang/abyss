@@ -434,6 +434,15 @@ if [[ -z "${FILTER}" || compiler_cli == *"${FILTER}"* ]]; then
     fi
 fi
 
+if [[ "${ABYSS_TEST_WINE:-false}" != true && ( "${FILTER}" == abyssls || ( -z "${FILTER}" && "${FULL_TEST}" == true ) ) ]]; then
+    TOTAL=$((TOTAL + 1))
+    if bash "${ROOT_DIR}/scripts/test_abyssls.sh" "${COMPILER}"; then
+        PASSED=$((PASSED + 1))
+    else
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ ${TOTAL} -eq 0 ]]; then
     echo -e "${YELLOW}No tests matched: ${FILTER}${RESET}"
     exit 1
