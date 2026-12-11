@@ -5,6 +5,7 @@ fs :: @import("std/fs")
 Path :: @import("std/path").Path
 String :: @import("std/string").String
 compiler :: @import("../../compiler/engine")
+Syntax :: @import("../../compiler/incremental/syntax").Syntax
 modules :: @import("../../compiler/modules")
 hir :: @import("../../compiler/hir")
 completion :: @import("./completion")
@@ -32,15 +33,23 @@ Catalog :: struct {
 
     clear :: fn(self &Self) {
         self.items.clear()
-        self.memory.reset()
+        self.memory.destroy()
+        self.memory = Arena.new(16384)
         self.ready = false
     }
 
-    index :: fn(self &Self, root, cwd Str, imports Slice(Str), maps Slice((Str, Str))) {
+    index :: fn(
+        self &Self
+        syntax &Syntax
+        root, cwd Str
+        imports Slice(Str)
+        maps Slice((Str, Str))
+    ) {
         if self.ready { ret }
         self.ready = true
         scratch := Arena.new(32768)
         engine := compiler.Engine.new(&scratch)
+        engine.syntax = syntax
         if root.len != 0 {
             self.walk(&engine, root, "", false, 0)
         }
@@ -227,22 +236,16 @@ has_crlf :: fn(text Str) bool {
     false
 }
 
-open_files :: fn(
-    result &Catalog
-    arena &Arena
-    overlays Slice(modules.SourceOverlay)
-    root, current Str
-) {
-    if root.len == 0 { ret }
+open_file :: fn(result &Catalog, syntax &Syntax, file modules.SourceOverlay, root Str) {
+    if result.ready or root.len == 0 or not file.path.ends_with(".a") { ret }
+    result.ready = true
+    scratch := Arena.new(4096)
     prefix := if root.ends_with("/") { root } else {
-        String.new(arena).append(root).append("/").as_str()
+        String.new(&scratch).append(root).append("/").as_str()
     }
-    engine := compiler.Engine.new(arena)
-    for file in overlays {
-        if file.path.eq(current) or not file.path.starts_with(prefix) or
-            not file.path.ends_with(".a") {
-            cont
-        }
+    if file.path.starts_with(prefix) {
+        engine := compiler.Engine.new(&scratch)
+        engine.syntax = syntax
         rel := file.path.sub(prefix.len, file.path.len - prefix.len)
         library := rel.starts_with("pods/std/") or rel.starts_with("pods/core/")
         path := if library {
@@ -253,10 +256,11 @@ open_files :: fn(
         result.add(
             &engine
             file.path
-            module_path(arena, Path.dir(path), Path.base(path), Path.dir(file.path))
+            module_path(&scratch, Path.dir(path), Path.base(path), Path.dir(file.path))
             file.source
             library
         )
+        engine.destroy()
     }
-    engine.destroy()
+    scratch.destroy()
 }

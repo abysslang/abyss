@@ -1,7 +1,8 @@
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 Path :: @import("std/path").Path
-compiler :: @import("../../compiler/engine")
+Syntax :: @import("../../compiler/incremental/syntax").Syntax
+Sources :: @import("../../compiler/incremental/sources").Sources
 nexus :: @import("../../compiler/nexus/nexus")
 Nexus :: nexus.Nexus
 ScopeProbe :: nexus.ScopeProbe
@@ -23,10 +24,15 @@ string :: fn(value Json, key Str) Str { value.get_str(key).unwrap_or(Str.empty()
 copy :: fn(arena &Arena, text Str) Str { String.of(Str, arena, text).as_str() }
 
 Document :: struct {
-    arena   Arena
-    uri     Str
-    file    modules.SourceOverlay
-    version Maybe(u64)
+    arena               Arena
+    uri                 Str
+    file                modules.SourceOverlay
+    version             Maybe(u64)
+    snapshot            &analysis.Snapshot
+    completion_snapshot &analysis.Snapshot
+    completion_end      u64
+    probe               ScopeProbe
+    exports             catalog.Catalog
 
     new :: fn(uri, path, text Str, version Json) Self {
         arena := Arena.new(4096)
@@ -37,7 +43,33 @@ Document :: struct {
             uri: name
             file: file
             version: source.number(version)
+            snapshot: null()
+            completion_snapshot: null()
+            completion_end: 0
+            probe: .{ offset: 0, node: hir_none(), scope: 0 }
+            exports: catalog.Catalog.new()
         }
+    }
+
+    invalidate :: fn(self &Self) {
+        if self.snapshot != null() {
+            self.snapshot.destroy()
+            self.snapshot = null()
+        }
+        self.invalidate_completion()
+    }
+
+    invalidate_completion :: fn(self &Self) {
+        if self.completion_snapshot != null() {
+            self.completion_snapshot.destroy()
+            self.completion_snapshot = null()
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        self.invalidate()
+        self.exports.destroy()
+        self.arena.destroy()
     }
 }
 
@@ -58,6 +90,8 @@ Server :: struct {
     documents   Vec(Document)
     published   Vec(Str)
     publication Arena
+    syntax      Syntax
+    sources     Sources
 
     new :: fn(fd i32) Self {
         .{
@@ -71,11 +105,13 @@ Server :: struct {
             documents: Vec(Document).new()
             published: Vec(Str).new()
             publication: Arena.new(4096)
+            syntax: Syntax.new(Str.empty())
+            sources: Sources.new()
         }
     }
 
     destroy :: fn(self &Self) {
-        for doc in self.documents { doc.arena.destroy() }
+        for doc in self.documents.iter_ref() { doc.destroy() }
         self.documents.destroy()
         self.imports.destroy()
         self.maps.destroy()
@@ -83,6 +119,8 @@ Server :: struct {
         self.published.destroy()
         self.publication.destroy()
         self.settings.destroy()
+        self.syntax.destroy()
+        self.sources.destroy()
     }
 
     document :: fn(self &Self, uri Str) Maybe(u64) {
@@ -102,6 +140,45 @@ Server :: struct {
 
     options :: fn(self &Self) analysis.Options {
         .{ imports: self.imports.as_slice(), maps: self.maps.as_slice() }
+    }
+
+    snapshot :: fn(
+        self &Self
+        doc &Document
+        files Slice(modules.SourceOverlay)
+    ) &analysis.Snapshot {
+        if doc.snapshot == null() {
+            doc.snapshot = analysis.Snapshot.new(
+                &self.syntax
+                &self.sources
+                files
+                doc.file
+                self.options()
+                null()
+            )
+        }
+        doc.snapshot
+    }
+
+    invalidate :: fn(self &Self, path Str, disk bool) {
+        for doc in self.documents.iter_ref() {
+            if doc.snapshot != null() and
+                (doc.file.path.eq(path) or doc.snapshot.inputs.affects(path, disk)) {
+                doc.invalidate()
+            } else if doc.completion_snapshot != null() and
+                doc.completion_snapshot.inputs.affects(path, disk) {
+                doc.invalidate_completion()
+            }
+        }
+    }
+
+    disk_change :: fn(self &Self, arena &Arena, uri Str) {
+        path := source.uri_path(arena, uri)
+        if path.len == 0 { ret }
+        self.sources.invalidate(path)
+        self.invalidate(path, true)
+        self.catalog.clear()
+        for doc in self.documents.iter_ref() { doc.exports.clear() }
     }
 
     configure :: fn(self &Self, params Json) {
@@ -157,11 +234,10 @@ Server :: struct {
         for doc in self.documents {
             batches.push(.{ uri: doc.uri, version: doc.version, items: Vec(Str).new() })
         }
-        for doc in self.documents {
-            scratch := Arena.new(65536)
-            engine := compiler.Engine.new(&scratch)
-            fid := analysis.analyze(&engine, files.as_slice(), doc.file, self.options())
-            db := &engine.nexus
+        for doc in self.documents.iter_ref() {
+            snapshot := self.snapshot(doc, files.as_slice())
+            fid := snapshot.file
+            db := &snapshot.engine.nexus
             for item in db.diagnostics {
                 if item.file >= db.file_paths.len as u32 { cont }
                 uri := if item.file == fid { doc.uri } else {
@@ -174,8 +250,6 @@ Server :: struct {
                 rendered := value.as_str()
                 if not contains(bucket.items.as_slice(), rendered) { bucket.items.push(rendered) }
             }
-            engine.destroy()
-            scratch.destroy()
         }
         files.destroy()
         for uri in self.published {
@@ -209,13 +283,15 @@ Server :: struct {
             path := source.uri_path(arena, uri)
             text := ref.get_str("text")
             if path.len == 0 or text.is_none() or existing.is_some() { ret }
+            self.invalidate(path, false)
             self.documents.push(Document.new(uri, path, text.unwrap(), field(ref, "version")))
         } else {
             if existing.is_none() { ret }
             index := existing.unwrap()
             if method.eq("textDocument/didClose") {
                 removed := self.documents.swap_remove(index)
-                removed.arena.destroy()
+                self.invalidate(removed.file.path, false)
+                removed.destroy()
             } else {
                 changes := field(params, "contentChanges")
                 doc := self.documents.get(index)
@@ -227,10 +303,15 @@ Server :: struct {
                     ) {
                     ret
                 }
-                change := changes.vals.last()
-                if change.get("range").is_some() { ret }
-                text := change.get_str("text")
+                text := apply_changes(arena, doc.file.source, changes.vals.as_slice())
                 if text.is_none() { ret }
+                if doc.file.source.eq(text.unwrap()) {
+                    self.documents.ptr_at(index).version = source.number(version)
+                    self.refresh(arena)
+                    ret
+                }
+                self.invalidate(doc.file.path, false)
+                doc.exports.destroy()
                 self.documents.set(
                     index
                     Document.new(doc.uri, doc.file.path, text.unwrap(), version)
@@ -244,7 +325,7 @@ Server :: struct {
     query :: fn(self &Self, out &String, arena &Arena, method Str, params Json) {
         index := self.document(string(field(params, "textDocument"), "uri"))
         if index.is_none() { out.append("null"), ret }
-        doc := self.documents.get(index.unwrap())
+        doc := self.documents.ptr_at(index.unwrap())
         outline := method.eq("textDocument/documentSymbol")
         offset: u64 = 0
         if not outline {
@@ -257,31 +338,47 @@ Server :: struct {
             offset = found.unwrap()
         }
         files := self.overlays()
-        engine := compiler.Engine.new(arena)
         completing := method.eq("textDocument/completion")
-        cursor := completion.Cursor.at(doc.file.source, offset)
-        probe: ScopeProbe = .{
-            offset: cursor.first as u32
-            node: hir_none()
-            scope: 0
-        }
-        input := doc.file
         if completing {
-            engine.nexus.scope_probe = &probe
-            input.source = cursor.probe_text(arena, input.source)
-        }
-        fid := analysis.analyze(&engine, files.as_slice(), input, self.options())
-        db := &engine.nexus
-        if completing {
-            self.complete(out, arena, db, fid, doc, cursor, probe, files.as_slice())
-        } else if outline {
-            analysis.symbols(out, db, fid)
-        } else if method.eq("textDocument/definition") {
-            analysis.definition(out, arena, db, fid, offset)
+            cursor := completion.Cursor.at(doc.file.source, offset)
+            if doc.completion_snapshot == null() or doc.probe.offset != cursor.first as u32 or
+                doc.completion_end != cursor.last {
+                doc.invalidate_completion()
+                doc.probe = .{ offset: cursor.first as u32, node: hir_none(), scope: 0 }
+                doc.completion_end = cursor.last
+                input := doc.file
+                input.source = cursor.probe_text(arena, input.source)
+                doc.completion_snapshot = analysis.Snapshot.new(
+                    &self.syntax
+                    &self.sources
+                    files.as_slice()
+                    input
+                    self.options()
+                    &doc.probe
+                )
+            }
+            snapshot := doc.completion_snapshot
+            self.complete(
+                out
+                arena
+                &snapshot.engine.nexus
+                snapshot.file
+                *doc
+                cursor
+                doc.probe
+                files.as_slice()
+            )
         } else {
-            analysis.hover(out, db, fid, offset)
+            snapshot := self.snapshot(doc, files.as_slice())
+            db := &snapshot.engine.nexus
+            if outline {
+                analysis.symbols(out, db, snapshot.file)
+            } else if method.eq("textDocument/definition") {
+                analysis.definition(out, arena, db, snapshot.node_at(offset))
+            } else {
+                analysis.hover(out, db, snapshot.node_at(offset))
+            }
         }
-        engine.destroy()
         files.destroy()
     }
 
@@ -317,7 +414,13 @@ Server :: struct {
             }
             if namespace.len != 0 or
                 (not cursor.member and cursor.prefix.len != 0 and cursor.first != 0) {
-                self.catalog.index(self.root, db.cwd, self.imports.as_slice(), self.maps.as_slice())
+                self.catalog.index(
+                    &self.syntax
+                    self.root
+                    db.cwd
+                    self.imports.as_slice()
+                    self.maps.as_slice()
+                )
                 catalog.offer(
                     &items
                     arena
@@ -326,17 +429,18 @@ Server :: struct {
                     doc.file.path
                     namespace
                 )
-                opened := catalog.Catalog.new()
-                catalog.open_files(&opened, arena, files, self.root, doc.file.path)
-                catalog.offer(
-                    &items
-                    arena
-                    opened.items.as_slice()
-                    Slice(modules.SourceOverlay).empty()
-                    doc.file.path
-                    namespace
-                )
-                opened.destroy()
+                for opened in self.documents.iter_ref() {
+                    if opened.file.path.eq(doc.file.path) { cont }
+                    catalog.open_file(&opened.exports, &self.syntax, opened.file, self.root)
+                    catalog.offer(
+                        &items
+                        arena
+                        opened.exports.items.as_slice()
+                        Slice(modules.SourceOverlay).empty()
+                        doc.file.path
+                        namespace
+                    )
+                }
             }
         }
         items.finish()
@@ -361,7 +465,16 @@ Server :: struct {
             ret
         }
         if identifier.is_none() {
-            if self.state == 1 and method.eq("textDocument/didSave") { self.catalog.clear() }
+            if self.state == 1 and method.eq("textDocument/didSave") {
+                self.disk_change(arena, string(field(params, "textDocument"), "uri"))
+                self.refresh(arena)
+            }
+            if self.state == 1 and method.eq("workspace/didChangeWatchedFiles") {
+                for change in field(params, "changes").vals {
+                    self.disk_change(arena, string(change, "uri"))
+                }
+                self.refresh(arena)
+            }
             if self.state == 1 and
                 (
                     method.eq("textDocument/didOpen") or method.eq("textDocument/didChange") or
@@ -376,7 +489,7 @@ Server :: struct {
             self.configure(params)
             self.state = 1
             body.append(
-                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"abyssls\"}}"
+                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"abyssls\"}}"
             )
         } else if self.state == 0 {
             self.error(arena, id, -32002, "Server not initialized")
@@ -419,6 +532,37 @@ Server :: struct {
         body.push_char('}')
         self.reply(arena, id, "error", body.as_str())
     }
+}
+
+apply_changes :: fn(arena &Arena, original Str, changes Slice(Json)) Maybe(Str) {
+    text := original
+    for change in changes {
+        replacement := change.get_str("text")
+        if replacement.is_none() { ret Maybe(Str).none() }
+        range := change.get("range")
+        if range.is_none() {
+            text = replacement.unwrap()
+            cont
+        }
+        first := edit_offset(text, field(range.unwrap(), "start"))
+        last := edit_offset(text, field(range.unwrap(), "end"))
+        if first.is_none() or last.is_none() or first.unwrap() > last.unwrap() {
+            ret Maybe(Str).none()
+        }
+        fixed := String.new(arena)
+        fixed.append(text.sub(0, first.unwrap())).append(replacement.unwrap()).append(
+            text.sub(last.unwrap(), text.len - last.unwrap())
+        )
+        text = fixed.as_str()
+    }
+    Maybe(Str).some(text)
+}
+
+edit_offset :: fn(text Str, position Json) Maybe(u64) {
+    line := source.number(field(position, "line"))
+    column := source.number(field(position, "character"))
+    if line.is_none() or column.is_none() { ret Maybe(u64).none() }
+    source.position_offset(text, line.unwrap(), column.unwrap())
 }
 
 setting_path :: fn(arena &Arena, root, path Str) Str {

@@ -1,7 +1,13 @@
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
+mem :: @import("std/mem")
+sort :: @import("std/sort").sort
 compiler :: @import("../../compiler/engine")
+Syntax :: @import("../../compiler/incremental/syntax").Syntax
+Inputs :: @import("../../compiler/incremental/inputs").Inputs
+Sources :: @import("../../compiler/incremental/sources").Sources
 Nexus :: @import("../../compiler/nexus/nexus").Nexus
+ScopeProbe :: @import("../../compiler/nexus/nexus").ScopeProbe
 diagnostics :: @import("../../compiler/diagnostics")
 modules :: @import("../../compiler/modules")
 hir :: @import("../../compiler/hir")
@@ -13,6 +19,102 @@ json :: @import("../json")
 Options :: struct {
     imports Slice(Str)
     maps    Slice((Str, Str))
+}
+
+Snapshot :: struct {
+    arena   Arena
+    engine  compiler.Engine
+    inputs  Inputs
+    file    u32
+    names   Vec(u64)
+    ends    Vec(u32)
+    indexed bool
+
+    new :: fn(
+        syntax &Syntax
+        sources &Sources
+        files Slice(modules.SourceOverlay)
+        file modules.SourceOverlay
+        options Options
+        probe &ScopeProbe
+    ) &Self {
+        result := mem.malloc(@sizeof(Self)) as &Self
+        result.arena = Arena.new(65536)
+        result.inputs = Inputs.new(true)
+        result.inputs.sources = sources
+        result.engine = compiler.Engine.new(&result.arena)
+        result.engine.syntax = syntax
+        result.engine.nexus.inputs = &result.inputs
+        result.engine.nexus.scope_probe = probe
+        input := file
+        input.source = String.of(Str, &result.arena, file.source).as_str()
+        result.file = analyze(&result.engine, files, input, options)
+        result.engine.nexus.scope_probe = null()
+        result.engine.overlays = Slice(modules.SourceOverlay).empty()
+        result.names = Vec(u64).empty()
+        result.ends = Vec(u32).empty()
+        result.indexed = false
+        result
+    }
+
+    destroy :: fn(self &Self) {
+        self.engine.destroy()
+        self.inputs.destroy()
+        self.names.destroy()
+        self.ends.destroy()
+        self.arena.destroy()
+        mem.free(self as &u8)
+    }
+
+    index :: fn(self &Self) {
+        if self.indexed { ret }
+        self.indexed = true
+        db := &self.engine.nexus
+        node: u32 = 0
+        while node < db.hir.len() {
+            if db.get_hir_file(node) == self.file {
+                kind := db.hir.kind(node)
+                if (kind == hir.hir_kind.ident or kind == hir.hir_kind.member) and
+                    (db.get_hir_symbol(node) != hir.hir_none() or has_type(db, node)) {
+                    span := name_span(db, node)
+                    self.names.push(((span.start as u64) << 32) | (node as u64))
+                }
+            }
+            node = node + 1
+        }
+        sort(self.names.as_slice())
+        end: u32 = 0
+        for key in self.names {
+            last := name_span(db, key as u32).end
+            if last > end { end = last }
+            self.ends.push(end)
+        }
+    }
+
+    node_at :: fn(self &Self, offset u64) u32 {
+        self.index()
+        left: u64 = 0
+        right := self.names.len
+        while left < right {
+            mid := left + (right - left) / 2
+            if self.names.get(mid) >> 32 <= offset { left = mid + 1 } else { right = mid }
+        }
+        db := &self.engine.nexus
+        best := hir.hir_none()
+        length := hir.hir_none()
+        while left != 0 {
+            left = left - 1
+            if self.ends.get(left) as u64 <= offset { break }
+            node := self.names.get(left) as u32
+            span := name_span(db, node)
+            size := span.end - span.start
+            if span.end as u64 > offset and (size < length or (size == length and node > best)) {
+                best = node
+                length = size
+            }
+        }
+        best
+    }
 }
 
 analyze :: fn(
@@ -34,27 +136,9 @@ analyze :: fn(
     fid
 }
 
-node_at :: fn(db &Nexus, file u32, offset u64) u32 {
-    best := hir.hir_none()
-    length := hir.hir_none()
-    node: u32 = 0
-    while node < db.hir.len() {
-        if db.get_hir_file(node) == file {
-            kind := db.hir.kind(node)
-            span := db.get_hir_span(node)
-            if kind == hir.hir_kind.member { span = db.get_hir_span(db.hir.rhs(node)) }
-            if (kind == hir.hir_kind.ident or kind == hir.hir_kind.member) and
-                span.start as u64 <= offset and
-                offset < span.end as u64 and
-                (span.end - span.start <= length) and
-                (db.get_hir_symbol(node) != hir.hir_none() or has_type(db, node)) {
-                best = node
-                length = span.end - span.start
-            }
-        }
-        node = node + 1
-    }
-    best
+name_span :: fn(db &Nexus, node u32) @import("../../compiler/nexus/nexus").Span {
+    name := if db.hir.kind(node) == hir.hir_kind.member { db.hir.rhs(node) } else { node }
+    db.get_hir_span(name)
 }
 
 has_type :: fn(db &Nexus, node u32) bool {
@@ -62,8 +146,7 @@ has_type :: fn(db &Nexus, node u32) bool {
     kind != types.ty_id_none() and kind != types.ty_id_error()
 }
 
-definition :: fn(out &String, arena &Arena, db &Nexus, file u32, offset u64) {
-    node := node_at(db, file, offset)
+definition :: fn(out &String, arena &Arena, db &Nexus, node u32) {
     if node != hir.hir_none() {
         symbol := db.resolve_sym(db.get_hir_symbol(node))
         decl := declaration_name(db, symbol)
@@ -85,8 +168,7 @@ definition :: fn(out &String, arena &Arena, db &Nexus, file u32, offset u64) {
     out.append("null")
 }
 
-hover :: fn(out &String, db &Nexus, file u32, offset u64) {
-    node := node_at(db, file, offset)
+hover :: fn(out &String, db &Nexus, node u32) {
     if node == hir.hir_none() or not has_type(db, node) {
         out.append("null")
         ret

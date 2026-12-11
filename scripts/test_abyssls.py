@@ -56,6 +56,90 @@ def run(server, root, requests, status=0):
     return list(messages(process.stdout)), process.stderr
 
 
+def incremental(server, root):
+    app = root / "incremental.a"
+    sibling = root / "unrelated.a"
+    module = root / "inc_dep.a"
+    module.write_text("compute :: fn() i32 { 2 }\n")
+    text = (
+        'dep :: @import("./inc_dep")\r\n'
+        'main :: fn() i32 { label := "😀", dep.compute() }\r\n'
+    )
+    app.write_text(text, newline="")
+    other = 'main :: fn() i32 { cmpt { print("one analysis only"), 0 } }\n'
+    sibling.write_text(other)
+    uri, other_uri = app.as_uri(), sibling.as_uri()
+    column = len(text.splitlines()[1].split("compute")[0].encode("utf-16-le")) // 2
+    span = lambda left, right: {
+        "start": {"line": 1, "character": left}, "end": {"line": 1, "character": right},
+    }
+    edits = [
+        {"range": span(column, column + len("compute")), "text": "missing"},
+        {"range": span(column, column + len("missing")), "text": "compute"},
+    ]
+    events, stderr = run(server, root, [
+        message("initialize", {"rootUri": root.as_uri()}, 0),
+        opened(uri, text),
+        opened(other_uri, other),
+        lookup("hover", other_uri, 1, 0, 0),
+        lookup("hover", uri, 2, 1, column),
+        message("textDocument/didChange", {
+            "textDocument": {"uri": uri, "version": 2}, "contentChanges": edits[:1],
+        }),
+        lookup("definition", uri, 3, 1, column),
+        message("textDocument/didChange", {
+            "textDocument": {"uri": uri, "version": 3}, "contentChanges": edits,
+        }),
+        lookup("definition", uri, 4, 1, column),
+        lookup("definition", uri, 5, 1, column),
+        changed(uri, 2, "unrecognized :: 0"),
+        lookup("definition", uri, 6, 1, column),
+        message("shutdown", request=7),
+        message("exit"),
+    ])
+    replies = {event["id"]: event["result"] for event in events if "id" in event}
+    assert replies[0]["capabilities"]["textDocumentSync"]["change"] == 2
+    assert "i32" in replies[2]["contents"]["value"]
+    assert replies[3] is None
+    assert replies[4] == replies[5] == replies[6] and replies[4]["uri"] == module.as_uri()
+    assert stderr.count(b"one analysis only") == 1, stderr
+
+    process = subprocess.Popen(
+        [server, "--stdio"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        process.stdin.write(b"".join([
+            message("initialize", {"rootUri": root.as_uri()}, 0),
+            opened(uri, text),
+            lookup("definition", uri, 1, 1, column),
+        ]))
+        process.stdin.flush()
+        seen = []
+        while not any(event.get("id") == 1 for event in seen):
+            header = process.stdout.readline()
+            assert header.startswith(b"Content-Length: "), header
+            assert process.stdout.readline() == b"\r\n"
+            seen.append(json.loads(process.stdout.read(int(header.split(b": ")[1]))))
+        assert seen[-1]["result"]["range"]["start"]["line"] == 0
+        module.write_text("\n\ncompute :: fn() i32 { 3 }\n")
+        rest, errors = process.communicate(b"".join([
+            message("workspace/didChangeWatchedFiles", {"changes": [
+                {"uri": module.as_uri(), "type": 2},
+            ]}),
+            lookup("definition", uri, 2, 1, column),
+            message("shutdown", request=3),
+            message("exit"),
+        ]), timeout=20)
+        assert process.returncode == 0, errors
+        result = next(event["result"] for event in messages(rest) if event.get("id") == 2)
+        assert result["range"]["start"]["line"] == 2, result
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 def generic_hover(server, root):
     source = root / "types.a"
     uri = source.as_uri()
@@ -257,6 +341,7 @@ def main(server, compiler):
         run(server, root, [message("exit")], status=1)
         generic_hover(server, root)
         completions(server, compiler, root)
+        incremental(server, root)
 
 
 if __name__ == "__main__":
