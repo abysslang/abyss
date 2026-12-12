@@ -1,6 +1,5 @@
 parse_u32 :: @import("std/string").parse_u32
 
-c_abi :: @import("compiler/c_abi")
 hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
 id_none :: @import("compiler/nexus/pool").id_none
@@ -10,7 +9,6 @@ parse_expr :: parser.parse_expr
 parse_pattern :: parser.parse_pattern
 Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
-is_core_source :: @import("compiler/typer/decl").is_core_source
 parse_common :: @import("./common")
 parse_ident :: @import("./expr").parse_ident
 parse_block :: @import("./stmt").parse_block
@@ -287,6 +285,18 @@ extern_string :: fn(p &Parser) Str {
     raw.sub(1, raw.len - 2)
 }
 
+is_core_source :: fn(path Str) bool {
+    if path.starts_with("core/") or path.starts_with("pods/core/") {
+        ret true
+    }
+    offset: u64 = 0
+    while offset + 11 <= path.len {
+        if path.sub(offset, 11).eq("/pods/core/") { ret true }
+        offset = offset + 1
+    }
+    false
+}
+
 parse_extern :: fn(p &Parser) u32 {
     t := Token
     start := p.span()
@@ -298,7 +308,7 @@ parse_extern :: fn(p &Parser) u32 {
     if p.consume(t.o_bracket) {
         span := p.span()
         path := extern_string(p)
-        if not c_abi.header_path(path) {
+        if not parse_common.is_c_header_path(path) {
             p.error_at("expected a relative C header path", span)
         }
         header = p.db.interner.intern(path)
@@ -311,7 +321,7 @@ parse_extern :: fn(p &Parser) u32 {
     if p.peek() == t.lit_str {
         name = extern_string(p)
         if header == id_none() and p.peek() == t.lit_str {
-            if not c_abi.identifier(name) {
+            if not parse_common.is_c_identifier(name) {
                 p.error_at(
                     "expected a C identifier for the external symbol"
                     name_span
@@ -322,7 +332,11 @@ parse_extern :: fn(p &Parser) u32 {
             name = extern_string(p)
         }
         native_type := header != id_none() and p.peek() == t.kw_struct
-        if not (if native_type { c_abi.type_name(name) } else { c_abi.identifier(name) }) {
+        if not (
+            if native_type { parse_common.is_c_type_name(name) } else {
+                parse_common.is_c_identifier(name)
+            }
+        ) {
             p.error_at("expected a C identifier for the external symbol", name_span)
         }
         custom_sym = p.db.interner.intern(name)
