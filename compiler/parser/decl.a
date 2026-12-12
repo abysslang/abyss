@@ -207,6 +207,7 @@ finish_signature :: fn(
     kind hir.HirExprKind
     args, captures &Vec(u32)
     start @import("compiler/nexus/nexus").Span
+    first u32
 ) u32 {
     if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
     ret_ty := hir.hir_none()
@@ -216,7 +217,7 @@ finish_signature :: fn(
         end = parse_common.span_of_hir(p, ret_ty)
     }
     bindings := if kind == hir.hir_kind.function { captures.as_slice() } else { Slice(u32).empty() }
-    params := p.db.add_signature(args.as_slice(), bindings)
+    params := p.db.add_signature(args.as_slice(), bindings, first)
     args.destroy()
     node := p.hir.push(kind, params, ret_ty, hir.hir_none())
     parse_common.set_span(p, node, span_merge(start, end))
@@ -230,8 +231,9 @@ parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     saved := p.toplv_sym
     p.toplv_sym = id_none()
     args := Vec(u32).new()
+    first := p.hir.len()
     parse_type_params(p, &args, captures)
-    node := finish_signature(p, hir.hir_kind.function_type, &args, captures, start)
+    node := finish_signature(p, hir.hir_kind.function_type, &args, captures, start, first)
     p.toplv_sym = saved
     node
 }
@@ -244,8 +246,9 @@ parse_named_signature :: fn(p &Parser) u32 {
     p.toplv_sym = id_none()
     args := Vec(u32).new()
     captures := Vec(u32).new()
+    first := p.hir.len()
     parse_named_params(p, &args, &captures)
-    node := finish_signature(p, hir.hir_kind.function, &args, &captures, start)
+    node := finish_signature(p, hir.hir_kind.function, &args, &captures, start, first)
     captures.destroy()
     if sym != id_none() { p.db.set_hir_symbol(node, sym) }
     node

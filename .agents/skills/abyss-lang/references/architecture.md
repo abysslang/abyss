@@ -146,11 +146,11 @@ from detailed profiles and keeps raw runs and daily records under `benchmarks/`.
 1. **Zero Lowering-to-Typer Callbacks:**
    - The compiler pipeline is strictly one-way: `Lex -> Parse -> Typer / Monomorphize -> Lower -> Codegen`.
    - Lowering must NEVER call back into the Type Checker (`tyck_mono_function`) or cast `db as &Engine`.
-   - All monomorphic instances are queued, specialized, typechecked, and snapshotted entirely within the Typer phase before Lowering begins.
+   - The typer checks each monomorphic function into its own typed body. The body shares source HIR IDs and keeps instance-specific slots, constants, rewrites, and selected call targets. Lowering selects that body in constant time and reads its lowering facts without replaying changes into the template.
 
 2. **Per-Symbol Template Re-Entrancy Tracking:**
-   - When evaluating compile-time expressions (`cmpt`) inside generic function bodies, nested non-conflicting generic functions must be allowed to typecheck and snapshot on demand.
-   - Re-entrancy guards track individual template symbols (`is_sym_mono_resolving(sym_id)`) rather than coarse global flags, preventing memory corruption while protecting shared template HIR nodes.
+   - Compile-time expressions can request nested specializations on demand. The active typed body is restored when checking or lowering returns to its caller.
+   - Re-entrancy guards track individual template symbols (`is_sym_mono_resolving(sym_id)`) while the specialization queue drains.
 
 3. **Nexus Ergonomic Helpers:**
    - Use unified database primitives:

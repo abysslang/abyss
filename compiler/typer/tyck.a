@@ -1,4 +1,5 @@
 profile :: @import("pods/keel/profile")
+specialize :: @import("./specialize")
 Phase :: profile.Phase
 diagnostics :: @import("compiler/diagnostics")
 
@@ -17,7 +18,8 @@ control :: @import("./control")
 decl :: @import("./decl")
 expr :: @import("./expr")
 functions :: @import("./fn")
-reflection :: @import("./reflection")
+reflection :: @import("compiler/reflection")
+reflection_synth :: @import("./reflection")
 resolve_ty_id :: @import("./specialize").resolve_ty_id
 vars :: @import("./var")
 
@@ -191,7 +193,7 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
             (tbl.kind(child) == hir.hir_kind.call) {
             callee := tbl.lhs(child)
             sym := db.get_hir_symbol(callee)
-            if (sym != id_none()) and (reflection.macro_template(db, sym) != hir.hir_none()) {
+            if (sym != id_none()) and (reflection_synth.macro_template(db, sym) != hir.hir_none()) {
                 tbl.set_rhs(id, 1)
                 tbl.set_extra(id, child)
                 db.bind_type(slot, child_ty)
@@ -382,9 +384,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
                 start := scan
                 list := tbl.lhs(scan)
                 if list != hir.hir_none() {
-                    first := db.get_list(list).get(0)
-                    start = tbl.lhs(first)
-                    if start == hir.hir_none() { start = tbl.rhs(first) }
+                    start = db.signature_start(scan)
                 }
                 if nested_body != hir.hir_none() {
                     skipped.push(start)
@@ -448,9 +448,6 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
                 )
             }
             db.set_const_type(node, resolved)
-            if value_ty != resolved {
-                db.update_mono_call_type(node, value_ty, resolved)
-            }
         }
         if db.has_union_coerce(node) {
             coercion := profile.enter(Phase.type_infer_union)
@@ -479,7 +476,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     if db.is_sym_resolving(sym_id) {
         ret
     }
-    if db.has_mono_snapshot(sym_id) or db.mono_failed(sym_id) {
+    if db.mono_body(sym_id) != null() or db.mono_failed(sym_id) {
         ret
     }
     orig_sym := db.get_mono_orig_sym(sym_id)
@@ -509,11 +506,14 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     db.set_sym_resolving(sym_id, true)
     db.set_sym_mono_resolving(real_sym, true)
 
-    orig_func_ty := db.get_const_type(func_id)
-    saved_orig_ty := orig_func_ty
-    if orig_func_ty == type_defs.ty_id_none() {
-        orig_func_ty = mono_func_ty
-    }
+    parent := db.mono_parent(sym_id)
+    previous := db.use_body(parent)
+    declared := db.get_const_type(func_id)
+    template := if declared == type_defs.ty_id_none() { mono_func_ty } else { declared }
+    body_id := tbl.extra(func_id)
+    end := if body_id == hir.hir_none() { func_id + 1 } else { body_id + 1 }
+    frame := db.new_body(db.signature_start(func_id), func_id, end, sym_id, parent)
+    db.use_body(frame)
     struct_ty := db.mono_context(sym_id)
     mono_params := db.types.func_params(mono_func_ty)
     if struct_ty != type_defs.ty_id_none() {
@@ -526,60 +526,12 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
         }
         creator_fn := db.get_fn_node(creator_sym)
         if creator_fn != id_none() {
-            c_p_list := tbl.lhs(creator_fn)
-            if c_p_list != hir.hir_none() {
-                source_params := db.get_list(c_p_list)
-                p_i: u64 = 0
-                while p_i < source_params.len {
-                    if p_i < creator_args.len {
-                        p_arg := *(source_params.ptr + p_i)
-                        p_ident := tbl.lhs(p_arg)
-                        p_ty_node := tbl.rhs(p_arg)
-                        p_param_ty := vars.synth_type_node(eng, p_ty_node)
-                        arg_val := *(creator_args.ptr + p_i)
-                        value := if p_param_ty == type_defs.ty_id_type() { arg_val as u64 } else {
-                            db.types.const_arg_value(arg_val)
-                        }
-                        if p_ident != hir.hir_none() {
-                            type_slot := db.unify.new_slot(p_ident)
-                            if p_param_ty == type_defs.ty_id_type() {
-                                db.bind_type(type_slot, type_defs.ty_id_type())
-                                db.set_const_type(p_ident, arg_val)
-                            } else if p_param_ty != type_defs.ty_id_none() {
-                                db.bind_type(type_slot, p_param_ty)
-                            }
-                            db.set_const_val(p_ident, value)
-                            db.set_is_const(p_ident, true)
-                            p_sym := db.get_hir_symbol(p_ident)
-                            if p_sym != id_none() {
-                                p_real := db.resolve_sym(p_sym)
-                                db.set_sym_is_const(p_real, true)
-                                p_hir := db.get_sym_hir(p_real)
-                                if p_hir != id_none() {
-                                    if p_param_ty == type_defs.ty_id_type() {
-                                        db.set_const_type(p_hir, arg_val)
-                                    }
-                                    db.set_const_val(p_hir, value)
-                                    db.set_is_const(p_hir, true)
-                                }
-                            }
-                        }
-                        if p_param_ty == type_defs.ty_id_type() {
-                            db.set_const_type(p_arg, arg_val)
-                        }
-                        db.set_const_val(p_arg, value)
-                        db.set_is_const(p_arg, true)
-                    }
-                    p_i = p_i + 1
-                }
-            }
+            specialize.bind_creator_params(eng, db.get_list(tbl.lhs(creator_fn)), creator_args)
         }
     }
-    orig_params := db.types.func_params(orig_func_ty)
+    orig_params := db.types.func_params(template)
     args_list_id := tbl.lhs(func_id)
-    has_type_param := false
     dirty_mark := db.unify.dirty_mark()
-    orig_p_vec := Vec(u32).new()
     if args_list_id != hir.hir_none() {
         fn_args := db.get_list(args_list_id)
         p_idx: u64 = 0
@@ -603,13 +555,10 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                     }
                 }
                 if is_type_param {
-                    has_type_param = true
-                    orig_p_vec.push(type_defs.ty_id_type())
                     type_slot := db.unify.new_slot(arg_ident)
                     db.bind_type(type_slot, type_defs.ty_id_type())
                     db.set_const_type(arg_ident, concrete_p_ty)
                 } else {
-                    orig_p_vec.push(concrete_p_ty)
                     p_slot := db.unify.new_slot(arg_ident)
                     db.bind_type(p_slot, concrete_p_ty)
                     db.set_const_type(arg_ident, concrete_p_ty)
@@ -627,29 +576,12 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
             p_idx = p_idx + 1
         }
     }
-    if has_type_param {
-        orig_func_ty = db.types.alloc_func(
-            orig_p_vec.as_slice()
-            db.types.func_return(mono_func_ty)
-            false
-        )
-    }
-    orig_p_vec.destroy()
     @import("./signatures").restore(db, func_id, mono_func_ty)
 
+    db.bind_type(db.unify.new_slot(func_id), template)
     db.set_const_type(func_id, mono_func_ty)
 
-    body_id := tbl.extra(func_id)
     if body_id != hir.hir_none() {
-        n := func_id + 1
-        while n <= body_id {
-            db.set_const_type(n, type_defs.ty_id_none())
-            db.set_const_val(n, 0)
-            db.set_is_const(n, false)
-            db.set_union_coerce(n, type_defs.ty_id_none(), 0)
-            db.unify.new_slot(n)
-            n = n + 1
-        }
         m_ret := db.types.func_return(mono_func_ty)
         if db.types.kind(m_ret) == type_defs.TyKind.array {
             arr_len := db.types.get_array_len(m_ret)
@@ -681,13 +613,8 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     if not db.type_failed { finalize_inferred_types_range(eng, func_id, dirty_mark) }
     db.unify.truncate_dirty(dirty_mark)
 
-    if has_type_param {
-        db.set_const_type(func_id, orig_func_ty)
-    } else if (saved_orig_ty != type_defs.ty_id_none()) and
-        db.types.func_has_type_param(saved_orig_ty) {
-        db.set_const_type(func_id, saved_orig_ty)
-    }
-    if db.type_failed { db.fail_mono(sym_id) } else { db.snapshot_mono_func(sym_id) }
+    if db.type_failed { db.fail_mono(sym_id) } else { db.finish_mono(sym_id, frame) }
+    db.use_body(previous)
     db.type_failed = outer_failed
     db.set_sym_mono_resolving(real_sym, false)
     db.set_sym_resolving(sym_id, false)
@@ -708,10 +635,10 @@ process_mono_funcs_impl :: fn(eng &Engine) {
         mono_i := db.mono_first_pending
         while mono_i < db.mono_funcs.len {
             mono_sym := db.mono_funcs.get(mono_i).mono_sym
-            done := db.has_mono_snapshot(mono_sym) or db.mono_failed(mono_sym)
+            done := db.mono_body(mono_sym) != null() or db.mono_failed(mono_sym)
             if not done {
                 tyck_mono_function(eng, mono_sym)
-                done = db.has_mono_snapshot(mono_sym) or db.mono_failed(mono_sym)
+                done = db.mono_body(mono_sym) != null() or db.mono_failed(mono_sym)
                 if done { changed = true }
             }
             if mono_i == db.mono_first_pending and done {

@@ -15,12 +15,12 @@ escape :: @import("./escape")
 AbiField :: @import("pods/keel/abi_types").Field
 types :: @import("compiler/types")
 Nexus :: @import("compiler/nexus/nexus").Nexus
+Body :: @import("compiler/typed_body").Body
 String :: @import("std/string").String
 Arena :: @import("std/allocator").Arena
 mem :: @import("std/mem")
 parse_float :: @import("compiler/lexer").parse_float
-func_has_self :: @import("compiler/typer/fn").func_has_self
-reflection :: @import("compiler/typer/reflection")
+reflection :: @import("compiler/reflection")
 k :: hir.hir_kind
 Kind :: types.TyKind
 Ty :: keel.Ty
@@ -33,6 +33,7 @@ none :: @import("compiler/hir").hir_none
 Pending :: struct {
     source u32
     target Symbol
+    body   &Body
 }
 
 Metadata :: struct {
@@ -54,6 +55,7 @@ Module :: struct {
     arena            &Arena
     air              Program
     symbols          Vec(Symbol)
+    scoped           HashMap(u64, Symbol)
     strings          Vec(Symbol)
     literals         Vec(Lit)
     pending          Vec(Pending)
@@ -113,6 +115,7 @@ Module :: struct {
             arena: arena
             air: Program.new()
             symbols: symbols
+            scoped: HashMap(u64, Symbol).new()
             strings: strings
             literals: literals
             pending: Vec(Pending).new()
@@ -143,6 +146,7 @@ Module :: struct {
 
     destroy_scratch :: fn(self &Self) {
         self.symbols.destroy()
+        self.scoped.destroy()
         self.strings.destroy()
         self.literals.destroy()
         self.pending.destroy()
@@ -258,9 +262,19 @@ Module :: struct {
     register :: fn(self &Self, sym, node u32) Symbol {
         db := self.db
         real := db.resolve_sym(sym)
-        self.ensure_symbol_slot(real)
-        cached := self.symbols.get(real as u64)
-        if cached != Symbol.none { ret cached }
+        func := db.get_fn_node(real)
+        local := if db.is_mono_sym(real) { null() } else { db.hir.body.scope(func) }
+        scope_key := if local == null() { 0 as u64 } else {
+            ((local.owner as u64) << 32) | real as u64
+        }
+        if scope_key == 0 {
+            self.ensure_symbol_slot(real)
+            cached := self.symbols.get(real as u64)
+            if cached != Symbol.none { ret cached }
+        } else {
+            cached := self.scoped.get(scope_key)
+            if cached != null() { ret *cached }
+        }
         replacement := if self.comptime { none() } else { self.heap.replacement(db, real) }
         if replacement != none() {
             key := self.register(replacement, node)
@@ -282,11 +296,10 @@ Module :: struct {
             }
             self.symbols.set(real as u64, key)
             if db.hir.extra(global) != none() {
-                self.globals.push(.{ source: global, target: key })
+                self.globals.push(.{ source: global, target: key, body: null() })
             }
             ret key
         }
-        func := db.get_fn_node(real)
         if func == none() { storage.error(db, node, "unresolved function or global") }
         signature := func_type(db, real, func)
         if db.types.kind(signature) != Kind.func {
@@ -348,8 +361,10 @@ Module :: struct {
             abi.require_headers(db, func)
         }
         if external or decl.exported { decl.abi_signature = self.abi_type(signature, func) }
-        self.symbols.set(real as u64, key)
-        if not external { self.pending.push(.{ source: real, target: key }) }
+        if scope_key == 0 { self.symbols.set(real as u64, key) } else {
+            self.scoped.insert(scope_key, key)
+        }
+        if not external { self.pending.push(.{ source: real, target: key, body: local }) }
         key
     }
 }
@@ -942,13 +957,10 @@ place :: fn(ctx &Context, node u32) Val {
 }
 
 resolve_call :: fn(db &Nexus, node, callee u32) u32 {
+    specialized := db.call_target(node)
+    if specialized != none() { ret specialized }
     sym := db.resolve_sym(db.get_hir_symbol(callee))
     if sym == none() or db.global_var(sym) != none() or db.get_fn_node(sym) == none() { ret none() }
-    concrete := db.get_const_type(node)
-    if concrete != types.ty_id_none() {
-        found := db.find_mono_sym(sym, concrete, db.mono_owner(callee, sym))
-        if found != none() { ret found }
-    }
     sym
 }
 
@@ -1751,7 +1763,8 @@ lower_body_impl :: fn(module &Module, pending Pending) {
         ret
     }
     node := db.get_fn_node(sym)
-    if db.is_mono_sym(sym) { db.restore_mono_func(sym) }
+    body_view := if pending.body != null() { pending.body } else { db.mono_body(sym) }
+    previous := db.use_body(body_view)
     sig := func_type(db, sym, node)
     ctx := Context.new(
         module
@@ -1788,6 +1801,7 @@ lower_body_impl :: fn(module &Module, pending Pending) {
     }
     returning(&ctx, body)
     module.air.define(pending.target, ctx.out)
+    db.use_body(previous)
 }
 
 lower_globals :: fn(module &Module, lowered &u64) {
@@ -1928,109 +1942,34 @@ iterator_is_ref :: fn(db &Nexus, ty_id u32) bool {
     db.resolve_sym(creator) == db.resolve_sym(ref_sym)
 }
 
+scratch_values :: fn(stack &Val, capacity, count u64) &Val {
+    if count <= capacity { ret stack }
+    values := mem.malloc(count * @sizeof(Val)) as &Val
+    if values == null() { @trap() }
+    values
+}
+
 for_loop :: fn(ctx &Context, node u32) {
     db := ctx.db
     table := &db.hir
     iterators := items(db, table.rhs(node))
     variables := items(db, table.lhs(node))
-    if iterators.len > 4 or variables.len > 4 {
-        for_loop_heap(ctx, node, iterators, variables)
-        ret
-    }
-    s_states: [4]Val
-    s_addrs: [4]Val
-    s_vals: [4]Val
-    state_count: u64 = 0
-    for iter in iterators {
-        source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
-        s_states[state_count] = expr(ctx, source)
-        state_count = state_count + 1
-    }
-    addr_count: u64 = 0
-    for name in variables {
-        address := ctx.slot(db.get_node_type(name), name)
-        ctx.bind_local(db.get_hir_symbol(name), address)
-        s_addrs[addr_count] = address
-        addr_count = addr_count + 1
-    }
-    head := ctx.out.block()
-    end := ctx.out.block()
-    ctx.out.jump(head)
-    ctx.out.begin(head)
-    present := ctx.module.sym_present_name
-    value_name := ctx.module.sym_value_name
-    ptr_name := ctx.module.sym_ptr_name
-    index_name := ctx.module.sym_index_name
-    len_name := ctx.module.sym_len_name
-    val_count: u64 = 0
+    stack: [12]Val
+    states := scratch_values(&stack[0], 12, iterators.len * 2 + variables.len)
+    addresses := states + iterators.len
+    values := addresses + variables.len
     position: u64 = 0
     for iter in iterators {
-        state := s_states[position]
-        ty := db.get_node_type(iter)
-        run := ctx.out.block()
-        if table.kind(iter) == k.for_iter {
-            next := table.rhs(iter)
-            result := call(ctx, next, table.lhs(next), state, Val.none)
-            ty = db.get_node_type(next)
-            condition := ctx.out.load(Ty.i1, record_field(ctx, result, ty, present, next))
-            ctx.out.branch(condition, run, end)
-            ctx.out.begin(run)
-            item := ctx.field(ty, value_name, next)
-            s_vals[val_count] = ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none)
-            val_count = val_count + 1
-        } else {
-            index := ctx.field(ty, index_name, iter)
-            index_ty := storage.scalar(db, index.ty, iter)
-            index_slot := ctx.offset(state, index.offset)
-            offset := ctx.out.load(index_ty, index_slot)
-            length := ctx.out.load(index_ty, record_field(ctx, state, ty, len_name, iter))
-            ctx.out.branch(ctx.out.binary(Op.lt, offset, length), run, end)
-            ctx.out.begin(run)
-            ptr_type := ctx.field(ty, ptr_name, iter).ty
-            pointer := ctx.out.load(Ty.ptr, record_field(ctx, state, ty, ptr_name, iter))
-            element := db.types.payload(ptr_type)
-            address := ctx.element(pointer, offset, element, iter)
-            item_ty := db.get_node_type(variables.get(position))
-            s_vals[val_count] = if iterator_is_ref(db, ty) { address } else {
-                ctx.read(item_ty, iter, address, Val.none)
-            }
-            val_count = val_count + 1
-            ctx.out.store(
-                index_slot
-                ctx.out.binary(Op.iadd, offset, ctx.out.constant(index_ty, 1))
-            )
-        }
+        source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
+        states[position] = expr(ctx, source)
         position = position + 1
     }
     position = 0
     for name in variables {
-        ctx.write(db.get_node_type(name), name, s_addrs[position], s_vals[position])
-        position = position + 1
-    }
-    saved := .(ctx.break_to, ctx.continue_to)
-    ctx.break_to = end
-    ctx.continue_to = head
-    expr(ctx, table.extra(node))
-    jump_to(ctx, head, Ty.void_, Val.none)
-    ctx.break_to = saved.0
-    ctx.continue_to = saved.1
-    ctx.out.begin(end)
-}
-
-for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
-    db := ctx.db
-    table := &db.hir
-    h_states := Vec(Val).with_cap(iterators.len)
-    h_addrs := Vec(Val).with_cap(variables.len)
-    h_vals := Vec(Val).with_cap(iterators.len)
-    for iter in iterators {
-        source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
-        h_states.push(expr(ctx, source))
-    }
-    for name in variables {
         address := ctx.slot(db.get_node_type(name), name)
         ctx.bind_local(db.get_hir_symbol(name), address)
-        h_addrs.push(address)
+        addresses[position] = address
+        position = position + 1
     }
     head := ctx.out.block()
     end := ctx.out.block()
@@ -2041,9 +1980,9 @@ for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
     ptr_name := ctx.module.sym_ptr_name
     index_name := ctx.module.sym_index_name
     len_name := ctx.module.sym_len_name
-    position: u64 = 0
+    position = 0
     for iter in iterators {
-        state := h_states.get(position)
+        state := states[position]
         ty := db.get_node_type(iter)
         run := ctx.out.block()
         if table.kind(iter) == k.for_iter {
@@ -2054,7 +1993,7 @@ for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
             ctx.out.branch(condition, run, end)
             ctx.out.begin(run)
             item := ctx.field(ty, value_name, next)
-            h_vals.push(ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none))
+            values[position] = ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none)
         } else {
             index := ctx.field(ty, index_name, iter)
             index_ty := storage.scalar(db, index.ty, iter)
@@ -2071,7 +2010,7 @@ for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
             value := if iterator_is_ref(db, ty) { address } else {
                 ctx.read(item_ty, iter, address, Val.none)
             }
-            h_vals.push(value)
+            values[position] = value
             ctx.out.store(
                 index_slot
                 ctx.out.binary(Op.iadd, offset, ctx.out.constant(index_ty, 1))
@@ -2081,12 +2020,10 @@ for_loop_heap :: fn(ctx &Context, node u32, iterators, variables Slice(u32)) {
     }
     position = 0
     for name in variables {
-        ctx.write(db.get_node_type(name), name, h_addrs.get(position), h_vals.get(position))
+        ctx.write(db.get_node_type(name), name, addresses[position], values[position])
         position = position + 1
     }
-    h_states.destroy()
-    h_addrs.destroy()
-    h_vals.destroy()
+    if states != &stack[0] { mem.free(states as &u8) }
     saved := .(ctx.break_to, ctx.continue_to)
     ctx.break_to = end
     ctx.continue_to = head
@@ -2201,27 +2138,27 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
     target := if sym == none() { Symbol.none } else { ctx.module.register(sym, node) }
     address := if target == Symbol.none { expr(ctx, callee) } else { Val.none }
     if target == Symbol.none and not ctx.open() { ret Val.none }
+    raw_args := items(db, db.hir.rhs(node))
+    stack: [16]Val
+    args := scratch_values(&stack[0], 16, raw_args.len + 2)
+    value := emit_call(ctx, node, callee, supplied, dest, func, sig, target, address, args)
+    if args != &stack[0] { mem.free(args as &u8) }
+    value
+}
+
+emit_call :: fn(
+    ctx &Context
+    node, callee u32
+    supplied, dest Val
+    func, sig u32
+    target Symbol
+    address Val
+    args &Val
+) Val {
+    db := ctx.db
     result := db.types.func_return(sig)
     params := db.types.func_params(sig)
     raw_args := items(db, db.hir.rhs(node))
-    if raw_args.len > 14 {
-        ret call_heap(
-            ctx
-            node
-            callee
-            supplied
-            dest
-            sym
-            func
-            sig
-            target
-            address
-            result
-            params
-            raw_args
-        )
-    }
-    stack_args: [16]Val
     arg_count: u64 = 0
     result_slot := if storage.aggregate(db, result) {
         if dest != Val.none { dest } else { ctx.slot(result, node) }
@@ -2229,16 +2166,16 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
         Val.none
     }
     if result_slot != Val.none {
-        stack_args[0] = result_slot
+        args[0] = result_slot
         arg_count = 1
     }
     if target != Symbol.none and db.hir.kind(callee) == k.member {
         base := db.hir.lhs(callee)
         if db.module_receiver(base) != none() {
             module_effect(ctx, base)
-        } else if func_has_self(db, func) {
+        } else if db.func_has_self(func) {
             arg := if supplied != Val.none { supplied } else { receiver(ctx, base, params.get(0)) }
-            stack_args[arg_count] = arg
+            args[arg_count] = arg
             arg_count = arg_count + 1
         }
         if not ctx.open() { ret Val.none }
@@ -2256,7 +2193,7 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
                     value = ctx.out.cast(want, value)
                 }
             }
-            stack_args[arg_count] = value
+            args[arg_count] = value
             arg_count = arg_count + 1
         }
         index = index + 1
@@ -2264,7 +2201,7 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
     args_slice := if arg_count == 0 {
         Slice(Val).empty()
     } else {
-        Slice(Val).new(&stack_args[0], arg_count)
+        Slice(Val).new(args, arg_count)
     }
     ty := if result_slot != Val.none { Ty.void_ } else { storage.scalar(db, result, node) }
     value := if target == Symbol.none {
@@ -2272,73 +2209,6 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
     } else {
         ctx.out.call(target, ty, args_slice)
     }
-    if result == types.ty_id_never() {
-        ctx.out.trap()
-        ret Val.none
-    }
-    if result_slot != Val.none { ret result_slot }
-    value
-}
-
-call_heap :: fn(
-    ctx &Context
-    node, callee u32
-    supplied, dest Val
-    sym, func, sig u32
-    target Symbol
-    address Val
-    result u32
-    params Slice(u32)
-    raw_args Slice(u32)
-) Val {
-    db := ctx.db
-    heap_args := Vec(Val).with_cap(raw_args.len + 2)
-    result_slot := if storage.aggregate(db, result) {
-        if dest != Val.none { dest } else { ctx.slot(result, node) }
-    } else {
-        Val.none
-    }
-    if result_slot != Val.none { heap_args.push(result_slot) }
-    if target != Symbol.none and db.hir.kind(callee) == k.member {
-        base := db.hir.lhs(callee)
-        if db.module_receiver(base) != none() {
-            module_effect(ctx, base)
-        } else if func_has_self(db, func) {
-            arg := if supplied != Val.none { supplied } else { receiver(ctx, base, params.get(0)) }
-            heap_args.push(arg)
-        }
-        if not ctx.open() {
-            heap_args.destroy()
-            ret Val.none
-        }
-    }
-    index: u32 = 0
-    for arg in raw_args {
-        ty := db.get_node_type(arg)
-        if not db.is_const_call_arg(node, index) and ty != types.ty_id_type() {
-            value := expr(ctx, arg)
-            if not ctx.open() {
-                heap_args.destroy()
-                ret Val.none
-            }
-            if target != Symbol.none {
-                decl := ctx.module.air.get(target)
-                if heap_args.len < decl.count as u64 {
-                    want := ctx.module.air.types.get(decl.params as u64 + heap_args.len)
-                    value = ctx.out.cast(want, value)
-                }
-            }
-            heap_args.push(value)
-        }
-        index = index + 1
-    }
-    ty := if result_slot != Val.none { Ty.void_ } else { storage.scalar(db, result, node) }
-    value := if target == Symbol.none {
-        ctx.out.call_abi(address, ty, heap_args.as_slice(), ctx.module.abi_type(sig, node))
-    } else {
-        ctx.out.call(target, ty, heap_args.as_slice())
-    }
-    heap_args.destroy()
     if result == types.ty_id_never() {
         ctx.out.trap()
         ret Val.none

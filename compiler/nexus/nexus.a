@@ -7,17 +7,19 @@ ir :: @import("compiler/hir")
 type_defs :: @import("compiler/types")
 unification :: @import("compiler/unify")
 pool :: @import("./pool")
+typed :: @import("../typed_body")
 Inputs :: @import("../incremental/inputs").Inputs
 LocalCache :: @import("pods/keel/opt/pipeline").LocalCache
 
 MonoFunc :: struct {
-    orig_sym   u32
-    mono_ty    u32
-    owner      u32
-    mono_sym   u32
-    snap_start u32
-    snap_len   u32
-    failed     bool
+    orig_sym u32
+    mono_ty  u32
+    owner    u32
+    mono_sym u32
+    previous u32
+    parent   &typed.Body
+    body     &typed.Body
+    failed   bool
 }
 
 MonoNominal :: struct {
@@ -31,19 +33,6 @@ ConstFunc :: struct {
     ty    u32
     key   u32
     value u32
-}
-
-MonoNodeAttr :: struct {
-    node        u32
-    sym         u32
-    slot_ty     u32
-    const_ty    u32
-    const_val   u64
-    const_state u32
-    union_val   u64
-    auto_deref  u32
-    rhs         u32
-    extra       u32
 }
 
 NodeLoc :: struct {
@@ -129,10 +118,11 @@ Nexus :: struct {
     type_specialization_depth u32
     mono_funcs                Vec(MonoFunc)
     mono_first_pending        u64
+    mono_heads                HashMap(u32, u32)
     sym_to_mono               pool.PoolU32
-    mono_snapshots            Vec(MonoNodeAttr)
     const_funcs               Vec(ConstFunc)
     const_call_args           HashMap(u32, u32)
+    call_targets              HashMap(u32, u32)
     mono_nominals             Vec(MonoNominal)
     union_coerce              HashMap(u32, u64)
     auto_deref_depth          HashMap(u32, u32)
@@ -191,10 +181,11 @@ Nexus :: struct {
             type_specialization_depth: 0
             mono_funcs: Vec(MonoFunc).new()
             mono_first_pending: 0
+            mono_heads: HashMap(u32, u32).new()
             sym_to_mono: pool.PoolU32.new()
-            mono_snapshots: Vec(MonoNodeAttr).new()
             const_funcs: Vec(ConstFunc).new()
             const_call_args: HashMap(u32, u32).new()
+            call_targets: HashMap(u32, u32).new()
             mono_nominals: Vec(MonoNominal).new()
             union_coerce: HashMap(u32, u64).new()
             auto_deref_depth: HashMap(u32, u32).new()
@@ -235,10 +226,11 @@ Nexus :: struct {
         self.file_paths.destroy()
         self.node_locs.destroy()
         self.mono_funcs.destroy()
+        self.mono_heads.destroy()
         self.sym_to_mono.destroy()
-        self.mono_snapshots.destroy()
         self.const_funcs.destroy()
         self.const_call_args.destroy()
+        self.call_targets.destroy()
         self.mono_nominals.destroy()
         self.union_coerce.destroy()
         self.auto_deref_depth.destroy()
@@ -265,11 +257,17 @@ Nexus :: struct {
         .{ ptr: self.u32_items.ptr_at((start as u64) + 1), len: len as u64 }
     }
 
-    add_signature :: fn(self &Self, params, captures Slice(u32)) u32 {
-        if params.len == 0 and captures.len == 0 { ret ir.hir_none() }
+    add_signature :: fn(self &Self, params, captures Slice(u32), first u32) u32 {
         start := self.add_list(params)
         self.add_list(captures)
+        self.u32_items.push(first)
         start
+    }
+
+    signature_start :: fn(self &Self, func u32) u32 {
+        params := self.hir.lhs(func)
+        captures := params + 1 + self.u32_items.get(params as u64)
+        self.u32_items.get((captures + 1 + self.u32_items.get(captures as u64)) as u64)
     }
 
     signature_bindings :: fn(self &Self, func u32) Slice(u32) {
@@ -605,10 +603,14 @@ Nexus :: struct {
     }
 
     set_hir_symbol :: fn(self &Self, hir_id u32, sym_id u32) {
+        node := self.hir.body.find(hir_id)
+        if node != null() { node.symbol = sym_id, ret }
         self.hir_to_symbol.set_safe(hir_id, sym_id, pool.id_none())
     }
 
     get_hir_symbol :: fn(self &Self, hir_id u32) u32 {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.symbol }
         if hir_id == pool.id_none() {
             ret pool.id_none()
         }
@@ -619,7 +621,10 @@ Nexus :: struct {
     }
 
     set_const_type :: fn(self &Self, hir_id u32, ty_id u32) {
-        if hir_id < self.const_types.count() or ty_id != type_defs.ty_id_none() {
+        node := self.hir.body.find(hir_id)
+        if node != null() {
+            node.const_type = ty_id
+        } else if hir_id < self.const_types.count() or ty_id != type_defs.ty_id_none() {
             self.const_types.set_safe(hir_id, ty_id, type_defs.ty_id_none())
         }
         if ty_id != type_defs.ty_id_none() and self.types.needs_final(ty_id) {
@@ -628,6 +633,8 @@ Nexus :: struct {
     }
 
     get_const_type :: fn(self &Self, hir_id u32) u32 {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.const_type }
         if hir_id >= self.const_types.count() { ret type_defs.ty_id_none() }
         self.const_types.get(hir_id)
     }
@@ -818,6 +825,16 @@ Nexus :: struct {
         *p
     }
 
+    func_has_self :: fn(self &Self, func u32) bool {
+        if func == ir.hir_none() { ret false }
+        params := self.hir.lhs(func)
+        if params == ir.hir_none() { ret false }
+        args := self.get_list(params)
+        if args.len == 0 { ret false }
+        name := self.hir.lhs(args.get(0))
+        name != ir.hir_none() and self.interner.get(self.hir.lhs(name)).eq("self")
+    }
+
     tuple_field_name :: fn(self &Self, idx u32) u32 {
         if idx == 0 {
             ret self.interner.intern("_0")
@@ -910,6 +927,13 @@ Nexus :: struct {
     }
 
     set_is_const :: fn(self &Self, hir_id u32, is_c bool) {
+        node := self.hir.body.find(hir_id)
+        if node != null() {
+            if not is_c { node.const_state = 0 } else if node.const_state == 0 {
+                node.const_state = 1
+            }
+            ret
+        }
         if not is_c {
             self.const_status.set_safe(hir_id, 0, 0)
             ret
@@ -921,6 +945,8 @@ Nexus :: struct {
     }
 
     is_const :: fn(self &Self, hir_id u32) bool {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.const_state != 0 }
         if hir_id == pool.id_none() {
             ret false
         }
@@ -957,11 +983,15 @@ Nexus :: struct {
     }
 
     set_const_val :: fn(self &Self, hir_id u32, val u64) {
+        node := self.hir.body.find(hir_id)
+        if node != null() { node.bits = val, node.const_state = 2, ret }
         self.const_vals.set_safe(hir_id, val, 0)
         self.const_status.set_safe(hir_id, 2, 0)
     }
 
     has_const_val :: fn(self &Self, hir_id u32) bool {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.const_state == 2 }
         if hir_id == pool.id_none() {
             ret false
         }
@@ -972,6 +1002,8 @@ Nexus :: struct {
     }
 
     get_const_val :: fn(self &Self, hir_id u32) u64 {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.bits }
         if hir_id == pool.id_none() {
             ret 0
         }
@@ -1142,15 +1174,18 @@ Nexus :: struct {
     }
 
     set_const_call_args :: fn(self &Self, call u32, list_id u32) {
+        node := self.hir.body.find(call)
+        if node != null() { node.const_args = list_id, ret }
         self.const_call_args.insert(call, list_id)
     }
 
     is_const_call_arg :: fn(self &Self, call u32, index u32) bool {
-        p := self.const_call_args.get(call)
-        if p == null() {
-            ret false
+        node := self.hir.body.find(call)
+        list := if node != null() { node.const_args } else {
+            entry := self.const_call_args.get(call)
+            if entry == null() { ret false }
+            *entry
         }
-        list := *p
         if list == pool.id_none() {
             ret false
         }
@@ -1194,25 +1229,32 @@ Nexus :: struct {
         owner
     }
 
-    find_mono_sym :: fn(self &Self, orig_sym, mono_ty, owner u32) u32 {
-        if (orig_sym == pool.id_none()) or (mono_ty == type_defs.ty_id_none()) {
-            ret pool.id_none()
-        }
-        i: u64 = 0
-        while i < self.mono_funcs.len {
-            f := self.mono_funcs.get(i)
-            if f.orig_sym == orig_sym and f.mono_ty == mono_ty and f.owner == owner {
-                ret f.mono_sym
+    specialize_target :: fn(self &Self, site, callee, mono_ty u32) {
+        orig_sym := self.resolve_sym(self.get_hir_symbol(callee))
+        if orig_sym == pool.id_none() or mono_ty == type_defs.ty_id_none() { ret }
+        owner := self.mono_owner(callee, orig_sym)
+        func := self.get_fn_node(orig_sym)
+        parent := self.hir.body.scope(func)
+        if parent != null() and parent.function == func { parent = parent.parent }
+        head := self.mono_heads.get(orig_sym)
+        previous := if head == null() { pool.id_none() } else { *head }
+        index := previous
+        while index != pool.id_none() {
+            f := self.mono_funcs.ptr_at(index as u64)
+            if f.mono_ty == mono_ty and f.owner == owner and f.parent == parent {
+                self.set_call_target(site, f.mono_sym)
+                ret
             }
-            i = i + 1
+            index = f.previous
         }
-        pool.id_none()
+        self.set_call_target(site, self.alloc_mono_sym(orig_sym, mono_ty, owner, previous, parent))
     }
 
-    alloc_mono_sym :: fn(self &Self, orig_sym, mono_ty, owner u32) u32 {
-        if (orig_sym == pool.id_none()) or (mono_ty == type_defs.ty_id_none()) {
-            ret pool.id_none()
-        }
+    alloc_mono_sym :: fn(
+        self &Self
+        orig_sym, mono_ty, owner, previous u32
+        parent &typed.Body
+    ) u32 {
         file_id: u32 = 0
         name_id: u32 = 0
         if (orig_sym & 2147483648) != 0 {
@@ -1245,12 +1287,14 @@ Nexus :: struct {
                 mono_ty: mono_ty
                 owner: owner
                 mono_sym: sym_id
-                snap_start: 0
-                snap_len: 0
+                previous: previous
+                parent: parent
+                body: null()
                 failed: false
             }
         )
         self.sym_to_mono.set_safe(sym_id, idx, pool.id_none())
+        self.mono_heads.insert(orig_sym, idx)
         sym_id
     }
 
@@ -1303,26 +1347,18 @@ Nexus :: struct {
         f.mono_ty = ty
     }
 
-    update_mono_call_type :: fn(self &Self, node u32, old_ty u32, new_ty u32) {
-        if self.hir.kind(node) != ir.hir_kind.call {
-            ret
-        }
-        callee := self.hir.lhs(node)
-        target_sym := self.get_hir_symbol(callee)
-        if target_sym == pool.id_none() {
-            ret
-        }
-        target_sym = self.resolve_sym(target_sym)
-        owner := self.mono_owner(callee, target_sym)
-        i: u64 = 0
-        while i < self.mono_funcs.len {
-            f := self.mono_funcs.ptr_at(i)
-            if f.orig_sym == target_sym and f.mono_ty == old_ty and f.owner == owner {
-                f.mono_ty = new_ty
-                ret
-            }
-            i = i + 1
-        }
+    set_call_target :: fn(self &Self, id, sym u32) {
+        node := self.hir.body.find(id)
+        if node != null() { node.call_target = sym, ret }
+        self.call_targets.insert(id, sym)
+    }
+
+    call_target :: fn(self &Self, id u32) u32 {
+        node := self.hir.body.find(id)
+        if node != null() { ret node.call_target }
+        entry := self.call_targets.get(id)
+        if entry == null() { ret pool.id_none() }
+        *entry
     }
 
     mono_index :: fn(self &Self, sym u32) u32 {
@@ -1357,226 +1393,127 @@ Nexus :: struct {
         self.mono_nominals.push(.{ sym: sym, arg_id: list_id, res_ty: res_ty })
     }
 
-    set_union_coerce :: fn(self &Self, expr u32, ty u32, idx u32) {
-        if ty == type_defs.ty_id_none() {
-            self.union_coerce.remove(expr)
-            ret
+    set_union_coerce :: fn(self &Self, expr, ty, idx u32) {
+        node := self.hir.body.find(expr)
+        val := if ty == type_defs.ty_id_none() { 0 as u64 } else {
+            ((ty as u64) << 32) | idx as u64
         }
-        val := ((ty as u64) << 32) | (idx as u64)
-        self.union_coerce.insert(expr, val)
-        self.unify.mark_dirty_node(expr)
+        if node != null() {
+            node.coercion = val
+        } else if val == 0 {
+            self.union_coerce.remove(expr)
+        } else {
+            self.union_coerce.insert(expr, val)
+        }
+        if val != 0 { self.unify.mark_dirty_node(expr) }
+    }
+
+    coercion :: fn(self &Self, expr u32) u64 {
+        node := self.hir.body.find(expr)
+        if node != null() { ret node.coercion }
+        entry := self.union_coerce.get(expr)
+        if entry == null() { 0 } else { *entry }
     }
 
     has_union_coerce :: fn(self &Self, expr u32) bool {
-        p := self.union_coerce.get(expr)
-        if p == null() {
-            ret false
-        }
-        (((*p) >> 32) as u32) != type_defs.ty_id_none()
+        self.coercion(expr) != 0
     }
 
     get_union_coerce_ty :: fn(self &Self, expr u32) u32 {
-        p := self.union_coerce.get(expr)
-        if p == null() {
-            ret type_defs.ty_id_none()
-        }
-        ((*p) >> 32) as u32
+        value := self.coercion(expr)
+        if value == 0 { type_defs.ty_id_none() } else { (value >> 32) as u32 }
     }
 
     get_union_coerce_idx :: fn(self &Self, expr u32) u32 {
-        p := self.union_coerce.get(expr)
-        if p == null() {
-            ret 0
-        }
-        (*p) as u32
+        self.coercion(expr) as u32
     }
 
-    set_auto_deref_depth :: fn(self &Self, expr u32, depth u32) {
+    set_auto_deref_depth :: fn(self &Self, expr, depth u32) {
+        node := self.hir.body.find(expr)
+        if node != null() { node.deref = depth, ret }
         self.auto_deref_depth.insert(expr, depth)
     }
 
     get_auto_deref_depth :: fn(self &Self, expr u32) u32 {
-        p := self.auto_deref_depth.get(expr)
-        if p == null() {
-            ret 0
-        }
-        *p
+        node := self.hir.body.find(expr)
+        if node != null() { ret node.deref }
+        entry := self.auto_deref_depth.get(expr)
+        if entry == null() { 0 } else { *entry }
     }
 
     get_for_sources :: fn(self &Self, id u32) u32 {
-        p := self.for_sources.get(id)
-        if p == null() {
-            ret ir.hir_none()
-        }
-        *p
+        node := self.hir.body.find(id)
+        if node != null() { ret node.for_sources }
+        entry := self.for_sources.get(id)
+        if entry == null() { ir.hir_none() } else { *entry }
     }
 
-    set_for_sources :: fn(self &Self, id u32, sources u32) {
+    set_for_sources :: fn(self &Self, id, sources u32) {
+        node := self.hir.body.find(id)
+        if node != null() { node.for_sources = sources, ret }
         self.for_sources.insert(id, sources)
     }
 
-    snapshot_mono_node :: fn(self &Self, n u32) {
-        if n == pool.id_none() {
-            ret
-        }
-        sym := self.get_hir_symbol(n)
-        slot_ty := self.get_node_type(n)
-        const_ty := self.get_const_type(n)
-        const_val := self.get_const_val(n)
-        state := if self.has_const_val(n) { 2 as u32 } else { self.is_const(n) as u32 }
-        u_val: u64 = 0
-        p_u := self.union_coerce.get(n)
-        if p_u != null() {
-            u_val = *p_u
-        }
-        deref: u32 = 0
-        p_d := self.auto_deref_depth.get(n)
-        if p_d != null() {
-            deref = *p_d
-        }
-        rhs := self.hir.rhs(n)
-        extra := self.hir.extra(n)
-        self.mono_snapshots.push(
-            .{
-                node: n
-                sym: sym
-                slot_ty: slot_ty
-                const_ty: const_ty
-                const_val: const_val
-                const_state: state
-                union_val: u_val
-                auto_deref: deref
-                rhs: rhs
-                extra: extra
-            }
-        )
+    use_body :: fn(self &Self, body &typed.Body) &typed.Body {
+        previous := self.hir.body
+        self.hir.body = body
+        self.unify.body = body
+        previous
     }
 
-    has_mono_snapshot :: fn(self &Self, sym_id u32) bool {
-        idx := self.mono_index(sym_id)
-        if idx == pool.id_none() {
-            ret false
+    new_body :: fn(self &Self, first, signature, end, owner u32, parent &typed.Body) &typed.Body {
+        count := end - first
+        data := self.comptime_arena.alloc((count as u64) * @sizeof(typed.Node)) as &typed.Node
+        index: u32 = 0
+        while index < count {
+            id := first + index
+            none := ir.hir_none()
+            symbol := if id < self.hir_to_symbol.count() { self.hir_to_symbol.get(id) } else {
+                none
+            }
+            annotation := if id < signature { self.get_const_type(id) } else {
+                type_defs.ty_id_none()
+            }
+            *(data + index) = .{
+                slot: none
+                symbol: symbol
+                const_type: annotation
+                const_state: 0
+                rhs: self.hir.rhs(id)
+                extra: self.hir.extra(id)
+                deref: 0
+                const_args: none
+                for_sources: none
+                call_target: none
+                bits: 0
+                coercion: 0
+            }
+            index = index + 1
         }
-        self.mono_funcs.get(idx as u64).snap_len > 0
+        body := self.comptime_arena.alloc(@sizeof(typed.Body)) as &typed.Body
+        *body = .{
+            start: first
+            count: count
+            owner: owner
+            function: signature
+            nodes: data
+            parent: parent
+        }
+        body
     }
 
-    snapshot_mono_func :: fn(self &Self, sym_id u32) {
-        idx := self.mono_index(sym_id)
-        if idx == pool.id_none() {
-            ret
-        }
-        f := self.mono_funcs.ptr_at(idx as u64)
-        if f.snap_len > 0 {
-            ret
-        }
-        orig_sym := self.get_mono_orig_sym(sym_id)
-        if orig_sym == pool.id_none() {
-            ret
-        }
-        real_sym := self.resolve_sym(orig_sym)
-        func_id := self.get_fn_node(real_sym)
-        if func_id == pool.id_none() {
-            ret
-        }
-        start := self.mono_snapshots.len as u32
-
-        self.snapshot_mono_node(func_id)
-
-        args_list_id := self.hir.lhs(func_id)
-        if args_list_id != ir.hir_none() {
-            fn_args := self.get_list(args_list_id)
-            p_i: u64 = 0
-            while p_i < fn_args.len {
-                arg_node := *(fn_args.ptr + p_i)
-                self.snapshot_mono_node(arg_node)
-                arg_ident := self.hir.lhs(arg_node)
-                if arg_ident != ir.hir_none() {
-                    self.snapshot_mono_node(arg_ident)
-                }
-                p_i = p_i + 1
-            }
-        }
-        body_id := self.hir.extra(func_id)
-        if body_id != ir.hir_none() {
-            n := func_id + 1
-            while n <= body_id {
-                self.snapshot_mono_node(n)
-                n = n + 1
-            }
-        }
-        struct_ty := self.mono_context(sym_id)
-        if struct_ty != type_defs.ty_id_none() {
-            s_origin := self.types.nominal_origin(struct_ty)
-            creator_sym := self.types.get_nominal_creator_sym(s_origin)
-            creator_fn := self.get_fn_node(creator_sym)
-            if creator_fn != pool.id_none() {
-                c_p_list := self.hir.lhs(creator_fn)
-                if c_p_list != ir.hir_none() {
-                    source_params := self.get_list(c_p_list)
-                    p_i: u64 = 0
-                    while p_i < source_params.len {
-                        p_arg := *(source_params.ptr + p_i)
-                        self.snapshot_mono_node(p_arg)
-                        p_ident := self.hir.lhs(p_arg)
-                        if p_ident != ir.hir_none() {
-                            self.snapshot_mono_node(p_ident)
-                            p_sym := self.get_hir_symbol(p_ident)
-                            if p_sym != pool.id_none() {
-                                p_real := self.resolve_sym(p_sym)
-                                p_hir := self.get_sym_hir(p_real)
-                                if p_hir != pool.id_none() {
-                                    self.snapshot_mono_node(p_hir)
-                                }
-                            }
-                        }
-                        p_i = p_i + 1
-                    }
-                }
-            }
-        }
-        f = self.mono_funcs.ptr_at(idx as u64)
-        f.snap_start = start
-        f.snap_len = (self.mono_snapshots.len as u32) - start
+    mono_body :: fn(self &Self, sym u32) &typed.Body {
+        index := self.mono_index(sym)
+        if index == pool.id_none() { ret null() }
+        self.mono_funcs.get(index as u64).body
     }
 
-    restore_mono_func :: fn(self &Self, sym_id u32) {
-        idx := self.mono_index(sym_id)
-        if idx == pool.id_none() {
-            ret
-        }
-        f := self.mono_funcs.get(idx as u64)
-        if f.snap_len == 0 {
-            ret
-        }
-        start := f.snap_start
-        len := f.snap_len
-        i: u64 = 0
-        while i < (len as u64) {
-            attr := self.mono_snapshots.get(start as u64 + i)
-            n := attr.node
-            self.set_hir_symbol(n, attr.sym)
-            if attr.slot_ty != type_defs.ty_id_none() {
-                slot := self.unify.new_slot(n)
-                self.unify.set_slot_type(&self.types, slot, slot, attr.slot_ty)
-            } else {
-                self.unify.set_hir_slot(n, unification.slot_none())
-            }
-            self.set_const_type(n, attr.const_ty)
-            self.set_const_val(n, attr.const_val)
-            self.const_status.set_safe(n, attr.const_state, 0)
-            if attr.union_val != 0 {
-                self.union_coerce.insert(n, attr.union_val)
-            } else {
-                self.union_coerce.remove(n)
-            }
-            if attr.auto_deref != 0 {
-                self.auto_deref_depth.insert(n, attr.auto_deref)
-            } else {
-                self.auto_deref_depth.remove(n)
-            }
-            self.hir.set_rhs(n, attr.rhs)
-            self.hir.set_extra(n, attr.extra)
-            i = i + 1
-        }
+    finish_mono :: fn(self &Self, sym u32, body &typed.Body) {
+        index := self.mono_index(sym)
+        self.mono_funcs.ptr_at(index as u64).body = body
+    }
+
+    mono_parent :: fn(self &Self, sym u32) &typed.Body {
+        self.mono_funcs.get(self.mono_index(sym) as u64).parent
     }
 }
