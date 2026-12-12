@@ -13,12 +13,13 @@ TokenKind :: @import("./syntax/token").TokenKind
 TokenList :: @import("./syntax/token").TokenList
 
 CstParser :: struct {
-    tokens TokenList
-    cursor u64
-    arena  &Arena
-    source Str
-    failed bool
-    depth  u32
+    tokens    TokenList
+    cursor    u64
+    arena     &Arena
+    source    Str
+    failed    bool
+    depth     u32
+    signature bool
     new :: fn(arena &Arena, source Str) Self {
         .{
             tokens: tokenize(source)
@@ -27,6 +28,7 @@ CstParser :: struct {
             source: source
             failed: false
             depth: 0
+            signature: false
         }
     }
 
@@ -318,6 +320,8 @@ CstParser :: struct {
     parse_named_signature :: fn(self &Self) &CstNode {
         self.expect(TokenKind.kw_fn)
         self.expect(TokenKind.o_paren)
+        enclosing := self.signature
+        self.signature = true
         node := cst_new(self.arena, CstKind.fn_def, "fn(")
         self.read_trivia(node, TokenKind.c_paren)
         while not self.failed and not self.is_eof() and self.peek() != TokenKind.c_paren {
@@ -339,7 +343,9 @@ CstParser :: struct {
             self.list_separator(TokenKind.c_paren)
             self.read_trivia(node, TokenKind.c_paren)
         }
-        self.finish_signature(node)
+        result := self.finish_signature(node)
+        self.signature = enclosing
+        result
     }
 
     parse_callable_type :: fn(self &Self) &CstNode {
@@ -790,7 +796,13 @@ CstParser :: struct {
             ret cst_leaf(self.arena, CstKind.lit_bool, self.bump().text)
         }
         if k == TokenKind.ident {
-            ret cst_leaf(self.arena, CstKind.ident, self.bump().text)
+            name := cst_leaf(self.arena, CstKind.ident, self.bump().text)
+            if self.signature and self.consume_if(TokenKind.colon) {
+                kind := cst_leaf(self.arena, CstKind.ident, self.peek_token().text)
+                self.expect(TokenKind.ident)
+                ret cst_binary(self.arena, CstKind.binary_expr, ":", name, kind)
+            }
+            ret name
         }
         if k == TokenKind.o_paren {
             self.bump()
