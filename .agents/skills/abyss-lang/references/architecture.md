@@ -13,7 +13,7 @@ abyss/
 │   ├── driver.a        # Compiler driver, pipeline orchestration & config
 │   ├── engine.a        # Core compilation session state
 │   ├── token.a         # Token definitions, TokenStream structure
-│   ├── lexer.a         # Fast lexical analyzer
+│   ├── lexer.a         # Lexical analysis and byte lookahead
 │   ├── modules.a       # Cached module resolution and source loading
 │   ├── hir.a           # High-Level Intermediate Representation (HIR) nodes
 │   ├── parser/         # Recursive-descent parser producing HIR
@@ -68,7 +68,7 @@ On-demand module loading, type checking, unification, comptime and splices
 The single source of truth for the compilation session:
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
 - **Tokens**: Global token arrays indexed by `u32` token handles.
-- **HirTable**: Flat pool of HIR nodes (kind, left, right, extra).
+- **HirTable**: Flat pool of HIR nodes (kind, left, right, extra). `compiler/hir.a` also defines the per-specialization `TypedBody` stored by Nexus.
 - **Function signatures**: The list pool stores parameters followed by a separate list of compile-time pattern bindings. Use `get_list` on the function's left field for parameters and `signature_bindings` for captures. Captured names resolve through ordinary lexical symbols to their declaration. The parser passes the binding collector only through the signature pattern.
 - **Types**: Unified type table containing primitive, struct, union, and pointer types.
 - **Diagnostics**: A lazy flat buffer of file IDs, byte spans, and message data. The lexer and parser record errors without rendering them. Recovery keeps a failed declaration's name with an error HIR node; the typer uses the error type to stop checking dependent declarations without repeating the error. Read `nexus.diagnostics` after building an entry and gate AIR lowering on an empty buffer. The CLI renders the buffer to stderr once.
@@ -83,7 +83,7 @@ The single source of truth for the compilation session:
 
 ### 3. `Typer` (`compiler/typer/`)
 - Bidirectional Hindley-Milner-inspired type inference and constraint unification (`unify.a`).
-- Evaluates compile-time expressions (`cmpt`) and AST reflection (`reflection.a`).
+- `typer/reflection.a` checks reflection builtins. Nexus supplies type names and declaration-order fields to both the typer and the language server. `air/layout.a` packs and reads compile-time reflection values.
 
 ### 4. Backends
 - **Keel C99** (`pods/keel/target/c99.a`): Emits C99 directly from AIR, using labels, SSA temporaries, and parallel copies for block arguments.

@@ -15,12 +15,9 @@ escape :: @import("./escape")
 AbiField :: @import("pods/keel/abi_types").Field
 types :: @import("compiler/types")
 Nexus :: @import("compiler/nexus/nexus").Nexus
-Body :: @import("compiler/typed_body").Body
-String :: @import("std/string").String
 Arena :: @import("std/allocator").Arena
 mem :: @import("std/mem")
 parse_float :: @import("compiler/lexer").parse_float
-reflection :: @import("compiler/reflection")
 k :: hir.hir_kind
 Kind :: types.TyKind
 Ty :: keel.Ty
@@ -33,7 +30,7 @@ none :: @import("compiler/hir").hir_none
 Pending :: struct {
     source u32
     target Symbol
-    body   &Body
+    body   &hir.TypedBody
 }
 
 Metadata :: struct {
@@ -1146,8 +1143,8 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
     db := ctx.db
     if ty == db.str_type {
         if bits == 0 { ret string_value(ctx, Str.empty(), false, node, dest) }
-        ptr := reflection.reflection_read(db, bits, ty, "ptr") as &u8
-        len := reflection.reflection_read(db, bits, ty, "len")
+        ptr := storage.reflection_read(db, bits, ty, "ptr") as &u8
+        len := storage.reflection_read(db, bits, ty, "len")
         ret string_value(ctx, Str.new(ptr, len), false, node, dest)
     }
     if storage.aggregate(db, ty) {
@@ -1583,7 +1580,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
 reflection_address :: fn(ctx &Context, node u32) Val {
     db := ctx.db
     ty := db.types.payload(db.get_node_type(node))
-    source := reflection.reflection_value(db, node)
+    source := storage.reflection_value(db, node)
     ctx.out.address(ctx.module.reflect(source, ty, 0, node))
 }
 
@@ -1631,7 +1628,7 @@ lower_metadata_impl :: fn(ctx &Context, data Metadata) {
                 Str.empty()
             }
             count := if count_name.len == 0 { 0 as u32 } else {
-                reflection.reflection_read(db, data.source, data.ty, count_name) as u32
+                storage.reflection_read(db, data.source, data.ty, count_name) as u32
             }
             ctx.out.address(ctx.module.reflect(raw, table.payload(ty), count, data.node))
         } else {

@@ -1,4 +1,5 @@
 fmt :: @import("std/fmt").fmt
+String :: @import("std/string").String
 
 Engine :: @import("compiler/engine").Engine
 parse_common :: @import("compiler/parser/common")
@@ -7,7 +8,7 @@ decode_char_lit :: @import("compiler/lexer").decode_char_lit
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
 id_none :: @import("compiler/nexus/pool").id_none
-reflection :: @import("compiler/reflection")
+storage :: @import("compiler/air/layout")
 resolve_ty_id :: @import("compiler/typer/specialize").resolve_ty_id
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
@@ -454,6 +455,32 @@ synth_cast :: fn(eng &Engine, id u32) {
     }
 }
 
+quote_source_path :: fn(db &Nexus, value Str) Str {
+    out := String.new(&db.comptime_arena)
+    out.push_char('"')
+    i: u64 = 0
+    while i < value.len {
+        c := *(value.ptr + i)
+        if (c == '"') or (c == '\\') {
+            out.push_char('\\')
+            out.push_char(c)
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c == 0 {
+            out.push_str("\\0")
+        } else {
+            out.push_char(c)
+        }
+        i = i + 1
+    }
+    out.push_char('"')
+    out.as_str()
+}
+
 synth_source_location :: fn(eng &Engine, id u32, slot u32) {
     db := &eng.nexus
     name := db.interner.intern("SourceLocation")
@@ -472,7 +499,7 @@ synth_source_location :: fn(eng &Engine, id u32, slot u32) {
     tbl := &db.hir
     file := tbl.push(
         hir.hir_kind.lit_str
-        db.interner.intern(reflection.reflection_quote(db, path))
+        db.interner.intern(quote_source_path(db, path))
         hir.hir_none()
         hir.hir_none()
     )
@@ -528,8 +555,8 @@ import_path :: fn(eng &Engine, id u32) Str {
         ret Str.empty()
     }
     Str.new(
-        reflection.reflection_read(db, bits, ty, "ptr") as &u8
-        reflection.reflection_read(db, bits, ty, "len")
+        storage.reflection_read(db, bits, ty, "ptr") as &u8
+        storage.reflection_read(db, bits, ty, "len")
     )
 }
 

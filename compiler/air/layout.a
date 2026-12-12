@@ -384,3 +384,183 @@ field :: fn(db &Nexus, ty, name, node u32, dynamic bool) Field {
 }
 
 hir_none :: @import("compiler/hir").hir_none
+
+reflection_alloc :: fn(db &Nexus, ty u32) &u8 {
+    size := (db.types.get_struct_fields_len(ty) as u64) * 8
+    ptr := db.comptime_arena.alloc(size)
+    i: u64 = 0
+    while i < size {
+        *(ptr + i) = 0 as u8
+        ,
+        i = i + 1
+    }
+    ptr
+}
+
+reflection_set :: fn(db &Nexus, ptr &u8, ty u32, name Str, value u64) {
+    fields := db.types.get_struct_fields(ty)
+    i: u64 = 0
+    while i < fields.len / 2 {
+        if db.interner.get(*(fields.ptr + i * 2)).eq(name) {
+            *((ptr + i * 8) as &u64) = value
+            ret
+        }
+        i = i + 1
+    }
+}
+
+reflection_string :: fn(db &Nexus, value Str) u64 {
+    ptr := reflection_alloc(db, db.str_type)
+    reflection_set(db, ptr, db.str_type, "ptr", value.ptr as u64)
+    reflection_set(db, ptr, db.str_type, "len", value.len)
+    ptr as u64
+}
+
+reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u32), pointers &Vec(u64)) u64 {
+    i: u64 = 0
+    while i < seen.len {
+        if seen.get(i) == ty {
+            ret pointers.get(i)
+        }
+        i = i + 1
+    }
+    ptr := reflection_alloc(db, info_ty)
+    seen.push(ty)
+    pointers.push(ptr as u64)
+    kind := db.types.kind(ty)
+    reflected_kind := kind as u64
+    if kind == Kind.nominal {
+        reflected_kind = Kind.struct_ as u64
+    }
+    fields := Vec(u32).new()
+    if (kind == Kind.struct_) or (kind == Kind.nominal) {
+        fields.destroy()
+        fields = db.reflection_fields(ty)
+        if db.types.is_tuple(ty) {
+            reflected_kind = TypeKind.tuple as u64
+        }
+    }
+    if ty == db.str_type {
+        reflected_kind = TypeKind.string as u64
+    }
+    if kind == Kind.nominal and db.native_type_node(ty) != hir_none() {
+        reflected_kind = TypeKind.c_type as u64
+    }
+    reflection_set(db, ptr, info_ty, "id", ty as u64)
+    reflection_set(db, ptr, info_ty, "kind", reflected_kind)
+    reflection_set(db, ptr, info_ty, "name", reflection_string(db, db.reflection_name(ty)))
+    if (kind == Kind.int) or (kind == Kind.uint) or (kind == Kind.float) {
+        reflection_set(db, ptr, info_ty, "bits", db.types.payload(ty) as u64)
+    }
+    if fields.len > 0 {
+        count := fields.len / 2
+        items := db.comptime_arena.alloc(count * @sizeof(&u8)) as &&u8
+        i = 0
+        while i < count {
+            field_name := fields.get(i * 2)
+            field_type := fields.get(i * 2 + 1)
+            field := reflection_alloc(db, field_ty)
+            reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(field_name)))
+            child := reflection_build(db, field_type, info_ty, field_ty, seen, pointers)
+            reflection_set(db, field, field_ty, "type_info", child)
+            items[i] = field
+            i = i + 1
+        }
+        reflection_set(db, ptr, info_ty, "fields", items as u64)
+        reflection_set(db, ptr, info_ty, "field_count", count)
+    }
+    fields.destroy()
+    if (kind == Kind.ptr) or (kind == Kind.array) or (kind == Kind.enum_) {
+        child_ty := db.types.payload(ty)
+        if kind == Kind.array {
+            child_ty = db.types.get_array_type(ty)
+            reflection_set(db, ptr, info_ty, "length", db.types.get_array_len(ty) as u64)
+        }
+        if kind == Kind.enum_ {
+            child_ty = db.types.enum_backing(ty)
+        }
+        child := reflection_build(db, child_ty, info_ty, field_ty, seen, pointers)
+        reflection_set(db, ptr, info_ty, "element", child)
+    }
+    if kind == Kind.enum_ {
+        variants := db.types.enum_variants(ty)
+        count := variants.len / 2
+        items := db.comptime_arena.alloc(count * @sizeof(&u8)) as &&u8
+        i = 0
+        while i < count {
+            field := reflection_alloc(db, field_ty)
+            reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(*(variants.ptr + i * 2))))
+            reflection_set(db, field, field_ty, "value", *(variants.ptr + i * 2 + 1) as u64)
+            backing := reflection_build(db, db.types.enum_backing(ty), info_ty, field_ty, seen, pointers)
+            reflection_set(db, field, field_ty, "type_info", backing)
+            items[i] = field
+            i = i + 1
+        }
+        reflection_set(db, ptr, info_ty, "fields", items as u64)
+        reflection_set(db, ptr, info_ty, "field_count", count)
+    }
+    if (kind == Kind.union_) or (kind == Kind.func) {
+        children := Vec(u32).new()
+        if kind == Kind.union_ {
+            ms := db.types.union_members(ty)
+            children.extend(ms.ptr, ms.len)
+        } else {
+            ps := db.types.func_params(ty)
+            children.extend(ps.ptr, ps.len)
+            result := reflection_build(db, db.types.func_return(ty), info_ty, field_ty, seen, pointers)
+            reflection_set(db, ptr, info_ty, "result", result)
+            if db.types.func_is_extern(ty) {
+                reflection_set(db, ptr, info_ty, "is_extern", 1)
+            }
+        }
+        if children.len > 0 {
+            items := db.comptime_arena.alloc(children.len * @sizeof(&u8)) as &&u8
+            i = 0
+            while i < children.len {
+                child := reflection_build(db, children.get(i), info_ty, field_ty, seen, pointers)
+                items[i] = child as &u8
+                i = i + 1
+            }
+            if kind == Kind.union_ {
+                reflection_set(db, ptr, info_ty, "members", items as u64)
+                reflection_set(db, ptr, info_ty, "member_count", children.len)
+            } else {
+                reflection_set(db, ptr, info_ty, "params", items as u64)
+                reflection_set(db, ptr, info_ty, "param_count", children.len)
+            }
+        }
+        children.destroy()
+    }
+    ptr as u64
+}
+
+reflection_value :: fn(db &Nexus, id u32) u64 {
+    info_ty := db.types.payload(db.get_node_type(id))
+    fields := db.types.get_struct_fields(info_ty)
+    field_ty := types.ty_id_none()
+    i: u64 = 0
+    while i < fields.len / 2 {
+        if db.interner.get(*(fields.ptr + i * 2)).eq("fields") {
+            field_ty = db.types.payload(db.types.payload(*(fields.ptr + i * 2 + 1)))
+        }
+        i = i + 1
+    }
+    seen := Vec(u32).new()
+    pointers := Vec(u64).new()
+    result := reflection_build(db, db.get_const_type(id), info_ty, field_ty, &seen, &pointers)
+    seen.destroy()
+    pointers.destroy()
+    result
+}
+
+reflection_read :: fn(db &Nexus, ptr u64, ty u32, name Str) u64 {
+    fields := db.types.get_struct_fields(ty)
+    i: u64 = 0
+    while i < fields.len / 2 {
+        if db.interner.get(*(fields.ptr + i * 2)).eq(name) {
+            ret *((ptr + i * 8) as &u64)
+        }
+        i = i + 1
+    }
+    0
+}

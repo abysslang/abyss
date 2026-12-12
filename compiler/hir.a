@@ -338,12 +338,39 @@ hir_kind_name :: fn(kind HirExprKind) Str {
     }
 }
 
+TypedNode :: struct {
+    slot, symbol, const_type, const_state u32
+    rhs, extra, deref, const_args, for_sources, call_target u32
+    bits, coercion u64
+}
+
+TypedBody :: struct {
+    start, count, owner, function u32
+    nodes                         &TypedNode
+    parent                        &TypedBody
+
+    find :: fn(self &Self, id u32) &TypedNode {
+        body := self.scope(id)
+        if body == null() { ret null() }
+        body.nodes + (id - body.start)
+    }
+
+    scope :: fn(self &Self, id u32) &Self {
+        body := self
+        while body != null() {
+            if id - body.start < body.count { ret body }
+            body = body.parent
+        }
+        null()
+    }
+}
+
 HirTable :: struct {
     kinds      Vec(u8)
     lhs_list   Vec(u32)
     rhs_list   Vec(u32)
     extra_list Vec(u32)
-    body       &@import("./typed_body").Body
+    body       &TypedBody
     new :: fn() HirTable {
         .{
             kinds: Vec(u8).new()
