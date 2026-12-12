@@ -68,7 +68,8 @@ On-demand module loading, type checking, unification, comptime and splices
 The single source of truth for the compilation session:
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
 - **Tokens**: Global token arrays indexed by `u32` token handles.
-- **HirTable**: Flat pool of HIR nodes (kind, left, right, type).
+- **HirTable**: Flat pool of HIR nodes (kind, left, right, extra).
+- **Function signatures**: The list pool stores parameters followed by a separate list of compile-time pattern bindings. Use `get_list` on the function's left field for parameters and `signature_bindings` for captures. Captured names resolve through ordinary lexical symbols to their declaration. The parser passes the binding collector only through the signature pattern.
 - **Types**: Unified type table containing primitive, struct, union, and pointer types.
 - **Diagnostics**: A lazy flat buffer of file IDs, byte spans, and message data. The lexer and parser record errors without rendering them. Recovery keeps a failed declaration's name with an error HIR node; the typer uses the error type to stop checking dependent declarations without repeating the error. Read `nexus.diagnostics` after building an entry and gate AIR lowering on an empty buffer. The CLI renders the buffer to stderr once.
 - **Language server**: `pods/abyssls` calls `Engine.build_entry` directly. Supply a slice of module source overlays for unsaved buffers, and use Nexus symbol and type metadata for editor queries. Use `diagnostics.format_message` for CLI-compatible text; convert byte spans to UTF-16 positions at the protocol boundary.

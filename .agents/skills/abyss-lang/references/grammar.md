@@ -68,6 +68,7 @@ For hosted native code, use `extern ["header.h"] "symbol" &fn(...) T` to use the
 
 ### Compound Types
 - **Pointers**: `&T` (raw memory reference)
+- **Signature captures**: `fn(a, b T: type) T` captures `T` from the arguments, `[N: u64]T: type` extracts an array length and element type, and `Buffer(T: type, N: u64)` matches nominal specialization arguments. A result pattern such as `&T: type` can use the expected result type. Declare each capture once, then reuse its name without `:`.
 - **Function pointers**: `&fn(A, B) C`; the parameter list contains types only. Omit the result for a function that returns no value. `fn(a A, b B) C { ... }` defines a value, using names and a body. The result starts on the same line as the closing parenthesis.
 - **Fixed Arrays**: `[N]T` (e.g. `[4]i32`, initialized with `.[1, 2, 3, 4]`)
 - **Slices**: `[]T` or `Slice(T)`

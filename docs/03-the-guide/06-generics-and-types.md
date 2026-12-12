@@ -8,8 +8,8 @@ identity :: fn(T type, value T) T {
 }
 
 main :: fn() {
-    print(identity(42))
-    print(identity("Abyss"))
+    print(identity(i32, 42))
+    print(identity(Str, "Abyss"))
 }
 ```
 
@@ -27,8 +27,8 @@ add :: fn(T type, a, b T) T {
 }
 
 main :: fn() {
-    print(add(1, 2))
-    print(add(1.5, 2.5))
+    print(add(i32, 1, 2))
+    print(add(f64, 1.5, 2.5))
 }
 ```
 
@@ -40,7 +40,7 @@ swap :: fn(T, U type, t (T, U)) (U, T) {
 }
 
 main :: fn() {
-    (a, b) := swap(.(1, "one"))
+    (a, b) := swap(i32, Str, .(1, "one"))
     print(a)
     print(b)
 }
@@ -57,36 +57,36 @@ square :: fn(T type, value T) T {
 
 There are no declared bounds; a generic function simply states the operations it needs through its body, and each instantiation is verified against the concrete type.
 
-## 2. Deferred Inference
+## 2. Signature Captures
 
-The type argument can usually be left out and inferred from the surrounding arguments or from later use:
+Every declared parameter takes one argument. To infer a compile-time binding from
+an argument's type, declare a capture in the parameter's type instead:
 
 ```abyss
-main :: fn() {
-    numbers := Vec().new()
-    numbers.push(7 as u32)        -- infers Vec(u32)
-    print(numbers.len)
+add :: fn(a, b T: type) T { a + b }
+length :: fn(items [N: u64]T: type) u64 { N }
 
-    names := Vec().with_cap(8)
-    names.push("Ada")             -- infers Vec(Str)
+main :: fn() {
+    print(add(1, 2))
+    print(length(.[1, 2, 3]))
+    numbers := Vec(u32).new()
+    numbers.push(7)
+    numbers.destroy()
 }
 ```
 
-Pass the type explicitly only when nothing else determines it:
+Declare each capture once. Later occurrences use its name and must agree with
+the first match. A fixed array provides its length and element type. A slice
+has a runtime length and cannot supply an array length capture.
 
-```abyss
-main :: fn() {
-    zeroed := zero(u64)
-    print(zeroed)
-}
+A nominal pattern such as `Buffer(T: type, N: u64)` matches the type constructor
+that created the argument and reads its recorded specialization arguments. It
+does not run a type-producing function in reverse.
 
-zero :: fn(T type) T {
-    value: T
-    value
-}
-```
-
-When an argument cannot be inferred, the compiler says `cannot infer generic type argument; pass the type explicitly`, which is a prompt to write it down rather than a limitation.
+Type captures can also bind from an expected result type. The prelude's
+`null :: fn() &T: type { 0 as &T }` has zero arguments; an annotation such as
+`ptr: &i32 = null()` supplies its pointee type. A result that cannot be inferred
+needs a surrounding type annotation.
 
 ## 3. Value Parameters
 
@@ -179,7 +179,7 @@ A type function is a value, so it can be stored in a binding and called later:
 
 ```abyss
 main :: fn() {
-    V := Vec()
+    V :: Vec(i32)
     v := V.new()
     v.push(1)
     print(v.len)
@@ -216,11 +216,11 @@ main :: fn() {
 }
 ```
 
-When a generic function is used as a value, the surrounding context fixes its type arguments:
+A concrete function can be stored in a collection of function pointers:
 
 ```abyss
 main :: fn() {
-    callbacks := Vec().new()
+    callbacks := Vec(&fn(i32) i32).new()
     callbacks.push(double)
     cb := callbacks.get(0)
     print(cb(4))
@@ -237,8 +237,8 @@ Each distinct set of type and value arguments produces exactly one specialized c
 
 ```abyss
 main :: fn() {
-    a := Vec().new()
-    b := Vec().new()
+    a := Vec(u32).new()
+    b := Vec(u32).new()
     a.push(1 as u32)
     b.push(2 as u32)      -- same instantiation as 'a'
     print(a.len + b.len)
@@ -260,7 +260,7 @@ A generic struct that refers to itself only through a pointer is fine; a value c
 | Concept | Idiomatic Abyss | Avoid |
 | :--- | :--- | :--- |
 | **Type parameter** | `fn(T type, x T) T` | Special-cased overloads |
-| **Inference** | `Vec().new()` then `push(x)` | Repeating type arguments at every call |
+| **Signature capture** | `fn(x T: type) T` | Omitting a declared type argument |
 | **Compile-time value** | `fn(T type, cmpt N u64) type` | Runtime length checks |
 | **Branching on a type** | `fn(c bool) type { ... }` | Duplicated declarations |
 | **Function value** | `&fn(i32) i32` alias | Manual `&u8` casts |

@@ -273,21 +273,15 @@ Omit commas across newlines to produce clean, vertical, modern Abyss code.
 
 ## 11. Deferred Type Inference in Practice
 
-Abyss has a bidirectional constraint-unification engine. Avoid cluttering function bodies with redundant type annotations or explicit generic parameters:
+Abyss infers local types and can capture compile-time bindings from a signature pattern. A named parameter still requires an explicit argument:
 
 ```abyss
--- IDIOMATIC (Clean, lean, inferred):
-list := Vec().new()
-list.push(42)              -- Infers Vec(i32) automatically!
+identity :: fn(value T: type) T { value }
+length :: fn(items [N: u64]T: type) u64 { N }
 
-names := Vec().with_cap(8)
-names.push("Alice")        -- Infers Vec(Str) automatically!
-
-box := Box().new("Value")  -- Infers Box(Str) automatically!
-
--- ANTI-PATTERN (Verbose, redundant):
-list: Vec(i32) = Vec(i32).new()
-box: Box(Str) = Box(Str).new("Value")
+list := Vec(i32).new()
+list.push(identity(42))
+ptr: &i32 = null()
 ```
 Reserve explicit type annotations exclusively for boundary definitions: function parameters and function return types.
 

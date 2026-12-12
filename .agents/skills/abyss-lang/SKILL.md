@@ -57,7 +57,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - **Parse command lines with the `cli` pod**: Declare typed options with `cli.flag`, `cli.value`, `cli.optional`, `cli.repeated`, and `cli.arg`. Use the same schema with `cli.Parser(Settings).parse`, `.terminal_help` for stdout, and `.help` for plain text. Keep target checks and other application policy in the caller; see `docs/04-reference/08-pods-and-testing.md`.
    - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `HashMap`, `HashSet`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe` (Abyss's `Option`)**: Use `Maybe` for any optional or fallible value instead of sentinel values (`-1`, null pointers). Use `.is_some()`, `.is_none()`, `.unwrap()`, and `.unwrap_or(default)`.
-   - **Use `null()` at raw pointer boundaries**: The generic function infers its pointee type from context, as in `ptr: &u8 = null()` or `ptr == null()`. Give the result a pointer type if there is no other context. `null` is an ordinary prelude binding.
+   - **Use `null()` at raw pointer boundaries**: The result pattern `&T: type` captures its pointee type from context, as in `ptr: &u8 = null()` or `ptr == null()`. Give the result a pointer type if there is no other context. `null` is an ordinary prelude binding.
 
 7. **Iterators, `for` Loops, and DOP Design:**
    - Prefer custom iterators combined with `for item in collection` loops over manual index-based `while` loops wherever applicable.
@@ -94,7 +94,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 11. **Deferred Type Inference & Lean Annotations:**
     - Rely on the bidirectional unification engine: omit redundant type annotations inside function bodies.
-    - Type arguments at the beginning of generic functions/types are optional: write `Vec().new()` instead of `Vec(i32).new()`; the compiler infers `T` from subsequent usage (e.g., the first `.push(item)`).
+    - Every declared parameter requires an argument: use `Vec(i32).new()` and call `fn(T type, a, b T) T` as `add(i32, 1, 2)`. In `fn(a, b T: type) T`, the type pattern captures `T` without adding a parameter. A fixed array pattern `[N: u64]T: type` captures a length and element type; `Buffer(T: type, N: u64)` captures a nominal type's specialization arguments. Captures are compile-time bindings. A result pattern such as `&T: type` can capture its type from context.
     - Explicit type annotations are strictly reserved for boundary points: function parameters and explicit function return types.
 
 12. **Metaprogramming via String Splices (`#`), `cmpt`, and Multi-Level Quotes:**
