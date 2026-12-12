@@ -150,7 +150,7 @@ def generic_hover(server, root):
 main :: fn() i32 {
     values := Vec(i32).new()
     nested := Vec(Vec(i32)).new()
-    flags := Vec().new()
+    flags := Vec(bool).new()
     box: Box(i32, 4096) = .{ value: 0 }
     flags.push(true)
     values.destroy()

@@ -7,6 +7,7 @@ id_none :: @import("compiler/nexus/pool").id_none
 Parser :: @import("compiler/parser/core").Parser
 parser :: @import("./parser")
 parse_expr :: parser.parse_expr
+parse_pattern :: parser.parse_pattern
 Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 is_core_source :: @import("compiler/typer/decl").is_core_source
@@ -156,8 +157,7 @@ type_start :: fn(kind Token) bool {
     }
 }
 
-parse_named_params :: fn(p &Parser) u32 {
-    args := Vec(u32).new()
+parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
     names := Vec(u32).new()
     while p.peek() != Token.c_paren and not p.is_eof() {
         reject_ellipsis(p)
@@ -173,7 +173,7 @@ parse_named_params :: fn(p &Parser) u32 {
         if not type_start(p.peek()) or p.at_line_break() {
             p.error("expected a type after parameter name")
         }
-        ty := parse_expr(p, Precedence.above_var_def as u8)
+        ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
         for name in names.as_slice() {
             arg := push_arg(p, name, ty)
             if comptime { p.hir.set_extra(arg, 1) }
@@ -188,55 +188,50 @@ parse_named_params :: fn(p &Parser) u32 {
         )
     }
     names.destroy()
-    finish_params(p, &args)
 }
 
-parse_type_params :: fn(p &Parser) u32 {
-    args := Vec(u32).new()
+parse_type_params :: fn(p &Parser, args, captures &Vec(u32)) {
     while p.peek() != Token.c_paren and not p.is_eof() {
         reject_ellipsis(p)
-        ty := parse_expr(p, Precedence.above_var_def as u8)
+        ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
         args.push(push_arg(p, hir.hir_none(), ty))
         p.separator(
             Token.c_paren
             "expected ',' or newline after parameter type"
         )
     }
-    finish_params(p, &args)
-}
-
-finish_params :: fn(p &Parser, args &Vec(u32)) u32 {
-    if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
-    list := if args.len == 0 { hir.hir_none() } else { parse_common.add_list(p, args) }
-    args.destroy()
-    list
 }
 
 finish_signature :: fn(
     p &Parser
     kind hir.HirExprKind
-    params u32
+    args, captures &Vec(u32)
     start @import("compiler/nexus/nexus").Span
 ) u32 {
+    if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
     ret_ty := hir.hir_none()
     end := p.previous_span()
     if type_start(p.peek()) and not p.at_line_break() {
-        ret_ty = parse_expr(p, Precedence.above_var_def as u8)
+        ret_ty = parse_pattern(p, Precedence.above_var_def as u8, captures)
         end = parse_common.span_of_hir(p, ret_ty)
     }
+    bindings := if kind == hir.hir_kind.function { captures.as_slice() } else { Slice(u32).empty() }
+    params := p.db.add_signature(args.as_slice(), bindings)
+    args.destroy()
     node := p.hir.push(kind, params, ret_ty, hir.hir_none())
     parse_common.set_span(p, node, span_merge(start, end))
 }
 
-parse_callable_type :: fn(p &Parser) u32 {
+parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     start := p.span()
     p.bump()
     p.consume(Token.kw_fn)
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     saved := p.toplv_sym
     p.toplv_sym = id_none()
-    params := parse_type_params(p)
-    node := finish_signature(p, hir.hir_kind.function_type, params, start)
+    args := Vec(u32).new()
+    parse_type_params(p, &args, captures)
+    node := finish_signature(p, hir.hir_kind.function_type, &args, captures, start)
     p.toplv_sym = saved
     node
 }
@@ -247,8 +242,11 @@ parse_named_signature :: fn(p &Parser) u32 {
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     sym := p.toplv_sym
     p.toplv_sym = id_none()
-    params := parse_named_params(p)
-    node := finish_signature(p, hir.hir_kind.function, params, start)
+    args := Vec(u32).new()
+    captures := Vec(u32).new()
+    parse_named_params(p, &args, &captures)
+    node := finish_signature(p, hir.hir_kind.function, &args, &captures, start)
+    captures.destroy()
     if sym != id_none() { p.db.set_hir_symbol(node, sym) }
     node
 }
@@ -336,7 +334,7 @@ parse_extern :: fn(p &Parser) u32 {
         }
         mark := p.env.mark()
         fn_node := if p.peek() == t.amp {
-            node := parse_callable_type(p)
+            node := parse_callable_type(p, null())
             p.toplv_sym = id_none()
             p.hir.set_kind(node, hir.hir_kind.function)
             p.db.set_hir_symbol(node, sym)
@@ -404,13 +402,13 @@ tuple_fields :: fn(p &Parser, values Slice(u32)) u32 {
     result
 }
 
-parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool) u32 {
+parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool, captures &Vec(u32)) u32 {
     t := Token
     start := p.span()
     p.consume(t.o_paren)
     values := Vec(u32).new()
     while p.peek() != t.c_paren and not p.is_eof() {
-        value := parse_expr(p, 0)
+        value := parse_pattern(p, 0, captures)
         if value == hir.hir_none() {
             p.error("expected a tuple element")
         }
@@ -437,16 +435,16 @@ parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool) u32 {
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
-parse_paren :: fn(p &Parser) u32 {
-    parse_paren_list(p, hir.hir_kind.tuple_type, true)
+parse_paren :: fn(p &Parser, captures &Vec(u32)) u32 {
+    parse_paren_list(p, hir.hir_kind.tuple_type, true, captures)
 }
 
-parse_tuple :: fn(p &Parser, kind hir.HirExprKind) u32 {
+parse_tuple :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
     start := p.span()
     p.bump()
     toplv := p.toplv_sym
     p.toplv_sym = id_none()
-    node := parse_paren_list(p, kind, false)
+    node := parse_paren_list(p, kind, false, captures)
     p.toplv_sym = toplv
     if kind == hir.hir_kind.nominal_tuple and toplv != id_none() {
         p.db.set_hir_symbol(node, toplv)
@@ -500,7 +498,7 @@ parse_tuple_binding :: fn(p &Parser, pattern u32) u32 {
     )
 }
 
-parse_call :: fn(p &Parser, lhs u32) u32 {
+parse_call :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
     t := Token
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
@@ -515,7 +513,7 @@ parse_call :: fn(p &Parser, lhs u32) u32 {
                 p.error_at("unclosed call, expected ')'", sp_lhs)
                 break
             }
-            arg := parse_expr(p, 0 as u8)
+            arg := parse_pattern(p, 0, captures)
             if arg == hir.hir_none() {
                 p.error("expected call argument")
                 break

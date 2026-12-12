@@ -379,11 +379,12 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
             fn_ty := db.get_const_type(scan)
             if db.types.func_has_type_param(fn_ty) {
                 nested_body := tbl.extra(scan)
-                params := db.get_list(tbl.lhs(scan))
-                first := *(params.ptr + 0)
-                start := tbl.lhs(first)
-                if start == hir.hir_none() {
-                    start = tbl.rhs(first)
+                start := scan
+                list := tbl.lhs(scan)
+                if list != hir.hir_none() {
+                    first := db.get_list(list).get(0)
+                    start = tbl.lhs(first)
+                    if start == hir.hir_none() { start = tbl.rhs(first) }
                 }
                 if nested_body != hir.hir_none() {
                     skipped.push(start)
@@ -536,6 +537,9 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                         p_ty_node := tbl.rhs(p_arg)
                         p_param_ty := vars.synth_type_node(eng, p_ty_node)
                         arg_val := *(creator_args.ptr + p_i)
+                        value := if p_param_ty == type_defs.ty_id_type() { arg_val as u64 } else {
+                            db.types.const_arg_value(arg_val)
+                        }
                         if p_ident != hir.hir_none() {
                             type_slot := db.unify.new_slot(p_ident)
                             if p_param_ty == type_defs.ty_id_type() {
@@ -544,7 +548,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                             } else if p_param_ty != type_defs.ty_id_none() {
                                 db.bind_type(type_slot, p_param_ty)
                             }
-                            db.set_const_val(p_ident, arg_val as u64)
+                            db.set_const_val(p_ident, value)
                             db.set_is_const(p_ident, true)
                             p_sym := db.get_hir_symbol(p_ident)
                             if p_sym != id_none() {
@@ -555,7 +559,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                                     if p_param_ty == type_defs.ty_id_type() {
                                         db.set_const_type(p_hir, arg_val)
                                     }
-                                    db.set_const_val(p_hir, arg_val as u64)
+                                    db.set_const_val(p_hir, value)
                                     db.set_is_const(p_hir, true)
                                 }
                             }
@@ -563,7 +567,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                         if p_param_ty == type_defs.ty_id_type() {
                             db.set_const_type(p_arg, arg_val)
                         }
-                        db.set_const_val(p_arg, arg_val as u64)
+                        db.set_const_val(p_arg, value)
                         db.set_is_const(p_arg, true)
                     }
                     p_i = p_i + 1
@@ -631,6 +635,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
         )
     }
     orig_p_vec.destroy()
+    @import("./signatures").restore(db, func_id, mono_func_ty)
 
     db.set_const_type(func_id, mono_func_ty)
 

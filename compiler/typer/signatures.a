@@ -1,0 +1,368 @@
+hir :: @import("compiler/hir")
+types :: @import("compiler/types")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+Engine :: @import("compiler/engine").Engine
+id_none :: @import("compiler/nexus/pool").id_none
+synth_type :: @import("./var").synth_type_node
+specialize :: @import("./specialize")
+eval_const :: @import("compiler/air/eval").eval_const
+
+capture_at :: fn(db &Nexus, node u32) u32 {
+    if db.hir.kind(node) != hir.hir_kind.ident { ret hir.hir_none() }
+    sym := db.get_hir_symbol(node)
+    if sym == id_none() { ret hir.hir_none() }
+    declaration := db.get_sym_hir(sym)
+    if declaration == hir.hir_none() or db.hir.kind(declaration) != hir.hir_kind.ident or
+        db.hir.extra(declaration) != hir.ident_capture {
+        ret hir.hir_none()
+    }
+    db.hir.rhs(declaration)
+}
+
+capture_kind :: fn(db &Nexus, capture u32) u32 {
+    db.get_const_type(db.hir.rhs(capture))
+}
+
+value_capture :: fn(db &Nexus, node u32) bool {
+    binding := capture_at(db, node)
+    binding != hir.hir_none() and capture_kind(db, binding) != types.ty_id_type()
+}
+
+has_value_capture :: fn(db &Nexus, node u32) bool {
+    scan_values(db, node, false)
+}
+
+pending_value_capture :: fn(db &Nexus, node u32) bool {
+    scan_values(db, node, true)
+}
+
+scan_values :: fn(db &Nexus, node u32, pending bool) bool {
+    tbl := &db.hir
+    if node == hir.hir_none() { ret false }
+    match tbl.kind(node) {
+        ident {
+            value_capture(db, node) and
+                (not pending or not db.is_const(tbl.lhs(capture_at(db, node))))
+        }
+        array {
+            scan_values(db, tbl.lhs(node), pending) or scan_values(db, tbl.rhs(node), pending)
+        }
+        unary_addr_of { scan_values(db, tbl.lhs(node), pending) }
+        call, tuple_type {
+            list := if tbl.kind(node) == hir.hir_kind.call { tbl.rhs(node) } else { tbl.lhs(node) }
+            if list != hir.hir_none() {
+                for child in db.get_list(list) {
+                    if scan_values(db, child, pending) { ret true }
+                }
+            }
+            false
+        }
+        else { false }
+    }
+}
+
+placeholder :: fn(db &Nexus, node, slot u32) u32 {
+    ty := db.types.alloc_infer(db.unify.tmp_slot())
+    db.set_const_type(node, ty)
+    db.bind_type(slot, types.ty_id_type())
+    ty
+}
+
+Match :: struct {
+    eng       &Engine
+    templates &Vec(u32)
+    slots     &Vec(u32)
+    keys      &Vec(u32)
+    values    &Vec(u32)
+
+    constant :: fn(self &Self, pattern, kind u32, value u64) bool {
+        db := &self.eng.nexus
+        capture := capture_at(db, pattern)
+        if capture == hir.hir_none() {
+            ret db.is_const(pattern) and eval_const(db, pattern) == value
+        }
+        if capture_kind(db, capture) != kind { ret false }
+        for item in self.values.as_slice().chunks(3) {
+            if item.get(0) == capture {
+                ret value == ((item.get(1) as u64) | ((item.get(2) as u64) << 32))
+            }
+        }
+        self.keys.push(capture)
+        self.keys.push(value as u32)
+        self.keys.push((value >> 32) as u32)
+        self.values.push(capture)
+        self.values.push(value as u32)
+        self.values.push((value >> 32) as u32)
+        true
+    }
+
+    shape :: fn(self &Self, pattern, actual u32) bool {
+        db := &self.eng.nexus
+        tbl := &db.hir
+        store := &db.types
+        match tbl.kind(pattern) {
+            array {
+                store.kind(actual) == types.TyKind.array and
+                    self.constant(
+                        tbl.lhs(pattern)
+                        store.alloc_uint(64)
+                        store.get_array_len(actual) as u64
+                    ) and
+                    self.shape(tbl.rhs(pattern), store.get_array_type(actual))
+            }
+            unary_addr_of {
+                store.kind(actual) == types.TyKind.ptr and
+                    self.shape(tbl.lhs(pattern), store.payload(actual))
+            }
+            call {
+                if store.kind(actual) != types.TyKind.nominal { ret false }
+                origin := store.nominal_origin(actual)
+                creator := store.get_nominal_creator_sym(origin)
+                if creator == id_none() or
+                    creator != db.resolve_sym(db.get_hir_symbol(tbl.lhs(pattern))) {
+                    ret false
+                }
+                actuals := store.get_nominal_creator_args(origin)
+                patterns := db.get_list(tbl.rhs(pattern))
+                decls := db.get_list(tbl.lhs(db.get_fn_node(creator)))
+                if actuals.len != patterns.len or patterns.len != decls.len { ret false }
+                index: u64 = 0
+                while index < patterns.len {
+                    kind := synth_type(self.eng, tbl.rhs(decls.get(index)))
+                    if kind == types.ty_id_type() {
+                        if not self.shape(patterns.get(index), actuals.get(index)) { ret false }
+                    } else if store.kind(actuals.get(index)) != types.TyKind.const_arg or
+                        not self.constant(
+                            patterns.get(index)
+                            kind
+                            store.const_arg_value(actuals.get(index))
+                        ) {
+                        ret false
+                    }
+                    index = index + 1
+                }
+                true
+            }
+            tuple_type {
+                if store.kind(actual) == types.TyKind.nominal or not store.is_tuple(actual) {
+                    ret false
+                }
+                patterns := db.get_list(tbl.lhs(pattern))
+                fields := store.get_struct_fields(actual)
+                if fields.len != patterns.len * 2 { ret false }
+                index: u64 = 0
+                while index < patterns.len {
+                    if not self.shape(patterns.get(index), fields.get(index * 2 + 1)) { ret false }
+                    index = index + 1
+                }
+                true
+            }
+            else {
+                expected := specialize.instantiate_type(
+                    self.eng
+                    synth_type(self.eng, pattern)
+                    self.templates
+                    self.slots
+                )
+                db.unify.unify_types(store, expected, actual) != types.ty_id_error()
+            }
+        }
+    }
+
+    materialize :: fn(self &Self, pattern u32) u32 {
+        db := &self.eng.nexus
+        tbl := &db.hir
+        if not has_value_capture(db, pattern) {
+            ret specialize.instantiate_type(
+                self.eng
+                synth_type(self.eng, pattern)
+                self.templates
+                self.slots
+            )
+        }
+        match tbl.kind(pattern) {
+            array {
+                length := self.read_constant(tbl.lhs(pattern))
+                if length == 0 or length > 4294967295 {
+                    db.type_error(pattern, "captured array length is out of range")
+                    ret types.ty_id_error()
+                }
+                db.types.alloc_array(self.materialize(tbl.rhs(pattern)), length as u32)
+            }
+            unary_addr_of {
+                db.types.alloc_ptr(self.materialize(tbl.lhs(pattern)))
+            }
+            call {
+                creator := db.resolve_sym(db.get_hir_symbol(tbl.lhs(pattern)))
+                func := db.get_fn_node(creator)
+                if func == hir.hir_none() { ret types.ty_id_error() }
+                params := db.get_list(tbl.lhs(func))
+                args := db.get_list(tbl.rhs(pattern))
+                if args.len != params.len { ret types.ty_id_error() }
+                concrete := Vec(u32).with_cap(args.len)
+                index: u64 = 0
+                while index < args.len {
+                    kind := synth_type(self.eng, tbl.rhs(params.get(index)))
+                    value := if kind == types.ty_id_type() {
+                        self.materialize(args.get(index))
+                    } else {
+                        db.types.alloc_const_arg(self.read_constant(args.get(index)))
+                    }
+                    concrete.push(value)
+                    index = index + 1
+                }
+                result := specialize.specialize_nominal_from_creator(self.eng, creator, &concrete)
+                concrete.destroy()
+                result
+            }
+            else {
+                db.type_error(pattern, "unsupported value capture in result type")
+                types.ty_id_error()
+            }
+        }
+    }
+
+    read_constant :: fn(self &Self, pattern u32) u64 {
+        db := &self.eng.nexus
+        capture := capture_at(db, pattern)
+        if capture == hir.hir_none() { ret eval_const(db, pattern) }
+        for item in self.values.as_slice().chunks(3) {
+            if item.get(0) == capture {
+                ret (item.get(1) as u64) | ((item.get(2) as u64) << 32)
+            }
+        }
+        db.type_error(pattern, "cannot infer compile-time signature capture")
+        0
+    }
+}
+
+prepare :: fn(eng &Engine, func u32) bool {
+    db := &eng.nexus
+    bindings := db.signature_bindings(func)
+    if bindings.len == 0 { ret false }
+    list := db.hir.lhs(func)
+    for binding in bindings {
+        ident := db.hir.lhs(binding)
+        if list != hir.hir_none() {
+            for param in db.get_list(list) {
+                if db.hir.lhs(db.hir.lhs(param)) == db.hir.lhs(ident) {
+                    db.type_error(binding, "signature capture conflicts with a parameter name")
+                }
+            }
+        }
+        kind := synth_type(eng, db.hir.rhs(binding))
+        match db.types.kind(kind) {
+            type_ {
+                template := db.get_const_type(binding)
+                if db.types.kind(template) != types.TyKind.infer {
+                    template = db.types.alloc_infer(db.unify.tmp_slot())
+                    db.set_const_type(binding, template)
+                }
+                bind_capture(db, binding, template)
+            }
+            int, uint, bool {
+                db.bind_type(db.unify.new_slot(ident), kind)
+                db.set_is_const(ident, false)
+            }
+            else {
+                db.type_error(binding, "signature capture requires type, an integer, or bool")
+            }
+        }
+    }
+    true
+}
+
+dependent :: fn(db &Nexus, ty u32) u32 {
+    result := db.types.push(types.TyKind.func, db.types.payload(ty))
+    db.types.record_dependent_func(result)
+    result
+}
+
+bind_capture :: fn(db &Nexus, capture, ty u32) {
+    ident := db.hir.lhs(capture)
+    db.bind_type(db.unify.new_slot(ident), types.ty_id_type())
+    db.set_const_type(ident, ty)
+}
+
+restore_capture :: fn(db &Nexus, capture, pattern, actual u32) {
+    tbl := &db.hir
+    if pattern == hir.hir_none() { ret }
+    match tbl.kind(pattern) {
+        ident {
+            if db.get_hir_symbol(pattern) == db.get_hir_symbol(tbl.lhs(capture)) {
+                bind_capture(db, capture, actual)
+            }
+        }
+        unary_addr_of {
+            if db.types.kind(actual) == types.TyKind.ptr {
+                restore_capture(db, capture, tbl.lhs(pattern), db.types.payload(actual))
+            }
+        }
+        array {
+            if db.types.kind(actual) == types.TyKind.array {
+                restore_capture(db, capture, tbl.rhs(pattern), db.types.get_array_type(actual))
+            }
+        }
+        call {
+            if db.types.kind(actual) != types.TyKind.nominal { ret }
+            args := db.get_list(tbl.rhs(pattern))
+            concrete := db.types.get_nominal_creator_args(db.types.nominal_origin(actual))
+            if args.len != concrete.len { ret }
+            index: u64 = 0
+            while index < args.len {
+                restore_capture(db, capture, args.get(index), concrete.get(index))
+                index = index + 1
+            }
+        }
+        tuple_type {
+            if not db.types.is_tuple(actual) { ret }
+            parts := db.get_list(tbl.lhs(pattern))
+            fields := db.types.get_struct_fields(actual)
+            if fields.len != parts.len * 2 { ret }
+            index: u64 = 0
+            while index < parts.len {
+                restore_capture(db, capture, parts.get(index), fields.get(index * 2 + 1))
+                index = index + 1
+            }
+        }
+        function_type {
+            if db.types.kind(actual) != types.TyKind.func { ret }
+            list := tbl.lhs(pattern)
+            params := db.types.func_params(actual)
+            if list != hir.hir_none() {
+                args := db.get_list(list)
+                if args.len != params.len { ret }
+                index: u64 = 0
+                while index < args.len {
+                    restore_capture(db, capture, tbl.rhs(args.get(index)), params.get(index))
+                    index = index + 1
+                }
+            }
+            restore_capture(db, capture, tbl.rhs(pattern), db.types.func_return(actual))
+        }
+        else {}
+    }
+}
+
+restore :: fn(db &Nexus, func, mono_type u32) {
+    for capture in db.signature_bindings(func) {
+        kind := capture_kind(db, capture)
+        if kind != types.ty_id_type() {
+            ident := db.hir.lhs(capture)
+            db.bind_type(db.unify.new_slot(ident), kind)
+            db.set_const_val(ident, db.const_param_value(mono_type, capture))
+            db.set_is_const(ident, true)
+            db.set_sym_is_const(db.get_hir_symbol(ident), true)
+            cont
+        }
+        list := db.hir.lhs(func)
+        args := if list == hir.hir_none() { Slice(u32).empty() } else { db.get_list(list) }
+        params := db.types.func_params(mono_type)
+        index: u64 = 0
+        while index < args.len {
+            restore_capture(db, capture, db.hir.rhs(args.get(index)), params.get(index))
+            index = index + 1
+        }
+        restore_capture(db, capture, db.hir.rhs(func), db.types.func_return(mono_type))
+    }
+}

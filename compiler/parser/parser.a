@@ -81,7 +81,11 @@ parse_file :: fn(parser &Parser) {
 }
 
 parse_expr :: fn(parser &Parser, min_bp u8) u32 {
-    lhs := dispatch_prefix(parser, min_bp)
+    parse_pattern(parser, min_bp, null())
+}
+
+parse_pattern :: fn(parser &Parser, min_bp u8, captures &Vec(u32)) u32 {
+    lhs := dispatch_prefix(parser, min_bp, captures)
     while not parser.is_eof() {
         operator := parser.peek()
         power := precedence.BindingPower.infix(operator)
@@ -90,12 +94,12 @@ parse_expr :: fn(parser &Parser, min_bp u8) u32 {
             break
         }
         parser.bump()
-        lhs = dispatch_infix(parser, operator, lhs, power.right)
+        lhs = dispatch_infix(parser, operator, lhs, power.right, captures)
     }
     lhs
 }
 
-dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
+dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32)) u32 {
     kind := parser.peek()
     match kind {
         eof { hir.hir_none() }
@@ -106,10 +110,10 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
         lit_cstr { expressions.parse_cstr(parser) }
         kw_true { expressions.parse_bool(parser, true) }
         kw_false { expressions.parse_bool(parser, false) }
-        ident { expressions.parse_reference(parser) }
-        o_paren { decl.parse_paren(parser) }
+        ident { expressions.parse_reference(parser, captures) }
+        o_paren { decl.parse_paren(parser, captures) }
         o_brace { stmt.parse_block(parser) }
-        o_bracket { expressions.parse_array_type(parser) }
+        o_bracket { expressions.parse_array_type(parser, captures) }
         kw_if { stmt.parse_if(parser) }
         kw_while { stmt.parse_while(parser) }
         kw_for { stmt.parse_for(parser) }
@@ -119,7 +123,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
         kw_match { stmt.parse_match(parser) }
         kw_struct {
             if parser.peek_at(1) == Token.o_paren {
-                decl.parse_tuple(parser, hir.hir_kind.nominal_tuple)
+                decl.parse_tuple(parser, hir.hir_kind.nominal_tuple, captures)
             } else {
                 decl.parse_struct(parser)
             }
@@ -129,15 +133,15 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
         kw_extern { decl.parse_extern(parser) }
         amp {
             if parser.peek_at(1) == Token.kw_fn {
-                decl.parse_callable_type(parser)
+                decl.parse_callable_type(parser, captures)
             } else {
-                expressions.parse_unary(parser, kind)
+                expressions.parse_unary(parser, kind, captures)
             }
         }
-        at { expressions.parse_builtin(parser) }
+        at { expressions.parse_builtin(parser, captures) }
         dot {
             match parser.peek_at(1) {
-                o_paren { decl.parse_tuple(parser, hir.hir_kind.struct_init) }
+                o_paren { decl.parse_tuple(parser, hir.hir_kind.struct_init, null()) }
                 o_brace { decl.parse_struct_init(parser) }
                 o_bracket { expressions.parse_array_lit(parser) }
                 else { unexpected_prefix(parser) }
@@ -145,7 +149,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8) u32 {
         }
         kw_cmpt { parse_cmpt(parser, min_bp) }
         hash { parse_splice(parser, min_bp) }
-        minus, kw_not, tilde, star { expressions.parse_unary(parser, kind) }
+        minus, kw_not, tilde, star { expressions.parse_unary(parser, kind, captures) }
         else { unexpected_prefix(parser) }
     }
 }
@@ -191,7 +195,7 @@ parse_splice :: fn(parser &Parser, min_bp u8) u32 {
     node
 }
 
-dispatch_infix :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
+dispatch_infix :: fn(parser &Parser, operator Token, lhs u32, right_bp u8, captures &Vec(u32)) u32 {
     match operator {
         colon_colon { decl.parse_binding(parser, lhs, right_bp) }
         colon {
@@ -201,9 +205,9 @@ dispatch_infix :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
                 decl.parse_var_decl(parser, lhs)
             }
         }
-        o_paren { decl.parse_call(parser, lhs) }
-        o_bracket { expressions.parse_index(parser, lhs) }
+        o_paren { decl.parse_call(parser, lhs, captures) }
+        o_bracket { expressions.parse_index(parser, lhs, captures) }
         dot { decl.parse_member(parser, lhs, right_bp) }
-        else { expressions.parse_binary(parser, operator, lhs, right_bp) }
+        else { expressions.parse_binary(parser, operator, lhs, right_bp, captures) }
     }
 }

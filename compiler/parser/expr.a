@@ -4,7 +4,9 @@ hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
 id_none :: @import("compiler/nexus/pool").id_none
 Parser :: @import("compiler/parser/core").Parser
-parse_expr :: @import("compiler/parser/parser").parse_expr
+parser :: @import("./parser")
+parse_expr :: parser.parse_expr
+parse_pattern :: parser.parse_pattern
 Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
@@ -31,13 +33,26 @@ parse_ident :: fn(p &Parser) u32 {
     ident_hir
 }
 
-parse_reference :: fn(p &Parser) u32 {
+parse_reference :: fn(p &Parser, captures &Vec(u32)) u32 {
     probe := p.db.scope_probe
-    capture := probe != null() and p.file_id == 0 and p.expansion == id_none() and
+    at_probe := probe != null() and p.file_id == 0 and p.expansion == id_none() and
         p.span().start == probe.offset
     ident := parse_ident(p)
+    if captures != null() and p.consume(Token.colon) {
+        kind := parse_ident(p)
+        for binding in captures.as_slice() {
+            if p.hir.lhs(p.hir.lhs(binding)) == p.hir.lhs(ident) {
+                p.error_at("duplicate signature capture", parse_common.span_of_hir(p, ident))
+            }
+        }
+        binding := @import("./decl").push_arg(p, ident, kind)
+        p.hir.set_rhs(ident, binding)
+        p.hir.set_extra(ident, hir.ident_capture)
+        captures.push(binding)
+        ret ident
+    }
     p.hir.set_extra(ident, hir.ident_reference)
-    if capture {
+    if at_probe {
         probe.node = ident
         probe.scope = p.db.add_list(p.env.syms.as_slice())
     }
@@ -125,11 +140,11 @@ parse_bool :: fn(parser &Parser, value bool) u32 {
     parse_common.set_span(parser, node, span)
 }
 
-parse_unary :: fn(parser &Parser, operator Token) u32 {
+parse_unary :: fn(parser &Parser, operator Token, captures &Vec(u32)) u32 {
     kinds := hir.hir_kind
     start := parser.span()
     parser.bump()
-    body := parse_expr(parser, Precedence.unary as u8)
+    body := parse_pattern(parser, Precedence.unary as u8, captures)
     if body == hir.hir_none() { parser.error("expected an operand") }
     end := parse_common.span_of_hir(parser, body)
     kind := match operator {
@@ -144,10 +159,10 @@ parse_unary :: fn(parser &Parser, operator Token) u32 {
     parse_common.set_span(parser, node, span_merge(start, end))
 }
 
-parse_binary :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
+parse_binary :: fn(parser &Parser, operator Token, lhs u32, right_bp u8, captures &Vec(u32)) u32 {
     kinds := hir.hir_kind
     start := parse_common.span_of_hir(parser, lhs)
-    rhs := parse_expr(parser, right_bp)
+    rhs := parse_pattern(parser, right_bp, captures)
     if rhs == hir.hir_none() { parser.error("expected a right-hand operand") }
     end := parse_common.span_of_hir(parser, rhs)
     kind := match operator {
@@ -190,7 +205,7 @@ parse_binary :: fn(parser &Parser, operator Token, lhs u32, right_bp u8) u32 {
     parse_common.set_span(parser, node, span_merge(start, end))
 }
 
-parse_builtin :: fn(p &Parser) u32 {
+parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
     t := Token
     k := hir.hir_kind
     sp_start := p.span()
@@ -215,7 +230,7 @@ parse_builtin :: fn(p &Parser) u32 {
                 p.error_at("unclosed builtin call, expected ')'", sp_start)
                 break
             }
-            arg := parse_expr(p, 0 as u8)
+            arg := parse_pattern(p, 0, captures)
             if arg == hir.hir_none() {
                 p.error("expected argument in builtin call")
                 break
@@ -240,7 +255,7 @@ parse_builtin :: fn(p &Parser) u32 {
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
-parse_array_type :: fn(p &Parser) u32 {
+parse_array_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     t := Token
     k := hir.hir_kind
     sp_start := p.span()
@@ -248,7 +263,7 @@ parse_array_type :: fn(p &Parser) u32 {
 
     if p.peek() == t.c_bracket {
         p.bump()
-        elem_ty := parse_expr(p, Precedence.above_var_def as u8)
+        elem_ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
         if elem_ty == hir.hir_none() {
             p.error("expected element type after '[]'")
         }
@@ -269,11 +284,11 @@ parse_array_type :: fn(p &Parser) u32 {
         parse_common.set_span(p, node, span_merge(sp_start, sp_end))
         ret node
     }
-    len_expr := parse_expr(p, 0 as u8)
+    len_expr := parse_pattern(p, 0, captures)
     if not p.consume(t.c_bracket) {
         p.error("expected ']' after array length")
     }
-    elem_ty := parse_expr(p, Precedence.above_var_def as u8)
+    elem_ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
     if elem_ty == hir.hir_none() {
         p.error("expected element type after array length")
     }
@@ -314,11 +329,11 @@ parse_array_lit :: fn(p &Parser) u32 {
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
-parse_index :: fn(p &Parser, lhs u32) u32 {
+parse_index :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
     t := Token
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
-    idx := parse_expr(p, 0 as u8)
+    idx := parse_pattern(p, 0, captures)
     if not p.consume(t.c_bracket) {
         p.error("expected ']' after index expression")
     }

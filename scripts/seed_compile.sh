@@ -34,6 +34,8 @@ if ! "${COMPILER}" --version 2>/dev/null | grep -qx 'abyssc target-aware'; then
 fi
 
 legacy_tuples=true
+legacy_functions=true
+legacy_captures=true
 printf '%s\n' 'main :: fn() i32 { @import("core/target").target.ptr_bits as i32 }' > "${WORK_DIR}/probe.a"
 if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     legacy_imports=false
@@ -42,8 +44,12 @@ if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/prob
         legacy_tuples=false
         printf '%s\n' 'Callback :: fn(i32) i32' 'main :: fn() i32 { @sizeof(Callback) as i32 }' > "${WORK_DIR}/probe.a"
         if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
-            "${COMPILER}" "${ROOT_DIR}/compiler/main.a" "${OUTPUT}"
-            exit
+            legacy_functions=false
+            printf '%s\n' 'identity :: fn(value T: type) T { value }' 'main :: fn() i32 { identity(0) }' > "${WORK_DIR}/probe.a"
+            if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
+                "${COMPILER}" "${ROOT_DIR}/compiler/main.a" "${OUTPUT}"
+                exit
+            fi
         fi
     fi
 else
@@ -62,8 +68,14 @@ while IFS= read -r -d '' source; do
         awk -f "${ROOT_DIR}/scripts/seed_tuples.awk" "${source}" > "${source}.seed"
         mv "${source}.seed" "${source}"
     fi
-    sed 's/&fn(/fn(/g' "${source}" > "${source}.seed"
-    mv "${source}.seed" "${source}"
+    if "${legacy_functions}"; then
+        sed 's/&fn(/fn(/g' "${source}" > "${source}.seed"
+        mv "${source}.seed" "${source}"
+    fi
+    if "${legacy_captures}"; then
+        awk -f "${ROOT_DIR}/scripts/seed_captures.awk" "${source}" > "${source}.seed"
+        mv "${source}.seed" "${source}"
+    fi
     if "${legacy_imports}"; then
         awk -f "${ROOT_DIR}/scripts/seed_imports.awk" "${source}" > "${source}.seed"
         mv "${source}.seed" "${source}"

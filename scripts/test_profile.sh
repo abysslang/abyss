@@ -12,7 +12,7 @@ value :: fn() i32 { 17 }
 ABYSS
 cat > "$work/main.a" <<'ABYSS'
 other :: @import("./value")
-identity :: fn(T type, value T) T { value }
+identity :: fn(value T: type) T { value }
 offset :: fn() i32 { 5 }
 answer_offset: i32 = 0
 
