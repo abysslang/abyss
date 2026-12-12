@@ -2,7 +2,6 @@ cli :: @import("pods/cli")
 target :: @import("core/target")
 profile :: @import("pods/keel/profile")
 opt :: @import("pods/keel/opt/pipeline")
-platform :: @import("./platform")
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 io :: @import("std/io")
@@ -26,13 +25,13 @@ Config :: struct {
     profiling profile.Mode
 
     target_os :: fn(self &Self) target.Os {
-        self.os.unwrap_or(platform.host_os())
+        self.os.unwrap_or(target.target_os)
     }
 
     target_arch :: fn(self &Self) target.Arch {
         if self.arch.is_some() { ret self.arch.unwrap() }
         if self.target_os() == target.Os.wasi { ret target.Arch.wasm32 }
-        host := platform.host_arch()
+        host := target.target_arch
         if host == target.Arch.wasm32 and self.target_os() != target.Os.freestanding {
             ret target.Arch.x86_64
         }
@@ -46,7 +45,7 @@ Config :: struct {
     validate :: fn(self &Self) {
         os := self.target_os()
         arch := self.target_arch()
-        host := os == platform.host_os() and arch == platform.host_arch()
+        host := os == target.target_os and arch == target.target_arch
         if (os == target.Os.wasi and arch != target.Arch.wasm32) or
             (arch == target.Arch.wasm32 and os != target.Os.wasi and os != target.Os.freestanding) {
             fail("unsupported target OS and architecture combination")
@@ -134,8 +133,8 @@ parse :: fn(arena &Arena) Config {
             "--incremental"
             "Reuse build results in .abyss/cache"
         ).in_command(BUILD)
-        cli.optional(Config, Os, "os", "--target", OS_NAMES, "Target OS", platform.parse_os)
-        cli.optional(Config, Arch, "arch", "--arch", ARCH_NAMES, "Target CPU", platform.parse_arch)
+        cli.optional(Config, Os, "os", "--target", OS_NAMES, "Target OS", target.parse_os)
+        cli.optional(Config, Arch, "arch", "--arch", ARCH_NAMES, "Target CPU", target.parse_arch)
         cli.optional(Config, Level, "optimization", "-O", "0..3", "Optimize code", read_level)
         profiling.with_default("text")
         cli.repeated(Config, Str, "imports", "-I", "DIR", "Add import path", cli.text_value)
