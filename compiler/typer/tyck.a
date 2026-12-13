@@ -4,10 +4,12 @@ Phase :: profile.Phase
 diagnostics :: @import("compiler/diagnostics")
 
 Engine :: @import("compiler/engine").Engine
+Nexus :: @import("compiler/nexus/nexus").Nexus
 hir :: @import("compiler/hir")
 lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
 id_none :: @import("compiler/nexus/pool").id_none
+LoopScope :: @import("compiler/parser/core").LoopScope
 Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
 token :: @import("compiler/token")
@@ -97,7 +99,7 @@ synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
             expr.synth_unary_deref(db, tbl, id)
         }
         k_break, k_cont {
-            control.synth_break_cont(db, tbl, id)
+            db.bind_type(db.ensure_slot(id), type_defs.ty_id_never())
         }
         k_if {
             control.synth_if(db, tbl, id)
@@ -107,6 +109,9 @@ synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
         }
         k_for {
             control.synth_for(eng, id)
+        }
+        k_loop {
+            control.synth_loop(db, id)
         }
         k_match {
             control.synth_match(eng, id)
@@ -234,6 +239,16 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     sub_p := Parser.new(db, tokens, tbl, fid, macro_sym, 0, tok_count)
     sub_p.expansion = id
     sub_p.restore_splice_scope(id)
+    loop_header := db.get_splice_loop(id)
+    splice_loop: LoopScope = .{
+        header: loop_header
+        last_break: if loop_header != hir.hir_none() { tbl.extra(loop_header) } else {
+            hir.hir_none()
+        }
+    }
+    if loop_header != hir.hir_none() {
+        sub_p.loop = &splice_loop
+    }
 
     node_start := tbl.len()
     first_node := parse_expr(&sub_p, 0 as u8)
@@ -275,6 +290,9 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
         db.type_failed = true
         ret
     }
+    if loop_header != hir.hir_none() {
+        tbl.set_extra(loop_header, splice_loop.last_break)
+    }
     tbl.set_extra(id, parsed_node)
     db.set_expansion_loc(node_start, node_end, id)
     type_check(eng, node_start, node_end)
@@ -300,6 +318,49 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     }
 }
 
+clear_cmpt_mismatches :: fn(db &Nexus, tbl &hir.HirTable, node u32) {
+    if node == hir.hir_none() or db.type_failed { ret }
+    kind := tbl.kind(node)
+    if kind == hir.hir_kind.k_loop {
+        site := db.take_loop_mismatch(node)
+        if site != id_none() {
+            db.type_error(site, "loop exits have incompatible result types")
+            ret
+        }
+    }
+    match kind {
+        block {
+            for item in db.get_list(tbl.lhs(node)) { clear_cmpt_mismatches(db, tbl, item) }
+        }
+        k_if {
+            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
+            clear_cmpt_mismatches(db, tbl, tbl.rhs(node))
+            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
+        }
+        k_loop {
+            header := tbl.lhs(node)
+            if tbl.kind(header) == hir.hir_kind.k_while {
+                clear_cmpt_mismatches(db, tbl, tbl.lhs(header))
+            } else {
+                for iter in db.get_list(tbl.rhs(header)) { clear_cmpt_mismatches(db, tbl, iter) }
+            }
+            clear_cmpt_mismatches(db, tbl, tbl.rhs(node))
+            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
+        }
+        k_match {
+            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
+            for arm in db.get_list(tbl.rhs(node)) { clear_cmpt_mismatches(db, tbl, tbl.rhs(arm)) }
+        }
+        var, destructure, splice {
+            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
+        }
+        k_ret, k_break, k_cmpt {
+            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
+        }
+        else {}
+    }
+}
+
 synth_cmpt :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -322,6 +383,8 @@ synth_cmpt :: fn(eng &Engine, id u32) {
         ret
     }
     process_mono_funcs(eng)
+    if db.loop_mismatches.len != 0 { clear_cmpt_mismatches(db, tbl, child) }
+    if db.type_failed { ret }
     tbl.set_rhs(id, db.get_node_type(child))
     val := eval_const(db, child)
     db.set_const_val(id, val)
@@ -532,6 +595,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
     orig_params := db.types.func_params(template)
     args_list_id := tbl.lhs(func_id)
     dirty_mark := db.unify.dirty_mark()
+    mismatch_mark := db.loop_mismatches.len
     if args_list_id != hir.hir_none() {
         fn_args := db.get_list(args_list_id)
         p_idx: u64 = 0
@@ -610,6 +674,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
         }
         type_check(eng, func_id + 1, body_id + 1)
     }
+    db.report_loop_mismatches(mismatch_mark)
     if not db.type_failed { finalize_inferred_types_range(eng, func_id, dirty_mark) }
     db.unify.truncate_dirty(dirty_mark)
 

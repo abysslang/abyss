@@ -64,7 +64,7 @@ check_value_impl :: fn(db &Nexus, expr, expected u32) {
     types := &db.types
 
     slot := unify_ptr.get_slot(expr)
-    if slot == slot_none() {
+    if slot == slot_none() or unify_ptr.resolve_type(slot) == type_defs.ty_id_never() {
         ret
     }
     kind := tbl.kind(expr)
@@ -89,6 +89,33 @@ check_value_impl :: fn(db &Nexus, expr, expected u32) {
     }
 
     expected_kind := types.kind(expected)
+    mismatch := if kind == hir.hir_kind.k_loop { db.take_loop_mismatch(expr) } else {
+        hir.hir_none()
+    }
+    if kind == hir.hir_kind.k_loop and
+        (expected_kind != type_defs.TyKind.union_ or mismatch != hir.hir_none()) {
+        header := tbl.lhs(expr)
+        fallback := tbl.extra(expr)
+        if fallback != hir.hir_none() and db.get_node_type(fallback) != type_defs.ty_id_never() {
+            check_value(db, fallback, expected)
+        }
+        jump := tbl.extra(header)
+        while jump != hir.hir_none() {
+            value := tbl.lhs(jump)
+            if value != hir.hir_none() and db.get_node_type(value) != type_defs.ty_id_never() {
+                check_value(db, value, expected)
+            }
+            jump = tbl.rhs(jump)
+        }
+        target_slot := if expected_kind == type_defs.TyKind.union_ {
+            unify_ptr.new_slot(expr)
+        } else {
+            slot
+        }
+        db.bind_type(target_slot, expected)
+        ret
+    }
+
     if expected_kind == type_defs.TyKind.union_ {
         val_ty := unify_ptr.resolve_type_deep(types, slot)
         if val_ty == expected {
@@ -258,6 +285,7 @@ check_bool_operand :: fn(db &Nexus, id u32, desc &u8) {
     slot := db.unify.get_slot(id)
     if slot != slot_none() {
         ty := db.unify.resolve_type_deep(&db.types, slot)
+        if ty == type_defs.ty_id_never() { ret }
         if (ty != type_defs.ty_id_none()) and (ty != type_defs.ty_id_bool()) {
             message := fmt(&db.comptime_arena, "{} must be bool, got '", .(desc))
             db.types.format_type(&message, ty, false)
