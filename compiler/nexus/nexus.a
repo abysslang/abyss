@@ -110,6 +110,8 @@ Nexus :: struct {
     file_paths                Vec(Str)
     node_locs                 Vec(NodeLoc)
     splice_scopes             HashMap(u32, u32)
+    splice_loops              HashMap(u32, u32)
+    loop_mismatches           Vec(u32)
     scope_probe               &ScopeProbe
     type_specialization_depth u32
     mono_funcs                Vec(MonoFunc)
@@ -173,6 +175,8 @@ Nexus :: struct {
             file_paths: Vec(Str).new()
             node_locs: Vec(NodeLoc).new()
             splice_scopes: HashMap(u32, u32).new()
+            splice_loops: HashMap(u32, u32).new()
+            loop_mismatches: Vec(u32).new()
             scope_probe: null()
             type_specialization_depth: 0
             mono_funcs: Vec(MonoFunc).new()
@@ -213,6 +217,8 @@ Nexus :: struct {
         self.const_types.destroy()
         self.method_owner.destroy()
         self.splice_scopes.destroy()
+        self.splice_loops.destroy()
+        self.loop_mismatches.destroy()
         self.module_types.destroy()
         self.module_files.destroy()
         self.module_paths.destroy()
@@ -709,6 +715,77 @@ Nexus :: struct {
             ret type_defs.ty_id_none()
         }
         (&self.unify).resolve_type_deep(&self.types, slot)
+    }
+
+    loop_can_finish :: fn(self &Self, header u32) bool {
+        if self.hir.kind(header) == ir.hir_kind.k_for { ret true }
+        condition := self.hir.lhs(header)
+        self.hir.kind(condition) != ir.hir_kind.lit_bool_true and
+            self.get_node_type(condition) != type_defs.ty_id_never()
+    }
+
+    set_splice_loop :: fn(self &Self, node, header u32) {
+        self.splice_loops.insert(node, header)
+    }
+
+    get_splice_loop :: fn(self &Self, node u32) u32 {
+        found := self.splice_loops.get(node)
+        if found == null() { ret pool.id_none() }
+        *found
+    }
+
+    set_loop_mismatch :: fn(self &Self, node, site u32) {
+        i: u64 = 0
+        while i < self.loop_mismatches.len {
+            if self.loop_mismatches.get(i) == node {
+                if self.loop_mismatches.get(i + 1) == pool.id_none() {
+                    self.loop_mismatches.set(i + 1, site)
+                }
+                ret
+            }
+            i = i + 2
+        }
+        self.loop_mismatches.push(node)
+        self.loop_mismatches.push(site)
+    }
+
+    has_loop_mismatch :: fn(self &Self, node u32) bool {
+        i: u64 = 0
+        while i < self.loop_mismatches.len {
+            if self.loop_mismatches.get(i) == node {
+                ret self.loop_mismatches.get(i + 1) != pool.id_none()
+            }
+            i = i + 2
+        }
+        false
+    }
+
+    take_loop_mismatch :: fn(self &Self, node u32) u32 {
+        i: u64 = 0
+        while i < self.loop_mismatches.len {
+            if self.loop_mismatches.get(i) == node {
+                site := self.loop_mismatches.get(i + 1)
+                self.loop_mismatches.set(i + 1, pool.id_none())
+                ret site
+            }
+            i = i + 2
+        }
+        pool.id_none()
+    }
+
+    report_loop_mismatches :: fn(self &Self, mark u64) {
+        if not self.type_failed {
+            i := mark
+            while i < self.loop_mismatches.len {
+                site := self.loop_mismatches.get(i + 1)
+                if site != pool.id_none() {
+                    self.type_error(site, "loop exits have incompatible result types")
+                    break
+                }
+                i = i + 2
+            }
+        }
+        self.loop_mismatches.len = mark
     }
 
     bind_type :: fn(self &Self, slot, ty u32) {

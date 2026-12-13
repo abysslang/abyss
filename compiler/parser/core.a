@@ -6,6 +6,11 @@ nexus :: @import("compiler/nexus/nexus")
 token :: @import("compiler/token")
 ScopeEnv :: @import("./env").ScopeEnv
 
+LoopScope :: struct {
+    header     u32
+    last_break u32
+}
+
 Parser :: struct {
     db         &nexus.Nexus
     tokens     &token.TokenStream
@@ -19,6 +24,7 @@ Parser :: struct {
     resume_at  u32
     expansion  u32
     env        ScopeEnv
+    loop       &LoopScope
 
     new :: fn(
         db &nexus.Nexus
@@ -42,6 +48,7 @@ Parser :: struct {
             resume_at: 0
             expansion: id_none()
             env: ScopeEnv.new()
+            loop: null()
         }
     }
 
@@ -49,6 +56,9 @@ Parser :: struct {
         if self.env.syms.len > 0 {
             scope := self.db.add_list(self.env.syms.as_slice())
             self.db.splice_scopes.insert(node, scope)
+        }
+        if self.loop != null() and self.loop.header != id_none() {
+            self.db.set_splice_loop(node, self.loop.header)
         }
     }
 
