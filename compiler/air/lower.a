@@ -420,15 +420,15 @@ runtime_arg :: fn(db &Nexus, func u32, position u64, ty u32) bool {
 }
 
 Context :: struct {
-    module                &Module
-    db                    &Nexus
-    out                   keel.Function
-    locals                &Vec(Val)
-    local_kinds           &Vec(u8)
-    local_dirty           &Vec(u32)
-    break_to, continue_to Block
-    return_ty             u32
-    return_slot           Val
+    module      &Module
+    db          &Nexus
+    out         keel.Function
+    locals      &Vec(Val)
+    local_kinds &Vec(u8)
+    local_dirty &Vec(u32)
+    loop        &LoopExit
+    return_ty   u32
+    return_slot Val
 
     new :: fn(
         module &Module
@@ -451,8 +451,7 @@ Context :: struct {
             locals: locals
             local_kinds: local_kinds
             local_dirty: local_dirty
-            break_to: Block.none
-            continue_to: Block.none
+            loop: null()
             return_ty: result
             return_slot: Val.none
         }
@@ -766,25 +765,80 @@ logical :: fn(ctx &Context, kind HirExprKind, left, right u32) Val {
     open_join(ctx, end, Ty.i1)
 }
 
-while_loop :: fn(ctx &Context, cond, body u32) {
+LoopExit :: struct {
+    head, end, exhausted Block
+    result_type          u32
+    scalar               Ty
+    dest                 Val
+    reached              bool
+}
+
+loop_exit :: fn(ctx &Context, node, result_type u32, dest Val, head Block, has_else bool) LoopExit {
+    aggregate := storage.aggregate(ctx.db, result_type)
+    scalar := if aggregate { Ty.void_ } else { storage.scalar(ctx.db, result_type, node) }
+    end := join(ctx, scalar)
+    .{
+        head: head
+        end: end
+        exhausted: if has_else { ctx.out.block() } else { end }
+        result_type: result_type
+        scalar: scalar
+        dest: if not aggregate { Val.none } else if dest != Val.none { dest } else {
+            ctx.slot(result_type, node)
+        }
+        reached: false
+    }
+}
+
+send_loop_value :: fn(self &LoopExit, ctx &Context, node u32) {
+    value := expr_into(ctx, node, self.dest)
+    if not ctx.open() { ret }
+    if self.dest != Val.none and value != self.dest and value != Val.none {
+        ctx.copy(self.result_type, node, self.dest, value)
+    }
+    self.reached = true
+    jump_to(ctx, self.end, self.scalar, value)
+}
+
+finish_loop :: fn(self &LoopExit, ctx &Context, fallback u32, normal bool) Val {
+    if self.exhausted != self.end {
+        ctx.out.begin(self.exhausted)
+        if normal { send_loop_value(self, ctx, fallback) } else { ctx.out.trap() }
+    } else if normal {
+        self.reached = true
+    }
+    result := open_join(ctx, self.end, self.scalar)
+    if not self.reached {
+        ctx.out.trap()
+        ret Val.none
+    }
+    if self.dest != Val.none { self.dest } else { result }
+}
+
+while_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
+    table := &ctx.db.hir
+    condition := table.lhs(header)
+    fallback := table.extra(node)
     head := ctx.out.block()
-    end := ctx.out.block()
-    saved := .(ctx.break_to, ctx.continue_to)
-    ctx.break_to = end
-    ctx.continue_to = head
+    can_finish := ctx.db.loop_can_finish(header)
+    exit := loop_exit(ctx, node, result_type, dest, head, can_finish and fallback != none())
+    saved := ctx.loop
+    ctx.loop = &exit
     ctx.out.jump(head)
     ctx.out.begin(head)
-    test := expr(ctx, cond)
+    test := expr(ctx, condition)
+    normal := can_finish and ctx.open()
     if ctx.open() {
-        run := ctx.out.block()
-        ctx.out.branch(test, run, end)
-        ctx.out.begin(run)
-        expr(ctx, body)
+        if normal {
+            run := ctx.out.block()
+            ctx.out.branch(test, run, exit.exhausted)
+            ctx.out.begin(run)
+        }
+        expr(ctx, table.rhs(node))
         jump_to(ctx, head, Ty.void_, Val.none)
     }
-    ctx.break_to = saved.0
-    ctx.continue_to = saved.1
-    ctx.out.begin(end)
+    ctx.loop = saved
+    finish_loop(&exit, ctx, fallback, normal)
 }
 
 binary_op :: fn(kind HirExprKind) Op {
@@ -1536,12 +1590,14 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.cast(storage.scalar(db, ty, node), value)
         }
         k_if { ret conditional(ctx, node, left, right, extra, dest) }
-        k_while { while_loop(ctx, left, right), ret Val.none }
-        k_for { for_loop(ctx, node), ret Val.none }
+        k_loop {
+            if table.kind(left) == k.k_for { ret for_loop(ctx, node, left, ty, dest) }
+            ret while_loop(ctx, node, left, ty, dest)
+        }
         k_match { ret match_expr(ctx, node, ty, dest) }
         k_ret { returning(ctx, left), ret Val.none }
-        k_break { ctx.out.jump(ctx.break_to), ret Val.none }
-        k_cont { ctx.out.jump(ctx.continue_to), ret Val.none }
+        k_break { send_loop_value(ctx.loop, ctx, left), ret Val.none }
+        k_cont { ctx.out.jump(ctx.loop.head), ret Val.none }
         struct_init, array_init { ret record_init(ctx, node, ty, dest) }
         k_cmpt {
             if db.has_const_val(node) {
@@ -1719,19 +1775,20 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, right)
             mark_addressed(ctx, extra)
         }
-        k_while {
-            mark_addressed(ctx, left)
-            mark_addressed(ctx, right)
-        }
-        k_for {
-            for iter in items(db, right) {
-                if table.kind(iter) == k.for_iter {
-                    mark_addressed(ctx, table.lhs(iter))
-                    mark_addressed(ctx, table.rhs(iter))
-                } else {
-                    mark_addressed(ctx, iter)
+        k_loop {
+            if table.kind(left) == k.k_for {
+                for iter in items(db, table.rhs(left)) {
+                    if table.kind(iter) == k.for_iter {
+                        mark_addressed(ctx, table.lhs(iter))
+                        mark_addressed(ctx, table.rhs(iter))
+                    } else {
+                        mark_addressed(ctx, iter)
+                    }
                 }
+            } else {
+                mark_addressed(ctx, table.lhs(left))
             }
+            mark_addressed(ctx, right)
             mark_addressed(ctx, extra)
         }
         k_match {
@@ -1745,7 +1802,7 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
         }
-        member, unary_neg, unary_not, unary_bit_not, unary_deref, cast, k_ret {
+        member, unary_neg, unary_not, unary_bit_not, unary_deref, cast, k_ret, k_break {
             mark_addressed(ctx, left)
         }
         else {}
@@ -1946,11 +2003,11 @@ scratch_values :: fn(stack &Val, capacity, count u64) &Val {
     values
 }
 
-for_loop :: fn(ctx &Context, node u32) {
+for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
-    iterators := items(db, table.rhs(node))
-    variables := items(db, table.lhs(node))
+    iterators := items(db, table.rhs(header))
+    variables := items(db, table.lhs(header))
     stack: [12]Val
     states := scratch_values(&stack[0], 12, iterators.len * 2 + variables.len)
     addresses := states + iterators.len
@@ -1959,6 +2016,10 @@ for_loop :: fn(ctx &Context, node u32) {
     for iter in iterators {
         source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
         states[position] = expr(ctx, source)
+        if not ctx.open() {
+            if states != &stack[0] { mem.free(states as &u8) }
+            ret Val.none
+        }
         position = position + 1
     }
     position = 0
@@ -1969,7 +2030,8 @@ for_loop :: fn(ctx &Context, node u32) {
         position = position + 1
     }
     head := ctx.out.block()
-    end := ctx.out.block()
+    fallback := table.extra(node)
+    exit := loop_exit(ctx, node, result_type, dest, head, fallback != none())
     ctx.out.jump(head)
     ctx.out.begin(head)
     present := ctx.module.sym_present_name
@@ -1987,7 +2049,7 @@ for_loop :: fn(ctx &Context, node u32) {
             result := call(ctx, next, table.lhs(next), state, Val.none)
             ty = db.get_node_type(next)
             condition := ctx.out.load(Ty.i1, record_field(ctx, result, ty, present, next))
-            ctx.out.branch(condition, run, end)
+            ctx.out.branch(condition, run, exit.exhausted)
             ctx.out.begin(run)
             item := ctx.field(ty, value_name, next)
             values[position] = ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none)
@@ -1997,7 +2059,7 @@ for_loop :: fn(ctx &Context, node u32) {
             index_slot := ctx.offset(state, index.offset)
             offset := ctx.out.load(index_ty, index_slot)
             length := ctx.out.load(index_ty, record_field(ctx, state, ty, len_name, iter))
-            ctx.out.branch(ctx.out.binary(Op.lt, offset, length), run, end)
+            ctx.out.branch(ctx.out.binary(Op.lt, offset, length), run, exit.exhausted)
             ctx.out.begin(run)
             ptr_type := ctx.field(ty, ptr_name, iter).ty
             pointer := ctx.out.load(Ty.ptr, record_field(ctx, state, ty, ptr_name, iter))
@@ -2021,14 +2083,12 @@ for_loop :: fn(ctx &Context, node u32) {
         position = position + 1
     }
     if states != &stack[0] { mem.free(states as &u8) }
-    saved := .(ctx.break_to, ctx.continue_to)
-    ctx.break_to = end
-    ctx.continue_to = head
-    expr(ctx, table.extra(node))
+    saved := ctx.loop
+    ctx.loop = &exit
+    expr(ctx, table.rhs(node))
     jump_to(ctx, head, Ty.void_, Val.none)
-    ctx.break_to = saved.0
-    ctx.continue_to = saved.1
-    ctx.out.begin(end)
+    ctx.loop = saved
+    finish_loop(&exit, ctx, fallback, true)
 }
 
 match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
