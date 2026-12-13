@@ -161,7 +161,9 @@ main :: fn() {
 }
 ```
 
-Arrays expose `.len`, `.iter()`, and `.iter_ref()`. A bare `for` over an array yields values; iterate `&array` or call `.iter_ref()` to get pointers and mutate in place:
+Use `array_len(array)` for the fixed length and `as_slice(&array)` for a
+view of its existing storage. A bare `for` over an array yields values.
+Iterate `&array` or call `iter_ref(&array)` to get pointers and mutate in place:
 
 ```abyss
 main :: fn() {

@@ -28,6 +28,9 @@ main :: fn() {
 | `@type_from_id(n)` | compile-time integer | `type` | Type with id `n`. |
 | `@field_type(S, name)` | struct or tuple, name or index | `type` | Field type by name or tuple index. |
 | `@element_type(X)` | array or pointer type | `type` | Element type of `[N]T` or `&T`. |
+| `@array_length(T)` | one type | `u64` | Fixed array length, or zero for other types. |
+| `@has_method(T, "name")` | type, name literal | `bool` | Whether the type declares an instance method with that name. |
+| `@compile_error("message")` | string literal | none | Report a compile error at this expression. |
 | `@is(value, T)` | value, type | `bool` | Does the tagged union hold `T`? |
 | `@tag(value)` | tagged union value | `u32` | Discriminant index. |
 | `@memcpy(dest, src, bytes)` | two `&u8`, `u64` | none | Bit copy between equal-size storage. |

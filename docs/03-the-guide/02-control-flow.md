@@ -180,7 +180,10 @@ main :: fn() {
 
 ### Iteration Protocol
 
-A type is iterable directly when it has a `next()` method returning `Maybe(T)`:
+`for value in source` adapts the source through `core.iter` once. It borrows the
+source and uses its `next() -> Maybe(T)` method if it is already an iterator.
+A nominal collection can instead provide an `iter()` method that returns an
+iterator:
 
 ```abyss
 Countdown :: struct {
@@ -202,23 +205,26 @@ main :: fn() {
 }
 ```
 
-Alternatively, a type may expose `iter()` returning an iterator. Arrays provide `iter()` and `iter_ref()` automatically:
+Arrays also work directly in `for`. To construct an array iterator explicitly,
+use the prelude functions `iter(&array)` and `iter_ref(&array)`:
 
 ```abyss
 main :: fn() {
     values: [3]i32 = .[7, 8, 9]
 
-    for value in values.iter() {
+    for value in iter(&values) {
         print(value)
     }
 
-    for pointer in values.iter_ref() {
+    for pointer in iter_ref(&values) {
         *pointer = *pointer * 2
     }
 }
 ```
 
-Iterating `&value` uses `iter_ref()` and yields pointers, which is the compact form:
+Iterating `&value` calls the prelude function `iter_ref` instead of `iter`.
+For arrays this yields pointers to their elements. For nominal collections it
+delegates to their `iter_ref()` method:
 
 ```abyss
 main :: fn() {

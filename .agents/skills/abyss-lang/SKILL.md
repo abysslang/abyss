@@ -61,6 +61,8 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 7. **Iterators, `for` Loops, and DOP Design:**
    - Prefer custom iterators combined with `for item in collection` loops over manual index-based `while` loops wherever applicable.
+   - `for` adapts sources through the prelude's `iter` or `iter_ref`. Use `for value in array` for values and `for ptr in &array` for element pointers. For explicit adapters use `iter(&value)`, `iter_ref(&value)`, or `as_slice(&value)`; these borrow arrays or delegate to a nominal type's method. Use `array_len(array)` for its fixed length. Borrowed views must not outlive their storage.
+   - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A literal return-type splice in a function with signature captures is evaluated when those captures are concrete.
    - Embrace Data-Oriented Programming (DOP) principles: keep data structures contiguous and flat, separate data from transformation, and prioritize speed, beauty, and conciseness.
 
 8. **Comments, Characters, and Single-Line Sequencing:**

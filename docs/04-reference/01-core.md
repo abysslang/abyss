@@ -188,6 +188,12 @@ main :: fn() {
 
 `Chunks(T)` exposes `ptr`, `len`, `width`, `index`, and `next()` returning `Maybe(Slice(T))`.
 
+The prelude functions `as_slice(&value)`, `iter(&value)`, and
+`iter_ref(&value)` borrow arrays or delegate to the corresponding method on
+a nominal collection. `iter(&value)` returns the borrowed iterator unchanged
+if it already has a `next()` method. A slice or array iterator does not own
+the referenced storage. Use `array_len(value)` for a fixed array's length.
+
 ## 6. `Range`
 
 `Range` is a half-open iterator over `i32`, useful with `for`:
