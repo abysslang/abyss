@@ -168,6 +168,28 @@ synth_splice :: fn(eng &Engine, id u32) {
     profile.leave(timing)
 }
 
+splice_literal :: fn(db &Nexus, node u32) u32 {
+    tbl := &db.hir
+    kind := tbl.kind(node)
+    if kind == hir.hir_kind.lit_str { ret node }
+    if kind == hir.hir_kind.ident {
+        symbol := db.get_hir_symbol(node)
+        if symbol != id_none() and db.is_sym_const(symbol) {
+            value := db.binding_value(db.resolve_sym(symbol))
+            if value != hir.hir_none() and tbl.kind(value) == hir.hir_kind.lit_str { ret value }
+        }
+    }
+    if kind == hir.hir_kind.k_if {
+        cond := tbl.lhs(node)
+        bits := @import("compiler/air/eval").fold_hir(db, cond, 12)
+        if bits.is_some() {
+            branch := if bits.value != 0 { tbl.rhs(node) } else { tbl.extra(node) }
+            if branch != hir.hir_none() { ret splice_literal(db, branch) }
+        }
+    }
+    hir.hir_none()
+}
+
 synth_splice_impl :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -182,8 +204,15 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     slot := unify_ptr.new_slot(id)
 
     macro_src := Str.empty()
-    if tbl.kind(child) == hir.hir_kind.lit_str {
-        raw := db.interner.get(tbl.lhs(child))
+    if tbl.kind(child) != hir.hir_kind.lit_str { synth_node(eng, child) }
+    if db.type_failed { ret }
+    literal := splice_literal(db, child)
+    if literal != hir.hir_none() and literal != child and
+        @import("compiler/air/lower").has_escape(db.interner.get(tbl.lhs(literal))) {
+        literal = hir.hir_none()
+    }
+    if literal != hir.hir_none() {
+        raw := db.interner.get(tbl.lhs(literal))
         content := raw.trim_quotes()
         if (raw.len > 0) and (*(raw.ptr) != 96) {
             macro_src = unescape_splice_str(content)
@@ -191,7 +220,6 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
             macro_src = content
         }
     } else {
-        synth_node(eng, child)
         child_ty := db.get_node_type(child)
         str_ty := eng.get_str_type()
         if (db.types.kind(child_ty) == type_defs.TyKind.unit) and

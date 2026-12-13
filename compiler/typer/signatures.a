@@ -366,3 +366,58 @@ restore :: fn(db &Nexus, func, mono_type u32) {
         restore_capture(db, capture, db.hir.rhs(func), db.types.func_return(mono_type))
     }
 }
+
+deferred_result :: fn(tbl &hir.HirTable, node u32) bool {
+    node != hir.hir_none() and tbl.kind(node) == hir.hir_kind.splice and
+        tbl.rhs(node) == hir.deferred_splice
+}
+
+splice_result :: fn(eng &Engine, func, signature, call u32) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    parent := tbl.body
+    key := ((func as u64) << 32) | signature as u64
+    cacheable := parent.scope(func) == null()
+    if cacheable {
+        cached := db.specialized_results.get(key)
+        if cached != null() { ret *cached }
+    }
+    if db.type_specialization_depth >= 128 {
+        db.type_error(call, "specialized return type exceeded recursion limit")
+        ret types.ty_id_error()
+    }
+    db.type_specialization_depth = db.type_specialization_depth + 1
+    previous_site := db.result_site
+    db.result_site = if previous_site == id_none() { call } else { previous_site }
+    frame := db.new_body(db.signature_start(func), func, func, id_none(), parent)
+    db.use_body(frame)
+    args := tbl.lhs(func)
+    index: u64 = 0
+    while index < db.get_list(args).len {
+        arg := db.get_list(args).get(index)
+        ident := tbl.lhs(arg)
+        ty := db.types.func_params(signature).get(index)
+        declared := db.get_const_type(func)
+        formal := db.types.func_params(declared).get(index)
+        db.bind_type(
+            db.unify.new_slot(ident)
+            if formal == types.ty_id_type() { formal } else { ty }
+        )
+        db.set_const_type(ident, ty)
+        index = index + 1
+    }
+    restore(db, func, signature)
+    result_node := tbl.rhs(func)
+    tbl.set_rhs(result_node, hir.hir_none())
+    result := synth_type(eng, result_node)
+    db.use_body(parent)
+    db.result_site = previous_site
+    db.type_specialization_depth = db.type_specialization_depth - 1
+    if db.type_failed { ret types.ty_id_error() }
+    if result == types.ty_id_none() {
+        db.type_error(call, "cannot resolve specialized return type")
+        ret types.ty_id_error()
+    }
+    if cacheable { db.specialized_results.insert(key, result) }
+    result
+}

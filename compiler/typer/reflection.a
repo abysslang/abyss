@@ -47,6 +47,48 @@ synth_reflection_builtin :: fn(eng &Engine, id u32, name Str, args Slice(u32)) b
 }
 
 synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u32)) bool {
+    if name.eq("array_length") {
+        db := &eng.nexus
+        if args.len != 1 {
+            db.type_error(id, "@array_length expects one type")
+            ret true
+        }
+        ty := reflection_target(eng, args.get(0))
+        length := if db.types.kind(ty) == type_defs.TyKind.array {
+            db.types.get_array_len(ty)
+        } else { 0 }
+        db.bind_type(db.ensure_slot(id), db.types.alloc_uint(64))
+        db.set_const_val(id, length as u64)
+        db.set_is_const(id, true)
+        ret true
+    }
+    if name.eq("has_method") {
+        db := &eng.nexus
+        if args.len != 2 or db.hir.kind(args.get(1)) != hir.hir_kind.lit_str {
+            db.type_error(id, "@has_method expects a type and a method name literal")
+            ret true
+        }
+        method := db.interner.get(db.hir.lhs(args.get(1))).trim_quotes()
+        target := reflection_target(eng, args.get(0))
+        ty := db.types.unwrap_ptr(target)
+        found := false
+        methods := db.type_members(ty)
+        index: u64 = 0
+        while index < methods.len {
+            binding := methods.get(index)
+            func := db.hir.extra(binding)
+            if db.hir.kind(func) == hir.hir_kind.function and db.func_has_self(func) and
+                db.interner.get(db.hir.lhs(db.hir.lhs(binding))).eq(method) {
+                found = true
+                break
+            }
+            index = index + 1
+        }
+        db.bind_type(db.ensure_slot(id), type_defs.ty_id_bool())
+        db.set_const_val(id, found as u64)
+        db.set_is_const(id, true)
+        ret true
+    }
     if name.eq("type_from_id") {
         db := &eng.nexus
         if args.len != 1 {

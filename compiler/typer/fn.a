@@ -174,7 +174,7 @@ synth_func :: fn(eng &Engine, id u32) {
         }
     }
     ret_ty := types.ty_id_unit()
-    if ret_hir_id != hir.hir_none() {
+    if ret_hir_id != hir.hir_none() and not signatures.deferred_result(tbl, ret_hir_id) {
         val := synth_type_node(eng, ret_hir_id)
         if val == types.ty_id_none() {
             db.type_error(ret_hir_id, "unresolved return type")
@@ -682,6 +682,10 @@ synth_generic_call :: fn(
         )
     }
     final_ret := specialize.resolve_ty_id(eng, inst_ret)
+    if signatures.deferred_result(tbl, ret_hir_id) {
+        param_types := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
+        final_ret = signatures.splice_result(eng, func_node, param_types, id)
+    }
     if (ret_hir_id != id_none()) and (tbl.kind(ret_hir_id) == hir.hir_kind.array) {
         len_node := tbl.lhs(ret_hir_id)
         if tbl.kind(len_node) == hir.hir_kind.ident {
@@ -792,7 +796,7 @@ synth_generic_call :: fn(
     fresh_slots.destroy()
     root := unify_ptr.find(slot)
     unify_ptr.set_slot_type(types_ptr, slot, root, final_ret)
-    register_call_mono_sym(db, id, callee, mono_func_ty)
+    if not db.type_failed { register_call_mono_sym(db, id, callee, mono_func_ty) }
 }
 
 synth_call :: fn(eng &Engine, id u32) {
