@@ -163,9 +163,16 @@ Point :: struct {
 ```
 
 ### Control Flow
+
+`if`, `while`, and `for` accept a single expression or a braced block as the body or `else` branch. Use braces to separate a body that could continue the header (for example, unary minus after a condition), or to choose which expression a dangling `else` attaches to. Otherwise `else` attaches to the nearest open control expression.
+
+`while` and `for` discard their body values. Natural completion evaluates the optional `else` and yields its value, or yields unit if absent. `break value` exits the inner loop with that value and skips `else`; bare `break` yields unit. Result types must agree. A literal `while true` can yield a value without an `else`. The loop is no longer active in its `else` branch, and `for` variables are local to its body.
+
 ```abyss
 -- If-else (can be an expression)
 val := if cond { 10 } else { 20 }
+label := if cond "ready" else "waiting"
+answer := while true break 42
 
 -- While loop
 while i < len {

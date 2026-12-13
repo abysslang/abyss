@@ -9,6 +9,8 @@ This reference details the grammar, tokenization, type system, and AST/HIR rules
 ### Keywords
 `fn`, `struct`, `enum`, `union`, `as`, `if`, `else`, `while`, `for`, `in`, `match`, `ret`, `break`, `cont`, `cmpt`, `Self`, `true`, `false`.
 
+After an `if` or `while` condition, or the source list of a `for`, parse one body expression. A braced body ends at its closing brace. The iterator count is set by the number of `for` bindings. An optional `else` takes another body expression and attaches to the nearest open control expression. A `break` may take a value on the same line, like `ret`. The parser links breaks to their own loop, including breaks in a `while` condition. A nested function starts a fresh loop scope.
+
 `null()` calls a generic function from the core prelude. A surrounding pointer type supplies the pointee type.
 
 ### Operators & Delimiters

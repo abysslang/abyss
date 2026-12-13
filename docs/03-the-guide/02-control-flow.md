@@ -27,7 +27,23 @@ main :: fn() {
 
 ## 1. `if` and `else`
 
-Conditions do not need parentheses, and the body must be a block:
+An `if` condition does not need parentheses. Each branch can be a single expression or a braced block:
+
+```abyss
+status :: fn(ready bool) Str {
+    if ready "ok" else "not ready"
+}
+```
+
+Use braces for multiple expressions or to separate a body that could otherwise be read as part of the condition. For example, use `if ready { -1 } else 0` because a same-line `-` can extend the condition. Parentheses group expressions normally. An `else` belongs to the nearest open `if`, `while`, or `for`. Brace an inner expression to attach an `else` to the outer one:
+
+```abyss
+report :: fn(ready, detailed bool) {
+    if ready { if detailed print("ready") } else print("waiting")
+}
+```
+
+Branches can mix blocks and single expressions:
 
 ```abyss
 main :: fn() {
@@ -54,7 +70,7 @@ main :: fn() {
 }
 ```
 
-An `if` without an `else` produces no value and can only be used as a statement.
+An `if` without an `else` produces the unit value. A branch that exits through `ret`, `break`, or `cont` does not supply a result.
 
 ### Block Conditions
 
@@ -117,7 +133,25 @@ main :: fn() {
 }
 ```
 
-There is no `continue` keyword. Use `cont`.
+Use `cont` to skip to the next iteration.
+
+### Loop Results and `else`
+
+Like `if`, both `while` and `for` accept a single expression or a braced block for the body and the optional `else` branch. The body result is discarded. When the condition becomes false or iteration is exhausted, the loop evaluates `else`, even if the body never ran. The last expression of that branch supplies the loop result. A `break value` supplies the result immediately and skips `else`.
+
+```abyss
+first_even :: fn(values []i32) i32 {
+    for value in values {
+        if value % 2 == 0 break value
+    } else -1
+}
+
+answer :: fn() i32 {
+    while true break 42
+}
+```
+
+All paths that leave the loop with a result must agree on the type. A bare `break` supplies unit. Natural completion without an `else` also supplies unit, so a loop that might finish normally needs an `else` to return a value. A literal `while true` can return a value through `break` alone. The loop's own `else` is outside that loop: its `break` or `cont` refers to an enclosing loop, if one exists. Iteration bindings are visible only in the body.
 
 ## 3. `for` Loops
 
