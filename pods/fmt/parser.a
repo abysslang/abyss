@@ -474,45 +474,35 @@ CstParser :: struct {
         enum_node
     }
 
-    parse_if :: fn(self &Self) &CstNode {
-        self.bump()
-        cond := self.parse_expr(0 as u8)
-        then_block := self.parse_block()
-
-        if_node := cst_new(self.arena, CstKind.if_expr, Str.empty())
-        if_node.add_child(cond)
-        if_node.add_child(then_block)
-
-        if self.peek_trivia_free(0).kind == TokenKind.kw_else {
-            self.read_trivia(if_node, TokenKind.kw_else)
-            self.expect(TokenKind.kw_else)
-            self.skip_ws_and_nl()
-            if self.peek() == TokenKind.comment {
-                if_node.add_child(self.parse_expr(0 as u8))
-            } else if self.peek() == TokenKind.kw_if {
-                if self.depth >= 256 {
-                    self.failed = true
-                    ret if_node
-                }
-                self.depth = self.depth + 1
-                if_node.add_child(self.parse_if())
-                self.depth = self.depth - 1
-            } else {
-                if_node.add_child(self.parse_block())
-            }
+    control_body :: fn(self &Self, node &CstNode) {
+        if self.peek_trivia_free(0).kind == TokenKind.o_brace and self.peek() != TokenKind.comment {
+            node.add_child(self.parse_block())
+        } else {
+            if self.has_newline_immediately_after() { node.text = "newline" }
+            node.add_child(self.parse_expr(0))
         }
-        if_node
     }
 
-    parse_while :: fn(self &Self) &CstNode {
-        self.bump()
-        cond := self.parse_expr(0 as u8)
-        body := self.parse_block()
+    control_else :: fn(self &Self, node &CstNode) {
+        if self.peek_trivia_free(0).kind == TokenKind.kw_else {
+            self.read_trivia(node, TokenKind.kw_else)
+            self.expect(TokenKind.kw_else)
+            self.skip_ws_and_nl()
+            if self.peek() == TokenKind.o_brace {
+                node.add_child(self.parse_block())
+            } else {
+                node.add_child(self.parse_expr(0))
+            }
+        }
+    }
 
-        while_node := cst_new(self.arena, CstKind.while_expr, Str.empty())
-        while_node.add_child(cond)
-        while_node.add_child(body)
-        while_node
+    parse_conditional :: fn(self &Self, kind CstKind) &CstNode {
+        self.bump()
+        node := cst_new(self.arena, kind, Str.empty())
+        node.add_child(self.parse_expr(0))
+        self.control_body(node)
+        self.control_else(node)
+        node
     }
 
     parse_for :: fn(self &Self) &CstNode {
@@ -523,30 +513,52 @@ CstParser :: struct {
         first_var := self.bump()
         vars_node.add_child(cst_leaf(self.arena, CstKind.ident, first_var.text))
 
-        while self.consume_if(TokenKind.comma) {
+        while self.peek_trivia_free(0).kind != TokenKind.kw_in and not self.is_eof() {
+            self.list_separator(TokenKind.kw_in)
+            if self.failed { ret for_node }
             self.skip_ws_and_nl()
-            v := self.bump()
-            vars_node.add_child(cst_leaf(self.arena, CstKind.ident, v.text))
+            token := self.bump()
+            if token.kind != TokenKind.ident {
+                self.failed = true
+                ret for_node
+            }
+            vars_node.add_child(cst_leaf(self.arena, CstKind.ident, token.text))
         }
 
+        self.consume_if(TokenKind.comma)
+        self.skip_ws_and_nl()
         self.expect(TokenKind.kw_in)
 
         iters_node := cst_new(self.arena, CstKind.paren_expr, Str.empty())
         first_iter := self.parse_expr(0 as u8)
         iters_node.add_child(first_iter)
 
-        while self.consume_if(TokenKind.comma) {
+        while vars_node.child_count() > iters_node.child_count() {
+            self.list_separator(TokenKind.o_brace)
             self.skip_ws_and_nl()
-            extra_iter := self.parse_expr(0 as u8)
-            iters_node.add_child(extra_iter)
+            iters_node.add_child(self.parse_expr(0))
         }
-
-        body := self.parse_block()
+        if self.consume_if(TokenKind.comma) and self.peek_trivia_free(0).kind != TokenKind.o_brace {
+            self.failed = true
+        }
 
         for_node.add_child(vars_node)
         for_node.add_child(iters_node)
-        for_node.add_child(body)
+        self.control_body(for_node)
+        self.control_else(for_node)
         for_node
+    }
+
+    parse_jump :: fn(self &Self, kind CstKind, text Str) &CstNode {
+        self.bump()
+        node := cst_new(self.arena, kind, text)
+        if self.has_newline_immediately_after() { ret node }
+        ends := match self.peek() {
+            comma, c_brace, c_paren, c_bracket, eof, kw_else, comment { true }
+            else { false }
+        }
+        if not ends { node.add_child(self.parse_expr(0)) }
+        node
     }
 
     parse_match :: fn(self &Self) &CstNode {
@@ -650,6 +662,14 @@ CstParser :: struct {
                     self.parse_expr(0)
                 )
                 break
+            }
+            if self.peek() == TokenKind.dot {
+                next := self.peek_non_ws(1).kind
+                if next == TokenKind.o_paren or next == TokenKind.o_brace or
+                    next == TokenKind.o_bracket {
+                    self.cursor = checkpoint
+                    break
+                }
             }
             bp := self.infix_binding_power(self.peek())
             if bp == 0 as u8 or bp < min_bp {
@@ -883,10 +903,10 @@ CstParser :: struct {
             ret self.parse_enum()
         }
         if k == TokenKind.kw_if {
-            ret self.parse_if()
+            ret self.parse_conditional(CstKind.if_expr)
         }
         if k == TokenKind.kw_while {
-            ret self.parse_while()
+            ret self.parse_conditional(CstKind.while_expr)
         }
         if k == TokenKind.kw_for {
             ret self.parse_for()
@@ -895,20 +915,10 @@ CstParser :: struct {
             ret self.parse_match()
         }
         if k == TokenKind.kw_ret {
-            self.bump()
-            ret_node := cst_new(self.arena, CstKind.ret_expr, Str.empty())
-            if (not self.has_newline_immediately_after()) and (self.peek() != TokenKind.comma) and
-                (self.peek() != TokenKind.comment) and
-                (self.peek() != TokenKind.c_brace) and
-                (not self.is_eof()) {
-                val := self.parse_expr(0 as u8)
-                ret_node.add_child(val)
-            }
-            ret ret_node
+            ret self.parse_jump(CstKind.ret_expr, "ret")
         }
         if k == TokenKind.kw_break {
-            self.bump()
-            ret cst_leaf(self.arena, CstKind.break_expr, Str.of("break"))
+            ret self.parse_jump(CstKind.break_expr, "break")
         }
         if k == TokenKind.kw_cont {
             self.bump()

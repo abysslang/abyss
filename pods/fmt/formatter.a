@@ -54,20 +54,22 @@ Formatter :: struct {
                     self.format_node(node.child(0), level)
                 }
             }
-            if_expr { self.format_if(node, level) }
+            if_expr {
+                self.layout.push_str("if ")
+                self.format_node(node.child(0), level)
+                self.format_control_body(node, 1, level)
+            }
             while_expr {
                 self.layout.push_str("while ")
                 self.format_node(node.child(0), level)
-                self.layout.spaces(1)
-                self.format_node(node.child(1), level)
+                self.format_control_body(node, 1, level)
             }
             for_expr {
                 self.layout.push_str("for ")
                 self.format_joined(node.child(0).children, level)
                 self.layout.push_str(" in ")
                 self.format_joined(node.child(1).children, level)
-                self.layout.spaces(1)
-                self.format_node(node.child(2), level)
+                self.format_control_body(node, 2, level)
             }
             match_expr { self.format_match(node, level) }
             match_arm {
@@ -143,8 +145,8 @@ Formatter :: struct {
                     self.format_list(node.children, node.text, ")", 0, level, node.multiline)
                 }
             }
-            ret_expr {
-                self.layout.push_str("ret")
+            ret_expr, break_expr {
+                self.layout.push_str(node.text)
                 if node.child_count() > 0 {
                     self.layout.spaces(1)
                     self.format_node(node.child(0), level)
@@ -378,17 +380,20 @@ Formatter :: struct {
         )
     }
 
-    format_if :: fn(self &Self, node &CstNode, level u32) {
-        self.layout.push_str("if ")
-        self.format_node(node.child(0), level)
-        self.layout.spaces(1)
-        self.format_node(node.child(1), level)
+    format_control_body :: fn(self &Self, node &CstNode, body u64, level u32) {
+        if node.text.eq("newline") {
+            self.layout.line(level + 1)
+            self.format_node(node.child(body), level + 1)
+        } else {
+            self.layout.spaces(1)
+            self.format_node(node.child(body), level)
+        }
         count := node.child_count()
-        if count < 3 { ret }
-        if count == 3 {
+        if count == body + 1 { ret }
+        if count == body + 2 {
             self.layout.spaces(1)
         } else {
-            for item in node.children.sub(2, count - 3) {
+            for item in node.children.sub(body + 1, count - body - 2) {
                 if item.kind == CstKind.inline_comment {
                     self.layout.comment(item.text, true)
                 } else if item.kind == CstKind.empty_line {

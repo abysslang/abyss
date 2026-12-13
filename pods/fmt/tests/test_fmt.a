@@ -73,6 +73,25 @@ test_control_flow :: fn(t &Test) {
     res_for_multi := format_source(&arena, src_for_multi)
     t.assert_str_eq(res_for_multi, src_for_multi, "for multi-variable multi-iterator")
 
+    source := "main::fn(){\nif ready print(1)else print(2)\nx:=while ready break 4 else 5\ny:=for a,b in xs,ys break a+b else { 0 }\nz:=if ready\n -1 else -2\n}\n"
+    expected := "main :: fn() {\n    if ready print(1) else print(2)\n    x := while ready break 4 else 5\n    y := for a, b in xs, ys break a + b else { 0 }\n    z := if ready\n        -1 else -2\n}\n"
+    formatted := format_source(&arena, source)
+    t.assert_str_eq(formatted, expected, "unbraced control flow and loop results")
+    t.assert_str_eq(
+        format_source(&arena, formatted)
+        formatted
+        "control flow formatting is idempotent"
+    )
+    edge_src := "main::fn(){\np:=if ready .(1,2)else .{a:3,b:4}\ng:=if s>=90 1 else if s>=80 2 else 3\nd:=if a {if b print(1)}else print(2)\nwhile ready {i+=1}else print(0)\nfor item in xs {if item==0 break item}else 9\n}\n"
+    edge_exp := "main :: fn() {\n    p := if ready .(1, 2) else .{ a: 3, b: 4 }\n    g := if s >= 90 1 else if s >= 80 2 else 3\n    d := if a { if b print(1) } else print(2)\n    while ready { i += 1 } else print(0)\n    for item in xs { if item == 0 break item } else 9\n}\n"
+    edge_fmt := format_source(&arena, edge_src)
+    t.assert_str_eq(edge_fmt, edge_exp, "unbraced literals, chains, and loop else")
+    t.assert_str_eq(
+        format_source(&arena, edge_fmt)
+        edge_fmt
+        "edge control flow formatting is idempotent"
+    )
+
     src_match := "main :: fn() {\n    match val {\n        ready {\n            print(10)\n        }\n        waiting, running {\n            print(20)\n        }\n        else {\n            print(0)\n        }\n    }\n}\n"
     res_match := format_source(&arena, src_match)
     t.assert_str_eq(res_match, src_match, "match expression")
