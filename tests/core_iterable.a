@@ -1,0 +1,70 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+Cursor :: struct {
+    count i32
+
+    next :: fn(self &Self) Maybe(i32) {
+        if self.count <= 0 { ret Maybe(i32).none() }
+        value := self.count
+        self.count = value - 1
+        Maybe(i32).some(value)
+    }
+}
+
+Buffer :: struct {
+    items  [2]i32
+    visits u32
+
+    as_slice :: fn(self &Self) Slice(i32) { as_slice(&self.items) }
+
+    iter :: fn(self &Self) Iterator(i32) {
+        self.visits = self.visits + 1
+        self.as_slice().iter()
+    }
+
+    iter_ref :: fn(self &Self) RefIterator(i32) { self.as_slice().iter_ref() }
+}
+
+source :: fn(buffer &Buffer) &Buffer {
+    buffer.visits = buffer.visits + 1
+    buffer
+}
+
+iter :: fn(value i32) i32 { value }
+
+escaped_splice :: "{ value := 42\nvalue }"
+
+main :: fn() {
+    core :: @import("core/iterable")
+    buffer: Buffer = .{ items: .[ 4, 8 ], visits: 0 }
+    total: i32 = 0
+    for value in source(&buffer) { total = total + value }
+    expect(total == 12 and buffer.visits == 2)
+
+    for value in &buffer { *value = *value * 2 }
+    expect(buffer.items[1] == 16)
+    view := as_slice(&buffer)
+    expect(view.ptr == &buffer.items[0])
+    expect(view.len == 2 and as_slice(&view).get(0) == 8)
+
+    cursor: Cursor = .{ count: 3 }
+    expect(core.iter(&cursor).next().unwrap() == 3)
+    total = for value in cursor { if value == 1 break 5 } else 0
+    expect(total == 5 and cursor.count == 0)
+
+    iterated := core.iter(&buffer.items)
+    expect(iterated.next().unwrap() == 8)
+    expect(iterated.next().unwrap() == 16)
+    expect(iterated.next().is_none())
+    for value in iter_ref(&buffer.items) { *value = *value + 1 }
+    expect(buffer.items[0] == 9)
+
+    flag: [1]bool = .[ true ]
+    expect(as_slice(&flag).get(0))
+    expect(array_len(flag) == 1 and array_len(buffer.items) == 2)
+    expect(@has_method(Buffer, "iter") and not @has_method([2]i32, "iter"))
+    expect(not @has_method(Buffer, "visits"))
+    expect(@array_length([3]u8) == 3 and @array_length(Buffer) == 0)
+    expect(iter(2) == 2)
+    expect(#(if true escaped_splice else "0") == 42)
+}

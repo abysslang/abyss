@@ -1324,6 +1324,9 @@ builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
     name := db.interner.get(table.lhs(node))
+    if name.eq("has_method") or name.eq("array_length") {
+        ret ctx.out.constant(storage.scalar(db, ty, node), db.get_const_val(node))
+    }
     if name.eq("import") {
         ret if dest != Val.none { dest } else { ctx.slot(ty, node) }
     }
@@ -1552,7 +1555,10 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             op := if kind == k.unary_neg { Op.neg } else { Op.invert }
             ret ctx.out.unary(op, value)
         }
-        unary_addr_of { ret place(ctx, left) }
+        unary_addr_of {
+            if storage.aggregate(db, db.get_node_type(left)) { ret record_base(ctx, left) }
+            ret place(ctx, left)
+        }
         unary_deref, index {
             address := place(ctx, node)
             if not ctx.open() { ret Val.none }
@@ -2042,7 +2048,7 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     position = 0
     for iter in iterators {
         state := states[position]
-        ty := db.get_node_type(iter)
+        ty := db.types.unwrap_ptr(db.get_node_type(iter))
         run := ctx.out.block()
         if table.kind(iter) == k.for_iter {
             next := table.rhs(iter)
@@ -2181,13 +2187,6 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
 
 call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
     db := ctx.db
-    if db.hir.kind(callee) == k.member {
-        base := db.hir.lhs(callee)
-        array := db.types.unwrap_ptr(db.get_node_type(base))
-        if db.types.kind(array) == Kind.array {
-            ret array_iterator(ctx, node, callee, base, array, dest)
-        }
-    }
     sym := resolve_call(db, node, callee)
     func := db.get_fn_node(sym)
     sig := if sym == none() { db.get_node_type(callee) } else { func_type(db, sym, func) }
@@ -2278,24 +2277,4 @@ module_effect :: fn(ctx &Context, node u32) {
     if ctx.db.module_receiver(node) != none() and not ctx.db.is_const(node) {
         expr(ctx, node)
     }
-}
-
-array_iterator :: fn(ctx &Context, node, callee, base, array u32, dest Val) Val {
-    db := ctx.db
-    pointer := record_base(ctx, base)
-    if not ctx.open() { ret Val.none }
-    actual := db.get_node_type(base)
-    while db.types.kind(actual) == Kind.ptr {
-        actual = db.types.payload(actual)
-        if db.types.kind(actual) == Kind.ptr { pointer = ctx.out.load(Ty.ptr, pointer) }
-    }
-    signature := db.get_node_type(callee)
-    ty := db.types.func_return(signature)
-    iter := if dest != Val.none { dest } else { ctx.slot(ty, node) }
-    ctx.out.store(record_field(ctx, iter, ty, ctx.module.sym_ptr_name, node), pointer)
-    length := ctx.out.constant(Ty.u64_, db.types.get_array_len(array) as u64)
-    ctx.out.store(record_field(ctx, iter, ty, ctx.module.sym_len_name, node), length)
-    zero := ctx.out.constant(Ty.u64_, 0)
-    ctx.out.store(record_field(ctx, iter, ty, ctx.module.sym_index_name, node), zero)
-    iter
 }

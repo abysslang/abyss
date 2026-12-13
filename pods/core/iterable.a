@@ -1,0 +1,34 @@
+Slice :: @import("./slice").Slice
+
+array_len :: fn(items [N: u64]T: type) u64 { N }
+
+array_slice :: fn(source &[N: u64]T: type) Slice(T) {
+    Slice(T).new(&(*source)[0], N)
+}
+
+not_iterable :: `@compile_error("value is not iterable: expected next() or iter()")`
+not_ref_iterable :: `@compile_error("value does not support reference iteration: expected iter_ref()")`
+not_sliceable :: `@compile_error("value cannot be viewed as a slice: expected as_slice()")`
+
+iter_expr :: `#(
+    if @array_length(T) != 0 "array_slice(source).iter()"
+    else if @has_method(T, "next") "source"
+    else if @has_method(T, "iter") "source.iter()"
+    else not_iterable
+)`
+
+iter_ref_expr :: `#(
+    if @array_length(T) != 0 "array_slice(source).iter_ref()"
+    else if @has_method(T, "iter_ref") "source.iter_ref()"
+    else not_ref_iterable
+)`
+
+slice_expr :: `#(
+    if @array_length(T) != 0 "array_slice(source)"
+    else if @has_method(T, "as_slice") "source.as_slice()"
+    else not_sliceable
+)`
+
+iter :: fn(source &T: type) #`@typeof(#iter_expr)` { #iter_expr }
+iter_ref :: fn(source &T: type) #`@typeof(#iter_ref_expr)` { #iter_ref_expr }
+as_slice :: fn(source &T: type) #`@typeof(#slice_expr)` { #slice_expr }

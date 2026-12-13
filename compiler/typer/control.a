@@ -261,6 +261,7 @@ vec_u32_contains :: fn(v &Vec(u32), value u32) bool {
 iterator_kind :: fn(eng &Engine, ty u32, id u32) u8 {
     db := &eng.nexus
     types := &db.types
+    ty = types.unwrap_ptr(ty)
     if (ty == type_defs.ty_id_none()) or (types.kind(ty) != type_defs.TyKind.nominal) {
         ret 0
     }
@@ -282,59 +283,10 @@ iterator_kind :: fn(eng &Engine, ty u32, id u32) u8 {
     0
 }
 
-has_instance_method :: fn(db &Nexus, ty u32, name_id u32) bool {
-    tbl := &db.hir
-    types := &db.types
-    ty = types.unwrap_ptr(ty)
-    if types.kind(ty) == type_defs.TyKind.array {
-        iter_id := db.interner.intern("iter")
-        iter_ref_id := db.interner.intern("iter_ref")
-        len_id := db.interner.intern("len")
-        ret (name_id == iter_id) or (name_id == iter_ref_id) or (name_id == len_id)
-    }
-    kind := types.kind(ty)
-    if (kind != type_defs.TyKind.nominal) and (kind != type_defs.TyKind.enum_) {
-        ret false
-    }
-    origin := types.nominal_origin(ty)
-    if kind == type_defs.TyKind.enum_ {
-        origin = types.enum_origin(ty)
-    }
-    struct_id := origin
-    if ((origin & 2147483648) == 0) and (tbl.kind(origin) == hir.hir_kind.binding) {
-        struct_id = tbl.extra(origin)
-    }
-    spec_node := types.get_nominal_struct_node(origin)
-    if spec_node != type_defs.ty_id_none() {
-        struct_id = spec_node
-    }
-    methods_id := tbl.extra(struct_id)
-    if kind == type_defs.TyKind.enum_ {
-        meta := db.get_list(methods_id)
-        if meta.len < 2 {
-            ret false
-        }
-        methods_id = *(meta.ptr + 1)
-    }
-    if methods_id == hir.hir_none() {
-        ret false
-    }
-    methods := db.get_list(methods_id)
-    i: u64 = 0
-    while i < methods.len {
-        method := *(methods.ptr + i)
-        method_name := tbl.lhs(tbl.lhs(method))
-        if method_name == name_id {
-            ret true
-        }
-        i = i + 1
-    }
-    false
-}
-
 iterator_item_type :: fn(eng &Engine, ty u32, id u32) u32 {
     db := &(*eng).nexus
     types := &(*db).types
+    ty = types.unwrap_ptr(ty)
     kind := iterator_kind(eng, ty, id)
     if kind == 0 {
         db.type_error(id, "for expression is not an Iterator")
@@ -400,15 +352,7 @@ make_structural_iter :: fn(eng &Engine, source u32) u32 {
     db := &(*eng).nexus
     tbl := &(*db).hir
     unify := &(*db).unify
-    types := &(*db).types
     next_call := make_iter_call(eng, source, "next")
-    next_slot := unify.get_slot(next_call)
-    if next_slot == slot_none() {
-        db.type_error(source, "iterator next() type is unresolved")
-        ret type_defs.ty_id_error()
-    }
-    next_ty := unify.resolve_type_deep(types, next_slot)
-    maybe_item_type(eng, next_ty, next_call)
     wrapper := tbl.push(hir.hir_kind.for_iter, source, next_call, hir.hir_none())
     file_id := db.get_hir_file(source)
     span := db.get_hir_span(source)
@@ -420,70 +364,44 @@ make_structural_iter :: fn(eng &Engine, source u32) u32 {
     wrapper
 }
 
-normalize_for_iter :: fn(eng &Engine, iter u32) u32 {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    unify := &(*db).unify
-    types := &(*db).types
-    source := iter
-    if tbl.kind(iter) == hir.hir_kind.unary_addr_of {
-        source = tbl.lhs(iter)
-        source_slot := unify.get_slot(source)
-        if source_slot == slot_none() {
-            db.type_error(iter, "for reference source type is unresolved")
-            ret type_defs.ty_id_error()
-        }
-        source_ty := types.unwrap_ptr(unify.resolve_type_deep(types, source_slot))
-        if (source_ty == type_defs.ty_id_none()) or
-            (
-                (types.kind(source_ty) != type_defs.TyKind.nominal) and
-                    (types.kind(source_ty) != type_defs.TyKind.array)
-            ) {
-            db.type_error(iter, "for reference source must provide iter_ref")
-            ret type_defs.ty_id_error()
-        }
-        call := make_iter_call(eng, source, "iter_ref")
-        ret call
+adapt_iterator :: fn(eng &Engine, source u32) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    k := hir.hir_kind
+    file := db.get_hir_file(source)
+    span := db.get_hir_span(source)
+    by_reference := tbl.kind(source) == k.unary_addr_of
+    arg := if by_reference { tbl.lhs(source) } else { source }
+    ty := db.get_node_type(arg)
+    if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_error() {
+        db.type_error(source, "for source type is unresolved")
+        ret hir.hir_none()
     }
-    iter_slot := unify.get_slot(iter)
-    if iter_slot == slot_none() {
-        db.type_error(iter, "for expression type is unresolved")
-        ret type_defs.ty_id_error()
+    while db.types.kind(ty) == type_defs.TyKind.ptr and
+        db.types.kind(db.types.payload(ty)) == type_defs.TyKind.ptr {
+        arg = tbl.push(k.unary_deref, arg, hir.hir_none(), hir.hir_none())
+        db.set_node_loc(arg, file, span.start, span.end)
+        synth_node(eng, arg)
+        ty = db.types.payload(ty)
     }
-    iter_ty := unify.resolve_type_deep(types, iter_slot)
-    if iterator_kind(eng, iter_ty, iter) != 0 {
-        ret iter
+    if db.types.kind(ty) != type_defs.TyKind.ptr {
+        arg = tbl.push(k.unary_addr_of, arg, hir.hir_none(), hir.hir_none())
+        db.set_node_loc(arg, file, span.start, span.end)
+        synth_node(eng, arg)
     }
-    next_name := db.interner.intern("next")
-    if has_instance_method(db, iter_ty, next_name) {
-        ret make_structural_iter(eng, iter)
-    }
-    iter_name := db.interner.intern("iter")
-    if not has_instance_method(db, iter_ty, iter_name) {
-        db.type_error(iter, "for expression requires next() or iter()")
-        ret type_defs.ty_id_error()
-    }
-    iter_expr := make_iter_call(eng, iter, "iter")
-    iter_expr_slot := unify.get_slot(iter_expr)
-    if iter_expr_slot == slot_none() {
-        db.type_error(iter, "iter() return type is unresolved")
-        ret type_defs.ty_id_error()
-    }
-    iter_expr_ty := unify.resolve_type_deep(types, iter_expr_slot)
-    if iterator_kind(eng, iter_expr_ty, iter_expr) != 0 {
-        ret iter_expr
-    }
-    if has_instance_method(db, iter_expr_ty, next_name) {
-        ret make_structural_iter(eng, iter_expr)
-    }
-    db.type_error(iter_expr, "iter() must return an iterator with next() -> Maybe(T)")
-    iter_expr
+    name := db.interner.intern(if by_reference { "iter_ref" } else { "iter" })
+    callee := tbl.push(k.ident, name, hir.hir_none(), hir.ident_reference)
+    db.set_hir_symbol(callee, db.find_local_symbol(db.core_prelude, name))
+    db.set_node_loc(callee, file, span.start, span.end)
+    call := tbl.push(k.call, callee, db.add_list(Slice(u32).new(&arg, 1)), hir.hir_none())
+    db.set_node_loc(call, file, span.start, span.end)
+    synth_node(eng, call)
+    call
 }
 
 synth_for :: fn(eng &Engine, id u32) {
     db := &(*eng).nexus
     tbl := &(*db).hir
-    types := &(*db).types
     unify := &(*db).unify
     sources := db.get_for_sources(id)
     if sources == hir.hir_none() {
@@ -495,25 +413,24 @@ synth_for :: fn(eng &Engine, id u32) {
     i: u64 = 0
     while i < count {
         source := *(db.get_list(sources).ptr + i)
-        iter := normalize_for_iter(eng, source)
-        normalized.push(iter)
-        iter_slot := unify.get_slot(iter)
-        if iter_slot == slot_none() {
-            db.type_error(iter, "for iterator type is unresolved")
+        iter := adapt_iterator(eng, source)
+        if db.type_failed {
+            normalized.destroy()
             ret
         }
-        iter_ty := unify.resolve_type_deep(types, iter_slot)
-        item_ty := type_defs.ty_id_none()
-        if tbl.kind(iter) == hir.hir_kind.for_iter {
-            next_slot := unify.get_slot(tbl.rhs(iter))
-            if next_slot == slot_none() {
-                db.type_error(iter, "iterator next() type is unresolved")
-                ret
-            }
-            next_ty := unify.resolve_type_deep(types, next_slot)
-            item_ty = maybe_item_type(eng, next_ty, tbl.rhs(iter))
+        iter_ty := db.get_node_type(iter)
+        item_ty := if iterator_kind(eng, iter_ty, iter) == 0 {
+            wrapper := make_structural_iter(eng, iter)
+            normalized.push(wrapper)
+            next := tbl.rhs(wrapper)
+            maybe_item_type(eng, db.get_node_type(next), next)
         } else {
-            item_ty = iterator_item_type(eng, iter_ty, iter)
+            normalized.push(iter)
+            iterator_item_type(eng, iter_ty, iter)
+        }
+        if db.type_failed {
+            normalized.destroy()
+            ret
         }
         var_node := *(db.get_list(tbl.lhs(id)).ptr + i)
         var_slot := unify.get_slot(var_node)
