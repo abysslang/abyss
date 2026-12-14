@@ -118,7 +118,7 @@ install_vscode() {
 }
 
 install_local() (
-    local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work
+    local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work with_vscode="$1"
     [[ "${prefix}" = /* ]] || prefix="${ORIG_PWD}/${prefix}"
     prepare_compiler
     work="$(mktemp -d "${ROOT_DIR}/tmp/install.XXXXXX")"
@@ -138,22 +138,31 @@ install_local() (
         *":${prefix}/bin:"*) ;;
         *) printf 'For this shell: export PATH=%q:"$PATH"\n' "${prefix}/bin" ;;
     esac
-    mkdir -p -- "${work}/vscode"
-    install_vscode "${prefix}" "${work}/vscode"
+    if "${with_vscode}"; then
+        mkdir -p -- "${work}/vscode"
+        install_vscode "${prefix}" "${work}/vscode"
+    fi
 )
 
 case "${CMD}" in
     install)
         case "${1:-}" in
             -h|--help)
-                printf 'Usage: ./abyss install\nBuild abyssc, sonar, abyssfmt, and abyssls at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\nSet up the Abyss Language Server in VS Code when code, npm, and python3 are available.\n'
+                printf 'Usage: ./abyss install [--no-vscode]\nBuild abyssc, sonar, abyssfmt, and abyssls at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\nSet up the Abyss Language Server in VS Code when code, npm, and python3 are available.\n'
+                ;;
+            --no-vscode)
+                if [ "$#" -ne 1 ]; then
+                    printf 'Usage: ./abyss install [--no-vscode]\n' >&2
+                    exit 1
+                fi
+                install_local false
                 ;;
             *)
                 if [ "$#" -ne 0 ]; then
-                    printf 'Usage: ./abyss install\n' >&2
+                    printf 'Usage: ./abyss install [--no-vscode]\n' >&2
                     exit 1
                 fi
-                install_local
+                install_local true
                 ;;
         esac
         ;;
