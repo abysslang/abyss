@@ -153,7 +153,7 @@ main :: fn() {
 | `append_u32` | `fn(self &Self, value u32) &Self` | Append an integer and return `self`. |
 | `reserve` | `fn(self &Self, needed u64)` | Ensure capacity. |
 | `as_str` | `fn(self &Self) Str` | Borrow the bytes. |
-| `len` | `fn(self &Self) u64` | Current length. |
+| `len` | `u64` | Current byte length, accessed as `s.len`. |
 | `mark` / `reset` | `fn(self &Self) u64` / `fn(self &Self, mark u64)` | Save and restore length. |
 | `ptr_at` | `fn(self &Self, offset u64) &u8` | Pointer to a byte. |
 

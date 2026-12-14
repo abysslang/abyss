@@ -88,6 +88,24 @@ process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id u32) u32 {
                 while e_i < expanded_methods.len {
                     new_m := expanded_methods.get(e_i)
                     s_start := tbl.lhs(new_m)
+                    if tbl.kind(id) == hir.hir_kind.struct_ {
+                        name := tbl.lhs(s_start)
+                        if parse_common.has_member_name(
+                            db
+                            name
+                            db.get_list(tbl.lhs(id))
+                            db.get_list(methods_id)
+                        ) or
+                            parse_common.has_member_name(
+                                db
+                                name
+                                Slice(u32).empty()
+                                final_methods.as_slice()
+                            ) {
+                            db.type_error(s_start, "duplicate struct member name")
+                            break
+                        }
+                    }
                     s := s_start
                     while s <= new_m {
                         db.set_method_owner(s, id)
@@ -193,14 +211,6 @@ synth_struct :: fn(eng &Engine, id u32) {
         type_node := *(types.ptr + i)
 
         name_id := tbl.lhs(name_node)
-
-        j: u64 = 0
-        while j < fields_vec.len {
-            if fields_vec.get(j) == name_id {
-                db.type_error(name_node, "duplicate field name")
-            }
-            j = j + 2
-        }
 
         ty_val := db.get_const_type(type_node)
         if ty_val == type_defs.ty_id_none() {
