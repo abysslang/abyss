@@ -92,14 +92,15 @@ dump :: fn(label Str) {
 
 A function that calls `#fall` produces the `Never` type, so it type-checks in any branch.
 
-## 3. Methods
+## 3. Associated Bindings and Methods
 
-Functions declared inside a struct or enum are namespaced. A function whose first parameter is named `self` is a method:
+Bindings declared with `::` inside a named struct or enum belong to the type and take up no space in its instances. They can hold values, types, or functions. A function declared there with a first parameter named `self` also supports a receiver call:
 
 ```abyss
 Vector2 :: struct {
     x f64
     y f64
+    pi :: 3.14
 
     new :: fn(x f64, y f64) Self {
         .{ x: x, y: y }
@@ -117,13 +118,15 @@ Vector2 :: struct {
 main :: fn() {
     v := Vector2.new(3.0, 4.0)
     print(v.length_sq())
+    print(Vector2.length_sq(&v))
     print(Vector2.zero().x)
+    print(Vector2.pi)
 }
 ```
 
-- `new` and `zero` have no `self` parameter, so they are static and called as `Vector2.new(...)`.
-- `length_sq` takes `self &Self`, so it is a method and is called as `v.length_sq()`. The compiler takes the address of `v` for you.
-- The receiver must be named exactly `self`. A first parameter with any other name is treated as a static function, so it has to be called through the type with the value passed explicitly.
+- `Vector2.new`, `Vector2.zero`, and `Vector2.length_sq` are ordinary function values. Calls through the type pass all arguments explicitly.
+- `v.length_sq()` inserts the receiver as the first argument. The receiver is evaluated once, before the written arguments, and it is borrowed or dereferenced to match the declared parameter.
+- Function values keep their full signatures. Use `Vector2.length_sq` to pass the function without a receiver. No receiver is captured.
 
 `Self` is available inside a named struct or enum. It refers to the enclosing type, so constructors can return `Self` without repeating the name. Pointers work the same way: a method on `self &Self` can be called through a value, a pointer, or a longer auto-dereferenced chain.
 
@@ -209,6 +212,8 @@ main :: fn() {
     print(make_ops().op(10, 5))
 }
 ```
+
+Calling a function stored in a field passes only the arguments written in the call. `ops.op(a, b)` and `(ops.op)(a, b)` are equivalent. A struct's fields and associated bindings share one namespace: declaring the same name twice is a compile error.
 
 Function values are ordinary pointers to code. There are no closures in this release: capture the environment by passing it as an explicit argument or by storing it in a struct that also holds the function.
 

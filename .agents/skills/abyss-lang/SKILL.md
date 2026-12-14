@@ -34,8 +34,9 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Semicolons at top level or in match arms cause syntax errors.
 
 4. **Structs as Namespaces:**
-   - Structs with static functions serve as namespaces (e.g., `File.read_to_string`, `Path.join`).
-   - Methods taking `self &Self` are invoked with dot syntax (`stream.close()`).
+   - A named struct or enum can declare associated constants, types, and functions with `::`. Access them through the type; they do not contribute to instance layout.
+   - A struct's fields and associated bindings share one namespace. Reusing a name in the same struct is a compile error, including for members introduced by splices.
+   - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 
 5. **Memory & Allocations:**
    - Use `Arena` (`Arena :: @import("std/allocator").Arena`) for temporary and phase-oriented allocations.
