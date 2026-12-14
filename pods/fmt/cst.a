@@ -62,6 +62,7 @@ CstNode :: struct {
 
     alloc :: fn(arena &Arena, kind CstKind, text Str) &Self {
         node := arena.alloc(@sizeof(Self)) as &Self
+        if node == null() { @trap() }
         node.kind = kind
         node.text = text
         node.multiline = false
@@ -76,14 +77,16 @@ CstNode :: struct {
         if self.children.len == self.capacity {
             next := if self.capacity == 0 { 1 as u64 } else { self.capacity * 2 }
             size := @sizeof(&CstNode)
-            self.children.ptr = self.arena.realloc(
+            children := self.arena.realloc(
                 self.children.ptr as &u8
                 self.capacity * size
                 next * size
             ) as &&CstNode
+            if children == null() { @trap() }
+            self.children.ptr = children
             self.capacity = next
         }
-        *(self.children.ptr + self.children.len) = child
+        self.children.ptr[self.children.len] = child
         self.children.len = self.children.len + 1
         if child.height >= self.height { self.height = child.height + 1 }
     }
