@@ -191,6 +191,7 @@ def completions(server, compiler, root):
     base = """lib :: @import("./first")
 Data :: struct {
     count i32
+    limit :: 10
     read :: fn(self &Self) i32 { self.count }
     make :: fn() Self { .{ count: 0 } }
 }
@@ -241,7 +242,7 @@ run :: fn(parameter i32) i32 {
     assert {"hidden", "future"}.isdisjoint(labels["scope"]), labels["scope"]
     assert [item["detail"] for item in items["shadow"]] == ["bool"], items["shadow"]
     assert labels["members"] == {"count", "read"}, items["members"]
-    assert labels["static"] == {"make"}, items["static"]
+    assert labels["static"] == {"make", "read", "limit"}, items["static"]
     assert labels["module"] == {"print"}, items["module"]
     assert labels["overlay"] == {"only_in_buffer"}, items["overlay"]
     assert not items["string"] and not items["comment"]
