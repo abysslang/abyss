@@ -1015,38 +1015,6 @@ resolve_call :: fn(db &Nexus, node, callee u32) u32 {
     sym
 }
 
-receiver :: fn(ctx &Context, node, want u32) Val {
-    db := ctx.db
-    actual := db.get_node_type(node)
-    have_depth: u32 = 0
-    want_depth: u32 = 0
-    db.types.unwrap_ptr_depth(actual, &have_depth)
-    db.types.unwrap_ptr_depth(want, &want_depth)
-    value := if have_depth < want_depth and addressable(ctx, node) {
-        have_depth = have_depth + 1
-        actual = db.types.alloc_ptr(actual)
-        place(ctx, node)
-    } else {
-        expr(ctx, node)
-    }
-    if not ctx.open() { ret Val.none }
-    while have_depth < want_depth {
-        if not storage.aggregate(db, actual) {
-            temp := ctx.slot(actual, node)
-            ctx.write(actual, node, temp, value)
-            value = temp
-        }
-        actual = db.types.alloc_ptr(actual)
-        have_depth = have_depth + 1
-    }
-    while have_depth > want_depth {
-        actual = db.types.payload(actual)
-        value = ctx.read(actual, node, value, Val.none)
-        have_depth = have_depth - 1
-    }
-    value
-}
-
 string_from_sym :: fn(
     ctx &Context
     sym Symbol
@@ -1275,9 +1243,14 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
 name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
-    if table.kind(node) == k.member { module_effect(ctx, table.lhs(node)) }
-    if not ctx.open() { ret Val.none }
     sym := db.resolve_sym(db.get_hir_symbol(node))
+    if sym != none() and table.kind(node) == k.member {
+        base := table.lhs(node)
+        if db.get_node_type(base) != types.ty_id_type() and not db.is_const(base) {
+            expr(ctx, base)
+            if not ctx.open() { ret Val.none }
+        }
+    }
     direct := ctx.find_val(sym)
     if direct != Val.none { ret ctx.out.cast(storage.scalar(db, ty, node), direct) }
     address := find_address(ctx, sym, node)
@@ -1309,8 +1282,14 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
         }
         init := db.binding_value(sym)
         if init != none() {
+            parent := table.body
+            if table.kind(node) == k.member {
+                frame := db.associated_body(db.get_const_type(table.lhs(node)), declaration)
+                if frame != null() { db.use_body(frame) }
+            }
             mark_addressed(ctx, init)
             value := expr_into(ctx, init, dest)
+            db.use_body(parent)
             if not ctx.open() { ret Val.none }
             if storage.aggregate(db, ty) { ret ctx.fit(value, ty, node, dest) }
             ret ctx.out.cast(storage.scalar(db, ty, node), value)
@@ -1490,7 +1469,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if db.types.func_has_type_param(ty) { ret Val.none }
             ret ctx.out.address(ctx.module.function_address(db.get_hir_symbol(node), node))
         }
-        call { ret call(ctx, node, left, Val.none, dest) }
+        call { ret call(ctx, node, dest) }
         block {
             xs := items(db, left)
             if xs.len == 0 { ret Val.none }
@@ -1556,8 +1535,14 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.unary(op, value)
         }
         unary_addr_of {
-            if storage.aggregate(db, db.get_node_type(left)) { ret record_base(ctx, left) }
-            ret place(ctx, left)
+            operand := db.get_node_type(left)
+            if storage.aggregate(db, operand) { ret record_base(ctx, left) }
+            if addressable(ctx, left) { ret place(ctx, left) }
+            value := expr(ctx, left)
+            if not ctx.open() { ret Val.none }
+            address := ctx.slot(operand, node)
+            ctx.write(operand, node, address, value)
+            ret address
         }
         unary_deref, index {
             address := place(ctx, node)
@@ -1630,7 +1615,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret Val.none
         }
         splice {
-            if right == 1 { ret call(ctx, extra, table.lhs(extra), Val.none, dest) }
+            if right == 1 { ret call(ctx, extra, dest) }
             ret expr_into(ctx, extra, dest)
         }
         builtin_call { ret builtin(ctx, node, ty, dest) }
@@ -1750,19 +1735,8 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, right)
         }
         call {
-            if left != none() and table.kind(left) == k.member {
-                base := table.lhs(left)
-                if base != none() and table.kind(base) == k.ident and
-                    db.module_receiver(base) == none() {
-                    bty := db.get_node_type(base)
-                    if bty != types.ty_id_type() and db.types.kind(bty) != Kind.ptr and
-                        not storage.aggregate(db, bty) {
-                        mark_ident_slot(ctx, base)
-                    }
-                }
-            }
             mark_addressed(ctx, left)
-            for arg in items(db, right) { mark_addressed(ctx, arg) }
+            for arg in items(db, db.call_args(node)) { mark_addressed(ctx, arg) }
         }
         block {
             for item in items(db, left) { mark_addressed(ctx, item) }
@@ -2021,11 +1995,21 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     position: u64 = 0
     for iter in iterators {
         source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
-        states[position] = expr(ctx, source)
+        state := expr(ctx, source)
         if not ctx.open() {
             if states != &stack[0] { mem.free(states as &u8) }
             ret Val.none
         }
+        if table.kind(iter) == k.for_iter {
+            local := table.extra(iter)
+            ty := db.get_node_type(local)
+            if storage.aggregate(db, ty) {
+                ctx.bind_local(db.get_hir_symbol(local), state)
+            } else {
+                ctx.local(local, ty, state)
+            }
+        }
+        states[position] = state
         position = position + 1
     }
     position = 0
@@ -2048,18 +2032,18 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     position = 0
     for iter in iterators {
         state := states[position]
-        ty := db.types.unwrap_ptr(db.get_node_type(iter))
         run := ctx.out.block()
         if table.kind(iter) == k.for_iter {
             next := table.rhs(iter)
-            result := call(ctx, next, table.lhs(next), state, Val.none)
-            ty = db.get_node_type(next)
+            result := call(ctx, next, Val.none)
+            ty := db.get_node_type(next)
             condition := ctx.out.load(Ty.i1, record_field(ctx, result, ty, present, next))
             ctx.out.branch(condition, run, exit.exhausted)
             ctx.out.begin(run)
             item := ctx.field(ty, value_name, next)
             values[position] = ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none)
         } else {
+            ty := db.types.unwrap_ptr(db.get_node_type(iter))
             index := ctx.field(ty, index_name, iter)
             index_ty := storage.scalar(db, index.ty, iter)
             index_slot := ctx.offset(state, index.offset)
@@ -2185,8 +2169,9 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     output
 }
 
-call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
+call :: fn(ctx &Context, node u32, dest Val) Val {
     db := ctx.db
+    callee := db.hir.lhs(node)
     sym := resolve_call(db, node, callee)
     func := db.get_fn_node(sym)
     sig := if sym == none() { db.get_node_type(callee) } else { func_type(db, sym, func) }
@@ -2194,27 +2179,29 @@ call :: fn(ctx &Context, node, callee u32, supplied, dest Val) Val {
     target := if sym == none() { Symbol.none } else { ctx.module.register(sym, node) }
     address := if target == Symbol.none { expr(ctx, callee) } else { Val.none }
     if target == Symbol.none and not ctx.open() { ret Val.none }
-    raw_args := items(db, db.hir.rhs(node))
+    if target != Symbol.none and db.hir.kind(callee) == k.member {
+        module_effect(ctx, db.hir.lhs(callee))
+        if not ctx.open() { ret Val.none }
+    }
+    list := db.call_args(node)
     stack: [16]Val
-    args := scratch_values(&stack[0], 16, raw_args.len + 2)
-    value := emit_call(ctx, node, callee, supplied, dest, func, sig, target, address, args)
+    args := scratch_values(&stack[0], 16, items(db, list).len + 1)
+    value := emit_call(ctx, node, list, sig, dest, target, address, args)
     if args != &stack[0] { mem.free(args as &u8) }
     value
 }
 
 emit_call :: fn(
     ctx &Context
-    node, callee u32
-    supplied, dest Val
-    func, sig u32
+    node, list, sig u32
+    dest Val
     target Symbol
     address Val
     args &Val
 ) Val {
     db := ctx.db
     result := db.types.func_return(sig)
-    params := db.types.func_params(sig)
-    raw_args := items(db, db.hir.rhs(node))
+    raw_args := items(db, list)
     arg_count: u64 = 0
     result_slot := if storage.aggregate(db, result) {
         if dest != Val.none { dest } else { ctx.slot(result, node) }
@@ -2224,17 +2211,6 @@ emit_call :: fn(
     if result_slot != Val.none {
         args[0] = result_slot
         arg_count = 1
-    }
-    if target != Symbol.none and db.hir.kind(callee) == k.member {
-        base := db.hir.lhs(callee)
-        if db.module_receiver(base) != none() {
-            module_effect(ctx, base)
-        } else if db.func_has_self(func) {
-            arg := if supplied != Val.none { supplied } else { receiver(ctx, base, params.get(0)) }
-            args[arg_count] = arg
-            arg_count = arg_count + 1
-        }
-        if not ctx.open() { ret Val.none }
     }
     index: u32 = 0
     for arg in raw_args {

@@ -1,0 +1,96 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+sub :: fn(first, self i32) i32 { first - self }
+
+Meter :: struct {
+    value i32
+    pi :: 3.14
+    label :: "meter"
+    count :: Self.base + 3
+    base :: 2
+    Word :: i32
+    difference :: sub
+
+    add :: fn(self &Self, amount i32) i32 {
+        self.value = self.value + amount
+        self.value
+    }
+
+    read :: fn(self Self) i32 { self.value }
+    fixed_add :: fn(self &Self, cmpt amount i32) i32 { self.add(amount) }
+    keep :: fn(self &Self, T type, value T) T { value }
+}
+
+Box :: fn(T type) type {
+    struct {
+        value T
+        Item :: T
+        byte_width :: @sizeof(T) + 0
+        read :: fn(self &Self) T { self.value }
+    }
+}
+
+Ops :: struct {
+    callback &fn(i32, i32) i32
+
+    run :: fn(self &Self, value i32) i32 { value + 10 }
+}
+
+Once :: enum {
+    pending
+    done
+
+    next :: fn(self &Self) Maybe(i32) {
+        if *self == Self.done { ret Maybe(i32).none() }
+        *self = Self.done
+        Maybe(i32).some(42)
+    }
+}
+
+receiver :: fn(trace &i32, meter &Meter) &Meter {
+    *trace = *trace * 10 + 1
+    meter
+}
+
+argument :: fn(trace &i32) i32 {
+    *trace = *trace * 10 + 2
+    4
+}
+
+main :: fn() {
+    expect(Meter.pi > 3.13 and Meter.pi < 3.15)
+    expect(Meter.label.eq("meter") and Meter.count == 5)
+    expect(Meter.difference(9, 4) == 5 and @sizeof(Meter) == @sizeof(i32))
+    value: Meter.Word = 6
+    meter: Meter = .{ value: value }
+    trace: i32 = 0
+    expect(receiver(&trace, &meter).add(argument(&trace)) == 10)
+    expect(trace == 12 and meter.value == 10)
+    address := &meter
+    indirect := &address
+    expect(indirect.read() == 10 and indirect.fixed_add(2) == 12)
+    expect(Meter.add(&meter, 3) == 15)
+    update: &fn(&Meter, i32) i32 = Meter.add
+    expect(update(&meter, 2) == 17)
+    expect(receiver(&trace, &meter).keep(bool, true) and trace == 121)
+
+    box: Box(i32) = .{ value: 9 }
+    reader: &fn(&Box(i32)) i32 = Box(i32).read
+    item: Box(i32).Item = reader(&box)
+    expect(item == box.read())
+    bytes: Box(u8) = .{ value: 7 }
+    expect(Box(u8).read(&bytes) == 7)
+    expect(Box(i32).byte_width == 4 and Box(u8).byte_width == 1 and Box(i32).byte_width == 4)
+
+    ops: Ops = .{ callback: sub }
+    callback_result := ops.callback(9, 4)
+    method_result := ops.run(8)
+    expect(callback_result == 5 and (ops.callback)(9, 6) == 3)
+    expect(method_result == 18 and Ops.run(&ops, 8) == method_result)
+
+    once := Once.pending
+    total: i32 = 0
+    for item in once { total = total + item }
+    expect(total == 42 and once == Once.done)
+    printf("callback: {}\nmethod: {}\n", .(callback_result, method_result))
+}

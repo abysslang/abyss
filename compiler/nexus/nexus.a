@@ -116,6 +116,7 @@ Nexus :: struct {
     type_specialization_depth u32
     result_site               u32
     specialized_results       HashMap(u64, u32)
+    associated_bodies         HashMap(u64, &ir.TypedBody)
     mono_funcs                Vec(MonoFunc)
     mono_first_pending        u64
     mono_heads                HashMap(u32, u32)
@@ -183,6 +184,7 @@ Nexus :: struct {
             type_specialization_depth: 0
             result_site: pool.id_none()
             specialized_results: HashMap(u64, u32).new()
+            associated_bodies: HashMap(u64, &ir.TypedBody).new()
             mono_funcs: Vec(MonoFunc).new()
             mono_first_pending: 0
             mono_heads: HashMap(u32, u32).new()
@@ -232,6 +234,7 @@ Nexus :: struct {
         self.file_paths.destroy()
         self.node_locs.destroy()
         self.specialized_results.destroy()
+        self.associated_bodies.destroy()
         self.mono_funcs.destroy()
         self.mono_heads.destroy()
         self.sym_to_mono.destroy()
@@ -256,6 +259,24 @@ Nexus :: struct {
         self.u32_items.push(items.len as u32)
         self.u32_items.extend(items.ptr, items.len)
         start
+    }
+
+    add_prefixed_list :: fn(self &Self, first, rest u32) u32 {
+        count := if rest == pool.id_none() { 0 } else { self.get_list(rest).len }
+        start := self.u32_items.len
+        self.u32_items.reserve(count + 2)
+        self.u32_items.push(count as u32 + 1)
+        self.u32_items.push(first)
+        if count != 0 {
+            self.u32_items.extend(self.u32_items.ptr + rest as u64 + 1, count)
+        }
+        start as u32
+    }
+
+    call_args :: fn(self &Self, call u32) u32 {
+        args := self.hir.extra(call)
+        if args != pool.id_none() { ret args }
+        self.hir.rhs(call)
     }
 
     get_list :: fn(self &Self, start u32) Slice(u32) {
@@ -384,6 +405,16 @@ Nexus :: struct {
         }
         if list == ir.hir_none() { ret Slice(u32).empty() }
         self.get_list(list)
+    }
+
+    associated_key :: fn(self &Self, ty, binding u32) u64 {
+        ((ty as u64) << 32) | (binding as u64)
+    }
+
+    associated_body :: fn(self &Self, ty, binding u32) &ir.TypedBody {
+        body := self.associated_bodies.get(self.associated_key(ty, binding))
+        if body == null() { ret null() }
+        *body
     }
 
     find_symbol :: fn(self &Self, file_id u32, name_id u32) u32 {

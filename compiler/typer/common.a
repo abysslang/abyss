@@ -295,3 +295,27 @@ check_bool_operand :: fn(db &Nexus, id u32, desc &u8) {
         db.bind_type(slot, type_defs.ty_id_bool())
     }
 }
+adjust_pointer_depth :: fn(db &Nexus, source, actual u32, depth u32) u32 {
+    tbl := &db.hir
+    have: u32 = 0
+    db.types.unwrap_ptr_depth(actual, &have)
+    if have == depth { ret source }
+    file := db.get_hir_file(source)
+    span := db.get_hir_span(source)
+    node := source
+    ty := actual
+    while have != depth {
+        if have < depth {
+            node = tbl.push(hir.hir_kind.unary_addr_of, node, hir.hir_none(), hir.hir_none())
+            ty = db.types.alloc_ptr(ty)
+            have = have + 1
+        } else {
+            node = tbl.push(hir.hir_kind.unary_deref, node, hir.hir_none(), hir.hir_none())
+            ty = db.types.payload(ty)
+            have = have - 1
+        }
+        db.set_node_loc(node, file, span.start, span.end)
+        db.bind_type(db.ensure_slot(node), ty)
+    }
+    node
+}
