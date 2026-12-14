@@ -88,7 +88,7 @@ synth_func :: fn(eng &Engine, id u32) {
         i: u64 = 0
         while i < args.len {
             args = db.get_list(params_list_id)
-            arg_id := *(args.ptr + i)
+            arg_id := args.ptr[i]
             ty_node := (tbl).rhs(arg_id)
             param_ty := types.ty_id_none()
             if ty_node != hir.hir_none() {
@@ -188,7 +188,7 @@ synth_func :: fn(eng &Engine, id u32) {
         fn_args := db.get_list(params_list_id)
         p_i: u64 = 0
         while p_i < fn_args.len {
-            if tbl.extra(*(fn_args.ptr + p_i)) == 1 {
+            if tbl.extra(fn_args.ptr[p_i]) == 1 {
                 func_ty = types_ptr.push(types.TyKind.func, types_ptr.payload(func_ty))
                 types_ptr.record_dependent_func(func_ty)
                 break
@@ -209,7 +209,7 @@ synth_func :: fn(eng &Engine, id u32) {
                 fn_args := db.get_list(params_list_id)
                 p_i: u64 = 0
                 while p_i < fn_args.len {
-                    arg_node := *(fn_args.ptr + p_i)
+                    arg_node := fn_args.ptr[p_i]
                     arg_ident := (tbl).lhs(arg_node)
                     if (arg_ident != hir.hir_none()) and ((tbl).lhs(arg_ident) == p_name) {
                         types_ptr.record_dependent_func(func_ty)
@@ -373,12 +373,12 @@ synth_type_func_call :: fn(
     if args.len > 0 {
         i: u64 = 0
         while i < args.len {
-            arg_node := *(args.ptr + i)
+            arg_node := args.ptr[i]
             arg_ty := synth_type_node(eng, arg_node)
             arg_slot := unify_ptr.get_slot(arg_node)
             expected_p_ty := types.ty_id_none()
             if i < params.len {
-                expected_p_ty = *(params.ptr + i)
+                expected_p_ty = params.ptr[i]
             }
             if expected_p_ty == types.ty_id_type() {
                 if (arg_ty == types.ty_id_none()) or (arg_slot == slot_none()) {
@@ -483,7 +483,7 @@ synth_generic_call :: fn(
     }
     tp_i: u64 = 0
     while tp_i < params.len {
-        if *(params.ptr + tp_i) == types.ty_id_type() {
+        if params.ptr[tp_i] == types.ty_id_type() {
             if tp_i >= fn_args_slice.len {
                 db.type_error(callee, "generic call requires a known function declaration")
                 tmpl_slots.destroy()
@@ -518,7 +518,7 @@ synth_generic_call :: fn(
     tp_seen: u64 = 0
     p_i: u64 = 0
     while p_i < params.len {
-        param_ty := *(params.ptr + p_i)
+        param_ty := params.ptr[p_i]
         arg_node := args.get(p_i)
         if param_ty == types.ty_id_type() {
             arg_val := db.get_const_type(arg_node)
@@ -573,7 +573,7 @@ synth_generic_call :: fn(
     tp_seen = 0 as u64
     p_i = 0
     while p_i < params.len {
-        if *(params.ptr + p_i) == types.ty_id_type() {
+        if params.ptr[p_i] == types.ty_id_type() {
             param_slot := fresh_slots.get(tp_seen)
             param_ty := (unify_ptr).resolve_type_deep(types_ptr, param_slot)
             if param_ty == types.ty_id_none() {
@@ -588,7 +588,7 @@ synth_generic_call :: fn(
             p_inst := if has_captures and signatures.has_value_capture(db, pattern) {
                 db.get_node_type(args.get(p_i))
             } else {
-                specialize.instantiate_type(eng, *(params.ptr + p_i), &tmpl_slots, &fresh_slots)
+                specialize.instantiate_type(eng, params.ptr[p_i], &tmpl_slots, &fresh_slots)
             }
             mono_p_vec.push(specialize.resolve_ty_id(eng, p_inst))
         }
@@ -619,11 +619,11 @@ synth_generic_call :: fn(
             p_name := tbl.lhs(len_node)
             dep_i: u64 = 0
             while dep_i < fn_args_slice.len {
-                p_arg := *(fn_args_slice.ptr + dep_i)
+                p_arg := fn_args_slice.ptr[dep_i]
                 p_ident := tbl.lhs(p_arg)
                 if (p_ident != hir.hir_none()) and (tbl.lhs(p_ident) == p_name) {
                     if dep_i < args.len {
-                        arg_node := *(args.ptr + dep_i)
+                        arg_node := args.ptr[dep_i]
                         c_val := eval_const(db, arg_node)
                         if (c_val == 0) and (tbl.kind(arg_node) != hir.hir_kind.lit_int) {
                             db.type_error(arg_node, "expected compile-time constant argument")
@@ -652,10 +652,10 @@ synth_generic_call :: fn(
     constant_args := Vec(u32).new()
     p_i = 0
     while p_i < params.len {
-        if (p_i < fn_args_slice.len) and (tbl.extra(*(fn_args_slice.ptr + p_i)) == 1) {
+        if (p_i < fn_args_slice.len) and (tbl.extra(fn_args_slice.ptr[p_i]) == 1) {
             arg_idx := p_i
             constant_args.push(arg_idx as u32)
-            arg_node := *(args.ptr + arg_idx)
+            arg_node := args.ptr[arg_idx]
             if not constant_argument(db, arg_node) {
                 db.type_error(arg_node, "compile-time parameter requires a constant argument")
                 constant_args.destroy()
@@ -696,14 +696,14 @@ synth_generic_call :: fn(
     constant_values.destroy()
     i: u64 = 0
     while i < args.len {
-        arg_node := *(args.ptr + i)
+        arg_node := args.ptr[i]
         if db.has_union_coerce(arg_node) {
             source_union := db.get_union_coerce_ty(arg_node)
             source_idx := db.get_union_coerce_idx(arg_node)
             source_members := (&(*types_ptr)).union_members(source_union)
-            source_ty := specialize.resolve_ty_id(eng, *(source_members.ptr + (source_idx as u64)))
+            source_ty := specialize.resolve_ty_id(eng, source_members.ptr[source_idx as u64])
             final_params := types_ptr.func_params(mono_func_ty)
-            target_ty := *(final_params.ptr + i)
+            target_ty := final_params.ptr[i]
             if types_ptr.kind(target_ty) == types.TyKind.union_ {
                 target_idx := types_ptr.union_member_index(target_ty, source_ty)
                 db.set_union_coerce(arg_node, target_ty, target_idx)

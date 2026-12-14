@@ -59,10 +59,14 @@ Pointers support arithmetic and indexing over contiguous memory:
 main :: fn() {
     data: [3]i32 = .[10, 20, 30]
     head := &data[0]
-    print(*(head + 1))   -- 20
-    print(head[2])       -- 30
+    head[1] = 40
+    print(head[1])
+    middle := &head[1]
+    print(middle[-1])
 }
 ```
+
+`ptr[i]` is the same place as `*(ptr + i)`: the offset counts elements, not bytes. You can read it, assign to it, or take its address. A signed offset can reach an earlier element. Raw pointers carry no length, so the caller must keep every access inside live storage.
 
 ### Automatic Dereference
 

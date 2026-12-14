@@ -59,6 +59,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `HashMap`, `HashSet`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe` (Abyss's `Option`)**: Use `Maybe` for any optional or fallible value instead of sentinel values (`-1`, null pointers). Use `.is_some()`, `.is_none()`, `.unwrap()`, and `.unwrap_or(default)`.
    - **Use `null()` at raw pointer boundaries**: The result pattern `&T: type` captures its pointee type from context, as in `ptr: &u8 = null()` or `ptr == null()`. Give the result a pointer type if there is no other context. `null` is an ordinary prelude binding.
+   - **Index raw pointers directly**: Use `ptr[i]` to read or write and `&ptr[i]` to take an element address. The integer offset is in elements and may be negative; the caller must keep the access inside valid storage.
 
 7. **Iterators, `for` Loops, and DOP Design:**
    - Prefer custom iterators combined with `for item in collection` loops over manual index-based `while` loops wherever applicable.

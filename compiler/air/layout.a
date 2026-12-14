@@ -390,7 +390,7 @@ reflection_alloc :: fn(db &Nexus, ty u32) &u8 {
     ptr := db.comptime_arena.alloc(size)
     i: u64 = 0
     while i < size {
-        *(ptr + i) = 0 as u8
+        ptr[i] = 0 as u8
         ,
         i = i + 1
     }
@@ -401,8 +401,8 @@ reflection_set :: fn(db &Nexus, ptr &u8, ty u32, name Str, value u64) {
     fields := db.types.get_struct_fields(ty)
     i: u64 = 0
     while i < fields.len / 2 {
-        if db.interner.get(*(fields.ptr + i * 2)).eq(name) {
-            *((ptr + i * 8) as &u64) = value
+        if db.interner.get(fields.ptr[i * 2]).eq(name) {
+            (ptr as &u64)[i] = value
             ret
         }
         i = i + 1
@@ -489,8 +489,8 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
         i = 0
         while i < count {
             field := reflection_alloc(db, field_ty)
-            reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(*(variants.ptr + i * 2))))
-            reflection_set(db, field, field_ty, "value", *(variants.ptr + i * 2 + 1) as u64)
+            reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(variants.ptr[i * 2])))
+            reflection_set(db, field, field_ty, "value", variants.ptr[i * 2 + 1] as u64)
             backing := reflection_build(db, db.types.enum_backing(ty), info_ty, field_ty, seen, pointers)
             reflection_set(db, field, field_ty, "type_info", backing)
             items[i] = field
@@ -540,8 +540,8 @@ reflection_value :: fn(db &Nexus, id u32) u64 {
     field_ty := types.ty_id_none()
     i: u64 = 0
     while i < fields.len / 2 {
-        if db.interner.get(*(fields.ptr + i * 2)).eq("fields") {
-            field_ty = db.types.payload(db.types.payload(*(fields.ptr + i * 2 + 1)))
+        if db.interner.get(fields.ptr[i * 2]).eq("fields") {
+            field_ty = db.types.payload(db.types.payload(fields.ptr[i * 2 + 1]))
         }
         i = i + 1
     }
@@ -557,8 +557,8 @@ reflection_read :: fn(db &Nexus, ptr u64, ty u32, name Str) u64 {
     fields := db.types.get_struct_fields(ty)
     i: u64 = 0
     while i < fields.len / 2 {
-        if db.interner.get(*(fields.ptr + i * 2)).eq(name) {
-            ret *((ptr + i * 8) as &u64)
+        if db.interner.get(fields.ptr[i * 2]).eq(name) {
+            ret (ptr as &u64)[i]
         }
         i = i + 1
     }
