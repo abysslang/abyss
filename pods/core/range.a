@@ -1,4 +1,13 @@
 Maybe :: @import("core/maybe").Maybe
+TypeKind :: @import("core/reflection").TypeKind
+
+integer_check :: `#(
+    {
+        kind := @type_info(T).kind
+        if kind == TypeKind.int or kind == TypeKind.uint "{}"
+        else "@compile_error(\"expected a fixed-width integer type\")"
+    }
+)`
 
 Range :: struct {
     current i32
@@ -15,4 +24,44 @@ Range :: struct {
         self.current = self.current + 1
         Maybe(i32).some(value)
     }
+}
+
+IntegerRange :: fn(T type) type {
+    struct {
+        current T
+        end     T
+
+        next :: fn(self &Self) Maybe(T) {
+            if self.current >= self.end { ret Maybe(T).none() }
+            value := self.current
+            self.current = self.current + 1
+            Maybe(T).some(value)
+        }
+    }
+}
+
+range :: fn(start, end T: type) IntegerRange(T) {
+    #integer_check
+    .{ current: start, end: end }
+}
+
+Count :: fn(T type) type {
+    struct {
+        current T
+
+        next :: fn(self &Self) Maybe(T) {
+            value := self.current
+            self.current = self.current + 1
+            Maybe(T).some(value)
+        }
+    }
+}
+
+count_as :: fn(T type) Count(T) {
+    #integer_check
+    .{ current: 0 }
+}
+
+count :: fn() Count(u64) {
+    count_as(u64)
 }

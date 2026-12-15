@@ -26,7 +26,8 @@ main :: fn() {
 | `Maybe(T)` | Optional value. |
 | `Choice(T, E)` | Success-or-failure value. |
 | `Slice(T)` | Non-owning contiguous view. |
-| `Range` | Half-open integer range iterator. |
+| `range(first, end)` | Half-open range of inferred integer type. |
+| `count()`, `count_as(T)` | Zero-based counters. |
 | `Iterator(T)`, `RefIterator(T)` | Structural iteration protocols. |
 | `SourceLocation` | Record for `@source_location()`. |
 | `TypeInfo`, `FieldInfo`, `TypeKind` | Reflection records. |
@@ -194,17 +195,19 @@ a nominal collection. `iter(&value)` returns the borrowed iterator unchanged
 if it already has a `next()` method. A slice or array iterator does not own
 the referenced storage. Use `array_len(value)` for a fixed array's length.
 
-## 6. `Range`
+## 6. Integer Ranges and Counters
 
-`Range` is a half-open iterator over `i32`, useful with `for`:
+`range(first, end)` includes `first` and excludes `end`. It infers its integer element type from `first`; use `range(0 as u64, end)` to start at zero with a `u64` counter:
 
 ```abyss
 main :: fn() {
-    for i in Range.new(0, 5) {
+    for i in range(0, 5) {
         print(i)
     }
 }
 ```
+
+The legacy `Range` type is still available for `i32` bounds:
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
@@ -212,6 +215,8 @@ main :: fn() {
 | `next` | `fn(self &Self) Maybe(i32)` | Next integer. |
 
 Fields are `current i32` and `end i32`.
+
+`count()` yields successive `u64` values from zero. Use `count_as(T)` to select another fixed-width integer type. The counter wraps on overflow and never exhausts. In `for index, value in count(), items`, exhaustion of `items` ends the loop.
 
 ## 7. Iterators
 
