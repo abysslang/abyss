@@ -577,6 +577,47 @@ synth_import :: fn(eng &Engine, id u32, slot SlotId, args Slice(u32)) {
     db.set_is_const(id, true)
 }
 
+synth_numeric_type :: fn(eng &Engine, id u32, slot SlotId, name Str, args Slice(u32)) {
+    db := &eng.nexus
+    if args.len != 1 {
+        db.type_error(id, fmt(&db.comptime_arena, "@{} expects one width", .(name)).as_str())
+        ret
+    }
+    arg := args.get(0)
+    tyck.synth_node(eng, arg)
+    if db.type_failed { ret }
+    ty := db.get_node_type(arg)
+    kind := db.types.kind(ty)
+    if not db.is_const(arg) or
+        (
+            kind != type_defs.TyKind.untyped_int and
+                (
+                    (kind != type_defs.TyKind.int and kind != type_defs.TyKind.uint) or
+                        db.types.payload(ty) > 64
+                )
+        ) {
+        db.type_error(arg, "numeric type width must be a compile-time integer of at most 64 bits")
+        ret
+    }
+    width := eval_const(db, arg)
+    if db.type_failed { ret }
+    floating := name.eq("float")
+    if width != 32 and width != 64 and (floating or (width != 8 and width != 16 and width != 128)) {
+        message := if floating { "float width must be 32 or 64" } else {
+            "integer width must be 8, 16, 32, 64, or 128"
+        }
+        db.type_error(arg, message)
+        ret
+    }
+    bits := width as u16
+    result := if floating { db.types.alloc_float(bits) } else if name.eq("int") {
+        db.types.alloc_int(bits)
+    } else { db.types.alloc_uint(bits) }
+    db.bind_type(slot, type_defs.ty_id_type())
+    db.set_const_type(id, result)
+    db.set_is_const(id, true)
+}
+
 synth_builtin_call :: fn(eng &Engine, id u32) {
     db := &(*eng).nexus
     tbl := &(*db).hir
@@ -594,6 +635,10 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
 
     if name.eq("import") {
         synth_import(eng, id, slot, args)
+        ret
+    }
+    if name.eq("int") or name.eq("uint") or name.eq("float") {
+        synth_numeric_type(eng, id, slot, name, args)
         ret
     }
     if name.eq("c_value") {

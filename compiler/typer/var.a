@@ -11,37 +11,25 @@ types :: @import("compiler/types")
 type_common :: @import("./common")
 
 synth_ident :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
-
-    name_id := (tbl).lhs(id)
+    db := &eng.nexus
+    tbl := &db.hir
+    name_id := tbl.lhs(id)
     name := db.interner.get(name_id)
-
-    slot := (unify_ptr).get_slot(id)
-    if slot == SlotId.none {
-        slot = (unify_ptr).new_slot(id)
-    }
-    owner := db.get_method_owner(id)
-    if (owner != hir.hir_none()) and name.eq("Self") {
-        self_ty := db.get_const_type(owner)
-        if (types_ptr.kind(self_ty) != types.TyKind.nominal) and
-            (types_ptr.kind(self_ty) != types.TyKind.enum_) {
-            db.type_error(id, "Self requires a named struct or enum method")
+    slot := db.ensure_slot(id)
+    if name.eq("Self") {
+        owner := db.get_method_owner(id)
+        if owner != hir.hir_none() {
+            self_ty := db.get_const_type(owner)
+            kind := db.types.kind(self_ty)
+            if kind != types.TyKind.nominal and kind != types.TyKind.enum_ {
+                db.type_error(id, "Self requires a named struct or enum method")
+                ret
+            }
+            db.bind_type(slot, types.ty_id_type())
+            db.set_const_type(id, self_ty)
+            db.set_is_const(id, true)
             ret
         }
-        db.bind_type(slot, types.ty_id_type())
-        db.set_const_type(id, self_ty)
-        db.set_is_const(id, true)
-        ret
-    }
-    builtin_ty := type_common.parse_builtin_type(types_ptr, name)
-    if builtin_ty != types.ty_id_none() {
-        (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_type())
-        db.set_const_type(id, builtin_ty)
-        db.set_is_const(id, true)
-        ret
     }
     sym_id := db.get_hir_symbol(id)
     role := tbl.extra(id)
@@ -51,74 +39,64 @@ synth_ident :: fn(eng &Engine, id u32) {
             db.set_hir_symbol(id, sym_id)
         }
     }
-    if sym_id.is_none() and role == hir.ident_reference {
-        suggestion := type_spelling(name)
-        if suggestion.len != 0 {
-            db.type_error(
-                id
-                fmt(
-                    &db.comptime_arena
-                    "unknown type '{}'; did you mean '{}'?"
-                    .(name, suggestion)
-                ).as_str()
-            )
-        } else if owner != hir.hir_none() and name.eq("self") {
-            db.type_error(id, "unknown name 'self'; declare it as a method parameter")
-        } else {
-            db.type_error(id, fmt(&db.comptime_arena, "unknown name '{}'", .(name)).as_str())
-        }
+    if sym_id.is_none() {
+        if role == hir.ident_reference { unknown_ident(db, id, name) }
         ret
     }
 
-    if sym_id.is_some() {
-        if role != hir.ident_capture { db.forward_binding(tbl.rhs(id) as SymbolId, sym_id) }
-        real_sym := db.resolve_sym(sym_id)
-        if db.is_sym_const(real_sym) {
-            db.set_is_const(id, true)
+    if role != hir.ident_capture { db.forward_binding(tbl.rhs(id) as SymbolId, sym_id) }
+    real_sym := db.resolve_sym(sym_id)
+    if db.is_sym_const(real_sym) { db.set_is_const(id, true) }
+    if db.get_sym_hir(sym_id) == id { ret }
+    global := db.global_var(real_sym) != hir.hir_none()
+    if global and db.is_sym_resolving(real_sym) {
+        db.type_error(id, "circular reference in mutable global declaration")
+        ret
+    }
+    origin_slot := eng.slot_of(sym_id)
+    origin_type := if origin_slot == SlotId.none { types.ty_id_none() } else {
+        db.unify.resolve_type(origin_slot)
+    }
+    if db.is_sym_resolving(real_sym) and origin_type == types.ty_id_none() {
+        db.type_error(id, "circular reference in binding")
+        ret
+    }
+    if origin_type == types.ty_id_error() {
+        db.type_failed = true
+        ret
+    }
+    if origin_slot != SlotId.none { db.unify.union(&db.types, slot, origin_slot) }
+    if global { ret }
+    resolved_hir := db.get_sym_hir(db.resolve_sym(sym_id))
+    if resolved_hir == hir.hir_none() { ret }
+    if db.is_const(resolved_hir) {
+        db.set_is_const(id, true)
+        if db.has_const_val(resolved_hir) {
+            db.set_const_val(id, db.get_const_val(resolved_hir))
         }
-        origin_hir := db.get_sym_hir(sym_id)
-        if origin_hir == id {
-            ret
-        }
-        if db.global_var(real_sym) != hir.hir_none() and db.is_sym_resolving(real_sym) {
-            db.type_error(id, "circular reference in mutable global declaration")
-            ret
-        }
-        origin_slot := eng.slot_of(sym_id)
-        if db.is_sym_resolving(real_sym) and
-            (
-                origin_slot == SlotId.none or
-                    db.unify.resolve_type(origin_slot) == types.ty_id_none()
-            ) {
-            db.type_error(id, "circular reference in binding")
-            ret
-        }
-        if origin_slot != SlotId.none {
-            if db.unify.resolve_type(origin_slot) == types.ty_id_error() {
-                db.type_failed = true
-                ret
-            }
-            (&(*db).unify).union(&(*db).types, slot, origin_slot)
-        }
-        if db.global_var(real_sym) != hir.hir_none() {
-            ret
-        }
-        resolved_hir := db.get_sym_hir(db.resolve_sym(sym_id))
-        if resolved_hir != id_none() {
-            if db.is_const(resolved_hir) {
-                db.set_is_const(id, true)
-                if db.has_const_val(resolved_hir) {
-                    db.set_const_val(id, db.get_const_val(resolved_hir))
-                }
-            }
-            const_val := db.get_const_type(resolved_hir)
-            if const_val != types.ty_id_none() {
-                db.set_const_type(id, const_val)
-                if db.get_node_type(resolved_hir) == types.ty_id_type() {
-                    db.set_is_const(id, true)
-                }
-            }
-        }
+    }
+    const_val := db.get_const_type(resolved_hir)
+    if const_val != types.ty_id_none() {
+        db.set_const_type(id, const_val)
+        if db.get_node_type(resolved_hir) == types.ty_id_type() { db.set_is_const(id, true) }
+    }
+}
+
+unknown_ident :: fn(db &Nexus, id u32, name Str) {
+    suggestion := type_spelling(name)
+    if suggestion.len != 0 {
+        db.type_error(
+            id
+            fmt(
+                &db.comptime_arena
+                "unknown type '{}'; did you mean '{}'?"
+                .(name, suggestion)
+            ).as_str()
+        )
+    } else if name.eq("self") and db.get_method_owner(id) != hir.hir_none() {
+        db.type_error(id, "unknown name 'self'; declare it as a method parameter")
+    } else {
+        db.type_error(id, fmt(&db.comptime_arena, "unknown name '{}'", .(name)).as_str())
     }
 }
 
