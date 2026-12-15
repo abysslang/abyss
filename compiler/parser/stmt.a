@@ -8,6 +8,8 @@ Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
 parse_ident :: @import("./expr").parse_ident
+decl :: @import("./decl")
+HashSet :: @import("std/collections/hash_set").HashSet
 
 parse_arm :: fn(p &Parser) u32 {
     if p.peek() == Token.o_brace { ret parse_block(p) }
@@ -65,11 +67,9 @@ parse_while :: fn(p &Parser) u32 {
     end_loop(p, header, body, scope.last_break)
 }
 
-parse_loop_var :: fn(p &Parser) u32 {
-    name := parse_ident(p)
-    symbol := p.db.alloc_local_symbol(p.file_id, p.hir.lhs(name), name)
-    p.db.set_hir_symbol(name, symbol)
-    name
+parse_loop_pattern :: fn(p &Parser) u32 {
+    if p.peek() == Token.o_paren { ret decl.parse_paren(p, null()) }
+    parse_ident(p)
 }
 
 end_loop :: fn(p &Parser, header, body, last_break u32) u32 {
@@ -88,13 +88,13 @@ parse_for :: fn(p &Parser) u32 {
     env_mark := p.env.mark()
 
     vars := Vec(u32).new()
-    vars.push(parse_loop_var(p))
+    vars.push(parse_loop_pattern(p))
     while (p.peek() != t.kw_in) and (not p.is_eof()) {
         p.separator(t.kw_in, "expected ',' or newline between for variables")
         if p.peek() == t.kw_in {
             break
         }
-        vars.push(parse_loop_var(p))
+        vars.push(parse_loop_pattern(p))
     }
 
     if not p.consume(t.kw_in) {
@@ -114,9 +114,9 @@ parse_for :: fn(p &Parser) u32 {
     }
     vars_id := parse_common.add_list(p, &vars)
     iters_id := parse_common.add_list(p, &iters)
-    for name in vars {
-        p.env.define(p.hir.lhs(name), p.db.get_hir_symbol(name))
-    }
+    seen := HashSet(u32).new()
+    for pattern in vars { decl.bind_tuple_pattern(p, pattern, &seen) }
+    seen.destroy()
     vars.destroy()
     iters.destroy()
 
