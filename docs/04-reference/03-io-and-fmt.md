@@ -1,6 +1,6 @@
 # I/O & Formatting
 
-Output has two layers: `print`, `write`, and `printf` for console text, and `std/fmt` for building strings. Both specialize the format template at compile time, so a format string never costs a runtime parse.
+Use `std/io` to read input and write to the console. Use `std/fmt` to build strings with templates checked at compile time.
 
 ```abyss
 write :: @import("std/io").write
@@ -59,7 +59,46 @@ main :: fn() {
 | `write_byte` | `fn(value u8)` | Write one byte. |
 | `print_codepoint` | `fn(cp u32)` | UTF-8 encode one code point and write it. |
 
-## 2. Format Templates
+## 2. Standard Input
+
+```abyss
+io :: @import("std/io")
+Arena :: @import("std/allocator").Arena
+
+main :: fn() {
+    arena := Arena.new(1024)
+    input := io.stdin()
+    io.write("Age: ")
+    age := input.read(u8, &arena)
+    if age.is_success() {
+        printf("Next year: {}\n", .((age.val as u8) as u32 + 1))
+    } else {
+        print((age.val as io.InputError).message())
+    }
+    arena.destroy()
+}
+```
+
+Keep one reader per stream: it buffers bytes beyond the current read. Use `io.stdin()` for terminal or redirected input and `io.Reader.from_handle(file.handle)` for an open `std/fs` file. The reader borrows the handle; close files yourself after reading. Use the reader for all reads from that handle while it is active.
+
+| Operation | Result |
+| :--- | :--- |
+| `input.read_line(&arena)` | One line, with LF or CRLF removed. An empty line and a final line without a newline are both valid. |
+| `input.read_token(&arena)` | One token separated by ASCII whitespace. It skips leading whitespace and leaves the trailing separator for the next operation. |
+| `input.read(T, &arena)` | Read one token and parse it as `T`. A rejected token is consumed. |
+| `input.read_byte()` | One raw byte. |
+| `input.read_bytes(dst)` | Copy into a `Slice(u8)` and return the number written. A read may be short; a zero-length slice succeeds without touching the stream. |
+| `io.parse(T, text)` | Parse a complete `Str` without reading from a stream. |
+
+The result is a `Choice(value_type, io.InputError)`. Check `is_success()` or `is_error()` before casting `.val`. `end_of_input` means no further item is available; `read_failed` signals a stream error. `invalid` and `out_of_range` distinguish bad text from a value that cannot fit its target type.
+
+For repeated reads, create one `String.new(&arena)` and pass it to `read_line_into(&buf)`, `read_token_into(&buf)`, or `read_into(T, &buf)`. Each read replaces its contents while retaining its capacity. A returned `Str` borrows the buffer and is valid until it is reused. The methods taking an arena directly return text valid until that arena is reset or destroyed.
+
+`io.parse` accepts `Str` unchanged, `bool` as lowercase `true` or `false`, and fixed-width signed and unsigned integers through 128 bits. Integers support decimal and `0x`, `0o`, or `0b` prefixes, with underscores between digits. Scalar parsing ignores outer ASCII whitespace. Hosted `f32` and `f64` parsing accepts finite decimal numbers, including exponents, and expects the default C numeric locale for the decimal point. It rejects overflow and nonzero values that round to zero. On WASI and freestanding targets, float parsing reports `unsupported`.
+
+Line and token reads preserve input bytes without validating UTF-8.
+
+## 3. Format Templates
 
 A format template is a compile-time `Str` with `{}` placeholders and `{{`/`}}` escapes. It is checked against the argument tuple before code is generated:
 
@@ -78,7 +117,7 @@ main :: fn() {
 }
 ```
 
-## 3. Building Strings with `std/fmt`
+## 4. Building Strings with `std/fmt`
 
 `fmt` allocates a fresh `String`; `fmt_into` appends to an existing buffer without an intermediate allocation:
 
@@ -121,7 +160,7 @@ main :: fn() {
 
 The builder exposes `str`, `cstr`, `char`, `uint32`, `uint64`, `int32`, `boolean`, `space`, `newline`, `semi`, `comma`, `paren`, `wrap`, `sym`, `binary`, `indent`, `as_str`, and `print`.
 
-## 4. `String`
+## 5. `String`
 
 `std/string.String` is a growable UTF-8 buffer backed by an arena. Prefer `fmt` for templates and `String` for building byte-by-byte:
 
@@ -159,7 +198,7 @@ main :: fn() {
 
 Module-level helpers: `parse_u32(s Str) Maybe(u32)` parses decimal, `0x`, `0b`, and `0o` forms (with optional `_` separators), and `to_cstr(arena &Arena, s Str) &u8` returns a null-terminated copy.
 
-## 5. `Convert`
+## 6. `Convert`
 
 `std/convert.Convert` holds the scalar-to-text routines that `fmt`, `String.of`, and `print` use. Reach for them when you are emitting source or want explicit control:
 
@@ -175,7 +214,7 @@ Module-level helpers: `parse_u32(s Str) Maybe(u32)` parses decimal, `0x`, `0b`, 
 
 `value_code(info, expr)` is the reflection entry point that returns generated code to format a value of type `info` at `expr`; `conversion_error(message)` reports a formatting failure with the current source location.
 
-## 6. ANSI Colors
+## 7. ANSI Colors
 
 `std/fmt.escape()` returns an `Escape` record of ANSI sequences. Each field is a `&u8` that prints as its escape text:
 
@@ -196,7 +235,7 @@ main :: fn() {
 
 Fields cover `reset`, `bold`, `dim`, `italic`, `underline`, `blink`, `reverse`, `hidden`, `strike`, foreground colors `fg_*`, and background colors `bg_*`, including bright variants.
 
-## 7. `std/ascii`
+## 8. `std/ascii`
 
 `std/ascii` provides single-byte character predicates. Each is available both as a method on `Ascii` and as a free function:
 
