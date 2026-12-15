@@ -47,6 +47,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
      - From `core/prelude`: `Maybe`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Choice`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
      - From `std/prelude`: `Vec`, `HashSet`, `HashMap`, `Worklist`, `print`, `printf`.
+   - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `@int(bits)`, `@uint(bits)`, or `@float(bits)`; they return those same canonical types.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
      - `write(value)` in `std.io` formats and prints `value` **without** a trailing newline. Use `write` for inline output, concatenations, or progress indicators.

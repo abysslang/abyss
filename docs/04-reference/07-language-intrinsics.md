@@ -1,6 +1,6 @@
 # Language Intrinsics
 
-This chapter is the complete list of `@builtins`, keywords, operators, and literal forms. Everything here is recognized by the compiler directly rather than declared in a module.
+This chapter lists the language intrinsics and distinguishes compiler syntax from names supplied by the core prelude.
 
 ```abyss
 main :: fn() {
@@ -23,6 +23,8 @@ main :: fn() {
 | `@source_location()` | none | `SourceLocation` | Compile-time `file`, `line`, `column` (1-based). |
 | `@sizeof(T)` | one type | `u64` | Size in bytes. Header types need native output. |
 | `@typeof(expr)` | one expression | `type` | Static type of `expr`. |
+| `@int(bits)`, `@uint(bits)` | compile-time integer | `type` | Signed or unsigned integer type, with width 8, 16, 32, 64, or 128. |
+| `@float(bits)` | compile-time integer | `type` | Floating-point type with width 32 or 64. |
 | `@type_name(T)` | one type | `Str` | Canonical name of `T`. |
 | `@type_info(T)` | one type | `&TypeInfo()` | Reflection record for `T`. |
 | `@type_from_id(n)` | compile-time integer | `type` | Type with id `n`. |
@@ -36,6 +38,8 @@ main :: fn() {
 | `@memcpy(dest, src, bytes)` | two `&u8`, `u64` | none | Bit copy between equal-size storage. |
 | `@c_value("h.h", "NAME", T)` | header, name, integer type | `T` | Read a C header value (hosted native). |
 | `@trap()` | none | none | Emit an unconditional trap (`__builtin_trap()` natively). |
+
+The numeric type constructors take one compile-time width. Use an integer literal or a value of an integer type at most 64 bits wide. The result is the same canonical type as its corresponding prelude name: for example, `@uint(32)` and `u32` are interchangeable.
 
 Arity is checked. `@sizeof`, `@typeof`, `@type_name`, `@type_info`, `@type_from_id`, `@element_type`, `@tag`, and `@import` take exactly one argument; `@field_type` and `@is` take two; `@memcpy` and `@c_value` take three; `@source_location` and `@trap` take none. Wrong counts are compile errors, and the reflection builtins report `invalid number of reflection builtin arguments` (or `@type_from_id expects exactly 1 argument`).
 
@@ -70,14 +74,20 @@ main :: fn() {
 | `and`, `or`, `not` | Boolean logic. |
 | `true`, `false` | Boolean literals. |
 
-The list above is the full set of reserved words. Several other names are resolved by the type checker as built-ins instead of being reserved in the lexer:
+Scalar type names are ordinary bindings in `core/prelude`. They are available without imports and follow normal scope and shadowing rules.
 
-| Built-in name | Role |
+| Prelude name | Role |
 | :--- | :--- |
 | `bool` | The boolean type. |
 | `i8` … `i128`, `u8` … `u128` | Fixed-width signed and unsigned integers (8, 16, 32, 64, 128 bits). |
 | `f32`, `f64` | Floating-point types. |
 | `type` | The type of a type, used in parameters and return types. |
+| `unit` | The type of an empty block and of a function result with no value. |
+
+Two contextual names have special meaning:
+
+| Name | Role |
+| :--- | :--- |
 | `Self` | The enclosing struct or enum type, inside a type body. |
 | `self` | A first parameter with exactly this name makes the function a method. |
 
