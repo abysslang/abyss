@@ -42,10 +42,10 @@ Classic compilers represent code as deeply nested, pointer-heavy trees. Every tr
 The Abyss compiler stores the program differently:
 
 - Nodes, types, and symbols live in dense arrays.
-- References are compact 32-bit integer IDs (`HirId`, `TyId`, `SymbolId`) instead of 64-bit pointers.
+- Nexus uses distinct 32-bit IDs for HIR nodes, types, symbols, files, unification slots, and monomorphizations. The maximum `u32` represents an absent ID.
 - Passes sweep those arrays linearly, keeping caches warm.
 
-The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus stores compile-time type annotations by HIR ID and skips completed specializations when it resumes pending work.
+The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus uses flat `SideTable(Key, Value)` arrays for indexed metadata such as constant types and symbol references. HIR operands and type records that hold different kinds of data still use packed `u32` words. Nexus skips completed specializations when it resumes pending work.
 
 Nexus holds diagnostics as file IDs, byte ranges, and message data. The lexer resumes after invalid tokens; the parser skips a malformed declaration and keeps its name as an error node. The typer marks failed declarations with an error type so references to them do not repeat the original error. It still checks independent declarations.
 

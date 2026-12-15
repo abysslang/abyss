@@ -416,6 +416,10 @@ run_simd :: fn() {
 
 ---
 
+### Nominal compiler IDs
+
+Use the scalar `enum u32` IDs in `compiler/nexus/id.a` for compiler references. The shared method splice provides `new(raw)`, `value()`, `is_none()`, and `is_some()`. Use `Id.none` for the reserved maximum value and `SideTable(Key, Value)` for dense metadata keyed by an ID. Convert to raw words at packed storage boundaries.
+
 ## 7. C ABI Interoperability & Two-Way FFI
 
 Abyss features first-class, two-way C ABI interoperability, enabling Abyss programs to call foreign C libraries and export Abyss functions with unmangled C linker symbols.
