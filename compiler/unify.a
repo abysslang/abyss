@@ -1,10 +1,11 @@
+ids :: @import("compiler/nexus/id")
+SlotId :: ids.SlotId
+HirId :: ids.HirId
+TypeId :: ids.TypeId
+SideTable :: @import("compiler/nexus/side_table").SideTable
 type_defs :: @import("./types")
 hir :: @import("./hir")
 TypeStorage :: type_defs.TypeStorage
-
-slot_none :: fn() u32 {
-    4294967295 as u32
-}
 
 UnifyFailure :: enum u8 {
     none
@@ -16,16 +17,16 @@ UnifyStorage :: struct {
     failure     UnifyFailure
     expected    u32
     actual      u32
-    parents     Vec(u32)
+    parents     Vec(SlotId)
     ranks       Vec(u8)
-    types       Vec(u32)
-    origins     Vec(u32)
-    hir_to_slot Vec(u32)
+    types       Vec(TypeId)
+    origins     Vec(HirId)
+    hir_to_slot SideTable(HirId, SlotId)
     body        &hir.TypedBody
     scratch     Vec(u32)
     seen_stamp  Vec(u32)
     seen_epoch  u32
-    dirty_nodes Vec(u32)
+    dirty_nodes Vec(HirId)
     dirty_stamp Vec(u32)
     dirty_epoch u32
     new :: fn() Self {
@@ -33,16 +34,16 @@ UnifyStorage :: struct {
             failure: UnifyFailure.none
             expected: 0
             actual: 0
-            parents: Vec(u32).new()
+            parents: Vec(SlotId).new()
             ranks: Vec(u8).new()
-            types: Vec(u32).new()
-            origins: Vec(u32).new()
-            hir_to_slot: Vec(u32).new()
+            types: Vec(TypeId).new()
+            origins: Vec(HirId).new()
+            hir_to_slot: SideTable(HirId, SlotId).new()
             body: null()
             scratch: Vec(u32).empty()
             seen_stamp: Vec(u32).new()
             seen_epoch: 0
-            dirty_nodes: Vec(u32).new()
+            dirty_nodes: Vec(HirId).new()
             dirty_stamp: Vec(u32).new()
             dirty_epoch: 0
         }
@@ -69,14 +70,14 @@ UnifyStorage :: struct {
     }
 
     mark_dirty_node :: fn(self &Self, node u32) {
-        if node == slot_none() {
+        if node == hir.hir_none() {
             ret
         }
         count := self.dirty_nodes.len
-        if count > 0 and self.dirty_nodes.get(count - 1) == node {
+        if count > 0 and self.dirty_nodes.get(count - 1) == HirId.new(node) {
             ret
         }
-        self.dirty_nodes.push(node)
+        self.dirty_nodes.push(HirId.new(node))
     }
 
     next_dirty_epoch :: fn(self &Self, max_hir u64) u32 {
@@ -95,45 +96,37 @@ UnifyStorage :: struct {
         self.dirty_epoch
     }
 
-    set_hir_slot :: fn(self &Self, hir_id u32, slot u32) {
-        if hir_id == slot_none() {
+    set_hir_slot :: fn(self &Self, hir_id u32, slot SlotId) {
+        if hir_id == hir.hir_none() {
             ret
         }
         node := self.body.find(hir_id)
         if node != null() { node.slot = slot, ret }
-        idx := hir_id as u64
-        while (idx >= self.hir_to_slot.len) {
-            self.hir_to_slot.push(slot_none())
-        }
-        self.hir_to_slot.set(idx, slot)
+        self.hir_to_slot.set(HirId.new(hir_id), slot, SlotId.none)
     }
 
-    new_slot :: fn(self &Self, origin u32) u32 {
-        slot := self.parents.len as u32
+    new_slot :: fn(self &Self, origin u32) SlotId {
+        slot := self.parents.len as SlotId
 
         self.parents.push(slot)
         self.ranks.push(0 as u8)
-        self.types.push(type_defs.ty_id_none())
-        self.origins.push(origin)
+        self.types.push(TypeId.none)
+        self.origins.push(HirId.new(origin))
 
-        if origin != slot_none() {
+        if origin != hir.hir_none() {
             self.set_hir_slot(origin, slot)
         }
         slot
     }
 
-    tmp_slot :: fn(self &Self) u32 {
-        self.new_slot(slot_none())
+    tmp_slot :: fn(self &Self) SlotId {
+        self.new_slot(hir.hir_none())
     }
 
-    get_slot :: fn(self &Self, id u32) u32 {
+    get_slot :: fn(self &Self, id u32) SlotId {
         node := self.body.find(id)
         if node != null() { ret node.slot }
-        idx := id as u64
-        if idx >= self.hir_to_slot.len {
-            ret slot_none()
-        }
-        self.hir_to_slot.get(idx)
+        self.hir_to_slot.get_or(HirId.new(id), SlotId.none)
     }
 
     next_seen_epoch :: fn(self &Self, types &TypeStorage) u32 {
@@ -157,7 +150,7 @@ UnifyStorage :: struct {
         self &Self
         types &TypeStorage
         ty u32
-        target u32
+        target SlotId
         epoch u32
     ) bool {
         if ty == type_defs.ty_id_none() or not types.has_infer_slot_flag(ty) {
@@ -175,7 +168,12 @@ UnifyStorage :: struct {
             if root == target {
                 ret true
             }
-            ret self.type_contains_slot_stamped(types, self.types.get(root as u64), target, epoch)
+            ret self.type_contains_slot_stamped(
+                types
+                self.types.get(root as u64).value()
+                target
+                epoch
+            )
         }
         if kind == type_defs.TyKind.ptr {
             ret self.type_contains_slot_stamped(types, types.payload(ty), target, epoch)
@@ -236,7 +234,7 @@ UnifyStorage :: struct {
         }
     }
 
-    find :: fn(self &Self, slot u32) u32 {
+    find :: fn(self &Self, slot SlotId) SlotId {
         curr := slot
         while true {
             parent := self.parents.get(curr as u64)
@@ -250,15 +248,15 @@ UnifyStorage :: struct {
         curr
     }
 
-    union :: fn(self &Self, types &TypeStorage, a u32, b u32) u32 {
+    union :: fn(self &Self, types &TypeStorage, a, b SlotId) SlotId {
         root_a := self.find(a)
         root_b := self.find(b)
 
         if root_a == root_b {
             ret root_a
         }
-        type_a := self.types.get(root_a as u64)
-        type_b := self.types.get(root_b as u64)
+        type_a := self.types.get(root_a as u64).value()
+        type_b := self.types.get(root_b as u64).value()
 
         if type_a == type_defs.ty_id_never() or type_b == type_defs.ty_id_never() {
             ret root_a
@@ -272,7 +270,7 @@ UnifyStorage :: struct {
 
             if final_type == type_defs.ty_id_error() {
                 self.record_mismatch(type_a, type_b)
-                ret slot_none()
+                ret SlotId.none
             }
         } else if has_a {
             final_type = type_a
@@ -291,26 +289,30 @@ UnifyStorage :: struct {
         self.parents.set(old_root as u64, new_root)
 
         if final_type != type_defs.ty_id_none() {
-            self.types.set(new_root as u64, final_type)
+            self.types.set(new_root as u64, TypeId.new(final_type))
         }
         if final_type == type_defs.ty_id_none() or types.needs_final(final_type) {
-            self.mark_dirty_node(self.origins.get(a as u64))
-            self.mark_dirty_node(self.origins.get(b as u64))
+            self.mark_dirty_node(self.origins.get(a as u64).value())
+            self.mark_dirty_node(self.origins.get(b as u64).value())
         }
         new_root
     }
 
-    set_slot_type :: fn(self &Self, types &TypeStorage, slot, root, ty u32) {
-        self.types.set(root as u64, ty)
+    store_type :: fn(self &Self, root SlotId, ty u32) {
+        self.types.set(root as u64, TypeId.new(ty))
+    }
+
+    set_slot_type :: fn(self &Self, types &TypeStorage, slot, root SlotId, ty u32) {
+        self.store_type(root, ty)
         if ty != type_defs.ty_id_none() and types.needs_final(ty) {
-            self.mark_dirty_node(self.origins.get(slot as u64))
-            self.mark_dirty_node(self.origins.get(root as u64))
+            self.mark_dirty_node(self.origins.get(slot as u64).value())
+            self.mark_dirty_node(self.origins.get(root as u64).value())
         }
     }
 
-    bind_type :: fn(self &Self, types &TypeStorage, slot u32, ty u32) u32 {
+    bind_type :: fn(self &Self, types &TypeStorage, slot SlotId, ty u32) u32 {
         root := self.find(slot)
-        existing := self.types.get(root as u64)
+        existing := self.types.get(root as u64).value()
         if types.kind(ty) == type_defs.TyKind.infer {
             if self.find(types.infer_slot(ty)) == root {
                 ret existing
@@ -354,7 +356,7 @@ UnifyStorage :: struct {
             slot_a := types.infer_slot(a)
             slot_b := types.infer_slot(b)
             new_slot := self.union(types, slot_a, slot_b)
-            if new_slot == slot_none() { ret type_defs.ty_id_error() }
+            if new_slot == SlotId.none { ret type_defs.ty_id_error() }
             ret types.alloc_infer(new_slot)
         } else if kind_a == type_defs.TyKind.infer {
             slot_a := types.infer_slot(a)
@@ -429,7 +431,7 @@ UnifyStorage :: struct {
             sym_a := types.get_nominal_creator_sym(orig_a)
             sym_b := types.get_nominal_creator_sym(orig_b)
 
-            if (sym_a != type_defs.ty_id_none()) and (sym_a == sym_b) {
+            if sym_a.is_some() and (sym_a == sym_b) {
                 args_a := types.get_nominal_creator_args(orig_a)
                 args_b := types.get_nominal_creator_args(orig_b)
                 if args_a.len == args_b.len {
@@ -522,12 +524,12 @@ UnifyStorage :: struct {
         result
     }
 
-    resolve_type :: fn(self &Self, slot u32) u32 {
+    resolve_type :: fn(self &Self, slot SlotId) u32 {
         root := self.find(slot)
-        self.types.get(root as u64)
+        self.types.get(root as u64).value()
     }
 
-    resolve_type_deep :: fn(self &Self, types &TypeStorage, slot u32) u32 {
+    resolve_type_deep :: fn(self &Self, types &TypeStorage, slot SlotId) u32 {
         tyid := self.resolve_type(slot)
         if tyid == type_defs.ty_id_none() {
             ret type_defs.ty_id_none()

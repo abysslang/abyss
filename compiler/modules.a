@@ -1,3 +1,4 @@
+FileId :: @import("compiler/nexus/id").FileId
 target :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
@@ -8,7 +9,6 @@ String :: @import("std/string").String
 diagnostics :: @import("./diagnostics")
 
 nexus :: @import("./nexus/nexus")
-id_none :: @import("./nexus/pool").id_none
 
 make_embedded_fn :: fn() Str {
     if target.target_os == target.Os.wasi {
@@ -23,10 +23,10 @@ lookup_embedded :: fn(mod_path Str) Str {
     #make_embedded_fn()
 }
 
-import_error :: fn(db &nexus.Nexus, fid u32, site nexus.Span, message, detail Str) u32 {
+import_error :: fn(db &nexus.Nexus, fid FileId, site nexus.Span, message, detail Str) FileId {
     db.report(diagnostics.Kind.import_, fid, site, message, detail)
     db.type_failed = true
-    id_none()
+    FileId.none
 }
 
 is_embedded_path :: fn(path Str) bool {
@@ -157,10 +157,15 @@ SourceOverlay :: struct {
     path, source Str
 }
 
-load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str, overlays Slice(SourceOverlay)) u32 {
+load_candidate :: fn(
+    db &nexus.Nexus
+    arena &Arena
+    path Str
+    overlays Slice(SourceOverlay)
+) FileId {
     key := file_key(db, arena, path)
     known := db.find_file_id(key)
-    if known != id_none() { ret known }
+    if known != FileId.none { ret known }
     watching := db.inputs != null() and db.inputs.watch_overlays
     if overlays.len != 0 or watching {
         full := if Path.is_absolute(path) { path } else { Path.join(arena, db.cwd, path) }
@@ -177,18 +182,18 @@ load_candidate :: fn(db &nexus.Nexus, arena &Arena, path Str, overlays Slice(Sou
         }
     }
     source := try_load_source(db, arena, path)
-    if source.ptr == null() { ret id_none() }
+    if source.ptr == null() { ret FileId.none }
     db.add_file(path, source, key)
 }
 
 resolve_module :: fn(
     db &nexus.Nexus
     arena &Arena
-    fid u32
+    fid FileId
     site nexus.Span
     base, request Str
     overlays Slice(SourceOverlay)
-) u32 {
+) FileId {
     if request.len == 0 {
         ret import_error(db, fid, site, "empty module path", request)
     }
@@ -233,7 +238,7 @@ resolve_module :: fn(
     for candidate in .[ direct, folder ] {
         if candidate.len == 0 { cont }
         loaded := load_candidate(db, arena, candidate, overlays)
-        if loaded == id_none() and not relative and not Path.is_absolute(candidate) and
+        if loaded == FileId.none and not relative and not Path.is_absolute(candidate) and
             not is_embedded_path(candidate) {
             for dir in db.import_dirs {
                 loaded = load_candidate(
@@ -242,10 +247,10 @@ resolve_module :: fn(
                     Path.normalize(arena, Path.join(arena, dir, candidate))
                     overlays
                 )
-                if loaded != id_none() { break }
+                if loaded != FileId.none { break }
             }
         }
-        if loaded != id_none() {
+        if loaded != FileId.none {
             db.module_paths.insert(key, loaded)
             ret loaded
         }

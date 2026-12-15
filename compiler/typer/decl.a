@@ -1,3 +1,5 @@
+SlotId :: @import("compiler/nexus/id").SlotId
+SymbolId :: @import("compiler/nexus/id").SymbolId
 fmt :: @import("std/fmt").fmt
 
 Engine :: @import("compiler/engine").Engine
@@ -5,7 +7,7 @@ hir :: @import("compiler/hir")
 lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 parse_common :: @import("compiler/parser/common")
 Parser :: @import("compiler/parser/core").Parser
 parse_ident :: @import("compiler/parser/expr").parse_ident
@@ -14,7 +16,6 @@ storage :: @import("compiler/air/layout")
 specialize :: @import("compiler/typer/specialize")
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
-slot_none :: @import("compiler/unify").slot_none
 unescape_splice_str :: @import("./common").unescape_splice_str
 functions :: @import("./fn")
 synth_type_node :: @import("./var").synth_type_node
@@ -40,14 +41,14 @@ synth_associated :: fn(eng &Engine, binding u32) {
     if not db.type_failed { tyck.synth_node(eng, binding) }
 }
 
-associated_body :: fn(eng &Engine, ty, origin, creator, binding u32) &hir.TypedBody {
+associated_body :: fn(eng &Engine, ty, origin u32, creator SymbolId, binding u32) &hir.TypedBody {
     db := &eng.nexus
     frame := db.associated_body(ty, binding)
     if frame != null() { ret frame }
     func := db.get_fn_node(creator)
     if func == hir.hir_none() { ret null() }
     start := db.signature_start(func)
-    frame = db.new_body(start, start, binding + 1, id_none(), db.hir.body)
+    frame = db.new_body(start, start, binding + 1, SymbolId.none, db.hir.body)
     db.associated_bodies.insert(db.associated_key(ty, binding), frame)
     parent := db.use_body(frame)
     db.set_const_type(db.member_site(ty), ty)
@@ -61,14 +62,20 @@ associated_body :: fn(eng &Engine, ty, origin, creator, binding u32) &hir.TypedB
     frame
 }
 
-bind_associated :: fn(eng &Engine, id, binding, slot u32, is_type bool, frame &hir.TypedBody) {
+bind_associated :: fn(
+    eng &Engine
+    id, binding u32
+    slot SlotId
+    is_type bool
+    frame &hir.TypedBody
+) {
     db := &eng.nexus
     if db.is_sym_resolving(db.get_hir_symbol(binding)) {
         db.type_error(id, "circular reference in associated binding")
         ret
     }
     parent := if frame != null() { db.use_body(frame) } else { db.hir.body }
-    if db.unify.get_slot(binding) == slot_none() { synth_associated(eng, binding) }
+    if db.unify.get_slot(binding) == SlotId.none { synth_associated(eng, binding) }
     source := db.unify.get_slot(binding)
     annotation := db.get_const_type(binding)
     value := db.hir.extra(binding)
@@ -76,7 +83,7 @@ bind_associated :: fn(eng &Engine, id, binding, slot u32, is_type bool, frame &h
     bits := db.get_const_val(value)
     db.use_body(parent)
     if db.type_failed { ret }
-    if source == slot_none() {
+    if source == SlotId.none {
         db.type_error(id, "cannot resolve associated binding")
         ret
     }
@@ -86,7 +93,7 @@ bind_associated :: fn(eng &Engine, id, binding, slot u32, is_type bool, frame &h
     if has_bits { db.set_const_val(id, bits) }
 }
 
-process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id u32) u32 {
+process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id SymbolId) u32 {
     db := &eng.nexus
     tbl := &db.hir
     final_methods := Vec(u32).new()
@@ -214,7 +221,7 @@ synth_struct :: fn(eng &Engine, id u32) {
 
     sym_id := db.get_hir_symbol(id)
     named := db.get_const_type(id)
-    if sym_id != id_none() {
+    if sym_id.is_some() {
         if named == type_defs.ty_id_none() {
             name_id := db.sym_name(sym_id)
             name := db.interner.get(name_id)
@@ -264,11 +271,11 @@ synth_struct :: fn(eng &Engine, id u32) {
     }
     fields_vec.destroy()
 
-    if sym_id != id_none() {
+    if sym_id.is_some() {
         types_ptr.set_nominal_base(named, tyid)
     } else {
         db.set_const_type(id, tyid)
-        if sym_id != id_none() {
+        if sym_id.is_some() {
             sym_hir := db.get_sym_hir(sym_id)
             if sym_hir != id_none() {
                 db.set_const_type(sym_hir, tyid)
@@ -283,7 +290,7 @@ synth_struct :: fn(eng &Engine, id u32) {
 
     methods_id := tbl.extra(id)
     if methods_id != hir.hir_none() {
-        if sym_id == id_none() {
+        if sym_id.is_none() {
             db.type_error(id, "methods require a named struct binding")
         }
         new_methods_id := process_methods(eng, id, methods_id, sym_id)
@@ -314,7 +321,7 @@ synth_tuple :: fn(eng &Engine, id u32) {
         named := db.get_const_type(id)
         if db.types.kind(named) != type_defs.TyKind.nominal {
             sym := db.get_hir_symbol(id)
-            if sym == id_none() {
+            if sym.is_none() {
                 db.type_error(id, "nominal tuple requires a binding")
                 ret
             }
@@ -381,7 +388,7 @@ synth_enum :: fn(eng &Engine, id u32) {
 
     name := "enum"
     sym_id := db.get_hir_symbol(id)
-    if sym_id != id_none() {
+    if sym_id.is_some() {
         sym_name_id := db.sym_name(sym_id)
         name = db.interner.get(sym_name_id)
     }
@@ -463,11 +470,11 @@ synth_member :: fn(eng &Engine, id u32) {
     lhs_ty := type_defs.ty_id_none()
     deref_depth: u32 = 0
     lhs_slot := db.unify.get_slot(lhs_id)
-    if lhs_slot == slot_none() {
+    if lhs_slot == SlotId.none {
         tyck.synth_node(eng, lhs_id)
         lhs_slot = db.unify.get_slot(lhs_id)
     }
-    if lhs_slot == slot_none() {
+    if lhs_slot == SlotId.none {
         db.type_error(lhs_id, "cannot resolve member receiver")
         ret
     }
@@ -481,10 +488,10 @@ synth_member :: fn(eng &Engine, id u32) {
     db.set_auto_deref_depth(id, deref_depth)
 
     target_fid := db.module_file(lhs_ty)
-    if target_fid != id_none() {
+    if target_fid.is_some() {
         name := tbl.lhs(tbl.rhs(id))
         target := db.find_local_symbol(target_fid, name)
-        if target == id_none() {
+        if target.is_none() {
             db.type_error(
                 id
                 fmt(
@@ -500,17 +507,17 @@ synth_member :: fn(eng &Engine, id u32) {
             ret
         }
         if db.is_const(lhs_id) {
-            db.forward_binding(tbl.extra(id), target)
+            db.forward_binding(tbl.extra(id) as SymbolId, target)
         }
         target_slot := eng.slot_of(target)
-        if target_slot != slot_none() and
+        if target_slot != SlotId.none and
             db.unify.resolve_type(target_slot) == type_defs.ty_id_error() {
             db.type_failed = true
             ret
         }
         target = db.resolve_sym(target)
         db.set_hir_symbol(id, target)
-        if target_slot == slot_none() or
+        if target_slot == SlotId.none or
             (
                 db.is_sym_resolving(target) and
                     db.unify.resolve_type(target_slot) == type_defs.ty_id_none()
@@ -555,7 +562,7 @@ synth_member :: fn(eng &Engine, id u32) {
             if fields.ptr[i * 2] == name_id {
                 field_ty := fields.ptr[i * 2 + 1]
                 if types_ptr.kind(field_ty) == type_defs.TyKind.infer {
-                    db.union(slot, types_ptr.payload(field_ty))
+                    db.union(slot, types_ptr.infer_slot(field_ty))
                 } else {
                     db.bind_type(slot, field_ty)
                 }
@@ -575,7 +582,7 @@ synth_member :: fn(eng &Engine, id u32) {
         db.set_hir_symbol(id, db.get_hir_symbol(binding))
         origin := types_ptr.nominal_origin(lhs_ty)
         creator := types_ptr.get_nominal_creator_sym(origin)
-        if is_function and creator != type_defs.ty_id_none() {
+        if is_function and creator.is_some() {
             ty := specialize.specialize_nominal_method(
                 eng
                 origin
@@ -590,7 +597,7 @@ synth_member :: fn(eng &Engine, id u32) {
                 db.specialize_target(id, id, ty)
             }
         } else {
-            frame := if creator == type_defs.ty_id_none() { null() } else {
+            frame := if creator.is_none() { null() } else {
                 associated_body(eng, lhs_ty, origin, creator, binding)
             }
             bind_associated(eng, id, binding, slot, is_type, frame)

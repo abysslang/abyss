@@ -1,3 +1,6 @@
+SlotId :: @import("compiler/nexus/id").SlotId
+SymbolId :: @import("compiler/nexus/id").SymbolId
+FileId :: @import("compiler/nexus/id").FileId
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
 Os :: @import("core/target").Os
@@ -11,14 +14,13 @@ modules :: @import("./modules")
 lex :: @import("./lexer").lex
 Nexus :: @import("./nexus/nexus").Nexus
 Span :: @import("./nexus/nexus").Span
-id_none :: @import("./nexus/pool").id_none
+id_none :: @import("./nexus/id").id_none
 Parser :: @import("./parser/core").Parser
 parse_file :: @import("./parser/parser").parse_file
 TokenStream :: @import("./token").TokenStream
 check_global_var :: @import("./typer/global").check_global_var
 tyck :: @import("./typer/tyck")
 type_defs :: @import("./types")
-slot_none :: @import("./unify").slot_none
 syntax :: @import("./incremental/syntax")
 record :: @import("./incremental/record")
 eval :: @import("./air/eval")
@@ -50,7 +52,7 @@ Engine :: struct {
         self.nexus.destroy()
     }
 
-    parse_module :: fn(self &Self, fid u32) {
+    parse_module :: fn(self &Self, fid FileId) {
         db := &self.nexus
         source := db.get_file_source(fid)
         profile.source(source)
@@ -81,7 +83,7 @@ Engine :: struct {
         self.parse_tokens(fid, tokens)
     }
 
-    parse_tokens :: fn(self &Self, fid u32, tokens &TokenStream) {
+    parse_tokens :: fn(self &Self, fid FileId, tokens &TokenStream) {
         db := &self.nexus
         span := profile.enter(Phase.frontend_parse)
         parser := Parser.new(
@@ -89,7 +91,7 @@ Engine :: struct {
             tokens
             &db.hir
             fid
-            id_none()
+            SymbolId.none
             0
             (tokens.count() as u32) - 1
         )
@@ -98,8 +100,8 @@ Engine :: struct {
         profile.leave(span)
     }
 
-    load_module :: fn(self &Self, fid u32, site Span, base, path Str) u32 {
-        count := self.nexus.file_paths.len as u32
+    load_module :: fn(self &Self, fid FileId, site Span, base, path Str) FileId {
+        count := self.nexus.file_paths.len as FileId
         span := profile.enter(Phase.frontend_modules)
         module := modules.resolve_module(
             &self.nexus
@@ -117,17 +119,17 @@ Engine :: struct {
         module
     }
 
-    add_file :: fn(self &Self, path, source Str) u32 {
+    add_file :: fn(self &Self, path, source Str) FileId {
         self.add_file_with_runtime(path, source, true)
     }
 
-    add_file_with_runtime :: fn(self &Self, path, source Str, c_runtime bool) u32 {
+    add_file_with_runtime :: fn(self &Self, path, source Str, c_runtime bool) FileId {
         db := &self.nexus
         db.cwd = Path.normalize(self.arena, current_dir(self.arena))
         normalized := Path.normalize(self.arena, path)
         key := modules.file_key(db, self.arena, normalized)
         known := db.find_file_id(key)
-        if known != id_none() { ret known }
+        if known.is_some() { ret known }
         fid := db.add_file(normalized, source, key)
         self.parse_module(fid)
         site: Span = .{ start: 0, end: 0 }
@@ -146,13 +148,13 @@ Engine :: struct {
         fid
     }
 
-    type_check :: fn(self &Self, sym_id u32) {
+    type_check :: fn(self &Self, sym_id SymbolId) {
         timing := profile.enter(Phase.type_check)
         self.type_check_impl(sym_id)
         profile.leave(timing)
     }
 
-    type_check_impl :: fn(self &Self, sym_id u32) {
+    type_check_impl :: fn(self &Self, sym_id SymbolId) {
         hir_start := self.nexus.sym_hir_start(sym_id)
         hir_end := self.nexus.sym_hir_end(sym_id)
         dirty_mark := self.nexus.unify.dirty_mark()
@@ -181,7 +183,7 @@ Engine :: struct {
         db.type_failed = outer_failed
     }
 
-    predeclare_nominal :: fn(self &Self, sym_id u32) {
+    predeclare_nominal :: fn(self &Self, sym_id SymbolId) {
         db := &self.nexus
         decl_hir := db.get_sym_hir(sym_id)
         if decl_hir == id_none() {
@@ -214,14 +216,14 @@ Engine :: struct {
         db.set_sym_is_const(sym_id, true)
 
         slot := (&db.unify).get_slot(decl_hir)
-        if slot == slot_none() {
+        if slot == SlotId.none {
             slot = (&db.unify).new_slot(decl_hir)
         }
         (&db.unify).bind_type(&db.types, slot, type_defs.ty_id_type())
     }
 
-    ensure_resolved :: fn(self &Self, sym_id u32) {
-        if sym_id == id_none() {
+    ensure_resolved :: fn(self &Self, sym_id SymbolId) {
+        if sym_id.is_none() {
             ret
         }
         db := &self.nexus
@@ -235,7 +237,7 @@ Engine :: struct {
         decl_hir := db.get_sym_hir(real_sym)
         if decl_hir != id_none() {
             s := (&db.unify).get_slot(decl_hir)
-            if s != slot_none() {
+            if s != SlotId.none {
                 ty := (&db.unify).resolve_type(s)
                 if ty != type_defs.ty_id_none() {
                     ret
@@ -248,7 +250,7 @@ Engine :: struct {
         timing := profile.enter(Phase.type_resolve)
         if decl_hir != id_none() {
             s := (&db.unify).get_slot(decl_hir)
-            if s == slot_none() {
+            if s == SlotId.none {
                 (&db.unify).new_slot(decl_hir)
             }
         }
@@ -260,9 +262,9 @@ Engine :: struct {
         profile.leave(timing)
     }
 
-    slot_of :: fn(self &Self, sym_id u32) u32 {
-        if sym_id == id_none() {
-            ret slot_none()
+    slot_of :: fn(self &Self, sym_id SymbolId) SlotId {
+        if sym_id.is_none() {
+            ret SlotId.none
         }
         db := &self.nexus
 
@@ -272,21 +274,21 @@ Engine :: struct {
         if tok_start == id_none() {
             decl_hir := db.get_sym_hir(real_sym)
             if decl_hir == id_none() {
-                ret slot_none()
+                ret SlotId.none
             }
             ret (&db.unify).get_slot(decl_hir)
         }
         self.ensure_resolved(real_sym)
         decl_hir := db.get_sym_hir(real_sym)
         if decl_hir == id_none() {
-            ret slot_none()
+            ret SlotId.none
         }
         (&db.unify).get_slot(decl_hir)
     }
 
-    type_of :: fn(self &Self, sym_id u32) u32 {
+    type_of :: fn(self &Self, sym_id SymbolId) u32 {
         slot := self.slot_of(sym_id)
-        if slot == slot_none() {
+        if slot == SlotId.none {
             ret type_defs.ty_id_none()
         }
         (&self.nexus.unify).resolve_type(slot)
@@ -297,12 +299,12 @@ Engine :: struct {
         if (*db).str_type != type_defs.ty_id_none() {
             ret (*db).str_type
         }
-        if (*db).core_prelude == id_none() {
+        if db.core_prelude.is_none() {
             ret type_defs.ty_id_none()
         }
         name_id := (*db).interner.intern("Str")
         sym_str := (*db).find_symbol((*db).core_prelude, name_id)
-        if sym_str == id_none() {
+        if sym_str.is_none() {
             ret type_defs.ty_id_none()
         }
         self.ensure_resolved(sym_str)
@@ -316,7 +318,7 @@ Engine :: struct {
         type_defs.ty_id_none()
     }
 
-    validate_main :: fn(self &Self, sym_id u32) {
+    validate_main :: fn(self &Self, sym_id SymbolId) {
         ty := self.type_of(sym_id)
         db := &self.nexus
         node := db.get_sym_hir(sym_id)
@@ -337,23 +339,23 @@ Engine :: struct {
         }
     }
 
-    build_main :: fn(self &Self, fid u32) u32 {
+    build_main :: fn(self &Self, fid FileId) SymbolId {
         self.build_entry(fid, true)
     }
 
-    build_entry :: fn(self &Self, fid u32, executable bool) u32 {
+    build_entry :: fn(self &Self, fid FileId, executable bool) SymbolId {
         timing := profile.enter(Phase.type_resolve)
         result := self.build_entry_impl(fid, executable)
         profile.leave(timing)
         result
     }
 
-    build_entry_impl :: fn(self &Self, fid u32, executable bool) u32 {
+    build_entry_impl :: fn(self &Self, fid FileId, executable bool) SymbolId {
         db := &self.nexus
-        entry := id_none()
+        entry := SymbolId.none
         if executable {
             symbol := db.find_local_symbol(fid, db.interner.intern("main"))
-            if symbol == id_none() {
+            if symbol.is_none() {
                 db.report(
                     diagnostics.Kind.syntax
                     fid
@@ -374,7 +376,7 @@ Engine :: struct {
             db.type_failed = false
         }
 
-        exports := HashMap(u32, u32).new()
+        exports := HashMap(u32, SymbolId).new()
         index: u32 = 0
         while true {
             if index == self.nexus.sym_count() {
@@ -382,7 +384,7 @@ Engine :: struct {
                 db.type_failed = false
                 if index == self.nexus.sym_count() { break }
             }
-            i := index
+            i := index as SymbolId
             index = index + 1
             if self.nexus.sym_tok_start(i) == id_none() or self.nexus.resolve_sym(i) != i {
                 cont

@@ -1,3 +1,5 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
+FileId :: @import("compiler/nexus/id").FileId
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 mem :: @import("std/mem")
@@ -24,7 +26,7 @@ Snapshot :: struct {
     arena   Arena
     engine  compiler.Engine
     inputs  Inputs
-    file    u32
+    file    FileId
     names   Vec(u64)
     ends    Vec(u32)
     indexed bool
@@ -74,7 +76,7 @@ Snapshot :: struct {
             if db.get_hir_file(node) == self.file {
                 kind := db.hir.kind(node)
                 if (kind == hir.hir_kind.ident or kind == hir.hir_kind.member) and
-                    (db.get_hir_symbol(node) != hir.hir_none() or has_type(db, node)) {
+                    (db.get_hir_symbol(node).is_some() or has_type(db, node)) {
                     span := name_span(db, node)
                     self.names.push(((span.start as u64) << 32) | (node as u64))
                 }
@@ -121,7 +123,7 @@ analyze :: fn(
     files Slice(modules.SourceOverlay)
     file modules.SourceOverlay
     options Options
-) u32 {
+) FileId {
     engine.overlays = files
     engine.nexus.native_output = true
     for path in options.imports { engine.nexus.import_dirs.push(path) }
@@ -131,7 +133,7 @@ analyze :: fn(
     }
     fid := engine.add_file(file.path, file.source)
     main := engine.nexus.interner.intern("main")
-    engine.build_entry(fid, engine.nexus.find_local_symbol(fid, main) != hir.hir_none())
+    engine.build_entry(fid, engine.nexus.find_local_symbol(fid, main).is_some())
     fid
 }
 
@@ -150,7 +152,7 @@ definition :: fn(out &String, arena &Arena, db &Nexus, node u32) {
         symbol := db.resolve_sym(db.get_hir_symbol(node))
         decl := declaration_name(db, symbol)
         target_file := db.get_hir_file(decl)
-        if target_file != hir.hir_none() {
+        if target_file.is_some() {
             text := db.get_file_source(target_file)
             path := source.disk_path(arena, db.cwd, db.get_file_path(target_file), text)
             if path.len != 0 {
@@ -182,13 +184,13 @@ hover :: fn(out &String, db &Nexus, node u32) {
     out.append("}}")
 }
 
-symbols :: fn(out &String, db &Nexus, file u32) {
+symbols :: fn(out &String, db &Nexus, file FileId) {
     out.push_char('[')
     first := true
     text := db.get_file_source(file)
     symbol: u32 = 0
     while symbol < db.sym_count() {
-        current := symbol
+        current := symbol as SymbolId
         symbol = symbol + 1
         if db.sym_file(current) != file or db.sym_tok_start(current) == hir.hir_none() { cont }
         node := db.get_sym_hir(current)
@@ -223,7 +225,7 @@ symbols :: fn(out &String, db &Nexus, file u32) {
     out.push_char(']')
 }
 
-declaration_name :: fn(db &Nexus, symbol u32) u32 {
+declaration_name :: fn(db &Nexus, symbol SymbolId) u32 {
     start := db.sym_hir_start(symbol)
     if start != hir.hir_none() and db.hir.kind(start) == hir.hir_kind.ident { ret start }
     db.get_sym_hir(symbol)

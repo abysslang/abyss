@@ -1,3 +1,5 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
+FileId :: @import("compiler/nexus/id").FileId
 Arena :: @import("std/allocator").Arena
 Ascii :: @import("std/ascii").Ascii
 String :: @import("std/string").String
@@ -108,7 +110,7 @@ type_detail :: fn(db &nexus.Nexus, ty u32) Str {
     db.reflection_name(ty)
 }
 
-symbol :: fn(items &Items, db &nexus.Nexus, id u32) {
+symbol :: fn(items &Items, db &nexus.Nexus, id SymbolId) {
     name := db.interner.get(db.sym_name(id))
     if not name.starts_with(items.cursor.prefix) or items.names.contains(items.keys.intern(name)) {
         ret
@@ -117,7 +119,7 @@ symbol :: fn(items &Items, db &nexus.Nexus, id u32) {
     node := db.get_sym_hir(target)
     ty := db.get_node_type(node)
     kind: u32 = if db.get_fn_node(target) != hir.hir_none() { 3 } else if ty == types.ty_id_type() {
-        if db.module_file(db.get_const_type(node)) != hir.hir_none() { 9 } else { 22 }
+        if db.module_file(db.get_const_type(node)).is_some() { 9 } else { 22 }
     } else if db.is_sym_const(target) { 21 } else { 6 }
     items.local(
         name
@@ -126,22 +128,22 @@ symbol :: fn(items &Items, db &nexus.Nexus, id u32) {
     )
 }
 
-file_symbols :: fn(items &Items, db &nexus.Nexus, file u32) {
-    if file == hir.hir_none() { ret }
+file_symbols :: fn(items &Items, db &nexus.Nexus, file FileId) {
+    if file.is_none() { ret }
     for index in Range.new(0, db.sym_count() as i32) {
-        id := index as u32
+        id := index as SymbolId
         if db.sym_tok_start(id) != hir.hir_none() and db.sym_file(id) == file {
             symbol(items, db, id)
         }
     }
 }
 
-scope :: fn(items &Items, db &nexus.Nexus, file u32, probe nexus.ScopeProbe) {
+scope :: fn(items &Items, db &nexus.Nexus, file FileId, probe nexus.ScopeProbe) {
     names := db.get_list(probe.scope)
     index := names.len
     while index > 0 {
         index -= 1
-        symbol(items, db, names.get(index))
+        symbol(items, db, names.get(index) as SymbolId)
     }
     file_symbols(items, db, file)
     for name in db.symbols {
@@ -149,12 +151,14 @@ scope :: fn(items &Items, db &nexus.Nexus, file u32, probe nexus.ScopeProbe) {
             items.occupied.insert(items.keys.intern(db.interner.get(name.name)))
         }
     }
-    for id in names { items.occupied.insert(items.keys.intern(db.interner.get(db.sym_name(id)))) }
+    for id in names {
+        items.occupied.insert(items.keys.intern(db.interner.get(db.sym_name(id as SymbolId))))
+    }
     file_symbols(items, db, db.core_prelude)
     file_symbols(items, db, db.std_prelude)
 }
 
-receiver :: fn(db &nexus.Nexus, file, probe u32) u32 {
+receiver :: fn(db &nexus.Nexus, file FileId, probe u32) u32 {
     for index in Range.new((probe + 1) as i32, db.hir.len() as i32) {
         node := index as u32
         if db.get_hir_file(node) == file and db.hir.kind(node) == hir.hir_kind.member and
@@ -168,7 +172,7 @@ receiver :: fn(db &nexus.Nexus, file, probe u32) u32 {
 members :: fn(items &Items, db &nexus.Nexus, node u32) {
     if node == hir.hir_none() { ret }
     module := db.module_receiver(node)
-    if module != hir.hir_none() { file_symbols(items, db, module), ret }
+    if module.is_some() { file_symbols(items, db, module), ret }
     value_type := db.get_node_type(node)
     is_type := value_type == types.ty_id_type()
     ty := if is_type { db.get_const_type(node) } else { db.types.unwrap_ptr(value_type) }

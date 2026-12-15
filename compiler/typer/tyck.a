@@ -1,3 +1,5 @@
+SlotId :: @import("compiler/nexus/id").SlotId
+SymbolId :: @import("compiler/nexus/id").SymbolId
 profile :: @import("pods/keel/profile")
 specialize :: @import("./specialize")
 Phase :: profile.Phase
@@ -8,13 +10,12 @@ Nexus :: @import("compiler/nexus/nexus").Nexus
 hir :: @import("compiler/hir")
 lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 LoopScope :: @import("compiler/parser/core").LoopScope
 Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
 token :: @import("compiler/token")
 type_defs :: @import("compiler/types")
-slot_none :: @import("compiler/unify").slot_none
 unescape_splice_str :: @import("./common").unescape_splice_str
 control :: @import("./control")
 decl :: @import("./decl")
@@ -174,7 +175,7 @@ splice_literal :: fn(db &Nexus, node u32) u32 {
     if kind == hir.hir_kind.lit_str { ret node }
     if kind == hir.hir_kind.ident {
         symbol := db.get_hir_symbol(node)
-        if symbol != id_none() and db.is_sym_const(symbol) {
+        if symbol.is_some() and db.is_sym_const(symbol) {
             value := db.binding_value(db.resolve_sym(symbol))
             if value != hir.hir_none() and tbl.kind(value) == hir.hir_kind.lit_str { ret value }
         }
@@ -226,7 +227,7 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
             (tbl.kind(child) == hir.hir_kind.call) {
             callee := tbl.lhs(child)
             sym := db.get_hir_symbol(callee)
-            if (sym != id_none()) and (reflection_synth.macro_template(db, sym) != hir.hir_none()) {
+            if (sym.is_some()) and (reflection_synth.macro_template(db, sym) != hir.hir_none()) {
                 tbl.set_rhs(id, 1)
                 tbl.set_extra(id, child)
                 db.bind_type(slot, child_ty)
@@ -326,7 +327,7 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     type_check(eng, node_start, node_end)
     if db.type_failed { ret }
     parsed_slot := unify_ptr.get_slot(parsed_node)
-    if parsed_slot != slot_none() {
+    if parsed_slot != SlotId.none {
         db.union(slot, parsed_slot)
     }
     if db.get_node_type(parsed_node) == type_defs.ty_id_type() {
@@ -397,7 +398,7 @@ synth_cmpt :: fn(eng &Engine, id u32) {
     child := tbl.lhs(id)
     slot := unify_ptr.new_slot(id)
     child_slot := unify_ptr.get_slot(child)
-    if child_slot != slot_none() {
+    if child_slot != SlotId.none {
         db.union(slot, child_slot)
     }
     db.set_is_const(id, true)
@@ -491,7 +492,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
     total := db.unify.dirty_nodes.len
     idx := dirty_mark
     while idx < total and not db.type_failed {
-        node := db.unify.dirty_nodes.get(idx)
+        node := db.unify.dirty_nodes.get(idx).value()
         idx = idx + 1
         if (node <= func_id) or (node > body) {
             cont
@@ -515,7 +516,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
             cont
         }
         slot := db.unify.get_slot(node)
-        if slot != slot_none() {
+        if slot != SlotId.none {
             ty := db.unify.resolve_type(slot)
             if (ty != type_defs.ty_id_none()) and (not db.types.func_has_type_param(ty)) {
                 resolved := resolve_ty_id(eng, ty)
@@ -526,7 +527,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
                     )
                 }
                 root := db.unify.find(slot)
-                db.unify.types.set(root as u64, resolved)
+                db.unify.store_type(root, resolved)
             }
         }
         value_ty := db.get_const_type(node)
@@ -560,7 +561,7 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
     profile.leave(apply)
 }
 
-tyck_mono_function :: fn(eng &Engine, sym_id u32) {
+tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     db := &eng.nexus
     tbl := &db.hir
 
@@ -659,7 +660,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id u32) {
                         db.set_const_val(arg_ident, value)
                         db.set_is_const(arg_ident, true)
                         param_sym := db.get_hir_symbol(arg_ident)
-                        if param_sym != id_none() {
+                        if param_sym.is_some() {
                             db.set_sym_is_const(param_sym, true)
                         }
                     }

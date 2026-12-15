@@ -1,3 +1,4 @@
+SlotId :: @import("compiler/nexus/id").SlotId
 fmt :: @import("std/fmt").fmt
 String :: @import("std/string").String
 
@@ -7,12 +8,11 @@ hir :: @import("compiler/hir")
 decode_char_lit :: @import("compiler/lexer").decode_char_lit
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 storage :: @import("compiler/air/layout")
 resolve_ty_id :: @import("compiler/typer/specialize").resolve_ty_id
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
-slot_none :: @import("compiler/unify").slot_none
 type_common :: @import("./common")
 synth_type_node :: @import("./var").synth_type_node
 
@@ -76,7 +76,7 @@ synth_unary_num :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     slot := db.unify.new_slot(id)
     child := tbl.lhs(id)
     child_slot := db.unify.get_slot(child)
-    if child_slot != slot_none() {
+    if child_slot != SlotId.none {
         db.union(slot, child_slot)
         child_ty := db.unify.resolve_type_deep(&db.types, child_slot)
         kind := db.types.kind(child_ty)
@@ -104,7 +104,7 @@ synth_unary_not :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     slot := db.unify.new_slot(id)
     child := tbl.lhs(id)
     child_slot := db.unify.get_slot(child)
-    if child_slot != slot_none() {
+    if child_slot != SlotId.none {
         db.bind_type(child_slot, type_defs.ty_id_bool())
     }
     db.bind_type(slot, type_defs.ty_id_bool())
@@ -118,7 +118,7 @@ synth_unary_addr_of :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
         ret
     }
     slot := db.unify.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = db.unify.new_slot(id)
     }
     child := tbl.lhs(id)
@@ -133,7 +133,7 @@ synth_unary_addr_of :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
             ret
         }
     }
-    if child_slot != slot_none() {
+    if child_slot != SlotId.none {
         child_ty := db.unify.resolve_type_deep(&db.types, child_slot)
         if db.types.kind(child_ty) == type_defs.TyKind.type_ {
             db.bind_type(slot, type_defs.ty_id_type())
@@ -153,13 +153,13 @@ synth_unary_addr_of :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
 
 synth_unary_deref :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     slot := db.unify.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = db.unify.new_slot(id)
     }
     child := tbl.lhs(id)
     child_slot := db.unify.get_slot(child)
 
-    if child_slot != slot_none() {
+    if child_slot != SlotId.none {
         child_ty := db.unify.resolve_type_deep(&db.types, child_slot)
         if db.types.kind(child_ty) == type_defs.TyKind.ptr {
             inner_ty := db.types.payload(child_ty)
@@ -176,7 +176,7 @@ synth_unary_deref :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
 
 synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, compound bool) {
     slot := db.unify.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = db.unify.new_slot(id)
     }
     lhs := tbl.lhs(id)
@@ -185,7 +185,7 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, com
     lhs_slot := db.unify.get_slot(lhs)
     rhs_slot := db.unify.get_slot(rhs)
 
-    if (lhs_slot != slot_none()) and (rhs_slot != slot_none()) {
+    if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
         lhs_ty := db.unify.resolve_type_deep(&db.types, lhs_slot)
         rhs_ty := db.unify.resolve_type_deep(&db.types, rhs_slot)
 
@@ -251,7 +251,7 @@ writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
     match kind {
         ident {
             sym := db.resolve_sym(db.get_hir_symbol(node))
-            ret sym != id_none() and not db.is_sym_const(sym)
+            ret sym.is_some() and not db.is_sym_const(sym)
         }
         unary_deref { ret true }
         member, index {
@@ -280,7 +280,7 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
 
     if tbl.kind(lhs) == hir.hir_kind.ident {
         sym := db.get_hir_symbol(lhs)
-        if sym != id_none() {
+        if sym.is_some() {
             real_sym := db.resolve_sym(sym)
             if db.is_sym_const(real_sym) {
                 db.type_error(id, "cannot assign to constant")
@@ -303,7 +303,7 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
     lhs_slot := db.unify.get_slot(lhs)
     rhs_slot := db.unify.get_slot(rhs)
 
-    if (lhs_slot != slot_none()) and (rhs_slot != slot_none()) {
+    if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
         lhs_ty := db.unify.resolve_type(lhs_slot)
         if lhs_ty != type_defs.ty_id_none() {
             type_common.check_value(db, rhs, lhs_ty)
@@ -323,7 +323,7 @@ synth_binary_comp :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     rhs := tbl.rhs(id)
     lhs_slot := db.unify.get_slot(lhs)
     rhs_slot := db.unify.get_slot(rhs)
-    if (lhs_slot != slot_none()) and (rhs_slot != slot_none()) {
+    if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
         db.union(lhs_slot, rhs_slot)
         lhs_ty := db.unify.resolve_type_deep(&db.types, lhs_slot)
         rhs_ty := db.unify.resolve_type_deep(&db.types, rhs_slot)
@@ -378,7 +378,7 @@ synth_cast :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
     slot := db.unify.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = db.unify.new_slot(id)
     }
     lhs := tbl.lhs(id)
@@ -399,7 +399,7 @@ synth_cast :: fn(eng &Engine, id u32) {
     if rhs_type != type_defs.ty_id_none() {
         lhs_slot := db.unify.get_slot(lhs)
         lhs_type := type_defs.ty_id_none()
-        if lhs_slot != slot_none() {
+        if lhs_slot != SlotId.none {
             lhs_type = db.unify.resolve_type_deep(&db.types, lhs_slot)
             original := db.unify.resolve_type(lhs_slot)
             if db.types.kind(original) == type_defs.TyKind.union_ {
@@ -481,7 +481,7 @@ quote_source_path :: fn(db &Nexus, value Str) Str {
     out.as_str()
 }
 
-synth_source_location :: fn(eng &Engine, id u32, slot u32) {
+synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
     db := &eng.nexus
     name := db.interner.intern("SourceLocation")
     sym := db.find_symbol(db.core_prelude, name)
@@ -560,7 +560,7 @@ import_path :: fn(eng &Engine, id u32) Str {
     )
 }
 
-synth_import :: fn(eng &Engine, id, slot u32, args Slice(u32)) {
+synth_import :: fn(eng &Engine, id u32, slot SlotId, args Slice(u32)) {
     db := &eng.nexus
     if args.len != 1 {
         db.type_error(id, "@import expects one path")
@@ -571,7 +571,7 @@ synth_import :: fn(eng &Engine, id, slot u32, args Slice(u32)) {
     if db.type_failed { ret }
     fid := db.get_hir_file(id)
     module := eng.load_module(fid, db.get_hir_span(arg), db.get_file_path(fid), path)
-    if module == id_none() { ret }
+    if module.is_none() { ret }
     ty := db.module_type(module)
     db.bind_type(slot, ty)
     db.set_is_const(id, true)
@@ -584,7 +584,7 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
     types_ptr := &(*db).types
 
     slot := (unify_ptr).get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = (unify_ptr).new_slot(id)
     }
     name_id := (tbl).lhs(id)
@@ -678,7 +678,7 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         tyck.synth_node(eng, arg_node)
         arg_slot := (unify_ptr).get_slot(arg_node)
         arg_ty := type_defs.ty_id_none()
-        if arg_slot != slot_none() {
+        if arg_slot != SlotId.none {
             arg_ty = (unify_ptr).resolve_type_deep(types_ptr, arg_slot)
         }
         if arg_ty == type_defs.ty_id_none() {
@@ -748,7 +748,7 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     tyck.synth_node(eng, len_node)
     if not db.is_const(len_node) and tbl.kind(len_node) == hir.hir_kind.ident {
         sym := db.get_hir_symbol(len_node)
-        if sym != id_none() and db.binding_value(sym) == hir.hir_none() {
+        if sym.is_some() and db.binding_value(sym) == hir.hir_none() {
             real_s := db.resolve_sym(sym)
             s_hir := db.get_sym_hir(real_s)
             if (db.sym_tok_start(real_s) == id_none()) or
@@ -768,7 +768,7 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     arr_ty := types_ptr.alloc_array(elem_ty, len_val as u32)
     db.set_const_type(id, arr_ty)
     slot := unify_ptr.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = unify_ptr.new_slot(id)
     }
     db.bind_type(slot, type_defs.ty_id_type())
@@ -803,7 +803,7 @@ synth_array_init :: fn(eng &Engine, id u32) {
         elem_node := elements.ptr[i]
         tyck.synth_node(eng, elem_node)
         e_slot := unify_ptr.get_slot(elem_node)
-        if e_slot != slot_none() {
+        if e_slot != SlotId.none {
             db.union(elem_slot, e_slot)
         }
         i = i + 1
@@ -822,8 +822,8 @@ synth_index :: fn(eng &Engine, id u32) {
 
     lhs := tbl.lhs(id)
     idx := tbl.rhs(id)
-    if unify_ptr.get_slot(lhs) == slot_none() { tyck.synth_node(eng, lhs) }
-    if unify_ptr.get_slot(idx) == slot_none() { tyck.synth_node(eng, idx) }
+    if unify_ptr.get_slot(lhs) == SlotId.none { tyck.synth_node(eng, lhs) }
+    if unify_ptr.get_slot(idx) == SlotId.none { tyck.synth_node(eng, idx) }
     if db.type_failed { ret }
 
     lhs_slot := unify_ptr.get_slot(lhs)

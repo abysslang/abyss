@@ -1,8 +1,9 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
 parse_u32 :: @import("std/string").parse_u32
 
 hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 Parser :: @import("compiler/parser/core").Parser
 parser :: @import("./parser")
 parse_expr :: parser.parse_expr
@@ -54,7 +55,7 @@ parse_binding :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     binding_id := p.hir.push(k.binding, lhs, hir.hir_none(), rhs)
     parse_common.set_span(p, binding_id, span_merge(sp_lhs, sp_rhs))
 
-    if sym_id != id_none() {
+    if sym_id.is_some() {
         p.db.set_hir_symbol(binding_id, sym_id)
     }
     binding_id
@@ -84,7 +85,7 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
     }
 
     saved_toplv := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
     ty := hir.hir_none()
     val := hir.hir_none()
     kind := k.var
@@ -232,7 +233,7 @@ parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     p.consume(Token.kw_fn)
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     saved := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
     args := Vec(u32).new()
     first := p.hir.len()
     parse_type_params(p, &args, captures)
@@ -246,14 +247,14 @@ parse_named_signature :: fn(p &Parser) u32 {
     p.consume(Token.kw_fn)
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     sym := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
     args := Vec(u32).new()
     captures := Vec(u32).new()
     first := p.hir.len()
     parse_named_params(p, &args, &captures)
     node := finish_signature(p, hir.hir_kind.function, &args, &captures, start, first)
     captures.destroy()
-    if sym != id_none() { p.db.set_hir_symbol(node, sym) }
+    if sym.is_some() { p.db.set_hir_symbol(node, sym) }
     node
 }
 
@@ -268,7 +269,7 @@ parse_fn_body :: fn(p &Parser, node u32) {
     p.loop = saved_loop
     p.hir.set_rhs(body, node)
     p.hir.set_extra(node, body)
-    if p.db.get_hir_symbol(node) == id_none() {
+    if p.db.get_hir_symbol(node).is_none() {
         p.db.set_hir_symbol(node, p.db.alloc_local_symbol(p.file_id, 0, node))
     }
     start := parse_common.span_of_hir(p, node)
@@ -354,13 +355,13 @@ parse_extern :: fn(p &Parser) u32 {
     }
     if p.peek() == t.kw_fn or p.peek() == t.amp {
         sym := p.toplv_sym
-        if sym == id_none() or p.db.sym_tok_start(sym) == id_none() {
+        if sym.is_none() or p.db.sym_tok_start(sym) == id_none() {
             p.error_at("external functions require a top-level binding", start)
         }
         mark := p.env.mark()
         fn_node := if p.peek() == t.amp {
             node := parse_callable_type(p, null())
-            p.toplv_sym = id_none()
+            p.toplv_sym = SymbolId.none
             p.hir.set_kind(node, hir.hir_kind.function)
             p.db.set_hir_symbol(node, sym)
             if p.peek() == t.o_brace and not p.at_line_break() {
@@ -391,7 +392,7 @@ parse_extern :: fn(p &Parser) u32 {
     if p.peek() == t.kw_struct {
         if header != id_none() and
             (
-                custom_sym == id_none() or p.toplv_sym == id_none() or
+                custom_sym == id_none() or p.toplv_sym.is_none() or
                     p.db.sym_tok_start(p.toplv_sym) == id_none()
             ) {
             p.error_at(
@@ -468,10 +469,10 @@ parse_tuple :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
     start := p.span()
     p.bump()
     toplv := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
     node := parse_paren_list(p, kind, false, captures)
     p.toplv_sym = toplv
-    if kind == hir.hir_kind.nominal_tuple and toplv != id_none() {
+    if kind == hir.hir_kind.nominal_tuple and toplv.is_some() {
         p.db.set_hir_symbol(node, toplv)
     }
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
@@ -495,7 +496,7 @@ bind_tuple_pattern :: fn(p &Parser, pattern u32, seen &HashSet(u32)) {
     }
     name := p.hir.lhs(pattern)
     p.hir.set_kind(pattern, k.wildcard)
-    p.db.set_hir_symbol(pattern, id_none())
+    p.db.set_hir_symbol(pattern, SymbolId.none)
     if not p.db.interner.get(name).eq("_") {
         if not seen.insert(name) {
             p.error_at(
@@ -563,15 +564,15 @@ parse_call :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_end))
 }
 
-parse_type_splice :: fn(cursor &Parser, owner, symbol u32) u32 {
+parse_type_splice :: fn(cursor &Parser, owner u32, symbol SymbolId) u32 {
     start := cursor.span()
     body := parser.parse_splice_operand(cursor, 0, "expected ')' after macro expression")
     node := cursor.hir.push(hir.hir_kind.splice, body, owner, hir.hir_none())
     cursor.capture_splice_scope(node)
     parse_common.set_span(cursor, node, span_merge(start, cursor.previous_span()))
-    if symbol != id_none() {
+    if symbol.is_some() {
         cursor.db.set_hir_symbol(node, symbol)
-        cursor.db.set_method_owner(node, symbol)
+        cursor.db.set_method_owner(node, symbol as u32)
     }
     node
 }
@@ -593,7 +594,7 @@ parse_struct :: fn(p &Parser) u32 {
 
     struct_node := id_none()
     struct_toplv := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
 
     while (p.peek() != t.c_brace) and (not p.is_eof()) {
         if p.peek() == t.hash {
@@ -775,7 +776,7 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         p.error_at("member name must be an identifier", sp_rhs)
     } else {
         p.hir.set_extra(rhs, hir.hir_none())
-        p.db.set_hir_symbol(rhs, id_none())
+        p.db.set_hir_symbol(rhs, SymbolId.none)
     }
     node := p.hir.push(k.member, lhs, rhs, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_rhs))
@@ -802,7 +803,7 @@ parse_enum :: fn(p &Parser) u32 {
 
     enum_node := id_none()
     enum_toplv := p.toplv_sym
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
 
     while (p.peek() != t.c_brace) and (not p.is_eof()) {
         if p.peek() == t.hash {

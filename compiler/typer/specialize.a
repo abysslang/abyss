@@ -1,8 +1,10 @@
+SlotId :: @import("compiler/nexus/id").SlotId
+SymbolId :: @import("compiler/nexus/id").SymbolId
 Engine :: @import("compiler/engine").Engine
 profile :: @import("pods/keel/profile")
 hir :: @import("compiler/hir")
 Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 type_defs :: @import("compiler/types")
 type_check :: @import("./tyck").type_check
 synth_type_node :: @import("./var").synth_type_node
@@ -33,7 +35,7 @@ bind_creator_params :: fn(eng &Engine, fn_params_slice Slice(u32), args_slice Sl
                 db.set_const_val(p_ident, value)
                 db.set_is_const(p_ident, true)
                 p_sym := db.get_hir_symbol(p_ident)
-                if p_sym != id_none() {
+                if p_sym.is_some() {
                     p_real := db.resolve_sym(p_sym)
                     db.set_sym_is_const(p_real, true)
                     p_hir := db.get_sym_hir(p_real)
@@ -56,7 +58,11 @@ bind_creator_params :: fn(eng &Engine, fn_params_slice Slice(u32), args_slice Sl
     }
 }
 
-specialize_nominal_from_creator :: fn(eng &Engine, callee_sym u32, concrete_args &Vec(u32)) u32 {
+specialize_nominal_from_creator :: fn(
+    eng &Engine
+    callee_sym SymbolId
+    concrete_args &Vec(u32)
+) u32 {
     db := &eng.nexus
     tbl := &db.hir
     types_ptr := &db.types
@@ -87,7 +93,7 @@ specialize_nominal_from_creator :: fn(eng &Engine, callee_sym u32, concrete_args
 
 specialize_nominal_impl :: fn(
     eng &Engine
-    callee_sym u32
+    callee_sym SymbolId
     concrete_args &Vec(u32)
     func_node u32
 ) u32 {
@@ -146,8 +152,8 @@ specialize_nominal_impl :: fn(
         is_nom_tuple := tbl.kind(struct_node) == hir.hir_kind.nominal_tuple
         nom_origin := types_ptr.len() | 2147483648
         nom_name := "struct"
-        if (callee_sym & 2147483648) != 0 {
-            binding_id := callee_sym & 2147483647
+        if callee_sym.is_binding() {
+            binding_id := callee_sym.binding().value()
             if tbl.kind(binding_id) == hir.hir_kind.binding {
                 name_hir := tbl.lhs(binding_id)
                 nom_name = db.interner.get(tbl.lhs(name_hir))
@@ -249,7 +255,7 @@ eval_comptime_arg :: fn(db &Nexus, id u32) u64 {
     }
     if k == hir.hir_kind.ident {
         sym := db.get_hir_symbol(id)
-        if sym != id_none() {
+        if sym.is_some() {
             real_s := db.resolve_sym(sym)
             hir_node := db.get_sym_hir(real_s)
             if (hir_node != id_none()) and db.has_const_val(hir_node) {
@@ -279,7 +285,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
             }
         }
         sym := db.get_hir_symbol(id)
-        if sym != id_none() {
+        if sym.is_some() {
             real_s := db.resolve_sym(sym)
             hir_node := db.get_sym_hir(real_s)
             if hir_node != id_none() {
@@ -351,16 +357,16 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
     }
     if curr == k.call {
         callee := tbl.lhs(id)
-        callee_sym := id_none()
+        callee_sym := SymbolId.none
         if tbl.kind(callee) == k.ident {
             sym := db.get_hir_symbol(callee)
-            if sym != id_none() {
+            if sym.is_some() {
                 callee_sym = db.resolve_sym(sym)
             }
         }
         creator_fn := id_none()
         fn_params_slice: Slice(u32) = .{ ptr: null(), len: 0 }
-        if callee_sym != id_none() {
+        if callee_sym.is_some() {
             creator_fn = db.get_fn_node(callee_sym)
             if creator_fn != id_none() {
                 cp_list := tbl.lhs(creator_fn)
@@ -391,7 +397,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
                 i = i + 1
             }
         }
-        if callee_sym != id_none() {
+        if callee_sym.is_some() {
             cached := db.find_mono_nominal(callee_sym, sub_concrete.as_slice())
             if cached != type_defs.ty_id_none() {
                 sub_concrete.destroy()
@@ -422,7 +428,7 @@ specialize_nominal_method :: fn(
     types_ptr := &db.types
 
     creator_sym := types_ptr.get_nominal_creator_sym(origin)
-    if creator_sym == type_defs.ty_id_none() {
+    if creator_sym.is_none() {
         ret type_defs.ty_id_none()
     }
     creator_args := types_ptr.get_nominal_creator_args(origin)
@@ -456,7 +462,7 @@ specialize_nominal_method :: fn(
                 db.set_const_type(m_ident, m_infer)
                 db.set_const_type(m_arg, m_infer)
                 p_sym := db.get_hir_symbol(m_ident)
-                if p_sym != id_none() {
+                if p_sym.is_some() {
                     p_real := db.resolve_sym(p_sym)
                     p_hir := db.get_sym_hir(p_real)
                     if p_hir != id_none() {
@@ -497,8 +503,8 @@ specialize_nominal_method :: fn(
 
 TypeTransform :: struct {
     eng         &Engine
-    templates   Slice(u32)
-    fresh       Slice(u32)
+    templates   Slice(SlotId)
+    fresh       Slice(SlotId)
     instantiate bool
 
     apply :: fn(self &Self, ty u32) u32 {
@@ -620,7 +626,7 @@ TypeTransform :: struct {
         types := &db.types
         orig := types.nominal_origin(ty)
         creator := types.get_nominal_creator_sym(orig)
-        if creator == type_defs.ty_id_none() { ret ty }
+        if creator.is_none() { ret ty }
 
         creator_fn := db.get_fn_node(creator)
         params := if creator_fn != id_none() { db.hir.lhs(creator_fn) } else { hir.hir_none() }
@@ -655,7 +661,7 @@ TypeTransform :: struct {
     }
 }
 
-instantiate_type :: fn(eng &Engine, ty u32, tmpl_slots &Vec(u32), fresh_slots &Vec(u32)) u32 {
+instantiate_type :: fn(eng &Engine, ty u32, tmpl_slots &Vec(SlotId), fresh_slots &Vec(SlotId)) u32 {
     transform: TypeTransform = .{
         eng: eng
         templates: tmpl_slots.as_slice()
@@ -670,8 +676,8 @@ resolve_ty_id :: fn(eng &Engine, ty u32) u32 {
     if not types.needs_final(ty) { ret ty }
     transform: TypeTransform = .{
         eng: eng
-        templates: Slice(u32).empty()
-        fresh: Slice(u32).empty()
+        templates: Slice(SlotId).empty()
+        fresh: Slice(SlotId).empty()
         instantiate: false
     }
     if profile.inferring() {

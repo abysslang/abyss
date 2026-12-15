@@ -1,3 +1,4 @@
+FileId :: @import("compiler/nexus/id").FileId
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 Path :: @import("std/path").Path
@@ -239,7 +240,7 @@ Server :: struct {
             fid := snapshot.file
             db := &snapshot.engine.nexus
             for item in db.diagnostics {
-                if item.file >= db.file_paths.len as u32 { cont }
+                if item.file as u64 >= db.file_paths.len { cont }
                 uri := if item.file == fid { doc.uri } else {
                     diagnostic_uri(arena, db, item.file, &self.documents)
                 }
@@ -387,7 +388,7 @@ Server :: struct {
         out &String
         arena &Arena
         db &Nexus
-        fid u32
+        fid FileId
         doc Document
         cursor completion.Cursor
         probe ScopeProbe
@@ -403,9 +404,9 @@ Server :: struct {
                 node := completion.receiver(db, fid, probe.node)
                 completion.members(&items, db, node)
                 if node != hir_none() and db.hir.kind(node) == hir.hir_kind.ident and
-                    db.get_hir_symbol(node) == hir_none() {
+                    db.get_hir_symbol(node).is_none() {
                     name := db.hir.lhs(node)
-                    if db.find_symbol(fid, name) == hir_none() {
+                    if db.find_symbol(fid, name).is_none() {
                         namespace = db.interner.get(name)
                     }
                 }
@@ -581,7 +582,7 @@ publication_for :: fn(batches &Vec(Publication), uri Str) &Publication {
     batches.ptr_at(index)
 }
 
-diagnostic_uri :: fn(arena &Arena, db &Nexus, file u32, docs &Vec(Document)) Str {
+diagnostic_uri :: fn(arena &Arena, db &Nexus, file FileId, docs &Vec(Document)) Str {
     path := source.disk_path(arena, db.cwd, db.get_file_path(file), db.get_file_source(file))
     if path.len == 0 { ret Str.empty() }
     for doc in docs {

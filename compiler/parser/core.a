@@ -1,5 +1,7 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
+FileId :: @import("compiler/nexus/id").FileId
 diagnostics :: @import("compiler/diagnostics")
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 
 HirTable :: @import("compiler/hir").HirTable
 nexus :: @import("compiler/nexus/nexus")
@@ -17,8 +19,8 @@ Parser :: struct {
     hir        &HirTable
     cursor     u32
     end        u32
-    file_id    u32
-    toplv_sym  u32
+    file_id    FileId
+    toplv_sym  SymbolId
     file_scope bool
     failed     bool
     resume_at  u32
@@ -30,8 +32,8 @@ Parser :: struct {
         db &nexus.Nexus
         tokens &token.TokenStream
         hir &HirTable
-        file_id u32
-        toplv_sym u32
+        file_id FileId
+        toplv_sym SymbolId
         start u32
         count u32
     ) Self {
@@ -54,7 +56,7 @@ Parser :: struct {
 
     capture_splice_scope :: fn(self &Self, node u32) {
         if self.env.syms.len > 0 {
-            scope := self.db.add_list(self.env.syms.as_slice())
+            scope := self.db.add_list(self.env.words())
             self.db.splice_scopes.insert(node, scope)
         }
         if self.loop != null() and self.loop.header != id_none() {
@@ -66,7 +68,7 @@ Parser :: struct {
         scope := self.db.splice_scopes.get(node)
         if scope == null() { ret }
         for sym in self.db.get_list(*scope) {
-            self.env.define(self.db.sym_name(sym), sym)
+            self.env.define(self.db.sym_name(sym as SymbolId), sym as SymbolId)
         }
     }
 

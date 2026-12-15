@@ -1,3 +1,5 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
+FileId :: @import("compiler/nexus/id").FileId
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
 HirExprKind :: hir.HirExprKind
@@ -28,9 +30,14 @@ Symbol :: keel.Symbol
 none :: @import("compiler/hir").hir_none
 
 Pending :: struct {
-    source u32
+    source SymbolId
     target Symbol
     body   &hir.TypedBody
+}
+
+GlobalInit :: struct {
+    source u32
+    target Symbol
 }
 
 Metadata :: struct {
@@ -56,7 +63,7 @@ Module :: struct {
     strings          Vec(Symbol)
     literals         Vec(Lit)
     pending          Vec(Pending)
-    globals          Vec(Pending)
+    globals          Vec(GlobalInit)
     metadata         Vec(Metadata)
     reflected        HashMap(u64, Symbol)
     layout           LayoutCache
@@ -65,10 +72,10 @@ Module :: struct {
     abi_scratch      Vec(AbiField)
     locals           Vec(Val)
     local_kinds      Vec(u8)
-    local_dirty      Vec(u32)
+    local_dirty      Vec(SymbolId)
     init_locals      Vec(Val)
     init_kinds       Vec(u8)
-    init_dirty       Vec(u32)
+    init_dirty       Vec(SymbolId)
     heap             HeapHooks
     sym_ptr_name     u32
     sym_len_name     u32
@@ -116,7 +123,7 @@ Module :: struct {
             strings: strings
             literals: literals
             pending: Vec(Pending).new()
-            globals: Vec(Pending).new()
+            globals: Vec(GlobalInit).new()
             metadata: Vec(Metadata).new()
             reflected: HashMap(u64, Symbol).new()
             layout: LayoutCache.new(db.types.kinds.len, arch)
@@ -125,10 +132,10 @@ Module :: struct {
             abi_scratch: Vec(AbiField).new()
             locals: locals
             local_kinds: local_kinds
-            local_dirty: Vec(u32).new()
+            local_dirty: Vec(SymbolId).new()
             init_locals: Vec(Val).empty()
             init_kinds: Vec(u8).empty()
-            init_dirty: Vec(u32).empty()
+            init_dirty: Vec(SymbolId).empty()
             heap: HeapHooks.find(db)
             sym_ptr_name: db.interner.intern("ptr")
             sym_len_name: db.interner.intern("len")
@@ -162,7 +169,7 @@ Module :: struct {
         self.init_dirty.destroy()
     }
 
-    ensure_symbol_slot :: fn(self &Self, sym u32) {
+    ensure_symbol_slot :: fn(self &Self, sym SymbolId) {
         idx := sym as u64
         if idx < self.symbols.len { ret }
         old := self.symbols.len
@@ -233,7 +240,7 @@ Module :: struct {
         self.layout.is_packed(self.db, ty, node, self.native_layout(ty))
     }
 
-    function_address :: fn(self &Self, sym, node u32) Symbol {
+    function_address :: fn(self &Self, sym SymbolId, node u32) Symbol {
         key := self.register(sym, node)
         decl := self.air.declarations.ptr_at(key as u64 - 1)
         if decl.abi_signature == 0 {
@@ -256,7 +263,7 @@ Module :: struct {
         target
     }
 
-    register :: fn(self &Self, sym, node u32) Symbol {
+    register :: fn(self &Self, sym SymbolId, node u32) Symbol {
         db := self.db
         real := db.resolve_sym(sym)
         func := db.get_fn_node(real)
@@ -272,8 +279,8 @@ Module :: struct {
             cached := self.scoped.get(scope_key)
             if cached != null() { ret *cached }
         }
-        replacement := if self.comptime { none() } else { self.heap.replacement(db, real) }
-        if replacement != none() {
+        replacement := if self.comptime { SymbolId.none } else { self.heap.replacement(db, real) }
+        if replacement.is_some() {
             key := self.register(replacement, node)
             self.symbols.set(real as u64, key)
             ret key
@@ -293,7 +300,7 @@ Module :: struct {
             }
             self.symbols.set(real as u64, key)
             if db.hir.extra(global) != none() {
-                self.globals.push(.{ source: global, target: key, body: null() })
+                self.globals.push(.{ source: global, target: key })
             }
             ret key
         }
@@ -367,37 +374,38 @@ Module :: struct {
 }
 
 HeapHooks :: struct {
-    source, malloc, realloc u32
+    source          FileId
+    malloc, realloc SymbolId
 
     find :: fn(db &Nexus) Self {
-        hooks: Self = .{ source: none(), malloc: none(), realloc: none() }
-        driver := none()
+        hooks: Self = .{ source: FileId.none, malloc: SymbolId.none, realloc: SymbolId.none }
+        driver := FileId.none
         for index in Range.new(0, db.file_paths.len as i32) {
-            path := db.get_file_path(index as u32)
-            if path.eq("std/mem.a") { hooks.source = index as u32 }
+            path := db.get_file_path(index as FileId)
+            if path.eq("std/mem.a") { hooks.source = index as FileId }
             if path.eq("compiler/driver.a") or path.ends_with("/compiler/driver.a") {
-                driver = index as u32
+                driver = index as FileId
             }
         }
-        if driver != none() {
+        if driver.is_some() {
             hooks.malloc = db.find_local_symbol(driver, db.interner.intern("profile_malloc"))
             hooks.realloc = db.find_local_symbol(driver, db.interner.intern("profile_realloc"))
         }
         hooks
     }
 
-    replacement :: fn(self &Self, db &Nexus, sym u32) u32 {
-        if self.malloc == none() or self.realloc == none() or db.sym_file(sym) != self.source {
-            ret none()
+    replacement :: fn(self &Self, db &Nexus, sym SymbolId) SymbolId {
+        if self.malloc.is_none() or self.realloc.is_none() or db.sym_file(sym) != self.source {
+            ret SymbolId.none
         }
         name := db.interner.get(db.sym_name(sym))
         if name.eq("malloc") { ret self.malloc }
         if name.eq("realloc") { ret self.realloc }
-        none()
+        SymbolId.none
     }
 }
 
-func_type :: fn(db &Nexus, sym, func u32) u32 {
+func_type :: fn(db &Nexus, sym SymbolId, func u32) u32 {
     if db.is_mono_sym(sym) { ret db.get_mono_type(sym) }
     db.get_node_type(func)
 }
@@ -425,7 +433,7 @@ Context :: struct {
     out         keel.Function
     locals      &Vec(Val)
     local_kinds &Vec(u8)
-    local_dirty &Vec(u32)
+    local_dirty &Vec(SymbolId)
     loop        &LoopExit
     return_ty   u32
     return_slot Val
@@ -435,7 +443,7 @@ Context :: struct {
         result u32
         locals &Vec(Val)
         local_kinds &Vec(u8)
-        local_dirty &Vec(u32)
+        local_dirty &Vec(SymbolId)
     ) Self {
         for sym in *local_dirty {
             locals.set(sym as u64, Val.none)
@@ -474,8 +482,8 @@ Context :: struct {
         mem.mem_set(self.local_kinds.ptr + old, 0, grow)
     }
 
-    mark_need_slot :: fn(self &Self, sym u32) {
-        if sym == none() { ret }
+    mark_need_slot :: fn(self &Self, sym SymbolId) {
+        if sym.is_none() { ret }
         idx := sym as u64
         self.ensure_local_cap(idx)
         if self.local_kinds.get(idx) == 0 {
@@ -484,12 +492,12 @@ Context :: struct {
         }
     }
 
-    needs_slot :: fn(self &Self, sym u32) bool {
-        if sym == none() or sym as u64 >= self.local_kinds.len { ret false }
+    needs_slot :: fn(self &Self, sym SymbolId) bool {
+        if sym.is_none() or sym as u64 >= self.local_kinds.len { ret false }
         self.local_kinds.get(sym as u64) == 3
     }
 
-    bind_local :: fn(self &Self, sym u32, slot Val) {
+    bind_local :: fn(self &Self, sym SymbolId, slot Val) {
         idx := sym as u64
         self.ensure_local_cap(idx)
         if self.local_kinds.get(idx) == 0 { self.local_dirty.push(sym) }
@@ -497,7 +505,7 @@ Context :: struct {
         self.local_kinds.set(idx, 1)
     }
 
-    bind_val :: fn(self &Self, sym u32, value Val) {
+    bind_val :: fn(self &Self, sym SymbolId, value Val) {
         idx := sym as u64
         self.ensure_local_cap(idx)
         if self.local_kinds.get(idx) == 0 { self.local_dirty.push(sym) }
@@ -505,20 +513,20 @@ Context :: struct {
         self.local_kinds.set(idx, 2)
     }
 
-    find_local :: fn(self &Self, sym u32) Val {
-        if sym == none() or sym as u64 >= self.locals.len { ret Val.none }
+    find_local :: fn(self &Self, sym SymbolId) Val {
+        if sym.is_none() or sym as u64 >= self.locals.len { ret Val.none }
         if self.local_kinds.get(sym as u64) != 1 { ret Val.none }
         self.locals.get(sym as u64)
     }
 
-    find_val :: fn(self &Self, sym u32) Val {
-        if sym == none() or sym as u64 >= self.locals.len { ret Val.none }
+    find_val :: fn(self &Self, sym SymbolId) Val {
+        if sym.is_none() or sym as u64 >= self.locals.len { ret Val.none }
         if self.local_kinds.get(sym as u64) != 2 { ret Val.none }
         self.locals.get(sym as u64)
     }
 
-    has_local :: fn(self &Self, sym u32) bool {
-        if sym == none() or sym as u64 >= self.local_kinds.len { ret false }
+    has_local :: fn(self &Self, sym SymbolId) bool {
+        if sym.is_none() or sym as u64 >= self.local_kinds.len { ret false }
         kind := self.local_kinds.get(sym as u64)
         kind == 1 or kind == 2
     }
@@ -677,7 +685,7 @@ into :: fn(ctx &Context, node, want_ty u32, dest Val) {
     if ctx.open() { ctx.write(want_ty, node, dest, val) }
 }
 
-quiet :: fn(ctx &Context, node, except_sym u32) bool {
+quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
     if node == none() { ret false }
     db := ctx.db
     table := &db.hir
@@ -904,8 +912,8 @@ number :: fn(ctx &Context, ty Ty, value f64) Val {
     ctx.out.constant(ty, bits)
 }
 
-find_address :: fn(ctx &Context, sym, node u32) Val {
-    if sym == none() { ret Val.none }
+find_address :: fn(ctx &Context, sym SymbolId, node u32) Val {
+    if sym.is_none() { ret Val.none }
     local := ctx.find_local(sym)
     if local != Val.none { ret local }
     if ctx.db.global_var(sym) != none() {
@@ -1007,11 +1015,13 @@ place :: fn(ctx &Context, node u32) Val {
     Val.none
 }
 
-resolve_call :: fn(db &Nexus, node, callee u32) u32 {
+resolve_call :: fn(db &Nexus, node, callee u32) SymbolId {
     specialized := db.call_target(node)
-    if specialized != none() { ret specialized }
+    if specialized.is_some() { ret specialized }
     sym := db.resolve_sym(db.get_hir_symbol(callee))
-    if sym == none() or db.global_var(sym) != none() or db.get_fn_node(sym) == none() { ret none() }
+    if sym.is_none() or db.global_var(sym) != none() or db.get_fn_node(sym) == none() {
+        ret SymbolId.none
+    }
     sym
 }
 
@@ -1135,12 +1145,12 @@ record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
 unpack :: fn(ctx &Context, pattern, ty u32, value Val) {
     db := ctx.db
     if db.hir.kind(pattern) != k.empty {
-        if db.get_hir_symbol(pattern) != none() { ctx.local(pattern, ty, value) }
+        if db.get_hir_symbol(pattern).is_some() { ctx.local(pattern, ty, value) }
         ret
     }
     index: u32 = 0
     for item in items(db, db.hir.lhs(pattern)) {
-        if db.hir.kind(item) == k.empty or db.get_hir_symbol(item) != none() {
+        if db.hir.kind(item) == k.empty or db.get_hir_symbol(item).is_some() {
             name := db.tuple_field_name(index)
             field := ctx.field(ty, name, item)
             addr := record_field(ctx, value, ty, name, item)
@@ -1240,7 +1250,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
     sym := db.resolve_sym(db.get_hir_symbol(node))
-    if sym != none() and table.kind(node) == k.member {
+    if sym.is_some() and table.kind(node) == k.member {
         base := table.lhs(node)
         if db.get_node_type(base) != types.ty_id_type() and not db.is_const(base) {
             expr(ctx, base)
@@ -1265,7 +1275,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
             value := db.types.enum_variant_val(ty, table.lhs(table.rhs(node)))
             ret ctx.out.constant(storage.scalar(db, ty, node), value as u64)
         }
-        if lhs_type != types.ty_id_type() and db.module_receiver(lhs) == none() {
+        if lhs_type != types.ty_id_type() and db.module_receiver(lhs).is_none() {
             address = place(ctx, node)
             if not ctx.open() { ret Val.none }
             ret ctx.read(ty, node, address, dest)
@@ -1423,7 +1433,7 @@ returning :: fn(ctx &Context, node u32) {
             ret
         }
     }
-    if ctx.return_slot != Val.none and quiet(ctx, node, none()) {
+    if ctx.return_slot != Val.none and quiet(ctx, node, SymbolId.none) {
         into(ctx, node, ctx.return_ty, ctx.return_slot)
         if ctx.open() { ctx.out.ret_void() }
         ret
@@ -1689,10 +1699,10 @@ lower_body :: fn(module &Module, pending Pending) {
 
 mark_ident_slot :: fn(ctx &Context, node u32) {
     sym := ctx.db.get_hir_symbol(node)
-    if sym == none() { ret }
+    if sym.is_none() { ret }
     ctx.mark_need_slot(sym)
     resolved := ctx.db.resolve_sym(sym)
-    if resolved != sym and resolved != none() { ctx.mark_need_slot(resolved) }
+    if resolved != sym and resolved.is_some() { ctx.mark_need_slot(resolved) }
 }
 
 mark_place_sym :: fn(ctx &Context, node u32) {
@@ -1888,14 +1898,15 @@ lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
     target
 }
 
-lower :: fn(db &Nexus, arena &Arena, file, entry, selected u32) Program {
+lower :: fn(db &Nexus, arena &Arena, file FileId, entry, selected SymbolId) Program {
     lower_level(db, arena, file, entry, selected, opt.Level.o2, false)
 }
 
 lower_level :: fn(
     db &Nexus
     arena &Arena
-    file, entry, selected u32
+    file FileId
+    entry, selected SymbolId
     level opt.Level
     interpreted bool
 ) Program {
@@ -1908,20 +1919,21 @@ lower_level :: fn(
 lower_impl :: fn(
     db &Nexus
     arena &Arena
-    file, entry, selected u32
+    file FileId
+    entry, selected SymbolId
     level opt.Level
     interpreted bool
 ) Program {
     module := Module.new(db, arena, db.target_arch)
     module.level = level
     module.interpreted = interpreted
-    if selected != none() {
+    if selected.is_some() {
         module.air.entry = module.register(selected, db.get_fn_node(selected))
     } else {
-        if entry != none() { module.air.entry = module.register(entry, db.get_fn_node(entry)) }
+        if entry.is_some() { module.air.entry = module.register(entry, db.get_fn_node(entry)) }
         index: u32 = 0
         while index < db.sym_count() {
-            sym := index
+            sym := index as SymbolId
             index = index + 1
             if db.sym_tok_start(sym) == none() or db.resolve_sym(sym) != sym { cont }
             global := db.global_var(sym)
@@ -1966,7 +1978,7 @@ iterator_is_ref :: fn(db &Nexus, ty_id u32) bool {
     ref_sym := db.find_symbol(db.core_prelude, name_id)
     origin := db.types.nominal_origin(ty_id)
     creator := db.types.get_nominal_creator_sym(origin)
-    if ref_sym == none() {
+    if ref_sym.is_none() {
         ret false
     }
     db.resolve_sym(creator) == db.resolve_sym(ref_sym)
@@ -2162,9 +2174,9 @@ call :: fn(ctx &Context, node u32, dest Val) Val {
     callee := db.hir.lhs(node)
     sym := resolve_call(db, node, callee)
     func := db.get_fn_node(sym)
-    sig := if sym == none() { db.get_node_type(callee) } else { func_type(db, sym, func) }
+    sig := if sym.is_none() { db.get_node_type(callee) } else { func_type(db, sym, func) }
     if db.types.kind(sig) != Kind.func { storage.error(db, node, "unresolved call signature") }
-    target := if sym == none() { Symbol.none } else { ctx.module.register(sym, node) }
+    target := if sym.is_none() { Symbol.none } else { ctx.module.register(sym, node) }
     address := if target == Symbol.none { expr(ctx, callee) } else { Val.none }
     if target == Symbol.none and not ctx.open() { ret Val.none }
     if target != Symbol.none and db.hir.kind(callee) == k.member {
@@ -2238,7 +2250,7 @@ emit_call :: fn(
 }
 
 module_effect :: fn(ctx &Context, node u32) {
-    if ctx.db.module_receiver(node) != none() and not ctx.db.is_const(node) {
+    if ctx.db.module_receiver(node).is_some() and not ctx.db.is_const(node) {
         expr(ctx, node)
     }
 }

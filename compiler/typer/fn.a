@@ -1,3 +1,6 @@
+SlotId :: @import("compiler/nexus/id").SlotId
+ids :: @import("compiler/nexus/id")
+SymbolId :: ids.SymbolId
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
 fmt :: @import("std/fmt").fmt
@@ -6,13 +9,12 @@ Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 storage :: @import("compiler/air/layout")
 specialize :: @import("compiler/typer/specialize")
 signatures :: @import("./signatures")
 synth_node :: @import("compiler/typer/tyck").synth_node
 types :: @import("compiler/types")
-slot_none :: @import("compiler/unify").slot_none
 check_value :: @import("./common").check_value
 synth_type_node :: @import("./var").synth_type_node
 
@@ -28,7 +30,7 @@ constant_argument :: fn(db &Nexus, id u32) bool {
     }
     if kind == k.ident {
         sym := db.get_hir_symbol(id)
-        ret (sym != id_none()) and db.is_sym_const(db.resolve_sym(sym))
+        ret (sym.is_some()) and db.is_sym_const(db.resolve_sym(sym))
     }
     if kind == k.builtin_call {
         ret db.interner.get(db.hir.lhs(id)).eq("type_name")
@@ -68,7 +70,7 @@ synth_func :: fn(eng &Engine, id u32) {
         ret
     }
     slot := (unify_ptr).get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = (unify_ptr).new_slot(id)
     }
     params_list_id := (tbl).lhs(id)
@@ -98,7 +100,7 @@ synth_func :: fn(eng &Engine, id u32) {
                 arg_ident := (tbl).lhs(arg_id)
                 if arg_ident != hir.hir_none() {
                     arg_slot := (unify_ptr).get_slot(arg_ident)
-                    if arg_slot != slot_none() {
+                    if arg_slot != SlotId.none {
                         param_ty = (unify_ptr).resolve_type(arg_slot)
                     }
                 }
@@ -139,7 +141,7 @@ synth_func :: fn(eng &Engine, id u32) {
             arg_ident := (tbl).lhs(arg_id)
             if param_ty == types.ty_id_type() {
                 t_slot := (unify_ptr).get_slot(arg_ident)
-                if t_slot == slot_none() {
+                if t_slot == SlotId.none {
                     t_slot = (unify_ptr).new_slot(arg_ident)
                 }
                 t_infer := (&(*types_ptr)).alloc_infer(t_slot)
@@ -150,7 +152,7 @@ synth_func :: fn(eng &Engine, id u32) {
             } else {
                 if arg_ident != hir.hir_none() {
                     ident_slot := (unify_ptr).get_slot(arg_ident)
-                    if ident_slot == slot_none() {
+                    if ident_slot == SlotId.none {
                         ident_slot = (unify_ptr).new_slot(arg_ident)
                     }
                     (&(*db).unify).bind_type(&(*db).types, ident_slot, param_ty)
@@ -243,11 +245,11 @@ synth_func :: fn(eng &Engine, id u32) {
         }
     }
     sym_id := db.get_hir_symbol(id)
-    if sym_id != id_none() {
+    if sym_id.is_some() {
         sym_hir := db.get_sym_hir(sym_id)
         if (sym_hir != id_none()) and (sym_hir != id) {
             sym_slot := (&(*db).unify).get_slot(sym_hir)
-            if sym_slot == slot_none() {
+            if sym_slot == SlotId.none {
                 sym_slot = (&(*db).unify).new_slot(sym_hir)
             }
             (&(*db).unify).union(&(*db).types, sym_slot, slot)
@@ -277,7 +279,7 @@ synth_return :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     if val_id != hir.hir_none() {
         check_value(db, val_id, ret_ty)
         val_slot := (unify_ptr).get_slot(val_id)
-        if val_slot != slot_none() {
+        if val_slot != SlotId.none {
             (&(*db).unify).bind_type(&(*db).types, val_slot, ret_ty)
         }
     } else {
@@ -318,9 +320,9 @@ register_call_mono_sym :: fn(db &Nexus, id u32, callee u32, mono_func_ty u32) {
 
 unify_call_arg :: fn(eng &Engine, arg_node, expected_ty u32) {
     db := &eng.nexus
-    if db.unify.get_slot(arg_node) == slot_none() {
+    if db.unify.get_slot(arg_node) == SlotId.none {
         synth_node(eng, arg_node)
-        if db.unify.get_slot(arg_node) == slot_none() {
+        if db.unify.get_slot(arg_node) == SlotId.none {
             db.type_error(arg_node, "cannot resolve argument")
         }
     }
@@ -331,7 +333,7 @@ implicit_receiver :: fn(db &Nexus, callee u32) u32 {
     tbl := &db.hir
     if tbl.kind(callee) != hir.hir_kind.member { ret hir.hir_none() }
     base := tbl.lhs(callee)
-    if db.get_node_type(base) != types.ty_id_type() and db.module_receiver(base) == id_none() and
+    if db.get_node_type(base) != types.ty_id_type() and db.module_receiver(base).is_none() and
         db.func_has_self(db.get_fn_node(db.get_hir_symbol(callee))) {
         ret base
     }
@@ -355,7 +357,7 @@ synth_type_func_call :: fn(
     id u32
     callee u32
     callee_ty u32
-    slot u32
+    slot SlotId
     args Slice(u32)
     params Slice(u32)
 ) {
@@ -381,7 +383,7 @@ synth_type_func_call :: fn(
                 expected_p_ty = params.ptr[i]
             }
             if expected_p_ty == types.ty_id_type() {
-                if (arg_ty == types.ty_id_none()) or (arg_slot == slot_none()) {
+                if (arg_ty == types.ty_id_none()) or (arg_slot == SlotId.none) {
                     db.type_error(arg_node, "type function argument must be a type")
                     concrete_args.destroy()
                     ret
@@ -394,12 +396,12 @@ synth_type_func_call :: fn(
                 }
                 concrete_args.push(arg_ty)
             } else {
-                if (arg_slot == slot_none()) or
+                if (arg_slot == SlotId.none) or
                     (unify_ptr.resolve_type(arg_slot) == types.ty_id_none()) {
                     synth_node(eng, arg_node)
                     arg_slot = unify_ptr.get_slot(arg_node)
                 }
-                if (expected_p_ty != types.ty_id_none()) and (arg_slot != slot_none()) {
+                if (expected_p_ty != types.ty_id_none()) and (arg_slot != SlotId.none) {
                     check_value(db, arg_node, expected_p_ty)
                 }
                 if db.is_const(arg_node) {
@@ -416,15 +418,15 @@ synth_type_func_call :: fn(
             i = i + 1
         }
     }
-    callee_sym := id_none()
+    callee_sym := SymbolId.none
     if tbl.kind(callee) == hir.hir_kind.ident or tbl.kind(callee) == hir.hir_kind.member {
         sym := db.get_hir_symbol(callee)
-        if sym != id_none() {
+        if sym.is_some() {
             callee_sym = db.resolve_sym(sym)
         }
     }
-    if callee_sym == id_none() {
-        callee_sym = callee | 2147483648
+    if callee_sym.is_none() {
+        callee_sym = SymbolId.from_binding(ids.HirId.new(callee))
     }
     cached := db.find_mono_nominal(callee_sym, concrete_args.as_slice())
     if cached != types.ty_id_none() {
@@ -450,7 +452,7 @@ synth_generic_call :: fn(
     id u32
     callee u32
     callee_ty u32
-    slot u32
+    slot SlotId
     args Slice(u32)
     params Slice(u32)
 ) {
@@ -463,14 +465,14 @@ synth_generic_call :: fn(
     c_kind := tbl.kind(callee)
     if (c_kind == hir.hir_kind.ident) or (c_kind == hir.hir_kind.member) {
         sym := db.get_hir_symbol(callee)
-        if sym != id_none() {
+        if sym.is_some() {
             func_node = db.get_fn_node(sym)
         }
     } else if c_kind == hir.hir_kind.function {
         func_node = callee
     }
-    tmpl_slots := Vec(u32).new()
-    fresh_slots := Vec(u32).new()
+    tmpl_slots := Vec(SlotId).new()
+    fresh_slots := Vec(SlotId).new()
     fn_args_vec := Vec(u32).new()
     fn_args_slice: Slice(u32) = .{ ptr: null(), len: 0 }
     if func_node != id_none() {
@@ -523,7 +525,7 @@ synth_generic_call :: fn(
         if param_ty == types.ty_id_type() {
             arg_val := db.get_const_type(arg_node)
             type_slot := unify_ptr.get_slot(arg_node)
-            if arg_val == types.ty_id_none() or type_slot == slot_none() or
+            if arg_val == types.ty_id_none() or type_slot == SlotId.none or
                 unify_ptr.resolve_type(type_slot) != types.ty_id_type() {
                 db.type_error(arg_node, "generic type argument must be a type")
                 tmpl_slots.destroy()
@@ -540,7 +542,7 @@ synth_generic_call :: fn(
                 hir.hir_none()
             }
             inst_param := if has_captures and signatures.has_value_capture(db, pattern) {
-                if unify_ptr.get_slot(arg_node) == slot_none() { synth_node(eng, arg_node) }
+                if unify_ptr.get_slot(arg_node) == SlotId.none { synth_node(eng, arg_node) }
                 actual := db.get_node_type(arg_node)
                 if not matcher.shape(pattern, actual) {
                     db.type_error(
@@ -737,17 +739,17 @@ synth_call_impl :: fn(eng &Engine, id u32) {
     unify_ptr := &db.unify
     types_ptr := &db.types
     slot := unify_ptr.get_slot(id)
-    if slot == slot_none() {
+    if slot == SlotId.none {
         slot = unify_ptr.new_slot(id)
     }
     callee := tbl.lhs(id)
     callee_slot := unify_ptr.get_slot(callee)
-    if callee_slot == slot_none() {
+    if callee_slot == SlotId.none {
         synth_node(eng, callee)
         callee_slot = unify_ptr.get_slot(callee)
     }
     if db.type_failed { ret }
-    if callee_slot == slot_none() {
+    if callee_slot == SlotId.none {
         db.type_error(callee, "cannot resolve call target")
         ret
     }
@@ -791,7 +793,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         }
         if not db.type_failed {
             target := db.call_target(callee)
-            if target != id_none() { db.set_call_target(id, target) }
+            if target.is_some() { db.set_call_target(id, target) }
         }
         ret
     }

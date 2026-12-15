@@ -1,3 +1,8 @@
+ids :: @import("compiler/nexus/id")
+SlotId :: ids.SlotId
+SymbolId :: ids.SymbolId
+TypeId :: ids.TypeId
+HirId :: ids.HirId
 Arena :: @import("std/allocator").Arena
 fmt :: @import("std/fmt").fmt
 hash :: @import("std/hash")
@@ -74,16 +79,17 @@ TY_FINAL_MASK :: 3 as u8
 TypeStorage :: struct {
     kinds                      Vec(TyKind)
     flags                      Vec(u8)
-    payloads, next, extra_data Vec(u32)
-    intern                     HashMap(u32, u32)
+    payloads, extra_data Vec(u32)
+    next Vec(TypeId)
+    intern                     HashMap(u32, TypeId)
     names                      Vec(Str)
-    origin_types               HashMap(u32, u32)
+    origin_types               HashMap(u32, TypeId)
     nominal_creators           HashMap(u32, u32)
     nominal_creator_items      Vec(u32)
-    nominal_struct_node        HashMap(u32, u32)
-    dependent_funcs            HashSet(u32)
+    nominal_struct_node        HashMap(u32, HirId)
+    dependent_funcs            HashSet(TypeId)
     new :: fn() Self {
-        result: Self = .{ kinds: Vec(TyKind).new(), flags: Vec(u8).new(), payloads: Vec(u32).new(), next: Vec(u32).new(), extra_data: Vec(u32).new(), intern: HashMap(u32, u32).new(), names: Vec(Str).new(), origin_types: HashMap(u32, u32).new(), nominal_creators: HashMap(u32, u32).new(), nominal_creator_items: Vec(u32).new(), nominal_struct_node: HashMap(u32, u32).new(), dependent_funcs: HashSet(u32).new() }
+        result: Self = .{ kinds: Vec(TyKind).new(), flags: Vec(u8).new(), payloads: Vec(u32).new(), next: Vec(TypeId).new(), extra_data: Vec(u32).new(), intern: HashMap(u32, TypeId).new(), names: Vec(Str).new(), origin_types: HashMap(u32, TypeId).new(), nominal_creators: HashMap(u32, u32).new(), nominal_creator_items: Vec(u32).new(), nominal_struct_node: HashMap(u32, HirId).new(), dependent_funcs: HashSet(TypeId).new() }
         builtins: [8]TyKind = .[ TyKind.unknown, TyKind.untyped_int, TyKind.untyped_float, TyKind.bool, TyKind.type_, TyKind.unit, TyKind.never, TyKind.error ]
         builtin_flags: [8]u8 = .[ TY_HAS_INFER, TY_HAS_UNTYPED, TY_HAS_UNTYPED, 0, TY_HAS_PARAM, 0, 0, TY_HAS_INFER ]
         i: u64 = 0
@@ -141,7 +147,7 @@ TypeStorage :: struct {
         self.kinds.push(kind)
         self.flags.push(flag)
         self.payloads.push(payload)
-        self.next.push(ty_id_none())
+        self.next.push(TypeId.none)
         id
     }
 
@@ -178,7 +184,7 @@ TypeStorage :: struct {
         first := if bucket == null() {
             ty_id_none()
         } else {
-            *bucket
+            (*bucket).value()
         }
         id := first
         while id != ty_id_none() {
@@ -192,7 +198,7 @@ TypeStorage :: struct {
                     ret id
                 }
             }
-            id = self.next.get(id as u64)
+            id = self.next.get(id as u64).value()
         }
         payload := if inline {
             header.get(0)
@@ -200,8 +206,8 @@ TypeStorage :: struct {
             self.append_record(header, items)
         }
         id = self.push_flagged(kind, flag, payload)
-        self.next.set(id as u64, first)
-        self.intern.insert(h, id)
+        self.next.set(id as u64, TypeId.new(first))
+        self.intern.insert(h, TypeId.new(id))
         id
     }
 
@@ -213,8 +219,8 @@ TypeStorage :: struct {
         self.intern_type_flagged(kind, flag, Slice(u32).new(&payload, 1), Slice(u32).empty())
     }
 
-    alloc_infer :: fn(self &Self, slot u32) u32 {
-        self.get_or_insert_simple(TyKind.infer, TY_HAS_INFER, slot)
+    alloc_infer :: fn(self &Self, slot SlotId) u32 {
+        self.get_or_insert_simple(TyKind.infer, TY_HAS_INFER, slot as u32)
     }
 
     alloc_int :: fn(self &Self, width u16) u32 {
@@ -262,7 +268,7 @@ TypeStorage :: struct {
         if not generic {
             existing := self.origin_types.get(origin)
             if existing != null() {
-                ret *existing
+                ret (*existing).value()
             }
         }
         f := if base == ty_id_none() { TY_UNSEALED } else { self.type_flags(base) & TY_PROP_MASK }
@@ -271,7 +277,7 @@ TypeStorage :: struct {
         payload := self.append_record(Slice(u32).new(&header[0], 3), Slice(u32).empty())
         id := self.push_flagged(TyKind.nominal, f, payload)
         if not generic {
-            self.origin_types.insert(origin, id)
+            self.origin_types.insert(origin, TypeId.new(id))
         }
         id
     }
@@ -304,24 +310,24 @@ TypeStorage :: struct {
         self.names.get(self.extra(id, 1) as u64)
     }
 
-    record_nominal_creator :: fn(self &Self, origin u32, sym u32, args Slice(u32)) {
+    record_nominal_creator :: fn(self &Self, origin u32, sym SymbolId, args Slice(u32)) {
         if (origin & 2147483648) == 0 {
             ret
         }
         origin = origin & 2147483647
         start := self.nominal_creator_items.len as u32
-        self.nominal_creator_items.push(sym)
+        self.nominal_creator_items.push(sym as u32)
         self.nominal_creator_items.push(args.len as u32)
         self.nominal_creator_items.extend(args.ptr, args.len)
         self.nominal_creators.insert(origin, start)
     }
 
-    get_nominal_creator_sym :: fn(self &Self, origin u32) u32 {
+    get_nominal_creator_sym :: fn(self &Self, origin u32) SymbolId {
         start_ptr := self.nominal_creator_index(origin)
         if start_ptr == null() {
-            ret ty_id_none()
+            ret SymbolId.none
         }
-        self.nominal_creator_items.get(*start_ptr as u64)
+        self.nominal_creator_items.get(*start_ptr as u64) as SymbolId
     }
 
     get_nominal_creator_args :: fn(self &Self, origin u32) Slice(u32) {
@@ -346,7 +352,7 @@ TypeStorage :: struct {
             ret
         }
         origin = origin & 2147483647
-        self.nominal_struct_node.insert(origin, node)
+        self.nominal_struct_node.insert(origin, HirId.new(node))
     }
 
     get_nominal_struct_node :: fn(self &Self, origin u32) u32 {
@@ -358,7 +364,7 @@ TypeStorage :: struct {
         if node == null() {
             ret ty_id_none()
         }
-        *node
+        (*node).value()
     }
 
     alloc_record :: fn(self &Self, fields Slice(u32), flags u32) u32 {
@@ -404,14 +410,14 @@ TypeStorage :: struct {
     alloc_enum :: fn(self &Self, backing_ty u32, name Str, origin u32, variants Slice(u32)) u32 {
         existing := self.origin_types.get(origin)
         if existing != null() {
-            ret *existing
+            ret (*existing).value()
         }
         header: [4]u32 = .[ backing_ty, self.names.len as u32, origin, (variants.len / 2) as u32 ]
         self.names.push(name)
         payload := self.append_record(Slice(u32).new(&header[0], 4), variants)
         f := self.type_flags(backing_ty) & TY_PROP_MASK
         id := self.push_flagged(TyKind.enum_, f, payload)
-        self.origin_types.insert(origin, id)
+        self.origin_types.insert(origin, TypeId.new(id))
         id
     }
 
@@ -540,8 +546,8 @@ TypeStorage :: struct {
         }
     }
 
-    infer_slot :: fn(self &Self, id u32) u32 {
-        self.payload(id)
+    infer_slot :: fn(self &Self, id u32) SlotId {
+        self.payload(id) as SlotId
     }
 
     get_array_type :: fn(self &Self, id u32) u32 {
@@ -569,14 +575,14 @@ TypeStorage :: struct {
     }
 
     record_dependent_func :: fn(self &Self, func u32) {
-        self.dependent_funcs.insert(func)
+        self.dependent_funcs.insert(TypeId.new(func))
         if func < self.len() {
             self.flags.set(func as u64, self.flags.get(func as u64) | TY_FUNC_PARAM)
         }
     }
 
     is_dependent_func :: fn(self &Self, func u32) bool {
-        self.dependent_funcs.contains(func)
+        self.dependent_funcs.contains(TypeId.new(func))
     }
 
     func_has_type_param :: fn(self &Self, func u32) bool {

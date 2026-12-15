@@ -1,7 +1,8 @@
+SymbolId :: @import("compiler/nexus/id").SymbolId
 Ascii :: @import("std/ascii").Ascii
 hir :: @import("compiler/hir")
 nexus :: @import("compiler/nexus/nexus")
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
 Precedence :: @import("compiler/parser/prec").Precedence
@@ -41,7 +42,7 @@ parse_method :: fn(p &Parser, name u32, methods &Vec(u32)) {
     method_sym := p.db.alloc_local_symbol(p.file_id, name_id, name)
     p.toplv_sym = method_sym
     func := parse_expr(p, Precedence.const_def as u8)
-    p.toplv_sym = id_none()
+    p.toplv_sym = SymbolId.none
     if func == hir.hir_none() {
         p.error("expected a declaration after '::'")
     }
@@ -81,10 +82,10 @@ bind_method_owners :: fn(p &Parser, owner u32, methods &Vec(u32)) {
     methods.destroy()
 }
 
-ensure_type_node :: fn(p &Parser, node &u32, kind hir.HirExprKind, toplv u32) {
+ensure_type_node :: fn(p &Parser, node &u32, kind hir.HirExprKind, toplv SymbolId) {
     if *node == id_none() {
         *node = p.hir.push(kind, hir.hir_none(), hir.hir_none(), hir.hir_none())
-        if toplv != id_none() {
+        if toplv.is_some() {
             p.db.set_hir_symbol(*node, toplv)
         }
     }
@@ -97,13 +98,13 @@ finish_type_node :: fn(
     lhs u32
     rhs u32
     extra u32
-    toplv u32
+    toplv SymbolId
     methods &Vec(u32)
     sp nexus.Span
 ) u32 {
     if *node == id_none() {
         *node = p.hir.push(kind, lhs, rhs, extra)
-        if toplv != id_none() {
+        if toplv.is_some() {
             p.db.set_hir_symbol(*node, toplv)
         }
     } else {

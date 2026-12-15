@@ -1,6 +1,6 @@
 hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
-id_none :: @import("compiler/nexus/pool").id_none
+id_none :: @import("compiler/nexus/id").id_none
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
 Parser :: @import("./core").Parser
@@ -47,7 +47,7 @@ parse_file :: fn(parser &Parser) {
             cont
         }
         name := db.interner.intern(parser.text())
-        if db.find_local_symbol(parser.file_id, name) != id_none() {
+        if db.find_local_symbol(parser.file_id, name).is_some() {
             parser.error("duplicate declaration")
             recover_declaration(parser, token_start)
             cont
@@ -72,9 +72,9 @@ parse_file :: fn(parser &Parser) {
             db.set_sym_is_const(sym, true)
             value := db.hir.extra(root)
             if db.hir.kind(value) == hir.hir_kind.ident {
-                db.hir.set_rhs(value, sym)
+                db.hir.set_rhs(value, sym as u32)
             } else if db.hir.kind(value) == hir.hir_kind.member {
-                db.hir.set_extra(value, sym)
+                db.hir.set_extra(value, sym as u32)
             }
         }
     }
@@ -195,7 +195,7 @@ parse_splice :: fn(parser &Parser, min_bp u8) u32 {
     node := parser.hir.push(hir.hir_kind.splice, body, hir.hir_none(), hir.hir_none())
     parser.capture_splice_scope(node)
     parse_common.set_span(parser, node, span_merge(start, end))
-    if parser.toplv_sym != id_none() {
+    if parser.toplv_sym.is_some() {
         parser.db.set_hir_symbol(node, parser.toplv_sym)
     }
     node
