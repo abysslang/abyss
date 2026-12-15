@@ -1,0 +1,164 @@
+ascii :: @import("std/ascii")
+mem :: @import("std/mem")
+target :: @import("core/target")
+
+InputError :: enum u8 {
+    end_of_input
+    read_failed
+    invalid
+    out_of_range
+    out_of_memory
+    unsupported
+
+    message :: fn(self Self) Str {
+        match self {
+            end_of_input { "end of input" }
+            read_failed { "input read failed" }
+            invalid { "invalid input" }
+            out_of_range { "value out of range" }
+            out_of_memory { "out of memory" }
+            unsupported { "input type is not supported on this target" }
+        }
+    }
+}
+
+space :: fn(byte u8) bool { byte == ' ' or (byte >= 9 and byte <= 13) }
+
+trim :: fn(value Str) Str {
+    first: u64 = 0
+    end := value.len
+    while first < end and space(value.ptr[first]) { first += 1 }
+    while first < end and space(value.ptr[end - 1]) { end -= 1 }
+    if first == end { ret "" }
+    value.sub(first, end - first)
+}
+
+parse :: fn(T type, value Str) Choice(T, InputError) {
+    #parse_code(T)
+}
+
+parse_code :: fn(T type) Str {
+    info := @type_info(T)
+    match info.kind {
+        string { "Choice(T, InputError).ok(value)" }
+        bool { "parse_bool(trim(value))" }
+        int, uint {
+            if info.bits > 64 { "parse_integer(T, u128, trim(value))" } else {
+                "parse_integer(T, u64, trim(value))"
+            }
+        }
+        float {
+            if target.target_os == target.Os.wasi or target.target_os == target.Os.freestanding {
+                "Choice(T, InputError).err(InputError.unsupported)"
+            } else { "parse_float(T, trim(value))" }
+        }
+        else { `@compile_error("io.parse expects Str, bool, an integer, or a float")` }
+    }
+}
+
+parse_bool :: fn(value Str) Choice(bool, InputError) {
+    if value.eq("true") { ret Choice(bool, InputError).ok(true) }
+    if value.eq("false") { ret Choice(bool, InputError).ok(false) }
+    Choice(bool, InputError).err(InputError.invalid)
+}
+
+parse_integer :: fn(T, U type, value Str) Choice(T, InputError) {
+    Result :: Choice(T, InputError)
+    bits :: @type_info(T).bits
+    signed :: @type_info(T).kind == TypeKind.int
+    if value.len == 0 { ret Result.err(InputError.invalid) }
+    negative := value.ptr[0] == '-'
+    if negative and not signed { ret Result.err(InputError.invalid) }
+    index: u64 = if negative or value.ptr[0] == '+' { 1 } else { 0 }
+    base: U = 10
+    if value.len - index >= 2 and value.ptr[index] == '0' {
+        prefix := ascii.to_lower(value.ptr[index + 1])
+        if prefix == 'x' { base = 16 }
+        if prefix == 'o' { base = 8 }
+        if prefix == 'b' { base = 2 }
+        if base != 10 { index += 2 }
+    }
+    limit := ~(0 as U) >> ((@type_info(U).bits - bits) as U)
+    if signed { limit = (limit >> 1) + (negative as U) }
+    cutoff := limit / base
+    last := limit % base
+    magnitude: U = 0
+    digit_seen := false
+    while index < value.len {
+        byte := value.ptr[index]
+        index += 1
+        if byte == '_' and digit_seen { digit_seen = false, cont }
+        if not ascii.is_hex_digit(byte) { ret Result.err(InputError.invalid) }
+        digit := ascii.hex_digit_value(byte) as U
+        if digit >= base { ret Result.err(InputError.invalid) }
+        if magnitude > cutoff or (magnitude == cutoff and digit > last) {
+            ret Result.err(InputError.out_of_range)
+        }
+        magnitude = magnitude * base + digit
+        digit_seen = true
+    }
+    if not digit_seen { ret Result.err(InputError.invalid) }
+    if negative { magnitude = (0 as U) - magnitude }
+    Result.ok(magnitude as T)
+}
+
+strtof :: extern fn(text, end &unit) f32
+strtod :: extern fn(text, end &unit) f64
+
+scan_digits :: fn(value Str, cursor &u64) bool {
+    nonzero := false
+    while *cursor < value.len and ascii.is_digit(value.ptr[*cursor]) {
+        nonzero = nonzero or value.ptr[*cursor] != '0'
+        *cursor += 1
+    }
+    nonzero
+}
+
+float_syntax :: fn(value Str) Maybe(bool) {
+    if value.len == 0 { ret Maybe(bool).none() }
+    index: u64 = if value.ptr[0] == '-' or value.ptr[0] == '+' { 1 } else { 0 }
+    first := index
+    nonzero := scan_digits(value, &index)
+    digits := index - first
+    if index < value.len and value.ptr[index] == '.' {
+        index += 1
+        fraction := index
+        fractional_nonzero := scan_digits(value, &index)
+        nonzero = nonzero or fractional_nonzero
+        digits += index - fraction
+    }
+    if digits == 0 { ret Maybe(bool).none() }
+    if index < value.len and ascii.to_lower(value.ptr[index]) == 'e' {
+        index += 1
+        if index < value.len and (value.ptr[index] == '-' or value.ptr[index] == '+') { index += 1 }
+        exponent := index
+        scan_digits(value, &index)
+        if index == exponent { ret Maybe(bool).none() }
+    }
+    if index != value.len { ret Maybe(bool).none() }
+    Maybe(bool).some(nonzero)
+}
+
+parse_float :: fn(T type, value Str) Choice(T, InputError) {
+    Result :: Choice(T, InputError)
+    syntax := float_syntax(value)
+    if syntax.is_none() { ret Result.err(InputError.invalid) }
+    if value.len == ~(0 as u64) { ret Result.err(InputError.out_of_memory) }
+    local: [128]u8
+    heap := value.len >= 128
+    bytes := if heap { mem.malloc(value.len + 1) } else { &local[0] }
+    if bytes == null() { ret Result.err(InputError.out_of_memory) }
+    @memcpy(bytes, value.ptr, value.len)
+    bytes[value.len] = 0
+    end: &u8 = null()
+    first := bytes as &unit
+    last := &end as &unit
+    number := #(if @type_info(T).bits == 32 "strtof(first, last)" else "strtod(first, last)")
+    complete := end == bytes + value.len
+    if heap { mem.free(bytes) }
+    if not complete { ret Result.err(InputError.invalid) }
+    if (number == 0 and syntax.unwrap()) or (number != 0 and number == number * (0.5 as T)) {
+        ret Result.err(InputError.out_of_range)
+    }
+    Result.ok(number)
+}

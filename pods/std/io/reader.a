@@ -1,0 +1,125 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+sys :: @import("std/sys")
+text :: @import("./parse")
+InputError :: text.InputError
+
+capacity :: 4096
+
+Reader :: struct {
+    handle      i64
+    buffer      [capacity]u8
+    cursor, end u64
+    terminal    Maybe(InputError)
+
+    from_handle :: fn(handle i64) Self {
+        reader: Self
+        reader.handle = handle
+        reader.cursor = 0
+        reader.end = 0
+        reader.terminal = Maybe(InputError).none()
+        reader
+    }
+
+    fill :: fn(self &Self) bool {
+        if self.cursor < self.end { ret true }
+        if self.terminal.is_some() { ret false }
+        received := sys.read_handle(self.handle, &self.buffer[0], capacity)
+        if received <= 0 {
+            self.terminal = Maybe(InputError).some(
+                if received == 0 { InputError.end_of_input } else { InputError.read_failed }
+            )
+            ret false
+        }
+        self.cursor = 0
+        self.end = received as u64
+        true
+    }
+
+    read_byte :: fn(self &Self) Choice(u8, InputError) {
+        if not self.fill() { ret Choice(u8, InputError).err(self.terminal.unwrap()) }
+        byte := self.buffer[self.cursor]
+        self.cursor += 1
+        Choice(u8, InputError).ok(byte)
+    }
+
+    read_bytes :: fn(self &Self, dst Slice(u8)) Choice(u64, InputError) {
+        if dst.len == 0 { ret Choice(u64, InputError).ok(0) }
+        if not self.fill() { ret Choice(u64, InputError).err(self.terminal.unwrap()) }
+        available := self.end - self.cursor
+        size := if available < dst.len { available } else { dst.len }
+        @memcpy(dst.ptr, &self.buffer[self.cursor], size)
+        self.cursor += size
+        Choice(u64, InputError).ok(size)
+    }
+
+    take :: fn(self &Self, out &String, token bool) Choice(Str, InputError) {
+        out.len = 0
+        if token {
+            while self.fill() and text.space(self.buffer[self.cursor]) { self.cursor += 1 }
+        }
+        while self.fill() {
+            start := self.cursor
+            while self.cursor < self.end {
+                byte := self.buffer[self.cursor]
+                if (token and text.space(byte)) or (not token and byte == '\n') { break }
+                self.cursor += 1
+            }
+            size := self.cursor - start
+            if size != 0 {
+                if size > ~(0 as u64) - out.len or not out.try_reserve(out.len + size) {
+                    out.len = 0
+                    self.cursor = self.end
+                    self.terminal = Maybe(InputError).some(InputError.out_of_memory)
+                    ret Choice(Str, InputError).err(InputError.out_of_memory)
+                }
+                @memcpy(out.ptr + out.len, &self.buffer[start], size)
+                out.len += size
+            }
+            if self.cursor < self.end {
+                if not token {
+                    self.cursor += 1
+                    if out.len != 0 and out.ptr[out.len - 1] == '\r' { out.len -= 1 }
+                }
+                ret Choice(Str, InputError).ok(out.as_str())
+            }
+        }
+        failure := self.terminal.unwrap()
+        if failure == InputError.end_of_input and out.len != 0 {
+            ret Choice(Str, InputError).ok(out.as_str())
+        }
+        out.len = 0
+        Choice(Str, InputError).err(failure)
+    }
+
+    read_line_into :: fn(self &Self, out &String) Choice(Str, InputError) {
+        self.take(out, false)
+    }
+
+    read_token_into :: fn(self &Self, out &String) Choice(Str, InputError) {
+        self.take(out, true)
+    }
+
+    read_line :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
+        out := String.new(arena)
+        self.read_line_into(&out)
+    }
+
+    read_token :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
+        out := String.new(arena)
+        self.read_token_into(&out)
+    }
+
+    read_into :: fn(self &Self, T type, out &String) Choice(T, InputError) {
+        token := self.read_token_into(out)
+        if token.is_error() { ret Choice(T, InputError).err(token.val as InputError) }
+        text.parse(T, token.val as Str)
+    }
+
+    read :: fn(self &Self, T type, arena &Arena) Choice(T, InputError) {
+        out := String.new(arena)
+        self.read_into(T, &out)
+    }
+}
+
+stdin :: fn() Reader { Reader.from_handle(sys.STDIN) }

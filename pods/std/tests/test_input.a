@@ -1,0 +1,143 @@
+io :: @import("std/io")
+Arena :: @import("std/allocator").Arena
+File :: @import("std/fs").File
+String :: @import("std/string").String
+test :: @import("test")
+InputError :: io.InputError
+
+remove :: extern fn(path &unit) i32
+
+expect_error :: fn(
+    t &test.Test
+    result Choice(T: type, InputError)
+    expected InputError
+    hint Str
+) {
+    t.assert_true(result.is_error(), hint)
+    if result.is_error() { t.assert_true((result.val as InputError) == expected, hint) }
+}
+
+test_integer :: fn(t &test.Test) {
+    t.assert_eq(i8, io.parse(i8, "-128").unwrap_or(0), -128, "signed minimum")
+    t.assert_eq(i8, io.parse(i8, "+127").unwrap_or(0), 127, "signed maximum")
+    t.assert_eq(
+        i64
+        io.parse(i64, "-9223372036854775808").unwrap_or(0)
+        ((1 as u64) << 63) as i64
+        ""
+    )
+    t.assert_eq(u64, io.parse(u64, "18446744073709551615").unwrap_or(0), ~(0 as u64), "")
+    t.assert_eq(u16, io.parse(u16, " \t+0Xf_f\r\n").unwrap_or(0), 255, "hex with whitespace")
+    t.assert_eq(u8, io.parse(u8, "0b10_11").unwrap_or(0), 11, "binary")
+    t.assert_eq(i16, io.parse(i16, "-0o7_7").unwrap_or(0), -63, "signed octal")
+    t.assert_eq(i32, io.parse(i32, "00042").unwrap_or(0), 42, "leading zeros stay decimal")
+    for invalid in .[ "", " ", "+", "-", "_0", "1_", "1__2", "0x", "0x_1", "12x", "1 2", "0b2" ] {
+        expect_error(t, io.parse(i32, invalid), InputError.invalid, invalid)
+    }
+    expect_error(t, io.parse(u64, "-0"), InputError.invalid, "negative unsigned")
+    expect_error(t, io.parse(i8, "-129"), InputError.out_of_range, "underflow")
+    expect_error(t, io.parse(i8, "128"), InputError.out_of_range, "overflow")
+    expect_error(t, io.parse(u64, "18446744073709551616"), InputError.out_of_range, "")
+}
+
+test_wide :: fn(t &test.Test) {
+    max_unsigned := io.parse(u128, "340282366920938463463374607431768211455")
+    max_signed := io.parse(i128, "170141183460469231731687303715884105727")
+    min_signed := io.parse(i128, "-170141183460469231731687303715884105728")
+    t.assert_true(max_unsigned.unwrap_or(0) == ~(0 as u128), "u128 max")
+    t.assert_true(max_signed.unwrap_or(0) as u128 == ~(0 as u128) >> 1, "i128 max")
+    t.assert_true(min_signed.unwrap_or(0) as u128 == (1 as u128) << 127, "i128 min")
+    expect_error(
+        t
+        io.parse(u128, "0x100000000000000000000000000000000")
+        InputError.out_of_range
+        ""
+    )
+    expect_error(
+        t
+        io.parse(i128, "170141183460469231731687303715884105728")
+        InputError.out_of_range
+        ""
+    )
+}
+
+test_float_and_text :: fn(t &test.Test) {
+    t.assert_true(io.parse(f32, "+.125e1").unwrap_or(0.0) == 1.25, "fraction and exponent")
+    t.assert_true(io.parse(f64, " \t-15.625\r").unwrap_or(0.0) == -15.625, "trimmed number")
+    t.assert_true(io.parse(f64, "5e-324").unwrap_or(0.0) > 0, "subnormal preserved")
+    t.assert_true(io.parse(f32, "1e-45").unwrap_or(0.0) > 0, "subnormal f32 preserved")
+    t.assert_true(io.parse(f64, "-0e-999").is_success(), "literal zero")
+    t.assert_true(io.parse(f64, "1e308").is_success(), "large finite number")
+    for invalid in .[ "NaN", "-inf", "1.2.3", "1e+", ".", "0x1.2p3", "1_2.5", "1.0\0005" ] {
+        expect_error(t, io.parse(f64, invalid), InputError.invalid, invalid)
+    }
+    expect_error(t, io.parse(f64, "1e400"), InputError.out_of_range, "infinity")
+    expect_error(t, io.parse(f64, "1e-400"), InputError.out_of_range, "rounded to zero")
+    expect_error(t, io.parse(f32, "1e39"), InputError.out_of_range, "f32 infinity")
+    expect_error(t, io.parse(f32, "1e-50"), InputError.out_of_range, "f32 rounded to zero")
+    t.assert_true(io.parse(bool, " true ").unwrap_or(false), "bool true")
+    t.assert_false(io.parse(bool, "false").unwrap_or(true), "bool false")
+    expect_error(t, io.parse(bool, "True"), InputError.invalid, "case sensitive")
+    t.assert_str_eq(io.parse(Str, " \ttext ").unwrap_or(""), " \ttext ", "Str preserves whitespace")
+}
+
+test_buffered_file :: fn(t &test.Test) {
+    arena := Arena.new(1024)
+    payload := String.new(&arena)
+    for _ in range(0, 4095) { payload.push_char('a') }
+    payload.push_str("\r\n\n")
+    for _ in range(0, 9000) { payload.push_char('b') }
+    payload.push_str("\t-32 bad 42\nquit\r")
+    path := ".abyss-std-test-input"
+    wrote := File.write_string(path, payload.as_str())
+    t.assert_true(wrote, "create input fixture")
+    file := File.open_read(path)
+    t.assert_true(file.is_some(), "open input fixture")
+    if file.is_some() {
+        stream := file.unwrap()
+        input := io.Reader.from_handle(stream.handle)
+        line := input.read_line(&arena).unwrap_or("")
+        t.assert_eq(u64, line.len, 4095, "CRLF split at buffer boundary")
+        if line.len > 0 { t.assert_eq(u8, line.ptr[line.len - 1], 'a', "") }
+        scratch := String.new(&arena)
+        empty := input.read_line_into(&scratch)
+        t.assert_true(empty.is_success(), "empty line is not EOF")
+        t.assert_str_eq(empty.unwrap_or("?"), "", "")
+        token := input.read_token_into(&scratch).unwrap_or("")
+        t.assert_eq(u64, token.len, 9000, "token spans multiple refills")
+        if token.len > 0 { t.assert_eq(u8, token.ptr[token.len - 1], 'b', "") }
+        prior := scratch.ptr
+        t.assert_eq(i32, input.read_into(i32, &scratch).unwrap_or(0), -32, "")
+        expect_error(t, input.read_into(i32, &scratch), InputError.invalid, "bad token")
+        t.assert_eq(i32, input.read_into(i32, &scratch).unwrap_or(0), 42, "resume after bad token")
+        t.assert_true(scratch.ptr == prior, "scratch allocation reused")
+        t.assert_false(scratch.try_reserve(~(0 as u64)), "impossible capacity rejected")
+        t.assert_true(scratch.ptr == prior, "failed reserve preserves storage")
+        t.assert_str_eq(input.read_line_into(&scratch).unwrap_or("?"), "", "token leaves separator")
+        t.assert_str_eq(
+            input.read_line_into(&scratch).unwrap_or("?")
+            "quit\r"
+            "unterminated line"
+        )
+        expect_error(t, input.read_line_into(&scratch), InputError.end_of_input, "")
+        expect_error(t, input.read_token_into(&scratch), InputError.end_of_input, "")
+        t.assert_eq(u64, input.read_bytes(Slice(u8).empty()).unwrap_or(1), 0, "zero-length read")
+        stream.close()
+    }
+    remove(c".abyss-std-test-input" as &unit)
+    broken := io.Reader.from_handle(-1)
+    expect_error(t, broken.read_byte(), InputError.read_failed, "bad handle is not EOF")
+    expect_error(t, broken.read_line(&arena), InputError.read_failed, "read failure is retained")
+    arena.destroy()
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := test.Suite.new(&arena, "Standard input")
+    suite.add("integers", test_integer)
+    suite.add("wide integers", test_wide)
+    suite.add("floats and text", test_float_and_text)
+    suite.add("buffered file", test_buffered_file)
+    suite.run_and_exit()
+    arena.destroy()
+}
