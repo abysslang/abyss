@@ -12,7 +12,7 @@ main :: fn() {
         print(if i == 2 { "two" } else { "other" })
     }
 
-    for n in Range.new(0, 3) {
+    for n in range(0, 3) {
         print(n)
     }
 
@@ -155,7 +155,7 @@ All paths that leave the loop with a result must agree on the type. A bare `brea
 
 ## 3. `for` Loops
 
-`for` iterates any value that provides a `next()` method or an `iter()` method. Arrays, slices, `Range`, and the standard collections all work:
+`for` iterates any value that provides a `next()` method or an `iter()` method. Arrays, slices, integer ranges, and the standard collections all work:
 
 ```abyss
 main :: fn() {
@@ -164,7 +164,7 @@ main :: fn() {
         print(value)
     }
 
-    for n in Range.new(0, 4) {
+    for n in range(0, 4) {
         print(n)
     }
 
@@ -238,17 +238,31 @@ main :: fn() {
 
 ### Several Iterators at Once
 
-One `for` can drive several iterators. Each loop variable pairs with one source, and the counts must match:
+One `for` can drive several iterators. Each binding pattern pairs with one source, and the counts must match:
 
 ```abyss
 main :: fn() {
-    for a, b in Range.new(0, 3), Range.new(10, 13) {
+    for a, b in range(0, 3), range(10, 13) {
         print(a + b)
     }
 }
 ```
 
-The loop ends when any iterator is exhausted. It does not rely on `len()`; the iterator protocol decides when iteration is complete.
+The loop ends when any iterator is exhausted. It does not rely on `len()`; the iterator protocol decides when iteration is complete. `range(first, end)` takes its element type from `first`, includes `first`, and excludes `end`. Equal or reversed bounds yield no values. `Range.new` remains available for `i32` bounds.
+
+Use `count()` with another iterator for a zero-based `u64` index. Use `count_as(T)` to choose a different integer type. Counters do not exhaust and wrap at their type's limit, so pair them with a finite source or use `break`.
+
+When a source yields a tuple, bind its elements with a parenthesized pattern. Patterns can nest and use `_` to discard a value:
+
+```abyss
+main :: fn() {
+    entries := .[.("first", 42), .("second", 99)]
+    for index, (name, _) in count(), entries {
+        print(index)
+        print(name)
+    }
+}
+```
 
 ## 4. `match`
 

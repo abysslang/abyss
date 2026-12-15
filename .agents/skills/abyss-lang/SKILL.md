@@ -45,7 +45,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
-     - From `core/prelude`: `Maybe`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `Range`, `Choice`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
+     - From `core/prelude`: `Maybe`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Choice`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
      - From `std/prelude`: `Vec`, `HashSet`, `HashMap`, `Worklist`, `print`, `printf`.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
@@ -63,6 +63,8 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 7. **Iterators, `for` Loops, and DOP Design:**
    - Prefer custom iterators combined with `for item in collection` loops over manual index-based `while` loops wherever applicable.
+   - Use `range(first, end)` for half-open integer ranges with the type inferred from `first`. Use `for index, value in count(), items` for zero-based `u64` indices, or `count_as(T)` for another integer type. Counters wrap and keep yielding; a finite partner or `break` ends the loop.
+   - Use `for (key, value) in entries` to destructure tuple items. Patterns support nesting, singletons such as `(value,)`, and `_` discards. In a lockstep loop, each top-level pattern consumes one source.
    - `for` adapts sources through the prelude's `iter` or `iter_ref`. Use `for value in array` for values and `for ptr in &array` for element pointers. For explicit adapters use `iter(&value)`, `iter_ref(&value)`, or `as_slice(&value)`; these borrow arrays or delegate to a nominal type's method. Use `array_len(array)` for its fixed length. Borrowed views must not outlive their storage.
    - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A literal return-type splice in a function with signature captures is evaluated when those captures are concrete.
    - Embrace Data-Oriented Programming (DOP) principles: keep data structures contiguous and flat, separate data from transformation, and prioritize speed, beauty, and conciseness.
