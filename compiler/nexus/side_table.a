@@ -1,0 +1,31 @@
+id_limit :: @import("./id").id_limit
+
+SideTable :: fn(Key, Value type) type {
+    struct {
+        data Vec(Value)
+
+        new :: fn() Self { .{ data: Vec(Value).new() } }
+
+        destroy :: fn(self &Self) { self.data.destroy() }
+
+        contains :: fn(self &Self, key Key) bool { key as u64 < self.data.len }
+
+        get :: fn(self &Self, key Key) Value { self.data.ptr[key as u64] }
+
+        get_or :: fn(self &Self, key Key, fallback Value) Value {
+            index := key as u64
+            if index < self.data.len { self.data.ptr[index] } else { fallback }
+        }
+
+        set :: fn(self &Self, key Key, value, fallback Value) {
+            index := key as u64
+            if index >= self.data.len {
+                if index >= id_limit as u64 { @trap() }
+                self.data.reserve(index + 1 - self.data.len)
+                for gap in range(self.data.len, index) { self.data.ptr[gap] = fallback }
+                self.data.len = index + 1
+            }
+            self.data.ptr[index] = value
+        }
+    }
+}
