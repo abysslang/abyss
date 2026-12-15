@@ -312,6 +312,7 @@ Module :: struct {
         result := db.types.func_return(signature)
         external := db.is_extern_fn(func) and db.hir.extra(func) == none()
         args := db.types.func_params(signature)
+        template := template_params(db, real)
         need := args.len + (if storage.aggregate(db, result) { 1 as u64 } else { 0 as u64 })
         name := if db.is_extern_fn(func) { db.extern_link_name(real, func) } else {
             db.sym_name(real)
@@ -325,7 +326,7 @@ Module :: struct {
             position: u64 = 0
             while position < args.len {
                 ty := args.get(position)
-                if runtime_arg(db, func, position, ty) {
+                if runtime_arg(db, template, func, position, ty) {
                     heap_params.push(storage.scalar(db, ty, func))
                 }
                 position = position + 1
@@ -343,7 +344,7 @@ Module :: struct {
             position: u64 = 0
             while position < args.len {
                 ty := args.get(position)
-                if runtime_arg(db, func, position, ty) {
+                if runtime_arg(db, template, func, position, ty) {
                     stack_params[param_count] = storage.scalar(db, ty, func)
                     param_count = param_count + 1
                 }
@@ -415,16 +416,22 @@ items :: fn(db &Nexus, list u32) Slice(u32) {
     db.get_list(list)
 }
 
-runtime_arg :: fn(db &Nexus, func u32, position u64, ty u32) bool {
+template_params :: fn(db &Nexus, sym SymbolId) Slice(u32) {
+    template := db.mono_template(sym)
+    if db.types.kind(template) == Kind.func { db.types.func_params(template) } else {
+        Slice(u32).empty()
+    }
+}
+
+runtime_arg :: fn(db &Nexus, template Slice(u32), func u32, position u64, ty u32) bool {
     if ty == types.ty_id_type() { ret false }
+    if position < template.len and template.get(position) == types.ty_id_type() { ret false }
     if func == none() { ret true }
     args := items(db, db.hir.lhs(func))
     if position >= args.len { ret true }
     arg := args.get(position)
     annotation := db.hir.rhs(arg)
-    if db.hir.extra(arg) == 1 or db.get_const_type(annotation) == types.ty_id_type() { ret false }
-    annotation == none() or db.hir.kind(annotation) != k.ident or
-        not db.interner.get(db.hir.lhs(annotation)).eq("type")
+    db.hir.extra(arg) != 1 and db.get_const_type(annotation) != types.ty_id_type()
 }
 
 Context :: struct {
@@ -1828,11 +1835,12 @@ lower_body_impl :: fn(module &Module, pending Pending) {
     mark_addressed(&ctx, body)
     args := items(db, db.hir.lhs(node))
     params := db.types.func_params(sig)
+    template := template_params(db, sym)
     pos: u64 = 0
     while pos < args.len and pos < params.len {
         arg := args.get(pos)
         ty := params.get(pos)
-        if runtime_arg(db, node, pos, ty) {
+        if runtime_arg(db, template, node, pos, ty) {
             name := db.hir.lhs(arg)
             if name != none() { ctx.local(name, ty, ctx.out.parameter(entry, index)) }
             index = index + 1

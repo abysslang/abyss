@@ -16,6 +16,7 @@ LocalCache :: @import("pods/keel/opt/pipeline").LocalCache
 MonoFunc :: struct {
     orig_sym ids.SymbolId
     mono_ty  ids.TypeId
+    template ids.TypeId
     owner    ids.TypeId
     mono_sym ids.SymbolId
     previous ids.MonoId
@@ -1325,6 +1326,7 @@ Nexus :: struct {
     specialize_target :: fn(self &Self, site, callee, mono_ty u32) {
         orig_sym := self.resolve_sym(self.get_hir_symbol(callee))
         if orig_sym.is_none() or mono_ty == type_defs.ty_id_none() { ret }
+        template := self.get_node_type(callee) as ids.TypeId
         owner := self.mono_owner(callee, orig_sym)
         func := self.get_fn_node(orig_sym)
         parent := self.hir.body.scope(func)
@@ -1334,20 +1336,25 @@ Nexus :: struct {
         index := previous
         while index.is_some() {
             f := self.mono_funcs.ptr_at(index as u64)
-            if f.mono_ty == ids.TypeId.new(mono_ty) and f.owner == ids.TypeId.new(owner) and
+            if f.mono_ty == ids.TypeId.new(mono_ty) and f.template == template and
+                f.owner == ids.TypeId.new(owner) and
                 f.parent == parent {
                 self.set_call_target(site, f.mono_sym)
                 ret
             }
             index = f.previous
         }
-        self.set_call_target(site, self.alloc_mono_sym(orig_sym, mono_ty, owner, previous, parent))
+        self.set_call_target(
+            site
+            self.alloc_mono_sym(orig_sym, mono_ty, owner, template, previous, parent)
+        )
     }
 
     alloc_mono_sym :: fn(
         self &Self
         orig_sym ids.SymbolId
         mono_ty, owner u32
+        template ids.TypeId
         previous ids.MonoId
         parent &ir.TypedBody
     ) ids.SymbolId {
@@ -1382,6 +1389,7 @@ Nexus :: struct {
             .{
                 orig_sym: orig_sym
                 mono_ty: ids.TypeId.new(mono_ty)
+                template: template
                 owner: ids.TypeId.new(owner)
                 mono_sym: sym_id
                 previous: previous
@@ -1409,6 +1417,12 @@ Nexus :: struct {
             ret type_defs.ty_id_none()
         }
         self.mono_funcs.get(idx as u64).mono_ty.value()
+    }
+
+    mono_template :: fn(self &Self, sym ids.SymbolId) u32 {
+        idx := self.mono_index(sym)
+        if idx.is_none() { ret type_defs.ty_id_none() }
+        self.mono_funcs.get(idx as u64).template.value()
     }
 
     mono_context :: fn(self &Self, sym ids.SymbolId) u32 {
