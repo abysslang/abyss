@@ -19,6 +19,7 @@ WriteFile :: extern fn(handle, buf &u8, count u32, sent &u32, overlapped &u8) i3
 CloseHandle :: extern fn(handle &u8) i32
 SetFilePointerEx :: extern fn(handle &u8, offset i64, position &i64, whence u32) i32
 GetStdHandle :: extern fn(kind u32) &u8
+GetLastError :: extern fn() u32
 FindFirstFileA :: extern fn(pattern &u8, entry &FindData) &u8
 FindNextFileA :: extern fn(handle &u8, entry &FindData) i32
 FindClose :: extern fn(handle &u8) i32
@@ -27,6 +28,8 @@ GetFileAttributesA :: extern fn(path &u8) u32
 GetEnvironmentVariableA :: extern fn(name, buffer &u8, size u32) u32
 ExitProcess :: extern fn(status u32)
 errno_location :: extern "_errno" fn() &i32
+ERROR_HANDLE_EOF :: 38
+ERROR_BROKEN_PIPE :: 109
 
 last_error :: fn() i32 { *errno_location() }
 
@@ -46,7 +49,11 @@ os_handle :: fn(handle i64) &u8 {
 read_handle :: fn(handle i64, buf &u8, count u64) i64 {
     received: u32 = 0
     size := if count > 0xffffffff { 0xffffffff as u32 } else { count as u32 }
-    if ReadFile(os_handle(handle), buf, size, &received, 0 as &u8) == 0 { ret -1 }
+    if ReadFile(os_handle(handle), buf, size, &received, null()) == 0 {
+        code := GetLastError()
+        if code == ERROR_HANDLE_EOF or code == ERROR_BROKEN_PIPE { ret 0 }
+        ret -1
+    }
     received as i64
 }
 
@@ -143,6 +150,7 @@ host_call :: fn(name Str, args &u64) Maybe(u64) {
     if name.eq("WriteFile") { ret Maybe(u64).some(WriteFile(args[0] as &u8, args[1] as &u8, args[2] as u32, args[3] as &u32, args[4] as &u8) as u64) }
     if name.eq("CloseHandle") { ret Maybe(u64).some(CloseHandle(args[0] as &u8) as u64) }
     if name.eq("SetFilePointerEx") { ret Maybe(u64).some(SetFilePointerEx(args[0] as &u8, args[1] as i64, args[2] as &i64, args[3] as u32) as u64) }
+    if name.eq("GetLastError") { ret Maybe(u64).some(GetLastError() as u64) }
     if name.eq("GetStdHandle") { ret Maybe(u64).some(GetStdHandle(args[0] as u32) as u64) }
     if name.eq("FindFirstFileA") { ret Maybe(u64).some(FindFirstFileA(args[0] as &u8, args[1] as &FindData) as u64) }
     if name.eq("FindNextFileA") { ret Maybe(u64).some(FindNextFileA(args[0] as &u8, args[1] as &FindData) as u64) }
