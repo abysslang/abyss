@@ -510,19 +510,17 @@ CstParser :: struct {
         for_node := cst_new(self.arena, CstKind.for_expr, Str.empty())
 
         vars_node := cst_new(self.arena, CstKind.ident, Str.empty())
-        first_var := self.bump()
-        vars_node.add_child(cst_leaf(self.arena, CstKind.ident, first_var.text))
-
-        while self.peek_trivia_free(0).kind != TokenKind.kw_in and not self.is_eof() {
-            self.list_separator(TokenKind.kw_in)
-            if self.failed { ret for_node }
+        while not self.is_eof() {
             self.skip_ws_and_nl()
-            token := self.bump()
-            if token.kind != TokenKind.ident {
+            kind := self.peek()
+            if kind == TokenKind.kw_in { break }
+            if kind != TokenKind.ident and kind != TokenKind.o_paren {
                 self.failed = true
                 ret for_node
             }
-            vars_node.add_child(cst_leaf(self.arena, CstKind.ident, token.text))
+            vars_node.add_child(self.parse_prefix(0))
+            self.list_separator(TokenKind.kw_in)
+            if self.failed { ret for_node }
         }
 
         self.consume_if(TokenKind.comma)
