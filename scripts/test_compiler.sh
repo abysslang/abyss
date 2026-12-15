@@ -234,6 +234,8 @@ while IFS= read -r TEST_FILE; do
     else
         C_OUT="${CASE_DIR}/out.c"
         C_LOG="${CASE_DIR}/c_compile.log"
+        INPUT="${TEST_FILE%.a}.in"
+        if [[ ! -f "${INPUT}" ]]; then INPUT=/dev/null; fi
         if ! timeout 30s "${COMPILER}" b "${TEST_FILE}" "${C_OUT}" > "${C_LOG}" 2>&1; then
             printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[C] Abyss compilation error${RESET}\n" "${TEST_NAME}"
             cat "${C_LOG}"
@@ -251,7 +253,7 @@ while IFS= read -r TEST_FILE; do
             FAILED=$((FAILED + 1))
             continue
         fi
-        if ! timeout 5s "${CASE_DIR}/c_program" > "${CASE_DIR}/c_actual.out" 2> "${CASE_DIR}/c_runtime.log"; then
+        if ! timeout 5s "${CASE_DIR}/c_program" < "${INPUT}" > "${CASE_DIR}/c_actual.out" 2> "${CASE_DIR}/c_runtime.log"; then
             printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[C] runtime error${RESET}\n" "${TEST_NAME}"
             cat "${CASE_DIR}/c_runtime.log"
             FAILED=$((FAILED + 1))
@@ -271,7 +273,7 @@ while IFS= read -r TEST_FILE; do
 
         VM_OUT="${CASE_DIR}/vm_actual.out"
         VM_LOG="${CASE_DIR}/vm_runtime.log"
-        if ! timeout 10s "${COMPILER}" r "${TEST_FILE}" > "${VM_OUT}" 2> "${VM_LOG}"; then
+        if ! timeout 10s "${COMPILER}" r "${TEST_FILE}" < "${INPUT}" > "${VM_OUT}" 2> "${VM_LOG}"; then
             printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[VM] execution failed${RESET}\n" "${TEST_NAME}"
             cat "${VM_LOG}"
             FAILED=$((FAILED + 1))
@@ -295,7 +297,7 @@ while IFS= read -r TEST_FILE; do
             if ! {
                 timeout 30s "${COMPILER}" b --emit-obj --hosted "${TEST_FILE}" "${CASE_DIR}/out.o" &&
                 bash "${ROOT_DIR}/scripts/link_object.sh" "${CASE_DIR}/out.o" -o "${CASE_DIR}/object_program" &&
-                timeout 5s "${CASE_DIR}/object_program" > "${OBJECT_OUT}" &&
+                timeout 5s "${CASE_DIR}/object_program" < "${INPUT}" > "${OBJECT_OUT}" &&
                 diff --strip-trailing-cr -u "${TEST_FILE%.a}.out" "${OBJECT_OUT}"
             } > "${OBJECT_LOG}" 2>&1; then
                 printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[ELF] compile, link, or execution failed${RESET}\n" "${TEST_NAME}"
@@ -308,7 +310,7 @@ while IFS= read -r TEST_FILE; do
             for level in "${JIT_LEVELS[@]}"; do
                 JIT_OUT="${CASE_DIR}/jit_${level#-}.out"
                 JIT_LOG="${CASE_DIR}/jit_${level#-}.log"
-                if ! jit_run "${COMPILER}" "${level}" "${TEST_FILE}" > "${JIT_OUT}" 2> "${JIT_LOG}" ||
+                if ! jit_run "${COMPILER}" "${level}" "${TEST_FILE}" < "${INPUT}" > "${JIT_OUT}" 2> "${JIT_LOG}" ||
                     ! diff --strip-trailing-cr -u "${TEST_FILE%.a}.out" "${JIT_OUT}" >> "${JIT_LOG}"; then
                     printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[JIT %s] execution or output mismatch${RESET}\n" "${TEST_NAME}" "${level}"
                     cat "${JIT_LOG}" "${JIT_OUT}"
