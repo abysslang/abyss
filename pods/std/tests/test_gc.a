@@ -10,11 +10,24 @@ assert_false :: @import("test").assert_false
 assert_true :: @import("test").assert_true
 
 global_ref: u64 = 0
+finalized_sum: u64 = 0
 
 Holder :: struct {
     first  &u8
     second &u8
     tag    u64
+}
+
+PlainData :: struct {
+    a u64
+    b [4]u32
+    c bool
+}
+
+Node :: struct {
+    next  &Node
+    other &Node
+    value u64
 }
 
 mix64 :: fn(v u64) u64 {
@@ -59,38 +72,10 @@ check_global_hash :: fn(arena &Arena, target_hash u64, depth i32) bool {
 
 scrub_stack :: fn(depth i32) u64 {
     pad: [32]u64 = .[
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
-        0
+        0, 0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0, 0
     ]
     n := gc.read_roots(Slice(u64).new(&pad[0], 0))
     if depth <= 0 { ret pad[0] + n }
@@ -152,12 +137,144 @@ test_gc_buffer_edges :: fn(t &Test) {
     t.assert_eq(u64, buf[3], 0x99aabbccddeeff00, "")
 }
 
+test_gc_atomic_detection :: fn(t &Test) {
+    t.assert_true(gc.is_atomic(u64), "")
+    t.assert_true(gc.is_atomic([16]u8), "")
+    t.assert_true(gc.is_atomic(PlainData), "")
+    t.assert_false(gc.is_atomic(&u8), "")
+    t.assert_false(gc.is_atomic(Str), "")
+    t.assert_false(gc.is_atomic(Holder), "")
+    t.assert_false(gc.is_atomic(Node), "")
+}
+
+allocate_unreachable_cycle :: fn(heap &gc.Heap) {
+    a := heap.create(Node)
+    b := heap.create(Node)
+    a.value = 101
+    b.value = 202
+    a.next = b
+    b.next = a
+}
+
+make_live_graph :: fn(heap &gc.Heap) &Node {
+    root := heap.create(Node)
+    child := heap.create(Node)
+    leaf := heap.create(Node)
+    root.value = 10
+    child.value = 20
+    leaf.value = 30
+    root.next = child
+    child.other = leaf
+    leaf.next = root
+    allocate_unreachable_cycle(heap)
+    root
+}
+
+test_gc_cycle_and_transitive_reachability :: fn(t &Test) {
+    heap := gc.Heap.with_threshold(1048576)
+    live := make_live_graph(&heap)
+    _ := scrub_stack(12)
+    t.assert_eq(u64, heap.stats().live_objects, 5, "")
+    freed := heap.collect()
+    t.assert_eq(u64, freed, 2, "")
+    t.assert_eq(u64, heap.stats().live_objects, 3, "")
+    t.assert_eq(u64, live.value, 10, "")
+    t.assert_eq(u64, live.next.value, 20, "")
+    t.assert_eq(u64, live.next.other.value, 30, "")
+    t.assert_eq(u64, live.next.other.next.value, 10, "")
+    heap.destroy()
+}
+
+make_middle_slice :: fn(heap &gc.Heap) Slice(u64) {
+    full := heap.alloc_slice(u64, 16)
+    i: u64 = 0
+    while i < full.len {
+        *(full.ptr + i) = (i + 1) * 100
+        i = i + 1
+    }
+    full.sub(6, 4)
+}
+
+test_gc_interior_pointer_keeps_slice_alive :: fn(t &Test) {
+    heap := gc.Heap.with_threshold(1048576)
+    sub := make_middle_slice(&heap)
+    _ := scrub_stack(12)
+    freed := heap.collect()
+    t.assert_eq(u64, freed, 0, "")
+    t.assert_true(heap.contains(sub.ptr as &u8), "")
+    t.assert_eq(u64, heap.size_of(sub.ptr as &u8), 16 * @sizeof(u64), "")
+    t.assert_eq(u64, sub.get(0), 700, "")
+    t.assert_eq(u64, sub.get(3), 1000, "")
+    heap.destroy()
+}
+
+record_finalizer :: fn(raw &u8) {
+    val := *(raw as &u64)
+    finalized_sum = finalized_sum + val
+}
+
+spawn_finalized_and_pinned :: fn(heap &gc.Heap) u64 {
+    dead := heap.alloc_finalized(@sizeof(u64), record_finalizer) as &u64
+    *dead = 37
+    pinned := heap.alloc_finalized(@sizeof(u64), record_finalizer) as &u64
+    *pinned = 63
+    _ := heap.pin(pinned as &u8)
+    mix64(pinned as u64)
+}
+
+find_pinned_by_hash :: fn(ptr &u8, expected_hash u64) bool {
+    mix64(ptr as u64) == expected_hash
+}
+
+test_gc_pin_and_finalizer :: fn(t &Test) {
+    finalized_sum = 0
+    heap := gc.Heap.with_threshold(1048576)
+    pinned_hash := spawn_finalized_and_pinned(&heap)
+    _ := scrub_stack(12)
+    freed := heap.collect()
+    t.assert_eq(u64, freed, 1, "")
+    t.assert_eq(u64, finalized_sum, 37, "")
+    t.assert_eq(u64, heap.stats().pinned_objects, 1, "")
+    t.assert_eq(u64, heap.stats().live_objects, 1, "")
+    t.assert_true(pinned_hash != 0, "")
+    heap.destroy()
+    t.assert_eq(u64, finalized_sum, 100, "")
+}
+
+allocate_temp_batch :: fn(heap &gc.Heap, idx u64) {
+    s := heap.alloc_slice(u8, 512)
+    if s.len > 0 {
+        *s.ptr = (idx & 255) as u8
+    }
+}
+
+test_gc_auto_collection_under_pressure :: fn(t &Test) {
+    heap := gc.Heap.with_threshold(4096)
+    anchor := heap.dupe_str("persistent-gc-string")
+    i: u64 = 0
+    while i < 64 {
+        allocate_temp_batch(&heap, i)
+        i = i + 1
+    }
+    _ := scrub_stack(8)
+    st := heap.stats()
+    t.assert_true(st.collections > 0, "")
+    t.assert_true(st.total_freed_objects > 0, "")
+    t.assert_true(anchor.eq("persistent-gc-string"), "")
+    heap.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
-    suite := Suite.new(&arena, "Std GC Root Scanning Suite")
+    suite := Suite.new(&arena, "Std GC Suite")
     suite.add("gc_global_roots", test_gc_global_roots)
     suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
     suite.add("gc_buffer_edges", test_gc_buffer_edges)
+    suite.add("gc_atomic_detection", test_gc_atomic_detection)
+    suite.add("gc_cycle_and_transitive_reachability", test_gc_cycle_and_transitive_reachability)
+    suite.add("gc_interior_pointer_keeps_slice_alive", test_gc_interior_pointer_keeps_slice_alive)
+    suite.add("gc_pin_and_finalizer", test_gc_pin_and_finalizer)
+    suite.add("gc_auto_collection_under_pressure", test_gc_auto_collection_under_pressure)
     suite.run_and_exit()
     arena.destroy()
 }
