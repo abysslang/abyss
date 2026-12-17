@@ -43,6 +43,7 @@ TyKind :: @import("compiler/types").TyKind
 
 Program :: @import("pods/keel").Program
 SetArgs :: &fn(i32, &&u8)
+SetStackBottom :: &fn(u64)
 Initialize :: &fn()
 Entry :: &fn() i32
 
@@ -88,6 +89,7 @@ run_jit :: fn(arena &Arena, program &Program, has_result bool) i32 {
     }
     executable := result.code.unwrap()
     set_args := executable.lookup(&image, "abyss_process_set_args")
+    set_bottom := executable.lookup(&image, "abyss_gc_set_stack_bottom")
     init := executable.address(&image, image.initializer)
     entry := executable.address(&image, image.entry)
     image.destroy()
@@ -96,6 +98,11 @@ run_jit :: fn(arena &Arena, program &Program, has_result bool) i32 {
     if set_args != 0 {
         call := jit.function(SetArgs, set_args as &u8)
         call(Env.args_len(), env.abyss_process_args())
+    }
+    anchor: u64 = 0
+    if set_bottom != 0 {
+        call := jit.function(SetStackBottom, set_bottom as &u8)
+        call(&anchor as u64)
     }
     if init != 0 {
         call := jit.function(Initialize, init as &u8)

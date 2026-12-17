@@ -234,6 +234,96 @@ process_symbol :: fn(name Str) bool {
         name.eq("abyss_process_set_args")
 }
 
+uses_gc_roots :: fn(air &program.Program) bool {
+    for decl in air.declarations.iter() {
+        if decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots") { ret true }
+    }
+    false
+}
+
+emit_gc_runtime :: fn(out &String, air &program.Program, hosted bool) {
+    if hosted {
+        out.push_str(
+            `#ifdef __TINYC__
+#define ABYSS_GC_NOINLINE
+#define ABYSS_GC_NOASAN
+#else
+#define ABYSS_GC_NOINLINE __attribute__((noinline))
+#if defined(__SANITIZE_ADDRESS__)
+#define ABYSS_GC_NOASAN __attribute__((no_sanitize("address")))
+#elif defined(__has_attribute)
+#if __has_attribute(no_sanitize)
+#define ABYSS_GC_NOASAN __attribute__((no_sanitize("address")))
+#else
+#define ABYSS_GC_NOASAN
+#endif
+#else
+#define ABYSS_GC_NOASAN
+#endif
+#endif
+static uintptr_t abyss_gc_stack_bottom = 0;
+`
+        )
+    } else {
+        out.push_str("#define ABYSS_GC_NOINLINE\n#define ABYSS_GC_NOASAN\n")
+    }
+    out.push_str(
+        `static void abyss_gc_emit_root(uint64_t *out, uint64_t cap, uint64_t *total, uint64_t word) {
+    uint64_t pos = *total;
+    *total = pos + 1;
+    if (out != (uint64_t *)0 && pos < cap) { out[pos] = word; }
+}
+static ABYSS_GC_NOASAN void abyss_gc_scan_range(uint64_t *out, uint64_t cap, uint64_t *total, const void *base, size_t size) {
+    const unsigned char *p = (const unsigned char *)base;
+    size_t off = 0;
+    while (off < size) {
+        uint64_t word = 0;
+        size_t chunk = size - off;
+        if (chunk > sizeof(uint64_t)) { chunk = sizeof(uint64_t); }
+        keel_scalar(&word, p + off, chunk);
+        abyss_gc_emit_root(out, cap, total, word);
+        off += sizeof(uint64_t);
+    }
+}
+static ABYSS_GC_NOINLINE ABYSS_GC_NOASAN uint64_t abyss_gc_read_roots(uint64_t *out, uint64_t cap) {
+    uint64_t total = 0;
+`
+    )
+    if hosted {
+        out.push_str(
+            `    jmp_buf env;
+    memset(&env, 0, sizeof(env));
+    setjmp(env);
+    abyss_gc_scan_range(out, cap, &total, &env, sizeof(env));
+    volatile uint64_t sp_anchor = 0;
+    uintptr_t lo = (uintptr_t)&sp_anchor;
+    uintptr_t hi = abyss_gc_stack_bottom;
+    if (hi != 0) {
+        if (lo > hi) { uintptr_t tmp = lo; lo = hi; hi = tmp; }
+        lo &= ~(uintptr_t)(sizeof(uint64_t) - 1);
+        hi = (hi + sizeof(uint64_t) - 1) & ~(uintptr_t)(sizeof(uint64_t) - 1);
+        if (hi > lo) { abyss_gc_scan_range(out, cap, &total, (const void *)lo, (size_t)(hi - lo)); }
+    }
+`
+        )
+    } else {
+        out.push_str(
+            `    volatile uint64_t sp_anchor = 0;
+    abyss_gc_scan_range(out, cap, &total, (const void *)&sp_anchor, sizeof(sp_anchor));
+`
+        )
+    }
+    index: u32 = 0
+    for decl in air.declarations.iter() {
+        index = index + 1
+        if decl.kind != program.Kind.global { cont }
+        out.append("    abyss_gc_scan_range(out, cap, &total, (const void *)&k_").append_u32(
+            index
+        ).append(", sizeof(k_").append_u32(index).push_str("));\n")
+    }
+    out.push_str("    return total;\n}\n")
+}
+
 libc_symbol :: fn(name Str) bool {
     for symbol in .[
         "puts"
@@ -719,6 +809,7 @@ void abort(void) __attribute__((noreturn));
 `
     )
     hosted := os != Os.wasi and os != Os.freestanding
+    has_gc := uses_gc_roots(air)
     if hosted {
         out.push_str(
             `#include <stdio.h>
@@ -733,6 +824,7 @@ void abort(void) __attribute__((noreturn));
 #endif
 `
         )
+        if has_gc { out.push_str("#include <setjmp.h>\n") }
     } else {
         out.push_str(
             `#define keel_scalar keel_copy
@@ -782,6 +874,9 @@ static void keel_zero(void *dest, size_t n) {
                 if decl.abi_signature == 0 or decl.header.len != 0 { cont }
                 if (hosted or os == Os.wasi) and decl.kind == program.Kind.external and
                     libc_symbol(decl.name) { cont }
+                if decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots") {
+                    cont
+                }
                 if os == Os.wasi and
                     (
                         decl.name.eq("__builtin_wasm_memory_size") or
@@ -839,6 +934,7 @@ static void keel_zero(void *dest, size_t n) {
             }
         }
     }
+    if has_gc { emit_gc_runtime(&out, air, hosted) }
     index = 0
     for decl in air.declarations.iter() {
         index = index + 1
@@ -882,6 +978,11 @@ static void keel_zero(void *dest, size_t n) {
         }
         if os != Os.wasi {
             out.push_str("abyss_process_set_args(argc, (uint8_t **)argv); ")
+        }
+        if has_gc and hosted {
+            out.push_str(
+                "volatile uintptr_t abyss_gc_anchor = 0; abyss_gc_stack_bottom = (uintptr_t)&abyss_gc_anchor; "
+            )
         }
         has_result := air.get(air.entry).result != Ty.void_
         if has_result { out.push_str("return ") }

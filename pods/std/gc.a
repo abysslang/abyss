@@ -1,0 +1,22 @@
+Arena :: @import("./allocator").Arena
+
+abyss_gc_read_roots :: extern fn(out &u64, cap u64) u64
+
+root_count :: fn() u64 {
+    abyss_gc_read_roots(0 as &u64, 0)
+}
+
+read_roots :: fn(buf Slice(u64)) u64 {
+    abyss_gc_read_roots(buf.ptr, buf.len)
+}
+
+collect_roots :: fn(arena &Arena) Slice(u64) {
+    count := root_count()
+    cap := count + 32
+    raw := arena.alloc(cap * @sizeof(u64))
+    if raw == 0 as &u8 { ret Slice(u64).empty() }
+    ptr := raw as &u64
+    found := abyss_gc_read_roots(ptr, cap)
+    written := if found < cap { found } else { cap }
+    Slice(u64).new(ptr, written)
+}

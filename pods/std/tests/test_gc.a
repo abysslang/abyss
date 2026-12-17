@@ -1,0 +1,163 @@
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+gc :: @import("std/gc")
+mem :: @import("std/mem")
+
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+assert_eq :: @import("test").assert_eq
+assert_false :: @import("test").assert_false
+assert_true :: @import("test").assert_true
+
+global_ref: u64 = 0
+
+Holder :: struct {
+    first  &u8
+    second &u8
+    tag    u64
+}
+
+mix64 :: fn(v u64) u64 {
+    x := v ^ (v >> 33)
+    x = x * 0xff51afd7ed558ccd
+    x = x ^ (x >> 33)
+    x * 0xc4ceb9fe1a85ec53
+}
+
+contains_root :: fn(roots Slice(u64), target u64) bool {
+    for word in roots {
+        if word == target { ret true }
+    }
+    false
+}
+
+contains_hash :: fn(roots Slice(u64), target_hash u64) bool {
+    for word in roots {
+        if mix64(word) == target_hash { ret true }
+    }
+    false
+}
+
+setup_global :: fn() u64 {
+    p := mem.malloc(24)
+    *p = 77
+    global_ref = p as u64
+    mix64(p as u64)
+}
+
+clear_global :: fn() {
+    p := global_ref as &u8
+    global_ref = 0
+    if p != (0 as &u8) { mem.free(p) }
+}
+
+check_global_hash :: fn(arena &Arena, target_hash u64, depth i32) bool {
+    if depth > 0 { ret check_global_hash(arena, target_hash, depth - 1) }
+    roots := gc.collect_roots(arena)
+    contains_hash(roots, target_hash)
+}
+
+scrub_stack :: fn(depth i32) u64 {
+    pad: [32]u64 = .[
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+    ]
+    n := gc.read_roots(Slice(u64).new(&pad[0], 0))
+    if depth <= 0 { ret pad[0] + n }
+    pad[15] + scrub_stack(depth - 1)
+}
+
+nested_scan :: fn(arena &Arena, depth i32, seed u64) Slice(u64) {
+    if depth > 0 { ret nested_scan(arena, depth - 1, seed + 1) }
+    if seed == 999999 { ret Slice(u64).empty() }
+    gc.collect_roots(arena)
+}
+
+outer_scan :: fn(t &Test, arena &Arena, seed u64) {
+    p1 := mem.malloc(16)
+    p2 := mem.malloc(32)
+    *p1 = (seed + 11) as u8
+    *p2 = (seed + 22) as u8
+    holder: Holder = .{ first: p1, second: p2, tag: seed + 33 }
+    arr: [2]u64 = .[ p1 as u64, p2 as u64 ]
+    roots := nested_scan(arena, 3, seed)
+    t.assert_true(contains_root(roots, holder.first as u64), "")
+    t.assert_true(contains_root(roots, holder.second as u64), "")
+    t.assert_true(contains_root(roots, arr[0]), "")
+    t.assert_true(contains_root(roots, arr[1]), "")
+    t.assert_eq(u8, *holder.first, (seed + 11) as u8, "")
+    t.assert_eq(u8, *holder.second, (seed + 22) as u8, "")
+    t.assert_eq(u64, holder.tag, seed + 33, "")
+    mem.free(p1)
+    mem.free(p2)
+}
+
+test_gc_global_roots :: fn(t &Test) {
+    arena := Arena.new(4096)
+    expected := setup_global()
+    _ := scrub_stack(8)
+    t.assert_true(check_global_hash(&arena, expected, 1), "")
+    clear_global()
+    _ = scrub_stack(8)
+    t.assert_false(check_global_hash(&arena, expected, 1), "")
+    arena.destroy()
+}
+
+test_gc_stack_and_frame_roots :: fn(t &Test) {
+    arena := Arena.new(4096)
+    seed := Env.args_len() as u64 + 5
+    outer_scan(t, &arena, seed)
+    arena.destroy()
+}
+
+test_gc_buffer_edges :: fn(t &Test) {
+    total := gc.root_count()
+    t.assert_true(total > 0, "")
+    empty_found := gc.read_roots(Slice(u64).empty())
+    t.assert_true(empty_found > 0, "")
+    buf: [4]u64 = .[ 0, 0, 0x1122334455667788, 0x99aabbccddeeff00 ]
+    limited := gc.read_roots(Slice(u64).new(&buf[0], 2))
+    t.assert_true(limited >= 2, "")
+    t.assert_eq(u64, buf[2], 0x1122334455667788, "")
+    t.assert_eq(u64, buf[3], 0x99aabbccddeeff00, "")
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Std GC Root Scanning Suite")
+    suite.add("gc_global_roots", test_gc_global_roots)
+    suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
+    suite.add("gc_buffer_edges", test_gc_buffer_edges)
+    suite.run_and_exit()
+    arena.destroy()
+}

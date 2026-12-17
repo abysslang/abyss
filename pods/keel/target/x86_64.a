@@ -2175,17 +2175,159 @@ emit_body :: fn(
     image.define(index, start, code.len() - start)
 }
 
+GlobalSpan :: struct {
+    offset u64
+    size   u64
+}
+
+uses_gc_roots :: fn(air &Program) bool {
+    for decl in air.declarations {
+        if decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots") { ret true }
+    }
+    false
+}
+
+patch_rel32 :: fn(code &Buffer, fixup u64) {
+    disp := (code.len() as i64 - (fixup as i64 + 4)) as u64
+    code.patch(fixup, disp, 4)
+}
+
+jcc_rel32 :: fn(code &Buffer, cc u8) u64 {
+    code.put(0x0f, 1)
+    code.put(cc as u64, 1)
+    fixup := code.len()
+    code.put(0, 4)
+    fixup
+}
+
+jmp_rel32 :: fn(code &Buffer) u64 {
+    code.put(0xe9, 1)
+    fixup := code.len()
+    code.put(0, 4)
+    fixup
+}
+
+emit_gc_scan_range :: fn(image &Image, scan_sym u32) {
+    code := &image.text
+    start := code.len()
+    loop_top := code.len()
+    code.raw("\x4d\x85\xc9")
+    done_fix := jcc_rel32(code, 0x84)
+    code.raw("\x49\x83\xf9\x08")
+    tail_fix := jcc_rel32(code, 0x82)
+    code.raw("\x49\x8b\x00\x49\x83\xc0\x08\x49\x83\xe9\x08")
+    emit_fix := jmp_rel32(code)
+    patch_rel32(code, tail_fix)
+    code.raw(
+        "\x31\xc0\x4c\x89\xc9\x48\xff\xc9\x48\xc1\xe0\x08\x41\x0f\xb6\x14\x08\x48\x09\xd0\x48\x85\xc9\x75\xec\x45\x31\xc9"
+    )
+    patch_rel32(code, emit_fix)
+    code.raw("\x48\x85\xff")
+    skip_null := jcc_rel32(code, 0x84)
+    code.raw("\x49\x39\xf4")
+    skip_cap := jcc_rel32(code, 0x83)
+    code.raw("\x4a\x89\x04\xe7")
+    patch_rel32(code, skip_null)
+    patch_rel32(code, skip_cap)
+    code.raw("\x49\xff\xc4")
+    code.put(0xe9, 1)
+    back_disp := (loop_top as i64 - (code.len() as i64 + 4)) as u64
+    code.put(back_disp, 4)
+    patch_rel32(code, done_fix)
+    code.put(0xc3, 1)
+    image.define(scan_sym, start, code.len() - start)
+}
+
+emit_gc_runtime :: fn(
+    image &Image
+    read_roots_sym, set_bottom_sym, scan_sym, stack_bottom_sym, data_base_sym, global_table_sym u32
+    globals &Vec(GlobalSpan)
+) {
+    if image.alignment < 8 { image.alignment = 8 }
+    image.data.align(8)
+    bottom_off := image.data.len()
+    image.data.zeros(8)
+    image.define(stack_bottom_sym, bottom_off, 8)
+
+    image.data.align(8)
+    table_off := image.data.len()
+    for span in *globals {
+        image.data.put(span.offset, 8)
+        image.data.put(span.size, 8)
+    }
+    image.data.zeros(16)
+    image.define(global_table_sym, table_off, image.data.len() - table_off)
+    image.define(data_base_sym, 0, image.data.len())
+
+    emit_gc_scan_range(image, scan_sym)
+
+    code := &image.text
+    set_start := code.len()
+    code.raw("\x48\x8b\x05")
+    image.relative(stack_bottom_sym, RelocKind.address_cell32)
+    code.raw("\x48\x89\x38\xc3")
+    image.define(set_bottom_sym, set_start, code.len() - set_start)
+
+    read_start := code.len()
+    code.raw("\x55\x53\x41\x54\x41\x55\x41\x56\x41\x57\x50\x51\x52\x41\x50\x41\x51\x41\x52\x41\x53")
+    code.raw("\x45\x31\xe4")
+    code.raw("\x49\x89\xe0")
+    code.raw("\x48\x8b\x05")
+    image.relative(stack_bottom_sym, RelocKind.address_cell32)
+    code.raw("\x48\x8b\x00\x48\x85\xc0")
+    no_bottom := jcc_rel32(code, 0x84)
+    code.raw("\x4c\x39\xc0")
+    bad_bottom := jcc_rel32(code, 0x86)
+    code.raw("\x49\x89\xc1\x4d\x29\xc1")
+    do_stack := jmp_rel32(code)
+    patch_rel32(code, no_bottom)
+    patch_rel32(code, bad_bottom)
+    code.raw("\x41\xb9\x68\x00\x00\x00")
+    patch_rel32(code, do_stack)
+    code.put(0xe8, 1)
+    image.relative(scan_sym, RelocKind.branch32)
+    code.raw("\x4c\x8b\x2d")
+    image.relative(data_base_sym, RelocKind.address_cell32)
+    code.raw("\x4c\x8b\x35")
+    image.relative(global_table_sym, RelocKind.address_cell32)
+    globals_loop := code.len()
+    code.raw("\x4d\x8b\x4e\x08\x4d\x85\xc9")
+    globals_done := jcc_rel32(code, 0x84)
+    code.raw("\x4d\x8b\x06\x4d\x01\xe8\xe8")
+    image.relative(scan_sym, RelocKind.branch32)
+    code.raw("\x49\x83\xc6\x10")
+    code.put(0xe9, 1)
+    loop_disp := (globals_loop as i64 - (code.len() as i64 + 4)) as u64
+    code.put(loop_disp, 4)
+    patch_rel32(code, globals_done)
+    code.raw("\x4c\x89\xe0\x48\x83\xc4\x38\x41\x5f\x41\x5e\x41\x5d\x41\x5c\x5b\x5d\xc3")
+    image.define(read_roots_sym, read_start, code.len() - read_start)
+}
+
 compile :: fn(arena &Arena, air &Program) Image {
     symbol_span := profile.enter(Phase.backend_elf_symbols)
     image := Image.new(arena)
+    has_gc := uses_gc_roots(air)
+    read_roots_sym: u32 = 0
+    set_bottom_sym: u32 = 0
+    scan_sym: u32 = 0
+    stack_bottom_sym: u32 = 0
+    data_base_sym: u32 = 0
+    global_table_sym: u32 = 0
     symbols := Vec(u32).with_cap(air.declarations.len)
     addresses := Vec(u32).with_cap(air.declarations.len)
     for decl in air.declarations {
         bridge := decl.kind == program.Kind.function and sysv.needs_bridge(air, decl.abi_signature)
+        is_gc_roots := decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots")
         index := match decl.kind {
             function, external {
                 check_signature(air, decl)
-                if (decl.exported and not bridge) or decl.kind == program.Kind.external { 0 } else {
+                if is_gc_roots {
+                    read_roots_sym = image.symbol(decl.name, Section.text, false)
+                    read_roots_sym
+                } else if (decl.exported and not bridge) or decl.kind == program.Kind.external {
+                    0
+                } else {
                     image.symbol(decl.name, Section.text, false)
                 }
             }
@@ -2197,11 +2339,21 @@ compile :: fn(arena &Arena, air &Program) Image {
         } else { index }
         addresses.push(address)
     }
+    if has_gc {
+        scan_sym = image.symbol(Str.empty(), Section.text, false)
+        stack_bottom_sym = image.symbol(Str.empty(), Section.data, false)
+        data_base_sym = image.symbol(Str.empty(), Section.data, false)
+        global_table_sym = image.symbol(Str.empty(), Section.data, false)
+    }
     workspace := regalloc.Workspace.new()
     image.globals = image.symbol_count()
+    if has_gc {
+        set_bottom_sym = image.symbol("abyss_gc_set_stack_bottom", Section.text, true)
+    }
     at: u64 = 0
     for decl in air.declarations {
-        if decl.exported or decl.kind == program.Kind.external {
+        is_gc_roots := decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots")
+        if decl.exported or (decl.kind == program.Kind.external and not is_gc_roots) {
             section := if decl.exported { Section.text } else { Section.external }
             symbol := image.symbol(decl.name, section, true)
             addresses.set(at, symbol)
@@ -2210,6 +2362,7 @@ compile :: fn(arena &Arena, air &Program) Image {
         at = at + 1
     }
     profile.leave(symbol_span)
+    globals := Vec(GlobalSpan).empty()
     at = 0
     for decl in air.declarations {
         index := symbols.get(at)
@@ -2245,13 +2398,30 @@ compile :: fn(arena &Arena, air &Program) Image {
                 if align == 0 or (align & (align - 1)) != 0 { fail("invalid global alignment") }
                 if align > image.alignment { image.alignment = align }
                 image.data.align(align)
-                image.define(index, image.data.len(), item.size)
+                offset := image.data.len()
+                image.define(index, offset, item.size)
                 image.data.zeros(item.size)
+                if has_gc and item.size != 0 {
+                    globals.push(.{ offset: offset, size: item.size })
+                }
             }
             external {}
         }
         at = at + 1
     }
+    if has_gc {
+        emit_gc_runtime(
+            &image
+            read_roots_sym
+            set_bottom_sym
+            scan_sym
+            stack_bottom_sym
+            data_base_sym
+            global_table_sym
+            &globals
+        )
+    }
+    globals.destroy()
     if air.initializer != ir.Symbol.none {
         image.initializer = symbols.get(air.initializer as u64 - 1)
     }

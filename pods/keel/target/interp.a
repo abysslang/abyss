@@ -474,6 +474,45 @@ Machine :: struct {
         result
     }
 
+    read_roots :: fn(self &Self, out &u64, cap u64) u64 {
+        total: u64 = 0
+        for frame_index in Range.new(0, self.depth as i32) {
+            frame := self.frames.get(frame_index as u64)
+            reg_index: u64 = 1
+            while reg_index < frame.reg_count {
+                val := frame.regs.ptr[reg_index]
+                emit_root(out, cap, &total, val as u64)
+                hi := (val >> 64) as u64
+                if hi != 0 { emit_root(out, cap, &total, hi) }
+                reg_index = reg_index + 1
+            }
+            slot_index: u64 = 0
+            while slot_index < frame.storage.len {
+                slot := frame.storage.ptr_at(slot_index)
+                if slot.size != 0 and slot.base != (0 as &u8) {
+                    scan_bytes(out, cap, &total, slot.base, slot.size as u64)
+                }
+                slot_index = slot_index + 1
+            }
+        }
+        addr_index: u64 = 1
+        while addr_index < self.addresses.len {
+            addr := self.addresses.get(addr_index)
+            if addr != 0 {
+                symbol := addr_index as Symbol
+                decl := self.program.get(symbol)
+                if decl.kind == air.Kind.global {
+                    size := if decl.layout == 0 { decl.size } else {
+                        abi_size(self.program, decl.layout)
+                    }
+                    if size != 0 { scan_bytes(out, cap, &total, addr as &u8, size as u64) }
+                }
+            }
+            addr_index = addr_index + 1
+        }
+        total
+    }
+
     stop :: fn(self &Self, message Str) {
         if not self.recover { fail(message) }
         self.failure = message
@@ -551,23 +590,60 @@ tag_mask :: fn() u64 {
     (1 as u64) << ((@sizeof(&u8) * 8) - 1)
 }
 
+emit_root :: fn(out &u64, cap u64, total &u64, word u64) {
+    pos := *total
+    *total = pos + 1
+    if out != (0 as &u64) and pos < cap { *(out + pos) = word }
+}
+
+scan_bytes :: fn(out &u64, cap u64, total &u64, ptr &u8, len u64) {
+    if ptr == (0 as &u8) or len == 0 { ret }
+    offset: u64 = 0
+    while offset < len {
+        word: u64 = 0
+        chunk := len - offset
+        if chunk > 8 { chunk = 8 }
+        mem.mem_copy(&word as &u8, ptr + offset, chunk)
+        emit_root(out, cap, total, word)
+        offset = offset + 8
+    }
+}
+
 Allocation :: struct {
     address  &u8
+    base     &u8
     capacity u64
+    size     u32
 }
 
 Frame :: struct {
-    regs    Vec(u128)
-    storage Vec(Allocation)
-    scratch Vec(u128)
+    regs      Vec(u128)
+    storage   Vec(Allocation)
+    scratch   Vec(u128)
+    reg_count u64
 
     new :: fn() Self {
-        .{ regs: Vec(u128).empty(), storage: Vec(Allocation).empty(), scratch: Vec(u128).empty() }
+        .{
+            regs: Vec(u128).empty()
+            storage: Vec(Allocation).empty()
+            scratch: Vec(u128).empty()
+            reg_count: 0
+        }
     }
 
     prepare :: fn(self &Self, count u64) {
         self.regs.reserve(count)
-        self.regs.ptr[0] = 0
+        if count != 0 { mem.mem_set(self.regs.ptr as &u8, 0, count * @sizeof(u128)) }
+        self.reg_count = count
+        slot_index: u64 = 0
+        while slot_index < self.storage.len {
+            slot := self.storage.ptr_at(slot_index)
+            if slot.size != 0 and slot.base != (0 as &u8) {
+                mem.mem_set(slot.base, 0, slot.size as u64)
+            }
+            slot.size = 0
+            slot_index = slot_index + 1
+        }
     }
 
     stack :: fn(self &Self, value Val, size, align u32) &u8 {
@@ -582,10 +658,18 @@ Frame :: struct {
         needed := size as u64 + align as u64
         slot := self.storage.ptr_at(index)
         if slot.capacity < needed {
+            prev_cap := slot.capacity
             slot.address = mem.realloc(slot.address, needed)
+            mem.mem_set(slot.address + prev_cap, 0, needed - prev_cap)
             slot.capacity = needed
         }
-        ((slot.address as u64 + align as u64 - 1) & (0 - align as u64)) as &u8
+        aligned := ((slot.address as u64 + align as u64 - 1) & (0 - align as u64)) as &u8
+        if slot.size == 0 or slot.base != aligned or slot.size < size {
+            if size != 0 { mem.mem_set(aligned, 0, size as u64) }
+        }
+        slot.base = aligned
+        slot.size = size
+        aligned
     }
 
     destroy :: fn(self &Self) {

@@ -1,0 +1,100 @@
+Arena :: @import("std/allocator").Arena
+Env :: @import("std/env").Env
+gc :: @import("std/gc")
+mem :: @import("std/mem")
+
+global_ptr: u64 = 0
+
+FrameBox :: struct {
+    ptr  &u8
+    pair [2]u64
+}
+
+mix64 :: fn(v u64) u64 {
+    x := v ^ (v >> 33)
+    x = x * 0xff51afd7ed558ccd
+    x = x ^ (x >> 33)
+    x * 0xc4ceb9fe1a85ec53
+}
+
+has_word :: fn(roots Slice(u64), target u64) bool {
+    for word in roots {
+        if word == target { ret true }
+    }
+    false
+}
+
+has_hash :: fn(roots Slice(u64), target_hash u64) bool {
+    for word in roots {
+        if mix64(word) == target_hash { ret true }
+    }
+    false
+}
+
+plant_global :: fn() u64 {
+    p := mem.malloc(16)
+    *p = 42
+    global_ptr = p as u64
+    mix64(p as u64)
+}
+
+clear_global :: fn() {
+    p := global_ptr as &u8
+    global_ptr = 0
+    if p != (0 as &u8) { mem.free(p) }
+}
+
+check_global_hash :: fn(arena &Arena, target_hash u64, depth i32) bool {
+    if depth > 0 { ret check_global_hash(arena, target_hash, depth - 1) }
+    roots := gc.collect_roots(arena)
+    has_hash(roots, target_hash)
+}
+
+scrub :: fn(n i32) u64 {
+    zeros: [16]u64 = .[ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+    count := gc.read_roots(Slice(u64).new(&zeros[0], 0))
+    if n <= 0 { ret zeros[0] + count }
+    zeros[7] + scrub(n - 1)
+}
+
+scan_deep :: fn(arena &Arena, depth i32) Slice(u64) {
+    if depth > 0 { ret scan_deep(arena, depth - 1) }
+    gc.collect_roots(arena)
+}
+
+run_frame_check :: fn(arena &Arena, seed u64) bool {
+    a := mem.malloc(16)
+    b := mem.malloc(24)
+    *a = (seed + 1) as u8
+    *b = (seed + 2) as u8
+    box: FrameBox = .{ ptr: a, pair: .[ a as u64, b as u64 ] }
+    roots := scan_deep(arena, 2)
+    ok := has_word(roots, box.ptr as u64) and has_word(roots, box.pair[1]) and
+        *box.ptr == (seed + 1) as u8 and
+        *b == (seed + 2) as u8
+    mem.free(a)
+    mem.free(b)
+    ok
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    expected := plant_global()
+    _ := scrub(6)
+    print(check_global_hash(&arena, expected, 1))
+
+    clear_global()
+    _ = scrub(6)
+    print(check_global_hash(&arena, expected, 1))
+
+    seed := Env.args_len() as u64 + 10
+    print(run_frame_check(&arena, seed))
+
+    count := gc.root_count()
+    empty := gc.read_roots(Slice(u64).empty())
+    buf: [4]u64 = .[ 0, 0, 0x0102030405060708, 0x1112131415161718 ]
+    limited := gc.read_roots(Slice(u64).new(&buf[0], 2))
+    print(count > 0 and empty > 0 and limited >= 2)
+    print(buf[2] == 0x0102030405060708 and buf[3] == 0x1112131415161718)
+    arena.destroy()
+}
