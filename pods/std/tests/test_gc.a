@@ -70,16 +70,94 @@ check_global_hash :: fn(arena &Arena, target_hash u64, depth i32) bool {
     contains_hash(roots, target_hash)
 }
 
-scrub_stack :: fn(depth i32) u64 {
-    pad: [32]u64 = .[
-        0, 0, 0, 0, 0, 0, 0, 0
-        0, 0, 0, 0, 0, 0, 0, 0
-        0, 0, 0, 0, 0, 0, 0, 0
-        0, 0, 0, 0, 0, 0, 0, 0
-    ]
+scrub_pass :: fn(depth i32) u64 {
+    pad: [8]u64 = .[ 0, 0, 0, 0, 0, 0, 0, 0 ]
     n := gc.read_roots(Slice(u64).new(&pad[0], 0))
     if depth <= 0 { ret pad[0] + n }
-    pad[15] + scrub_stack(depth - 1)
+    pad[7] + scrub_pass(depth - 1)
+}
+
+scrub_shifted :: fn(depth i32) u64 {
+    shift: [3]u64 = .[ 0, 0, 0 ]
+    shift[0] + scrub_pass(depth)
+}
+
+scrub_top :: fn() u64 {
+    top: [64]u64 = .[
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+    ]
+    n := gc.read_roots(Slice(u64).new(&top[0], 0))
+    top[0] + top[63] + (n & 0)
+}
+
+scrub_stack :: fn(depth i32) u64 {
+    a := scrub_pass(depth + 4)
+    b := scrub_shifted(depth + 4)
+    c := scrub_top()
+    (a & 0) + (b & 0) + c
 }
 
 nested_scan :: fn(arena &Arena, depth i32, seed u64) Slice(u64) {
@@ -156,7 +234,18 @@ allocate_unreachable_cycle :: fn(heap &gc.Heap) {
     b.next = a
 }
 
-make_live_graph :: fn(heap &gc.Heap) &Node {
+allocate_noop :: fn(heap &gc.Heap) {
+    _ := heap.stats()
+}
+
+spawn_cycle_isolated :: fn(heap &gc.Heap) {
+    fns: [2]&fn(&gc.Heap) = .[ allocate_unreachable_cycle, allocate_noop ]
+    idx := if Env.args_len() == 999999 { 1 as u64 } else { 0 as u64 }
+    call := fns[idx]
+    call(heap)
+}
+
+make_live_graph_body :: fn(heap &gc.Heap) &Node {
     root := heap.create(Node)
     child := heap.create(Node)
     leaf := heap.create(Node)
@@ -166,8 +255,20 @@ make_live_graph :: fn(heap &gc.Heap) &Node {
     root.next = child
     child.other = leaf
     leaf.next = root
-    allocate_unreachable_cycle(heap)
+    spawn_cycle_isolated(heap)
     root
+}
+
+make_null_graph :: fn(heap &gc.Heap) &Node {
+    _ := heap.stats()
+    0 as &Node
+}
+
+make_live_graph :: fn(heap &gc.Heap) &Node {
+    fns: [2]&fn(&gc.Heap) &Node = .[ make_live_graph_body, make_null_graph ]
+    idx := if Env.args_len() == 999999 { 1 as u64 } else { 0 as u64 }
+    call := fns[idx]
+    call(heap)
 }
 
 test_gc_cycle_and_transitive_reachability :: fn(t &Test) {

@@ -350,14 +350,16 @@ Heap :: struct {
             }
         }
         flags := if atomic { FLAG_ATOMIC } else { 0 as u8 }
-        self.blocks.push(.{
-            masked_addr: addr ^ ADDR_MASK
-            size: size
-            span: span
-            finalizer: finalizer
-            pins: 0
-            flags: flags
-        })
+        self.blocks.push(
+            .{
+                masked_addr: addr ^ ADDR_MASK
+                size: size
+                span: span
+                finalizer: finalizer
+                pins: 0
+                flags: flags
+            }
+        )
         self.live_bytes = self.live_bytes + span
         self.total_allocated_bytes = self.total_allocated_bytes + span
         raw
@@ -500,15 +502,7 @@ Heap :: struct {
         self.next_gc = if grown > self.min_threshold { grown } else { self.min_threshold }
     }
 
-    collect :: fn(self &Self) u64 {
-        if self.collecting { ret 0 }
-        if self.blocks.len == 0 {
-            self.collections = self.collections + 1
-            self.update_next_gc()
-            ret 0
-        }
-        self.collecting = true
-        self.capture_roots()
+    collect_captured :: fn(self &Self) u64 {
         self.ensure_sorted()
         self.worklist.clear()
 
@@ -576,6 +570,19 @@ Heap :: struct {
             i = i + 1
         }
         self.doomed.clear()
+        freed_count
+    }
+
+    collect :: fn(self &Self) u64 {
+        if self.collecting { ret 0 }
+        if self.blocks.len == 0 {
+            self.collections = self.collections + 1
+            self.update_next_gc()
+            ret 0
+        }
+        self.collecting = true
+        self.capture_roots()
+        freed_count := self.collect_captured()
         self.collecting = false
         freed_count
     }
