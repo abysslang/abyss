@@ -22,7 +22,7 @@ nil :: Json.null
 field :: fn(value Json, key Str) Json { value.get(key).unwrap_or(nil()) }
 string :: fn(value Json, key Str) Str { value.get_str(key).unwrap_or(Str.empty()) }
 
-copy :: fn(arena &Arena, text Str) Str { String.of(Str, arena, text).as_str() }
+copy :: fn(arena &Arena, text Str) Str { String(Arena).of(Str, arena, text).as_str() }
 
 Document :: struct {
     arena               Arena
@@ -211,7 +211,7 @@ Server :: struct {
     }
 
     publish :: fn(self &Self, arena &Arena, bucket Publication) {
-        response := String.new(arena)
+        response := String(Arena).new(arena)
         response.append(
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
         )
@@ -246,7 +246,7 @@ Server :: struct {
                 }
                 if uri.len == 0 { cont }
                 bucket := publication_for(&batches, uri)
-                value := String.new(arena)
+                value := String(Arena).new(arena)
                 analysis.diagnostic(&value, arena, db, item)
                 rendered := value.as_str()
                 if not contains(bucket.items.as_slice(), rendered) { bucket.items.push(rendered) }
@@ -323,7 +323,7 @@ Server :: struct {
         self.refresh(arena)
     }
 
-    query :: fn(self &Self, out &String, arena &Arena, method Str, params Json) {
+    query :: fn(self &Self, out &String(Arena), arena &Arena, method Str, params Json) {
         index := self.document(string(field(params, "textDocument"), "uri"))
         if index.is_none() { out.append("null"), ret }
         doc := self.documents.ptr_at(index.unwrap())
@@ -385,7 +385,7 @@ Server :: struct {
 
     complete :: fn(
         self &Self
-        out &String
+        out &String(Arena)
         arena &Arena
         db &Nexus
         fid FileId
@@ -485,7 +485,7 @@ Server :: struct {
             }
             ret
         }
-        body := String.new(arena)
+        body := String(Arena).new(arena)
         if method.eq("initialize") and self.state == 0 {
             self.configure(params)
             self.state = 1
@@ -513,7 +513,7 @@ Server :: struct {
     }
 
     reply :: fn(self &Self, arena &Arena, id Json, name, value Str) {
-        response := String.new(arena)
+        response := String(Arena).new(arena)
         response.append("{\"jsonrpc\":\"2.0\",\"id\":")
         match id.kind {
             num_val { response.push_str(id.str_val) }
@@ -527,7 +527,7 @@ Server :: struct {
     }
 
     error :: fn(self &Self, arena &Arena, id Json, code i32, message Str) {
-        body := String.new(arena)
+        body := String(Arena).new(arena)
         body.append("{\"code\":-").append_u32((-code) as u32).append(",\"message\":")
         json.write_string(&body, message)
         body.push_char('}')
@@ -550,7 +550,7 @@ apply_changes :: fn(arena &Arena, original Str, changes Slice(Json)) Maybe(Str) 
         if first.is_none() or last.is_none() or first.unwrap() > last.unwrap() {
             ret Maybe(Str).none()
         }
-        fixed := String.new(arena)
+        fixed := String(Arena).new(arena)
         fixed.append(text.sub(0, first.unwrap())).append(replacement.unwrap()).append(
             text.sub(last.unwrap(), text.len - last.unwrap())
         )
@@ -588,7 +588,7 @@ diagnostic_uri :: fn(arena &Arena, db &Nexus, file FileId, docs &Vec(Document)) 
     for doc in docs {
         if doc.file.path.eq(path) { ret doc.uri }
     }
-    uri := String.new(arena)
+    uri := String(Arena).new(arena)
     source.file_uri(&uri, path)
     uri.as_str().sub(1, uri.len - 2)
 }

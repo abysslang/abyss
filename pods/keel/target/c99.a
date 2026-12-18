@@ -101,13 +101,13 @@ write_u32_fast :: fn(dst &u8, n u32) u64 {
     count
 }
 
-put_u32 :: fn(out &String, n u32) &String {
+put_u32 :: fn(out &String(Arena), n u32) &String(Arena) {
     out.reserve(out.len + 10)
     out.len = out.len + write_u32_fast(out.ptr + out.len, n)
     out
 }
 
-put_str_u32 :: fn(out &String, prefix Str, n u32) &String {
+put_str_u32 :: fn(out &String(Arena), prefix Str, n u32) &String(Arena) {
     out.reserve(out.len + prefix.len + 10)
     if prefix.len != 0 {
         mem.mem_copy(out.ptr + out.len, prefix.ptr, prefix.len)
@@ -117,22 +117,22 @@ put_str_u32 :: fn(out &String, prefix Str, n u32) &String {
     out
 }
 
-put_v :: fn(out &String, val u32) &String {
+put_v :: fn(out &String(Arena), val u32) &String(Arena) {
     out.reserve(out.len + 11)
     *(out.ptr + out.len) = 'v'
     out.len = out.len + 1 + write_u32_fast(out.ptr + out.len + 1, val)
     out
 }
 
-number :: fn(out &String, value id.Val) {
+number :: fn(out &String(Arena), value id.Val) {
     put_v(out, value as u32)
 }
 
-internal_name :: fn(out &String, symbol Symbol) {
+internal_name :: fn(out &String(Arena), symbol Symbol) {
     put_str_u32(out, "k_", symbol as u32)
 }
 
-foreign_name :: fn(out &String, air &program.Program, symbol Symbol) {
+foreign_name :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
     decl := air.get(symbol)
     if decl.exported or (decl.kind == program.Kind.external and decl.foreign_module.len == 0) {
         out.push_str(decl.name)
@@ -142,7 +142,7 @@ foreign_name :: fn(out &String, air &program.Program, symbol Symbol) {
     }
 }
 
-abi_name :: fn(out &String, air &program.Program, key u32) {
+abi_name :: fn(out &String(Arena), air &program.Program, key u32) {
     ty := air.abi_type(key)
     match ty.kind {
         scalar { out.push_str(type_name(ty.scalar)) }
@@ -155,7 +155,7 @@ abi_name :: fn(out &String, air &program.Program, key u32) {
     }
 }
 
-abi_params :: fn(out &String, air &program.Program, signature AbiType, named bool) {
+abi_params :: fn(out &String(Arena), air &program.Program, signature AbiType, named bool) {
     if signature.count == 0 { out.push_str("void") }
     for index in Range.new(0, signature.count as i32) {
         if index > 0 { out.push_str(", ") }
@@ -164,13 +164,13 @@ abi_params :: fn(out &String, air &program.Program, signature AbiType, named boo
     }
 }
 
-abi_types :: fn(out &String, air &program.Program) {
+abi_types :: fn(out &String(Arena), air &program.Program) {
     timing := profile.enter(Phase.backend_c99_abi)
     abi_types_impl(out, air)
     profile.leave(timing)
 }
 
-abi_types_impl :: fn(out &String, air &program.Program) {
+abi_types_impl :: fn(out &String(Arena), air &program.Program) {
     for pos in Range.new(1, air.abi_types.len as i32 + 1) {
         key := pos as u32
         ty := air.abi_type(key)
@@ -214,7 +214,7 @@ abi_types_impl :: fn(out &String, air &program.Program) {
     }
 }
 
-abi_signature :: fn(out &String, air &program.Program, symbol Symbol) {
+abi_signature :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
     decl := air.get(symbol)
     ty := air.abi_type(decl.abi_signature)
     if decl.kind == program.Kind.function and (not decl.exported or process_symbol(decl.name)) {
@@ -241,7 +241,7 @@ uses_gc_roots :: fn(air &program.Program) bool {
     false
 }
 
-emit_gc_runtime :: fn(out &String, air &program.Program, hosted bool) {
+emit_gc_runtime :: fn(out &String(Arena), air &program.Program, hosted bool) {
     if hosted {
         out.push_str(
             `#ifdef __TINYC__
@@ -366,7 +366,7 @@ libc_symbol :: fn(name Str) bool {
     false
 }
 
-include :: fn(out &String, headers &Vec(Str), path Str) {
+include :: fn(out &String(Arena), headers &Vec(Str), path Str) {
     if path.len == 0 { ret }
     for header in headers.iter() {
         if path.eq(header) { ret }
@@ -375,13 +375,13 @@ include :: fn(out &String, headers &Vec(Str), path Str) {
     out.append("#include <").append(path).push_str(">\n")
 }
 
-abi_wrapper :: fn(out &String, air &program.Program, symbol Symbol) {
+abi_wrapper :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
     timing := profile.enter(Phase.backend_c99_abi)
     abi_wrapper_impl(out, air, symbol)
     profile.leave(timing)
 }
 
-abi_wrapper_impl :: fn(out &String, air &program.Program, symbol Symbol) {
+abi_wrapper_impl :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
     decl := air.get(symbol)
     ty := air.abi_type(decl.abi_signature)
     result := air.abi_type(ty.inner)
@@ -412,7 +412,7 @@ abi_wrapper_impl :: fn(out &String, air &program.Program, symbol Symbol) {
 }
 
 abi_call :: fn(
-    out &String
+    out &String(Arena)
     air &program.Program
     body &ir.Function
     inst id.Inst
@@ -466,7 +466,7 @@ abi_call :: fn(
     out.push_char(10)
 }
 
-locals :: fn(out &String, body &ir.Function) {
+locals :: fn(out &String(Arena), body &ir.Function) {
     for index in Range.new(0, body.graph.types.len as i32) {
         value := (index + 1) as id.Val
         ty := body.value_type(value)
@@ -476,7 +476,7 @@ locals :: fn(out &String, body &ir.Function) {
     }
 }
 
-edge :: fn(out &String, body &ir.Function, target id.Edge) {
+edge :: fn(out &String(Arena), body &ir.Function, target id.Edge) {
     block := body.edge_target(target)
     count := body.argument_count(target) as i32
     for index in Range.new(0, count) {
@@ -492,13 +492,13 @@ edge :: fn(out &String, body &ir.Function, target id.Edge) {
     put_str_u32(out, "goto b", block as u32).push_str(";\n")
 }
 
-assignment :: fn(out &String, value id.Val) {
+assignment :: fn(out &String(Arena), value id.Val) {
     if value == id.Val.none { ret }
     put_v(out, value as u32)
     out.push_str(" = ")
 }
 
-instruction :: fn(out &String, air &program.Program, body &ir.Function, inst id.Inst) {
+instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, inst id.Inst) {
     op := body.opcode(inst)
     result := body.result(inst)
     ty := body.value_type(result)
@@ -778,7 +778,7 @@ instruction :: fn(out &String, air &program.Program, body &ir.Function, inst id.
     }
 }
 
-signature :: fn(out &String, air &program.Program, symbol Symbol) {
+signature :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
     decl := air.get(symbol)
     out.push_str("static ")
     out.push_str(type_name(decl.result))
@@ -802,7 +802,7 @@ emit :: fn(arena &Arena, air &program.Program, os Os, executable bool) Str {
 }
 
 emit_impl :: fn(arena &Arena, air &program.Program, os Os, executable bool) Str {
-    out := String.new(arena)
+    out := String(Arena).new(arena)
     out.reserve(air.functions.len * 1024 + 8192)
     out.push_str(
         `#ifndef _GNU_SOURCE
