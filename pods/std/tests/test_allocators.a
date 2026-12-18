@@ -1,0 +1,221 @@
+allocator :: @import("std/allocator")
+Arena :: allocator.Arena
+FixedBufferAlloc :: allocator.FixedBufferAlloc
+HeapAlloc :: allocator.HeapAlloc
+fmt :: @import("std/fmt")
+gc :: @import("std/gc")
+GC :: gc.GC
+hm :: @import("std/collections/hash_map")
+HashMap :: hm.HashMap
+HashMapOf :: hm.HashMapOf
+hash_map_in :: hm.hash_map_in
+hs :: @import("std/collections/hash_set")
+HashSet :: hs.HashSet
+HashSetOf :: hs.HashSetOf
+hash_set_in :: hs.hash_set_in
+vec :: @import("std/collections/vec")
+Vec :: vec.Vec
+VecOf :: vec.VecOf
+vec_in :: vec.vec_in
+string :: @import("std/string")
+String :: string.String
+StringOf :: string.StringOf
+string_from :: string.string_from
+string_in :: string.string_in
+
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+assert_eq :: @import("test").assert_eq
+assert_false :: @import("test").assert_false
+assert_str_eq :: @import("test").assert_str_eq
+assert_true :: @import("test").assert_true
+
+TinyBumpAlloc :: struct {
+    buf [8192]u8
+    off u64
+
+    new :: fn() Self {
+        res: Self
+        res.off = 0
+        res
+    }
+
+    alloc :: fn(self &Self, size u64) &u8 {
+        aligned := (size + 7) & ~7
+        if aligned > 8192 - self.off { ret 0 as &u8 }
+        ptr := &self.buf[0] + self.off
+        self.off = self.off + aligned
+        ptr
+    }
+}
+
+run_common_scenario :: fn(t &Test, alloc &A: type) {
+    s := string_from(alloc, "ab")
+    s.push_char('-')
+    s.push_str("payload-")
+    _ := s.append_u32(42)
+    s.push_str("-tail-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    t.assert_true(s.as_str().starts_with("ab-payload-42-tail-"), "")
+    t.assert_eq(u64, s.len, 81, "")
+    s.destroy()
+
+    v := vec_in(u64, alloc)
+    i: u64 = 0
+    while i < 40 {
+        v.push(i * 3)
+        i = i + 1
+    }
+    t.assert_eq(u64, v.len, 40, "")
+    t.assert_eq(u64, v.get(0), 0, "")
+    t.assert_eq(u64, v.get(39), 117, "")
+    t.assert_eq(u64, v.pop(), 117, "")
+    t.assert_eq(u64, v.len, 39, "")
+    v.destroy()
+
+    m := hash_map_in(u32, u64, alloc)
+    k: u32 = 0
+    while k < 32 {
+        t.assert_true(m.insert(k, (k as u64) * 100), "")
+        k = k + 1
+    }
+    t.assert_false(m.insert(5, 999), "")
+    t.assert_eq(u64, m.len, 32, "")
+    t.assert_true(m.contains_key(5), "")
+    t.assert_eq(u64, *(m.get(5)), 999, "")
+    t.assert_eq(u64, *(m.get(31)), 3100, "")
+    t.assert_true(m.remove(5), "")
+    t.assert_false(m.contains_key(5), "")
+    t.assert_eq(u64, m.len, 31, "")
+    m.destroy()
+
+    set := hash_set_in(u32, alloc)
+    j: u32 = 0
+    while j < 32 {
+        t.assert_true(set.insert(j + 10), "")
+        j = j + 1
+    }
+    t.assert_false(set.insert(10), "")
+    t.assert_eq(u64, set.len, 32, "")
+    t.assert_true(set.contains(41), "")
+    t.assert_true(set.remove(10), "")
+    t.assert_false(set.contains(10), "")
+    t.assert_eq(u64, set.len, 31, "")
+    set.destroy()
+}
+
+test_all_allocators_scenario :: fn(t &Test) {
+    heap_alloc := HeapAlloc.new()
+    run_common_scenario(t, &heap_alloc)
+
+    arena := Arena.new(256)
+    run_common_scenario(t, &arena)
+    arena.destroy()
+
+    gc_heap := GC.new()
+    run_common_scenario(t, &gc_heap)
+    gc_heap.destroy()
+
+    stack_alloc := FixedBufferAlloc(8192).new()
+    initial_rem := stack_alloc.remaining()
+    t.assert_eq(u64, initial_rem, 8192, "")
+    run_common_scenario(t, &stack_alloc)
+    t.assert_true(stack_alloc.remaining() < initial_rem, "")
+    stack_alloc.reset()
+    t.assert_eq(u64, stack_alloc.remaining(), 8192, "")
+
+    tiny := TinyBumpAlloc.new()
+    run_common_scenario(t, &tiny)
+    t.assert_true(tiny.off > 0, "")
+}
+
+test_stateless_zero_overhead_and_compat :: fn(t &Test) {
+    t.assert_eq(u64, @sizeof(Vec(u64)), 24, "")
+    t.assert_eq(u64, @sizeof(HashMap(u32, u64)), 40, "")
+    t.assert_eq(u64, @sizeof(HashSet(u32)), 32, "")
+    t.assert_eq(u32, @type_info(String).id, @type_info(StringOf(Arena)).id, "")
+
+    heap_alloc := HeapAlloc.new()
+    v_direct := Vec(i32).new()
+    v_direct.push(7)
+    t.assert_eq(i32, v_direct.get(0), 7, "")
+    v_direct.destroy()
+
+    v_of := VecOf(i32, HeapAlloc).new(&heap_alloc)
+    v_of.push(9)
+    t.assert_eq(i32, v_of.get(0), 9, "")
+    v_of.destroy()
+}
+
+test_fmt_across_allocators :: fn(t &Test) {
+    arena := Arena.new(1024)
+    gc_heap := GC.new()
+    stack_alloc := FixedBufferAlloc(2048).new()
+    heap_alloc := HeapAlloc.new()
+
+    s_arena := fmt.fmt(&arena, "arena:{}:{}", .(42, true))
+    fmt.fmt_into(&s_arena, "+{}", .("ok"))
+    t.assert_str_eq(s_arena.as_str(), "arena:42:true+ok", "")
+
+    s_gc := fmt.fmt(&gc_heap, "gc:{}:{}", .(99, s_arena))
+    fmt.fmt_into(&s_gc, "!", .())
+    t.assert_str_eq(s_gc.as_str(), "gc:99:arena:42:true+ok!", "")
+
+    s_stack := fmt.fmt(&stack_alloc, "stack:{}", .(s_gc))
+    fmt.fmt_into(&s_stack, "={}", .(7))
+    t.assert_str_eq(s_stack.as_str(), "stack:gc:99:arena:42:true+ok!=7", "")
+
+    s_heap := fmt.fmt(&heap_alloc, "heap:{}", .(123))
+    t.assert_str_eq(s_heap.as_str(), "heap:123", "")
+
+    s_heap.destroy()
+    gc_heap.destroy()
+    arena.destroy()
+}
+
+test_fixed_buffer_inplace_growth :: fn(t &Test) {
+    stack_alloc := FixedBufferAlloc(256).new()
+    s := string_in(&stack_alloc)
+    s.push_str("1234567890")
+    before_ptr := s.ptr
+    for _ in range(0, 10) { s.push_str("abcdefghij") }
+    t.assert_true(s.ptr == before_ptr, "")
+    t.assert_eq(u64, s.len, 110, "")
+    t.assert_true(stack_alloc.remaining() >= 128, "")
+}
+
+test_gc_container_ergonomics :: fn(t &Test) {
+    heap := GC.new()
+    s1 := heap.string()
+    s1.push_str("hello")
+    s2 := heap.string_from("world")
+    t.assert_str_eq(s1.as_str(), "hello", "")
+    t.assert_str_eq(s2.as_str(), "world", "")
+
+    v := heap.vec_with_cap(u32, 8)
+    v.push(11)
+    v.push(22)
+    t.assert_eq(u64, v.len, 2, "")
+    t.assert_eq(u32, v.get(1), 22, "")
+
+    m := heap.hash_map(u32, Str)
+    _ := m.insert(1, "one")
+    t.assert_str_eq(*(m.get(1)), "one", "")
+
+    hs := heap.hash_set(u64)
+    _ := hs.insert(555)
+    t.assert_true(hs.contains(555), "")
+
+    heap.destroy()
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Std Duck-Typed Allocator & Collection Suite")
+    suite.add("all_allocators_scenario", test_all_allocators_scenario)
+    suite.add("stateless_zero_overhead_and_compat", test_stateless_zero_overhead_and_compat)
+    suite.add("fmt_across_allocators", test_fmt_across_allocators)
+    suite.add("fixed_buffer_inplace_growth", test_fixed_buffer_inplace_growth)
+    suite.add("gc_container_ergonomics", test_gc_container_ergonomics)
+    suite.run_and_exit()
+    arena.destroy()
+}

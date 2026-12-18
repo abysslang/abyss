@@ -10,7 +10,27 @@ assert_false :: @import("test").assert_false
 assert_true :: @import("test").assert_true
 
 global_ref: u64 = 0
+global_trunc_ref: u64 = 0
 finalized_sum: u64 = 0
+
+Callback :: &fn(u64)
+
+FnStruct :: struct {
+    id u64
+    cb Callback
+}
+
+ColorEnum :: enum u8 {
+    red
+    green
+    blue
+}
+
+AstNode :: struct {
+    name     gc.StringOf(gc.GC)
+    children gc.VecOf(&AstNode, gc.GC)
+    sym_id   u64
+}
 
 Holder :: struct {
     first  &u8
@@ -219,8 +239,15 @@ test_gc_atomic_detection :: fn(t &Test) {
     t.assert_true(gc.is_atomic(u64), "")
     t.assert_true(gc.is_atomic([16]u8), "")
     t.assert_true(gc.is_atomic(PlainData), "")
+    t.assert_true(gc.is_atomic(ColorEnum), "")
+    t.assert_true(gc.is_atomic(Callback), "")
+    t.assert_true(gc.is_atomic(FnStruct), "")
     t.assert_false(gc.is_atomic(&u8), "")
     t.assert_false(gc.is_atomic(Str), "")
+    t.assert_false(gc.is_atomic(Slice(u64)), "")
+    t.assert_false(gc.is_atomic(Maybe(&Node)), "")
+    t.assert_false(gc.is_atomic(gc.StringOf(gc.GC)), "")
+    t.assert_false(gc.is_atomic(gc.VecOf(u64, gc.GC)), "")
     t.assert_false(gc.is_atomic(Holder), "")
     t.assert_false(gc.is_atomic(Node), "")
 }
@@ -365,6 +392,172 @@ test_gc_auto_collection_under_pressure :: fn(t &Test) {
     heap.destroy()
 }
 
+spawn_ast_garbage_body :: fn(heap &gc.Heap, round u64) {
+    tmp_nodes := heap.vec(&AstNode)
+    i: u64 = 0
+    while i < 8 {
+        n := heap.create(AstNode)
+        n.name = heap.string_from("dead-ast-node-buffer-padding-123456")
+        n.children = heap.vec(&AstNode)
+        n.sym_id = round * 10 + i
+        tmp_nodes.push(n)
+        i = i + 1
+    }
+    tmp_map := heap.hash_map(u64, u64)
+    k: u64 = 0
+    while k < 24 {
+        _ := tmp_map.insert(k, round + k)
+        k = k + 1
+    }
+}
+
+spawn_ast_garbage_noop :: fn(heap &gc.Heap, round u64) {
+    _ := heap.stats()
+}
+
+spawn_ast_garbage :: fn(heap &gc.Heap, round u64) {
+    fns: [2]&fn(&gc.Heap, u64) = .[ spawn_ast_garbage_body, spawn_ast_garbage_noop ]
+    idx := if Env.args_len() == 999999 { 1 as u64 } else { 0 as u64 }
+    call := fns[idx]
+    call(heap, round)
+}
+
+build_live_ast :: fn(heap &gc.Heap) &AstNode {
+    leaf := heap.create(AstNode)
+    leaf.name = heap.string_from("leaf_expr_0123456789_0123456789")
+    leaf.children = heap.vec(&AstNode)
+    leaf.sym_id = 33
+
+    child := heap.create(AstNode)
+    child.name = heap.string_from("child_stmt_0123456789_0123456789")
+    child.children = heap.vec(&AstNode)
+    child.children.push(leaf)
+    child.sym_id = 22
+
+    root := heap.create(AstNode)
+    root.name = heap.string_from("root_fn_0123456789_0123456789")
+    root.children = heap.vec(&AstNode)
+    root.children.push(child)
+    root.sym_id = 11
+    root
+}
+
+test_gc_nested_ast_under_pressure :: fn(t &Test) {
+    heap := gc.GC.with_threshold(1024)
+    names := heap.vec(gc.StringOf(gc.GC))
+    names.push(heap.string_from("alpha-item"))
+    names.push(heap.string_from("beta-item"))
+
+    root := build_live_ast(&heap)
+    spawn_ast_garbage(&heap, 1)
+    spawn_ast_garbage(&heap, 2)
+    spawn_ast_garbage(&heap, 3)
+    _ := scrub_stack(8)
+    _ = heap.collect()
+
+    st := heap.stats()
+    t.assert_true(st.collections > 0, "")
+    t.assert_true(st.total_freed_objects > 0, "")
+    t.assert_str_eq(names.get(0).as_str(), "alpha-item", "")
+    t.assert_str_eq(names.get(1).as_str(), "beta-item", "")
+    t.assert_str_eq(root.name.as_str(), "root_fn_0123456789_0123456789", "")
+    t.assert_str_eq(root.children.get(0).name.as_str(), "child_stmt_0123456789_0123456789", "")
+    t.assert_str_eq(
+        root.children.get(0).children.get(0).name.as_str()
+        "leaf_expr_0123456789_0123456789"
+        ""
+    )
+    t.assert_eq(u64, root.children.get(0).children.get(0).sym_id, 33, "")
+    heap.destroy()
+}
+
+test_gc_atomic_blocks_and_retire :: fn(t &Test) {
+    heap := gc.GC.with_threshold(1048576)
+    s := heap.string()
+    s.push_str("atomic-string-buffer-check-0123456789-0123456789-0123456789-0123456789")
+    t.assert_true(heap.is_block_atomic(s.ptr), "")
+
+    v_u64 := heap.vec(u64)
+    v_u64.push(123)
+    t.assert_true(heap.is_block_atomic(v_u64.ptr as &u8), "")
+
+    v_str := heap.vec(Str)
+    str_buf := heap.dupe_str("inside-vec-str")
+    v_str.push(str_buf)
+    t.assert_false(heap.is_block_atomic(v_str.ptr as &u8), "")
+
+    v_node := heap.vec(&Node)
+    t.assert_false(heap.is_block_atomic(v_node.ptr as &u8), "")
+
+    child := heap.create(Node)
+    child.value = 777
+    v_node.push(child)
+    old_ptr := v_node.ptr as &u8
+
+    k: u64 = 0
+    while k < 30 {
+        v_node.push(0 as &Node)
+        k = k + 1
+    }
+    t.assert_true((v_node.ptr as &u8) != old_ptr, "")
+    t.assert_true(heap.is_block_atomic(old_ptr), "")
+    v_node.set(0, 0 as &Node)
+    _ := scrub_stack(8)
+    _ = heap.collect()
+
+    t.assert_true(heap.contains(str_buf.ptr), "")
+    t.assert_eq(u64, v_node.len, 31, "")
+    heap.destroy()
+}
+
+plant_gc_trunc_global_body :: fn(heap &gc.Heap) u64 {
+    n := heap.create(Node)
+    n.value = 4242
+    global_trunc_ref = n as u64
+    mix64(n as u64)
+}
+
+plant_gc_trunc_noop :: fn(heap &gc.Heap) u64 {
+    _ := heap.stats()
+    0
+}
+
+plant_gc_trunc_global :: fn(heap &gc.Heap) u64 {
+    fns: [2]&fn(&gc.Heap) u64 = .[ plant_gc_trunc_global_body, plant_gc_trunc_noop ]
+    idx := if Env.args_len() == 999999 { 1 as u64 } else { 0 as u64 }
+    call := fns[idx]
+    call(heap)
+}
+
+test_gc_root_truncation_and_many_slots :: fn(t &Test) {
+    arena := Arena.new(4096)
+    heap := gc.GC.with_threshold(1048576)
+    expected := plant_gc_trunc_global(&heap)
+
+    live_slots: [96]u64
+    i: u64 = 0
+    while i < 96 {
+        live_slots[i] = 0x10000 + i
+        i = i + 1
+    }
+    roots := gc.collect_roots(&arena)
+    t.assert_true(roots.len >= 96, "")
+    t.assert_true(contains_hash(roots, expected), "")
+
+    _ := scrub_stack(8)
+    freed := heap.collect()
+    t.assert_eq(u64, freed, 0, "")
+    t.assert_eq(u64, heap.stats().live_objects, 1, "")
+    t.assert_eq(u64, live_slots[95], 0x10000 + 95, "")
+
+    global_trunc_ref = 0
+    _ = scrub_stack(8)
+    freed_after := heap.collect()
+    t.assert_eq(u64, freed_after, 1, "")
+    heap.destroy()
+    arena.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
@@ -376,6 +569,9 @@ main :: fn() {
     suite.add("gc_interior_pointer_keeps_slice_alive", test_gc_interior_pointer_keeps_slice_alive)
     suite.add("gc_pin_and_finalizer", test_gc_pin_and_finalizer)
     suite.add("gc_auto_collection_under_pressure", test_gc_auto_collection_under_pressure)
+    suite.add("gc_nested_ast_under_pressure", test_gc_nested_ast_under_pressure)
+    suite.add("gc_atomic_blocks_and_retire", test_gc_atomic_blocks_and_retire)
+    suite.add("gc_root_truncation_and_many_slots", test_gc_root_truncation_and_many_slots)
     suite.run_and_exit()
     arena.destroy()
 }
