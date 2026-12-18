@@ -16,7 +16,7 @@ build_bridge() {
     local label="$2"
     local bridge_dir="${WORK_DIR}/${label}"
     mkdir -p "${bridge_dir}"
-    if ! git archive "${revision}" compiler pods scripts/seed_compile.sh | tar -x -C "${bridge_dir}"; then
+    if ! git archive "${revision}" compiler pods scripts | tar -x -C "${bridge_dir}"; then
         printf 'This seed lacks %s support. Use a newer compiler or a checkout containing %s.\n' "${label}" "${revision}" >&2
         exit 1
     fi
@@ -31,6 +31,10 @@ build_bridge() {
 
 if ! "${COMPILER}" --version 2>/dev/null | grep -qx 'abyssc target-aware'; then
     build_bridge ec958cf93edcd0c877177f52286ee8cdace6f1d8 target
+fi
+printf '%s\n' 'main :: fn() i32 { S :: struct { f :: fn(self &Self) i32 { 0 } }, if @has_method(S, "f") { 0 } else { 1 } }' > "${WORK_DIR}/probe_has_method.a"
+if ! "${COMPILER}" "${WORK_DIR}/probe_has_method.a" "${WORK_DIR}/probe_has_method.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    build_bridge 1dfa74584bc148f47fc3bc15f33149c22d1afb39 reflection
 fi
 
 legacy_tuples=true
