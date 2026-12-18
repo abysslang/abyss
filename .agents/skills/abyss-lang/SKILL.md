@@ -39,9 +39,9 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 
 5. **Memory & Allocations:**
-   - Use `Arena` (`Arena :: @import("std/allocator").Arena`) for temporary and phase-oriented allocations.
-   - Pass `&Arena` explicitly to functions that construct dynamic data.
-   - Call `.destroy()` on heap objects (`Vec`, `Arena`) when their lifecycle ends.
+   - Use `Arena` (`Arena :: @import("std/allocator").Arena`), `HeapAlloc`, `FixedBufferAlloc(N)`, `GC` (`GC :: @import("std/gc").Heap`), or custom duck-typed allocators (`@has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
+   - Pass `&Arena` / `&Alloc` explicitly to allocator-parameterized helpers (`string_in`, `vec_in`, `hash_map_in`, `hash_set_in`, `fmt`, `fmt_into`) and monomorphized containers (`StringOf(A)`, `VecOf(T, A)`, `HashMapOf(K, V, A)`, `HashSetOf(T, A)`), while keeping default zero-overhead `Vec(T)`, `HashMap(K, V)`, `HashSet(T)`, and `String :: StringOf(Arena)`.
+   - Call `.destroy()` on manual/heap objects (`Vec`, `VecOf`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends.
 
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
@@ -57,7 +57,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - **Run native threads with `std/thread`**: Pass pointer-free captures by value with `spawn_with`. Use `spawn_shared` for explicit borrows, `Mutex(T)` to synchronize mutable state, and `join()` to collect a typed result.
    - **Measure elapsed time with `std/time`**: Capture `Instant.now()` and call `.elapsed().as_nanos()` or `.as_millis()`. Use `Instant.try_now()` if the host may lack a monotonic clock.
    - **Check terminal color with `std/sys/terminal`**: Call `supports_color(fd)` with the output descriptor (1 for stdout, 2 for stderr). It respects `NO_COLOR` and `TERM=dumb`.
-   - **Inspect conservative GC roots with `std/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` (using arena allocation) to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets.
+   - **Inspect conservative GC roots and use `std/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets. Use `GC :: @import("std/gc").Heap` with `gc.string()`, `gc.string_from()`, `gc.vec(T)`, `gc.hash_map(K, V)`, and `gc.hash_set(T)` for conservative mark-sweep managed buffers (`is_atomic(T)` selects `alloc_atomic`/`realloc_atomic` automatically, and `retire` clears stale payload slots). Limits: each `gc.Heap` is single-threaded, finalizers must not allocate into or mutate the collecting `Heap`, and `cmpt` `is_atomic`/allocator/`gc.Heap` evaluations cannot return raw pointers into runtime values.
    - **Parse command lines with the `cli` pod**: Declare typed options with `cli.flag`, `cli.value`, `cli.optional`, `cli.repeated`, and `cli.arg`. Use the same schema with `cli.Parser(Settings).parse`, `.terminal_help` for stdout, and `.help` for plain text. Keep target checks and other application policy in the caller; see `docs/04-reference/08-pods-and-testing.md`.
    - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `HashMap`, `HashSet`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe` (Abyss's `Option`)**: Use `Maybe` for any optional or fallible value instead of sentinel values (`-1`, null pointers). Use `.is_some()`, `.is_none()`, `.unwrap()`, and `.unwrap_or(default)`.
@@ -216,16 +216,29 @@ match union_val {
 }
 ```
 
-### Memory Management with Arena
+### Memory Management, Duck-Typed Allocators & GC
 ```abyss
-arena := Arena.new(65536)
+alloc :: @import("std/allocator")
+str :: @import("std/string")
+vec :: @import("std/collections/vec")
+gc :: @import("std/gc")
 
--- Allocate memory or use standard collections
+arena := alloc.Arena.new(65536)
+buf: alloc.FixedBufferAlloc(256) = alloc.FixedBufferAlloc(256).new()
+heap := alloc.HeapAlloc.new()
+
 list := Vec(Str).new()
 list.push("hello")
-list.push("world")
+
+gc_heap := gc.Heap.new()
+managed := gc_heap.vec(i64)
+managed.push(42)
+
+s := str.string_in(&buf)
+s.push_str("ok")
 
 -- Clean up
+gc_heap.destroy()
 list.destroy()
 arena.destroy()
 ```
