@@ -1,6 +1,34 @@
+allocator :: @import("std/allocator")
+hm :: @import("./hash_map")
 free :: @import("std/mem").free
 malloc :: @import("std/mem").malloc
 mem_set :: @import("std/mem").mem_set
+
+hs_rehash :: fn(
+    T type
+    old_keys &T
+    old_occ &bool
+    old_cap u64
+    new_keys &T
+    new_occ &bool
+    new_cap u64
+) u64 {
+    mask := new_cap - 1
+    count: u64 = 0
+    i: u64 = 0
+    while i < old_cap {
+        if *(old_occ + i) {
+            val := *(old_keys + i)
+            idx := hm.hash_bytes(T, &val) & mask
+            while *(new_occ + idx) { idx = (idx + 1) & mask }
+            *(new_keys + idx) = val
+            *(new_occ + idx) = true
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
 
 HashSet :: fn(T type) type {
     struct {
@@ -8,82 +36,41 @@ HashSet :: fn(T type) type {
         occupied &bool
         len      u64
         cap      u64
-        new :: fn() Self {
-            Self.with_cap(16)
-        }
+
+        new :: fn() Self { Self.with_cap(16) }
+        empty :: fn() Self { .{ keys: 0 as &T, occupied: 0 as &bool, len: 0, cap: 0 } }
+        hash_key :: fn(val &T) u64 { hm.hash_bytes(T, val) }
+        keys_equal :: fn(a &T, b &T) bool { hm.bytes_equal(T, a, b) }
 
         with_cap :: fn(initial_cap u64) Self {
-            cap := initial_cap
-            if cap < 16 {
-                cap = 16
-            }
+            cap := hm.next_pow2_min16(initial_cap)
             k_mem := malloc(cap * @sizeof(T)) as &T
             o_mem := malloc(cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
             mem_set(o_mem as &u8, 0 as u8, cap * @sizeof(bool))
             .{ keys: k_mem, occupied: o_mem, len: 0, cap: cap }
         }
 
         destroy :: fn(self &Self) {
-            free(self.keys as &u8)
-            free(self.occupied as &u8)
+            if self.cap != 0 {
+                free(self.keys as &u8)
+                free(self.occupied as &u8)
+            }
             self.keys = 0 as &T
             self.occupied = 0 as &bool
             self.len = 0
             self.cap = 0
         }
 
-        hash_key :: fn(val &T) u64 {
-            bytes := val as &u8
-            h: u64 = 14695981039346656037
-            i: u64 = 0
-            while i < @sizeof(T) {
-                byte := *(bytes + i) as u64
-                h = (h ^ byte) * 1099511628211
-                i = i + 1
-            }
-            h
-        }
-
-        keys_equal :: fn(a &T, b &T) bool {
-            pa := a as &u8
-            pb := b as &u8
-            i: u64 = 0
-            while i < @sizeof(T) {
-                if *(pa + i) != *(pb + i) {
-                    ret false
-                }
-                i = i + 1
-            }
-            true
-        }
-
         contains :: fn(self &Self, val T) bool {
-            if self.cap == 0 {
-                ret false
-            }
-            mask := self.cap - 1
-            idx := Self.hash_key(&val) & mask
-            while *(self.occupied + idx) {
-                if Self.keys_equal(self.keys + idx, &val) {
-                    ret true
-                }
-                idx = (idx + 1) & mask
-            }
-            false
+            if self.cap == 0 { ret false }
+            *(self.occupied + hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val))
         }
 
         insert :: fn(self &Self, val T) bool {
-            if (self.len + 1) * 2 >= self.cap {
-                self.grow()
-            }
-            mask := self.cap - 1
-            idx := Self.hash_key(&val) & mask
-            while *(self.occupied + idx) {
-                if Self.keys_equal(self.keys + idx, &val) {
-                    ret false
-                }
-                idx = (idx + 1) & mask
-            }
+            if self.cap == 0 or (self.len + 1) * 2 >= self.cap { self.grow() }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if *(self.occupied + idx) { ret false }
             *(self.keys + idx) = val
             *(self.occupied + idx) = true
             self.len = self.len + 1
@@ -91,25 +78,15 @@ HashSet :: fn(T type) type {
         }
 
         remove :: fn(self &Self, val T) bool {
-            if self.cap == 0 {
-                ret false
-            }
-            mask := self.cap - 1
-            idx := Self.hash_key(&val) & mask
-            while *(self.occupied + idx) {
-                if Self.keys_equal(self.keys + idx, &val) {
-                    *(self.occupied + idx) = false
-                    self.len = self.len - 1
-                    ret true
-                }
-                idx = (idx + 1) & mask
-            }
-            false
+            if self.cap == 0 { ret false }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if not *(self.occupied + idx) { ret false }
+            *(self.occupied + idx) = false
+            self.len = self.len - 1
+            true
         }
 
-        is_empty :: fn(self &Self) bool {
-            self.len == 0
-        }
+        is_empty :: fn(self &Self) bool { self.len == 0 }
 
         clear :: fn(self &Self) {
             if self.cap > 0 {
@@ -122,32 +99,121 @@ HashSet :: fn(T type) type {
             old_keys := self.keys
             old_occ := self.occupied
             old_cap := self.cap
-
-            new_cap := old_cap * 2
-            self.keys = malloc(new_cap * @sizeof(T)) as &T
-            self.occupied = malloc(new_cap * @sizeof(bool)) as &bool
-            mem_set(self.occupied as &u8, 0 as u8, new_cap * @sizeof(bool))
+            new_cap := if old_cap == 0 { 16 as u64 } else { old_cap * 2 }
+            k_mem := malloc(new_cap * @sizeof(T)) as &T
+            o_mem := malloc(new_cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
+            mem_set(o_mem as &u8, 0 as u8, new_cap * @sizeof(bool))
+            self.keys = k_mem
+            self.occupied = o_mem
             self.cap = new_cap
-            self.len = 0
-
-            mask := new_cap - 1
-            i: u64 = 0
-            while i < old_cap {
-                if *(old_occ + i) {
-                    val := *(old_keys + i)
-                    idx := Self.hash_key(&val) & mask
-                    while *(self.occupied + idx) {
-                        idx = (idx + 1) & mask
-                    }
-                    *(self.keys + idx) = val
-                    *(self.occupied + idx) = true
-                    self.len = self.len + 1
-                }
-                i = i + 1
+            self.len = hs_rehash(T, old_keys, old_occ, old_cap, k_mem, o_mem, new_cap)
+            if old_cap != 0 {
+                free(old_keys as &u8)
+                free(old_occ as &u8)
             }
-
-            free(old_keys as &u8)
-            free(old_occ as &u8)
         }
     }
+}
+
+HashSetOf :: fn(T type, A type) type {
+    struct {
+        alloc    &A
+        keys     &T
+        occupied &bool
+        len      u64
+        cap      u64
+
+        new :: fn(alloc &A) Self { Self.with_cap(alloc, 16) }
+        empty :: fn(alloc &A) Self {
+            .{ alloc: alloc, keys: 0 as &T, occupied: 0 as &bool, len: 0, cap: 0 }
+        }
+        hash_key :: fn(val &T) u64 { hm.hash_bytes(T, val) }
+        keys_equal :: fn(a &T, b &T) bool { hm.bytes_equal(T, a, b) }
+
+        with_cap :: fn(alloc &A, initial_cap u64) Self {
+            cap := hm.next_pow2_min16(initial_cap)
+            k_mem := allocator.alloc_typed(T, A, alloc, cap * @sizeof(T)) as &T
+            o_mem := allocator.alloc_atomic_mem(A, alloc, cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
+            mem_set(o_mem as &u8, 0 as u8, cap * @sizeof(bool))
+            .{ alloc: alloc, keys: k_mem, occupied: o_mem, len: 0, cap: cap }
+        }
+
+        destroy :: fn(self &Self) {
+            if self.cap != 0 {
+                allocator.free_mem(A, self.alloc, self.keys as &u8)
+                allocator.free_mem(A, self.alloc, self.occupied as &u8)
+            }
+            self.keys = 0 as &T
+            self.occupied = 0 as &bool
+            self.len = 0
+            self.cap = 0
+        }
+
+        contains :: fn(self &Self, val T) bool {
+            if self.cap == 0 { ret false }
+            *(self.occupied + hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val))
+        }
+
+        insert :: fn(self &Self, val T) bool {
+            if self.cap == 0 or (self.len + 1) * 2 >= self.cap { self.grow() }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if *(self.occupied + idx) { ret false }
+            *(self.keys + idx) = val
+            *(self.occupied + idx) = true
+            self.len = self.len + 1
+            true
+        }
+
+        remove :: fn(self &Self, val T) bool {
+            if self.cap == 0 { ret false }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if not *(self.occupied + idx) { ret false }
+            *(self.occupied + idx) = false
+            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
+                mem_set((self.keys + idx) as &u8, 0, @sizeof(T))
+            }
+            self.len = self.len - 1
+            true
+        }
+
+        is_empty :: fn(self &Self) bool { self.len == 0 }
+
+        clear :: fn(self &Self) {
+            if self.cap > 0 {
+                mem_set(self.occupied as &u8, 0 as u8, self.cap * @sizeof(bool))
+                if cmpt {
+                    not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire")
+                } {
+                    mem_set(self.keys as &u8, 0, self.cap * @sizeof(T))
+                }
+                self.len = 0
+            }
+        }
+
+        grow :: fn(self &Self) {
+            old_keys := self.keys
+            old_occ := self.occupied
+            old_cap := self.cap
+            new_cap := if old_cap == 0 { 16 as u64 } else { old_cap * 2 }
+            k_mem := allocator.alloc_typed(T, A, self.alloc, new_cap * @sizeof(T)) as &T
+            o_mem := allocator.alloc_atomic_mem(A, self.alloc, new_cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
+            mem_set(o_mem as &u8, 0 as u8, new_cap * @sizeof(bool))
+            self.keys = k_mem
+            self.occupied = o_mem
+            self.cap = new_cap
+            self.len = hs_rehash(T, old_keys, old_occ, old_cap, k_mem, o_mem, new_cap)
+            if old_cap != 0 {
+                allocator.free_mem(A, self.alloc, old_keys as &u8)
+                allocator.free_mem(A, self.alloc, old_occ as &u8)
+            }
+        }
+    }
+}
+
+hash_set_in :: fn(T type, alloc &A: type) HashSetOf(T, A) { HashSetOf(T, A).new(alloc) }
+hash_set_with_cap :: fn(T type, alloc &A: type, cap u64) HashSetOf(T, A) {
+    HashSetOf(T, A).with_cap(alloc, cap)
 }
