@@ -39,25 +39,26 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 
 5. **Memory & Allocations:**
-   - Use `Arena` (`Arena :: @import("std/allocator").Arena`), `HeapAlloc`, `FixedBufferAlloc(N)`, `GC` (`GC :: @import("std/gc").Heap`), or custom duck-typed allocators (`@has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
-   - Pass `&Arena` / `&Alloc` explicitly to allocator-parameterized helpers (`string_in`, `vec_in`, `hash_map_in`, `hash_set_in`, `fmt`, `fmt_into`) and monomorphized containers (`StringOf(A)`, `VecOf(T, A)`, `HashMapOf(K, V, A)`, `HashSetOf(T, A)`), while keeping default zero-overhead `Vec(T)`, `HashMap(K, V)`, `HashSet(T)`, and `String :: StringOf(Arena)`.
-   - Call `.destroy()` on manual/heap objects (`Vec`, `VecOf`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends.
+   - Use `Vec(T)`, `HashMap(K, V)`, `HashSet(T)` for standalone manual `malloc`/`realloc`/`free` collections with no allocator dependency, and call `.destroy()` when their lifecycle ends.
+   - Use `List(T, A)`, `Map(K, V, A)`, `Set(T, A)`, `String(A)`, and `Fmt(A)` with `Arena` (`Arena :: @import("std/allocator").Arena`), `HeapAlloc`, `FixedBufferAlloc(N)`, `GC` (`GC :: @import("std/gc").Heap`), or custom duck-typed allocators (`@has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
+   - Use the convenience aliases `AList(T)` / `GList(T)`, `AMap(K, V)` / `GMap(K, V)`, `ASet(T)` / `GSet(T)`, or helper functions (`list_in`, `map_in`, `set_in`, `string_in`, `fmt`, `fmt_into`).
+   - Call `.destroy()` on manual/heap objects (`Vec`, `HashMap`, `HashSet`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends.
 
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
      - From `core/prelude`: `Maybe`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Choice`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
-     - From `std/prelude`: `Vec`, `HashSet`, `HashMap`, `Worklist`, `print`, `printf`.
+     - From `std/prelude`: `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `Vec`, `HashSet`, `HashMap`, `Worklist`, `print`, `printf`.
    - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `@int(bits)`, `@uint(bits)`, or `@float(bits)`; they return those same canonical types.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
      - `write(value)` in `std.io` formats and prints `value` **without** a trailing newline. Use `write` for inline output, concatenations, or progress indicators.
      - `printf(pattern, args)` in `std.io` formats according to `pattern` without an automatic trailing newline.
-   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Check the returned `Choice` before reading `.val`; `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
-   - **Build text with `std/fmt`**: Use `fmt(arena, pattern, args)` for a new `String` and `fmt_into(&buffer, pattern, args)` to append to an existing one. Both specialize the template at compile time. Pass arguments as tuples: `.(name, value)`, or `.()` for an empty argument list. For single fragments, call `String` methods directly; use `Fmt` to chain small writes into a new fragment.
+   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String(Arena)` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Check the returned `Choice` before reading `.val`; `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
+   - **Build text with `std/fmt`**: Use `fmt(alloc, pattern, args)` for a new `String(A)` and `fmt_into(&buffer, pattern, args)` to append to an existing one. Both specialize the template at compile time. Pass arguments as tuples: `.(name, value)`, or `.()` for an empty argument list. For single fragments, call `String(A)` methods directly; use `Fmt(A)` to chain small writes into a new fragment.
    - **Run native threads with `std/thread`**: Pass pointer-free captures by value with `spawn_with`. Use `spawn_shared` for explicit borrows, `Mutex(T)` to synchronize mutable state, and `join()` to collect a typed result.
    - **Measure elapsed time with `std/time`**: Capture `Instant.now()` and call `.elapsed().as_nanos()` or `.as_millis()`. Use `Instant.try_now()` if the host may lack a monotonic clock.
    - **Check terminal color with `std/sys/terminal`**: Call `supports_color(fd)` with the output descriptor (1 for stdout, 2 for stderr). It respects `NO_COLOR` and `TERM=dumb`.
-   - **Inspect conservative GC roots and use `std/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets. Use `GC :: @import("std/gc").Heap` with `gc.string()`, `gc.string_from()`, `gc.vec(T)`, `gc.hash_map(K, V)`, and `gc.hash_set(T)` for conservative mark-sweep managed buffers (`is_atomic(T)` selects `alloc_atomic`/`realloc_atomic` automatically, and `retire` clears stale payload slots). Limits: each `gc.Heap` is single-threaded, finalizers must not allocate into or mutate the collecting `Heap`, and `cmpt` `is_atomic`/allocator/`gc.Heap` evaluations cannot return raw pointers into runtime values.
+   - **Inspect conservative GC roots and use `std/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets. Use `GC :: @import("std/gc").Heap` with `gc.string()`, `gc.string_from()`, `gc.list(T)`, `gc.list_with_cap(T, cap)`, `gc.map(K, V)`, `gc.map_with_cap(K, V, cap)`, `gc.set(T)`, and `gc.set_with_cap(T, cap)` for conservative mark-sweep managed buffers (`is_atomic(T)` selects `alloc_atomic`/`realloc_atomic` automatically, and `retire` clears stale payload slots). Limits: each `gc.Heap` is single-threaded, finalizers must not allocate into or mutate the collecting `Heap`, and `cmpt` `is_atomic`/allocator/`gc.Heap` evaluations cannot return raw pointers into runtime values.
    - **Parse command lines with the `cli` pod**: Declare typed options with `cli.flag`, `cli.value`, `cli.optional`, `cli.repeated`, and `cli.arg`. Use the same schema with `cli.Parser(Settings).parse`, `.terminal_help` for stdout, and `.help` for plain text. Keep target checks and other application policy in the caller; see `docs/04-reference/08-pods-and-testing.md`.
    - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `HashMap`, `HashSet`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe` (Abyss's `Option`)**: Use `Maybe` for any optional or fallible value instead of sentinel values (`-1`, null pointers). Use `.is_some()`, `.is_none()`, `.unwrap()`, and `.unwrap_or(default)`.
@@ -216,30 +217,35 @@ match union_val {
 }
 ```
 
-### Memory Management, Duck-Typed Allocators & GC
+### Memory Management, Collections & GC
 ```abyss
 alloc :: @import("std/allocator")
 str :: @import("std/string")
-vec :: @import("std/collections/vec")
 gc :: @import("std/gc")
 
 arena := alloc.Arena.new(65536)
 buf: alloc.FixedBufferAlloc(256) = alloc.FixedBufferAlloc(256).new()
 heap := alloc.HeapAlloc.new()
 
-list := Vec(Str).new()
-list.push("hello")
+vec_items := Vec(Str).new()
+vec_items.push("hello")
+
+arena_list := AList(i32).new(&arena)
+arena_list.push(10)
 
 gc_heap := gc.Heap.new()
-managed := gc_heap.vec(i64)
+managed := gc_heap.list(i64)
 managed.push(42)
 
-s := str.string_in(&buf)
+s := str.String(alloc.Arena).new(&arena)
 s.push_str("ok")
+
+s_buf := str.string_in(&buf)
+s_buf.push_str("stack")
 
 -- Clean up
 gc_heap.destroy()
-list.destroy()
+vec_items.destroy()
 arena.destroy()
 ```
 
