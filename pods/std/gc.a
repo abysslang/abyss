@@ -1,9 +1,14 @@
-FieldInfo :: @import("core/reflection").FieldInfo
-TypeInfo :: @import("core/reflection").TypeInfo
-TypeKind :: @import("core/reflection").TypeKind
-Arena :: @import("./allocator").Arena
+allocator :: @import("./allocator")
+Arena :: allocator.Arena
 Vec :: @import("./collections/vec").Vec
+VecOf :: @import("./collections/vec").VecOf
+HashMapOf :: @import("./collections/hash_map").HashMapOf
+HashSetOf :: @import("./collections/hash_set").HashSetOf
 mem :: @import("./mem")
+StringOf :: @import("./string").StringOf
+
+info_is_atomic :: allocator.info_is_atomic
+is_atomic :: allocator.is_atomic
 
 abyss_gc_read_roots :: extern fn(out &u64, cap u64) u64
 
@@ -36,39 +41,20 @@ read_roots :: fn(buf Slice(u64)) u64 {
 
 collect_roots :: fn(arena &Arena) Slice(u64) {
     count := root_count()
-    cap := count + 32
+    cap := count + 64
     raw := arena.alloc(cap * @sizeof(u64))
     if raw == 0 as &u8 { ret Slice(u64).empty() }
-    ptr := raw as &u64
-    found := abyss_gc_read_roots(ptr, cap)
-    written := if found < cap { found } else { cap }
-    Slice(u64).new(ptr, written)
-}
-
-info_is_atomic :: fn(info &TypeInfo()) bool {
-    match info.kind {
-        ptr, string, c_type { false }
-        array {
-            if info.length == 0 { true } else { info_is_atomic(info.element) }
-        }
-        struct_, nominal, tuple {
-            for field in Slice(&FieldInfo()).new(info.fields, info.field_count) {
-                if not info_is_atomic(field.type_info) { ret false }
-            }
-            true
-        }
-        union_ {
-            for member in Slice(&TypeInfo()).new(info.members, info.member_count) {
-                if not info_is_atomic(member) { ret false }
-            }
-            true
-        }
-        else { true }
+    while true {
+        ptr := raw as &u64
+        found := abyss_gc_read_roots(ptr, cap)
+        if found <= cap { ret Slice(u64).new(ptr, found) }
+        next_cap := found + 64
+        next_raw := arena.realloc(raw, cap * @sizeof(u64), next_cap * @sizeof(u64))
+        if next_raw == 0 as &u8 { ret Slice(u64).new(ptr, cap) }
+        raw = next_raw
+        cap = next_cap
     }
-}
-
-is_atomic :: fn(T type) bool {
-    cmpt { info_is_atomic(@type_info(T)) }
+    Slice(u64).empty()
 }
 
 Block :: struct {
@@ -145,7 +131,7 @@ Heap :: struct {
     next_gc               u64
     growth_percent        u64
     pinned_objects        u64
-    sorted                bool
+    sorted_len            u64
     enabled               bool
     collecting            bool
 
@@ -169,7 +155,7 @@ Heap :: struct {
             next_gc: threshold
             growth_percent: DEFAULT_GROWTH_PERCENT
             pinned_objects: 0
-            sorted: true
+            sorted_len: 0
             enabled: true
             collecting: false
         }
@@ -198,7 +184,7 @@ Heap :: struct {
         self.doomed.destroy()
         self.live_bytes = 0
         self.pinned_objects = 0
-        self.sorted = true
+        self.sorted_len = 0
         self.collecting = false
     }
 
@@ -240,9 +226,9 @@ Heap :: struct {
     }
 
     ensure_sorted :: fn(self &Self) {
-        if not self.sorted {
+        if self.sorted_len < self.blocks.len {
             sort_blocks(self.blocks.as_slice())
-            self.sorted = true
+            self.sorted_len = self.blocks.len
         }
     }
 
@@ -250,14 +236,24 @@ Heap :: struct {
         if self.blocks.len == 0 or candidate == 0 {
             ret Maybe(u64).none()
         }
-        self.ensure_sorted()
+        i := self.blocks.len
+        while i > self.sorted_len {
+            i = i - 1
+            blk := self.blocks.ptr + i
+            if candidate >= blk.base() and candidate < blk.end() {
+                ret Maybe(u64).some(i)
+            }
+        }
+        if self.sorted_len == 0 {
+            ret Maybe(u64).none()
+        }
         first_base := self.blocks.ptr.base()
-        last_blk := self.blocks.ptr + (self.blocks.len - 1)
+        last_blk := self.blocks.ptr + (self.sorted_len - 1)
         if candidate < first_base or candidate >= last_blk.end() {
             ret Maybe(u64).none()
         }
         lo: u64 = 0
-        hi: u64 = self.blocks.len
+        hi: u64 = self.sorted_len
         while lo < hi {
             mid := lo + (hi - lo) / 2
             if (self.blocks.ptr + mid).base() <= candidate {
@@ -289,6 +285,12 @@ Heap :: struct {
         found := self.find_index(ptr as u64)
         if found.is_none() { ret 0 }
         (self.blocks.ptr + found.unwrap()).size
+    }
+
+    is_block_atomic :: fn(self &Self, ptr &u8) bool {
+        found := self.find_index(ptr as u64)
+        if found.is_none() { ret false }
+        (self.blocks.ptr + found.unwrap()).is_atomic_block()
     }
 
     pin :: fn(self &Self, ptr &u8) bool {
@@ -330,6 +332,20 @@ Heap :: struct {
         true
     }
 
+    retire :: fn(self &Self, ptr &u8) {
+        if ptr == (0 as &u8) { ret }
+        found := self.find_index(ptr as u64)
+        if found.is_none() { ret }
+        blk := self.blocks.ptr + found.unwrap()
+        if blk.pins > 0 { ret }
+        if blk.span > 0 {
+            mem.mem_set(blk.base() as &u8, 0, blk.span)
+        }
+        blk.size = 0
+        blk.flags = blk.flags | FLAG_ATOMIC
+        blk.finalizer = Maybe(Finalizer).none()
+    }
+
     alloc_raw :: fn(self &Self, size u64, atomic bool, finalizer Maybe(Finalizer)) &u8 {
         span := if size == 0 { 1 as u64 } else { size }
         if self.enabled and not self.collecting and self.live_bytes + span >= self.next_gc {
@@ -343,12 +359,6 @@ Heap :: struct {
         if raw == (0 as &u8) { ret 0 as &u8 }
         mem.mem_set(raw, 0, span)
         addr := raw as u64
-        if self.sorted and self.blocks.len > 0 {
-            last_base := (self.blocks.ptr + (self.blocks.len - 1)).base()
-            if addr < last_base {
-                self.sorted = false
-            }
-        }
         flags := if atomic { FLAG_ATOMIC } else { 0 as u8 }
         self.blocks.push(
             .{
@@ -360,6 +370,15 @@ Heap :: struct {
                 flags: flags
             }
         )
+        count := self.blocks.len
+        if self.sorted_len == count - 1 {
+            if self.sorted_len == 0 or addr >= (self.blocks.ptr + (self.sorted_len - 1)).base() {
+                self.sorted_len = count
+            }
+        } else if count - self.sorted_len >= 64 {
+            sort_blocks(self.blocks.as_slice())
+            self.sorted_len = count
+        }
         self.live_bytes = self.live_bytes + span
         self.total_allocated_bytes = self.total_allocated_bytes + span
         raw
@@ -377,33 +396,62 @@ Heap :: struct {
         self.alloc_raw(size, false, Maybe(Finalizer).some(finalizer))
     }
 
-    realloc :: fn(self &Self, ptr &u8, new_size u64) &u8 {
-        if ptr == (0 as &u8) {
-            ret self.alloc(new_size)
+    realloc_impl :: fn(
+        self &Self
+        old_ptr &u8
+        old_size u64
+        new_size u64
+        force_atomic bool
+    ) &u8 {
+        if old_ptr == (0 as &u8) {
+            ret self.alloc_raw(new_size, force_atomic, Maybe(Finalizer).none())
         }
-        found := self.find_index(ptr as u64)
+        found := self.find_index(old_ptr as u64)
         if found.is_none() { ret 0 as &u8 }
         idx := found.unwrap()
         old_blk := *(self.blocks.ptr + idx)
         old_base := old_blk.base() as &u8
         if new_size <= old_blk.size {
-            (self.blocks.ptr + idx).size = new_size
+            if new_size < old_blk.size {
+                mem.mem_set(old_base + new_size, 0, old_blk.size - new_size)
+            }
+            blk_ptr := self.blocks.ptr + idx
+            blk_ptr.size = new_size
+            if force_atomic {
+                blk_ptr.flags = blk_ptr.flags | FLAG_ATOMIC
+            }
             ret old_base
         }
         was_pinned := old_blk.pins > 0
         if not was_pinned {
             _ := self.pin(old_base)
         }
-        new_ptr := self.alloc_raw(new_size, old_blk.is_atomic_block(), old_blk.finalizer)
+        target_atomic := force_atomic or old_blk.is_atomic_block()
+        new_ptr := self.alloc_raw(new_size, target_atomic, old_blk.finalizer)
         if not was_pinned {
             _ := self.unpin(old_base)
         }
         if new_ptr == (0 as &u8) { ret 0 as &u8 }
-        if old_blk.size > 0 {
-            mem.mem_copy(new_ptr, old_base, old_blk.size)
+        copy_len := old_blk.size
+        if old_size > 0 and old_size < copy_len {
+            copy_len = old_size
+        }
+        if copy_len > 0 {
+            mem.mem_copy(new_ptr, old_base, copy_len)
         }
         _ := self.clear_finalizer(old_base)
+        if not was_pinned {
+            self.retire(old_base)
+        }
         new_ptr
+    }
+
+    realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        self.realloc_impl(old_ptr, old_size, new_size, false)
+    }
+
+    realloc_atomic :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        self.realloc_impl(old_ptr, old_size, new_size, true)
     }
 
     create :: fn(self &Self, T type) &T {
@@ -448,13 +496,46 @@ Heap :: struct {
         Str.new(raw, text.len)
     }
 
+    string :: fn(self &Self) StringOf(Heap) {
+        StringOf(Heap).new(self)
+    }
+
+    string_from :: fn(self &Self, s Str) StringOf(Heap) {
+        out := StringOf(Heap).new(self)
+        out.push_str(s)
+        out
+    }
+
+    vec :: fn(self &Self, T type) VecOf(T, Heap) {
+        VecOf(T, Heap).new(self)
+    }
+
+    vec_with_cap :: fn(self &Self, T type, cap u64) VecOf(T, Heap) {
+        VecOf(T, Heap).with_cap(self, cap)
+    }
+
+    hash_map :: fn(self &Self, K type, V type) HashMapOf(K, V, Heap) {
+        HashMapOf(K, V, Heap).new(self)
+    }
+
+    hash_set :: fn(self &Self, T type) HashSetOf(T, Heap) {
+        HashSetOf(T, Heap).new(self)
+    }
+
     capture_roots :: fn(self &Self) {
         needed := root_count() + 64
         self.roots.clear()
-        self.roots.reserve(needed)
-        found := abyss_gc_read_roots(self.roots.ptr, self.roots.cap)
-        written := if found < self.roots.cap { found } else { self.roots.cap }
-        self.roots.len = written
+        while true {
+            if self.roots.cap < needed {
+                self.roots.reserve(needed - self.roots.len)
+            }
+            found := abyss_gc_read_roots(self.roots.ptr, self.roots.cap)
+            if found <= self.roots.cap {
+                self.roots.len = found
+                ret
+            }
+            needed = found + 64
+        }
     }
 
     mark_index :: fn(self &Self, idx u64) {
@@ -547,6 +628,7 @@ Heap :: struct {
             i = i + 1
         }
         self.blocks.len = write_idx
+        self.sorted_len = write_idx
         self.live_bytes = surviving_bytes
         freed_count := self.doomed.len
         self.total_freed_bytes = self.total_freed_bytes + freed_bytes
@@ -587,3 +669,5 @@ Heap :: struct {
         freed_count
     }
 }
+
+GC :: Heap
