@@ -285,7 +285,7 @@ static ABYSS_GC_NOASAN void abyss_gc_scan_range(uint64_t *out, uint64_t cap, uin
         off += sizeof(uint64_t);
     }
 }
-static ABYSS_GC_NOINLINE ABYSS_GC_NOASAN uint64_t abyss_gc_read_roots(uint64_t *out, uint64_t cap) {
+static ABYSS_GC_NOINLINE ABYSS_GC_NOASAN uint64_t abyss_gc_read_roots_scan(uint64_t *out, uint64_t cap) {
     uint64_t total = 0;
 `
     )
@@ -321,7 +321,17 @@ static ABYSS_GC_NOINLINE ABYSS_GC_NOASAN uint64_t abyss_gc_read_roots(uint64_t *
             index
         ).append(", sizeof(k_").append_u32(index).push_str("));\n")
     }
-    out.push_str("    return total;\n}\n")
+    out.push_str(
+        `    return total;
+}
+static ABYSS_GC_NOINLINE ABYSS_GC_NOASAN uint64_t abyss_gc_read_roots(uint64_t *out, uint64_t cap) {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+    __builtin_unwind_init();
+#endif
+    return abyss_gc_read_roots_scan(out, cap);
+}
+`
+    )
 }
 
 libc_symbol :: fn(name Str) bool {
