@@ -229,7 +229,7 @@ main :: fn() {
 }
 ```
 
-`Arena` is not in the prelude, so the import at the top is required. Arrays use `[N]T` and `.[ ... ]`, and slices use `[]T` or `Slice(T)`:
+`Arena` and `GC` are in `std/prelude`, so no import is required to use them directly (the explicit import above is optional). Arrays use `[N]T` and `.[ ... ]`, and slices use `[]T` or `Slice(T)`:
 
 ```abyss
 main :: fn() {

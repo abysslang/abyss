@@ -32,6 +32,7 @@ main :: fn() {
 | `SourceLocation` | Record for `@source_location()`. |
 | `TypeInfo`, `FieldInfo`, `TypeKind` | Reflection records. |
 | `Vec`, `HashMap`, `HashSet`, `Worklist` | Standalone collections. |
+| `Arena`, `GC` | Default arena and conservative mark-sweep GC heap types. |
 | `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString` | Allocator-parameterized collections and `Arena`/`GC` string aliases. |
 | `print`, `printf` | Formatted output. |
 
