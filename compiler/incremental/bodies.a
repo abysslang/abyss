@@ -48,7 +48,7 @@ Bodies :: struct {
     save :: fn(self &Self) {
         if not self.dirty or self.next.len == 0 { ret }
         self.scratch.reset()
-        out := String.new(&self.scratch)
+        out := String(Arena).new(&self.scratch)
         out.reserve(self.bytes)
         index: u64 = 0
         while index < self.next.cap {
@@ -77,7 +77,7 @@ Bodies :: struct {
 optimize :: fn(context &u8, body &Function, pointer_bytes u32, ws &Workspace) {
     cache := context as &Bodies
     cache.scratch.reset()
-    input := String.new(&cache.scratch)
+    input := String(Arena).new(&cache.scratch)
     record.word(&input, pointer_bytes as u64)
     record.word(&input, body.current as u64)
     record.word(&input, body.fold_on_emit as u64)
@@ -94,7 +94,7 @@ optimize :: fn(context &u8, body &Function, pointer_bytes u32, ws &Workspace) {
     }
     opt.optimize_body(body, pointer_bytes, ws, true)
     if cache.bytes + bytes.len >= 32 * 1024 * 1024 { ret }
-    output := String.new(&cache.scratch)
+    output := String(Arena).new(&cache.scratch)
     record.word(&output, body.current as u64)
     record.word(&output, body.fold_on_emit as u64)
     codec(body, &output, null())
@@ -104,8 +104,8 @@ optimize :: fn(context &u8, body &Function, pointer_bytes u32, ws &Workspace) {
         cache
         hash
         .{
-            input: String.of(Str, &cache.arena, bytes).as_str()
-            output: String.of(Str, &cache.arena, output.as_str()).as_str()
+            input: String(Arena).of(Str, &cache.arena, bytes).as_str()
+            output: String(Arena).of(Str, &cache.arena, output.as_str()).as_str()
         }
     )
 }
@@ -132,7 +132,7 @@ restore :: fn(body &Function, bytes Str) bool {
     true
 }
 
-codec :: fn(body &Function, out &String, read &Reader) {
+codec :: fn(body &Function, out &String(Arena), read &Reader) {
     graph := &body.graph
     vector(&graph.ops, out, read)
     vector(&graph.words, out, read)
