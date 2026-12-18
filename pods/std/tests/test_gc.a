@@ -1,6 +1,7 @@
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 gc :: @import("std/gc")
+String :: @import("std/string").String
 mem :: @import("std/mem")
 
 Suite :: @import("test").Suite
@@ -27,8 +28,8 @@ ColorEnum :: enum u8 {
 }
 
 AstNode :: struct {
-    name     gc.StringOf(gc.GC)
-    children gc.VecOf(&AstNode, gc.GC)
+    name     String(gc.GC)
+    children GList(&AstNode)
     sym_id   u64
 }
 
@@ -246,8 +247,8 @@ test_gc_atomic_detection :: fn(t &Test) {
     t.assert_false(gc.is_atomic(Str), "")
     t.assert_false(gc.is_atomic(Slice(u64)), "")
     t.assert_false(gc.is_atomic(Maybe(&Node)), "")
-    t.assert_false(gc.is_atomic(gc.StringOf(gc.GC)), "")
-    t.assert_false(gc.is_atomic(gc.VecOf(u64, gc.GC)), "")
+    t.assert_false(gc.is_atomic(String(gc.GC)), "")
+    t.assert_false(gc.is_atomic(GList(u64)), "")
     t.assert_false(gc.is_atomic(Holder), "")
     t.assert_false(gc.is_atomic(Node), "")
 }
@@ -393,17 +394,17 @@ test_gc_auto_collection_under_pressure :: fn(t &Test) {
 }
 
 spawn_ast_garbage_body :: fn(heap &gc.Heap, round u64) {
-    tmp_nodes := heap.vec(&AstNode)
+    tmp_nodes := heap.list(&AstNode)
     i: u64 = 0
     while i < 8 {
         n := heap.create(AstNode)
         n.name = heap.string_from("dead-ast-node-buffer-padding-123456")
-        n.children = heap.vec(&AstNode)
+        n.children = heap.list(&AstNode)
         n.sym_id = round * 10 + i
         tmp_nodes.push(n)
         i = i + 1
     }
-    tmp_map := heap.hash_map(u64, u64)
+    tmp_map := heap.map(u64, u64)
     k: u64 = 0
     while k < 24 {
         _ := tmp_map.insert(k, round + k)
@@ -425,18 +426,18 @@ spawn_ast_garbage :: fn(heap &gc.Heap, round u64) {
 build_live_ast :: fn(heap &gc.Heap) &AstNode {
     leaf := heap.create(AstNode)
     leaf.name = heap.string_from("leaf_expr_0123456789_0123456789")
-    leaf.children = heap.vec(&AstNode)
+    leaf.children = heap.list(&AstNode)
     leaf.sym_id = 33
 
     child := heap.create(AstNode)
     child.name = heap.string_from("child_stmt_0123456789_0123456789")
-    child.children = heap.vec(&AstNode)
+    child.children = heap.list(&AstNode)
     child.children.push(leaf)
     child.sym_id = 22
 
     root := heap.create(AstNode)
     root.name = heap.string_from("root_fn_0123456789_0123456789")
-    root.children = heap.vec(&AstNode)
+    root.children = heap.list(&AstNode)
     root.children.push(child)
     root.sym_id = 11
     root
@@ -444,7 +445,7 @@ build_live_ast :: fn(heap &gc.Heap) &AstNode {
 
 test_gc_nested_ast_under_pressure :: fn(t &Test) {
     heap := gc.GC.with_threshold(1024)
-    names := heap.vec(gc.StringOf(gc.GC))
+    names := heap.list(String(gc.GC))
     names.push(heap.string_from("alpha-item"))
     names.push(heap.string_from("beta-item"))
 
@@ -477,16 +478,16 @@ test_gc_atomic_blocks_and_retire :: fn(t &Test) {
     s.push_str("atomic-string-buffer-check-0123456789-0123456789-0123456789-0123456789")
     t.assert_true(heap.is_block_atomic(s.ptr), "")
 
-    v_u64 := heap.vec(u64)
+    v_u64 := heap.list(u64)
     v_u64.push(123)
     t.assert_true(heap.is_block_atomic(v_u64.ptr as &u8), "")
 
-    v_str := heap.vec(Str)
+    v_str := heap.list(Str)
     str_buf := heap.dupe_str("inside-vec-str")
     v_str.push(str_buf)
     t.assert_false(heap.is_block_atomic(v_str.ptr as &u8), "")
 
-    v_node := heap.vec(&Node)
+    v_node := heap.list(&Node)
     t.assert_false(heap.is_block_atomic(v_node.ptr as &u8), "")
 
     child := heap.create(Node)

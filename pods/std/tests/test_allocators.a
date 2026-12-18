@@ -5,21 +5,14 @@ HeapAlloc :: allocator.HeapAlloc
 fmt :: @import("std/fmt")
 gc :: @import("std/gc")
 GC :: gc.GC
-hm :: @import("std/collections/hash_map")
-HashMap :: hm.HashMap
-HashMapOf :: hm.HashMapOf
-hash_map_in :: hm.hash_map_in
-hs :: @import("std/collections/hash_set")
-HashSet :: hs.HashSet
-HashSetOf :: hs.HashSetOf
-hash_set_in :: hs.hash_set_in
-vec :: @import("std/collections/vec")
-Vec :: vec.Vec
-VecOf :: vec.VecOf
-vec_in :: vec.vec_in
+list_mod :: @import("std/collections/list")
+list_in :: list_mod.list_in
+map_mod :: @import("std/collections/map")
+map_in :: map_mod.map_in
+set_mod :: @import("std/collections/set")
+set_in :: set_mod.set_in
 string :: @import("std/string")
 String :: string.String
-StringOf :: string.StringOf
 string_from :: string.string_from
 string_in :: string.string_in
 
@@ -59,20 +52,20 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
     t.assert_eq(u64, s.len, 81, "")
     s.destroy()
 
-    v := vec_in(u64, alloc)
+    l := list_in(u64, alloc)
     i: u64 = 0
     while i < 40 {
-        v.push(i * 3)
+        l.push(i * 3)
         i = i + 1
     }
-    t.assert_eq(u64, v.len, 40, "")
-    t.assert_eq(u64, v.get(0), 0, "")
-    t.assert_eq(u64, v.get(39), 117, "")
-    t.assert_eq(u64, v.pop(), 117, "")
-    t.assert_eq(u64, v.len, 39, "")
-    v.destroy()
+    t.assert_eq(u64, l.len, 40, "")
+    t.assert_eq(u64, l.get(0), 0, "")
+    t.assert_eq(u64, l.get(39), 117, "")
+    t.assert_eq(u64, l.pop(), 117, "")
+    t.assert_eq(u64, l.len, 39, "")
+    l.destroy()
 
-    m := hash_map_in(u32, u64, alloc)
+    m := map_in(u32, u64, alloc)
     k: u32 = 0
     while k < 32 {
         t.assert_true(m.insert(k, (k as u64) * 100), "")
@@ -88,7 +81,7 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
     t.assert_eq(u64, m.len, 31, "")
     m.destroy()
 
-    set := hash_set_in(u32, alloc)
+    set := set_in(u32, alloc)
     j: u32 = 0
     while j < 32 {
         t.assert_true(set.insert(j + 10), "")
@@ -128,22 +121,68 @@ test_all_allocators_scenario :: fn(t &Test) {
     t.assert_true(tiny.off > 0, "")
 }
 
-test_stateless_zero_overhead_and_compat :: fn(t &Test) {
+test_manual_collections_and_prelude_aliases :: fn(t &Test) {
     t.assert_eq(u64, @sizeof(Vec(u64)), 24, "")
     t.assert_eq(u64, @sizeof(HashMap(u32, u64)), 40, "")
     t.assert_eq(u64, @sizeof(HashSet(u32)), 32, "")
-    t.assert_eq(u32, @type_info(String).id, @type_info(StringOf(Arena)).id, "")
+
+    v := Vec(i32).new()
+    v.push(7)
+    t.assert_eq(i32, v.get(0), 7, "")
+    v.destroy()
+
+    hm := HashMap(u32, i32).new()
+    _ := hm.insert(1, 10)
+    t.assert_eq(i32, *(hm.get(1)), 10, "")
+    hm.destroy()
+
+    hs := HashSet(u32).new()
+    _ := hs.insert(5)
+    t.assert_true(hs.contains(5), "")
+    hs.destroy()
 
     heap_alloc := HeapAlloc.new()
-    v_direct := Vec(i32).new()
-    v_direct.push(7)
-    t.assert_eq(i32, v_direct.get(0), 7, "")
-    v_direct.destroy()
+    l_heap := List(i32, HeapAlloc).new(&heap_alloc)
+    l_heap.push(9)
+    t.assert_eq(i32, l_heap.get(0), 9, "")
+    l_heap.destroy()
 
-    v_of := VecOf(i32, HeapAlloc).new(&heap_alloc)
-    v_of.push(9)
-    t.assert_eq(i32, v_of.get(0), 9, "")
-    v_of.destroy()
+    arena := Arena.new(1024)
+    al: AList(i32) = AList(i32).new(&arena)
+    al.push(11)
+    al.push(22)
+    t.assert_eq(i32, al.pop(), 22, "")
+    t.assert_eq(i32, al.get(0), 11, "")
+
+    am: AMap(u32, Str) = AMap(u32, Str).new(&arena)
+    _ := am.insert(3, "three")
+    t.assert_str_eq(*(am.get(3)), "three", "")
+
+    aset: ASet(u32) = ASet(u32).new(&arena)
+    _ := aset.insert(77)
+    t.assert_true(aset.contains(77), "")
+    arena.destroy()
+
+    gc_heap := GC.new()
+    gl: GList(i32) = GList(i32).new(&gc_heap)
+    gl.push(44)
+    t.assert_eq(i32, gl.get(0), 44, "")
+
+    gm: GMap(u32, Str) = GMap(u32, Str).new(&gc_heap)
+    _ := gm.insert(8, "eight")
+    t.assert_str_eq(*(gm.get(8)), "eight", "")
+
+    gs: GSet(u64) = GSet(u64).new(&gc_heap)
+    _ := gs.insert(99)
+    t.assert_true(gs.contains(99), "")
+
+    t.assert_eq(u32, @type_info(AList(i32)).id, @type_info(List(i32, Arena)).id, "")
+    t.assert_eq(u32, @type_info(GList(f32)).id, @type_info(List(f32, GC)).id, "")
+    t.assert_eq(u32, @type_info(AMap(u32, i32)).id, @type_info(Map(u32, i32, Arena)).id, "")
+    t.assert_eq(u32, @type_info(GMap(u32, i32)).id, @type_info(Map(u32, i32, GC)).id, "")
+    t.assert_eq(u32, @type_info(ASet(u32)).id, @type_info(Set(u32, Arena)).id, "")
+    t.assert_eq(u32, @type_info(GSet(u32)).id, @type_info(Set(u32, GC)).id, "")
+    gc_heap.destroy()
 }
 
 test_fmt_across_allocators :: fn(t &Test) {
@@ -166,6 +205,10 @@ test_fmt_across_allocators :: fn(t &Test) {
 
     s_heap := fmt.fmt(&heap_alloc, "heap:{}", .(123))
     t.assert_str_eq(s_heap.as_str(), "heap:123", "")
+
+    builder := fmt.Fmt(Arena).new(&arena)
+    _ := builder.str("direct-").uint64(5)
+    t.assert_str_eq(builder.as_str(), "direct-5", "")
 
     s_heap.destroy()
     gc_heap.destroy()
@@ -191,17 +234,21 @@ test_gc_container_ergonomics :: fn(t &Test) {
     t.assert_str_eq(s1.as_str(), "hello", "")
     t.assert_str_eq(s2.as_str(), "world", "")
 
-    v := heap.vec_with_cap(u32, 8)
-    v.push(11)
-    v.push(22)
-    t.assert_eq(u64, v.len, 2, "")
-    t.assert_eq(u32, v.get(1), 22, "")
+    l := heap.list(u32)
+    l.push(11)
+    l.push(22)
+    t.assert_eq(u64, l.len, 2, "")
+    t.assert_eq(u32, l.get(1), 22, "")
 
-    m := heap.hash_map(u32, Str)
+    l2 := heap.list_with_cap(u32, 8)
+    l2.push(33)
+    t.assert_eq(u32, l2.get(0), 33, "")
+
+    m := heap.map(u32, Str)
     _ := m.insert(1, "one")
     t.assert_str_eq(*(m.get(1)), "one", "")
 
-    hs := heap.hash_set(u64)
+    hs := heap.set(u64)
     _ := hs.insert(555)
     t.assert_true(hs.contains(555), "")
 
@@ -212,7 +259,7 @@ main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std Duck-Typed Allocator & Collection Suite")
     suite.add("all_allocators_scenario", test_all_allocators_scenario)
-    suite.add("stateless_zero_overhead_and_compat", test_stateless_zero_overhead_and_compat)
+    suite.add("manual_collections_and_prelude_aliases", test_manual_collections_and_prelude_aliases)
     suite.add("fmt_across_allocators", test_fmt_across_allocators)
     suite.add("fixed_buffer_inplace_growth", test_fixed_buffer_inplace_growth)
     suite.add("gc_container_ergonomics", test_gc_container_ergonomics)
