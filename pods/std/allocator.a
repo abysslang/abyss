@@ -1,3 +1,6 @@
+FieldInfo :: @import("core/reflection").FieldInfo
+TypeInfo :: @import("core/reflection").TypeInfo
+TypeKind :: @import("core/reflection").TypeKind
 mem :: @import("std/mem")
 free :: mem.free
 malloc :: mem.malloc
@@ -7,6 +10,161 @@ max_aligned :: ~(0 as u64) - 7
 
 align_up :: fn(n u64) u64 {
     (n + 7) & ~7
+}
+
+info_is_atomic :: fn(info &TypeInfo()) bool {
+    match info.kind {
+        int, uint, float, bool, enum_, unit, untyped_int, untyped_float, never, type_, func {
+            true
+        }
+        ptr, string, c_type { false }
+        array {
+            if info.length == 0 { true } else { info_is_atomic(info.element) }
+        }
+        struct_, nominal, tuple {
+            for field in Slice(&FieldInfo()).new(info.fields, info.field_count) {
+                if not info_is_atomic(field.type_info) { ret false }
+            }
+            true
+        }
+        union_ {
+            for member in Slice(&TypeInfo()).new(info.members, info.member_count) {
+                if not info_is_atomic(member) { ret false }
+            }
+            true
+        }
+        else { false }
+    }
+}
+
+is_atomic :: fn(T type) bool {
+    cmpt { info_is_atomic(@type_info(T)) }
+}
+
+is_stateless :: fn(A type) bool {
+    cmpt { @type_info(A).field_count == 0 }
+}
+
+alloc_mem :: fn(A type, alloc &A, size u64) &u8 {
+    #(
+        if not @has_method(A, "alloc") {
+            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
+        } else {
+            "alloc.alloc(size)"
+        }
+    )
+}
+
+alloc_atomic_mem :: fn(A type, alloc &A, size u64) &u8 {
+    #(
+        if not @has_method(A, "alloc") {
+            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
+        } else if @has_method(A, "alloc_atomic") {
+            "alloc.alloc_atomic(size)"
+        } else {
+            "alloc.alloc(size)"
+        }
+    )
+}
+
+realloc_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    new_ptr := alloc.alloc(new_size)
+    if new_ptr != (0 as &u8) and old_ptr != (0 as &u8) and old_size > 0 {
+        copy_bytes := if old_size < new_size { old_size } else { new_size }
+        mem.mem_copy(new_ptr, old_ptr, copy_bytes)
+    }
+    new_ptr
+}
+
+realloc_atomic_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if old_ptr == (0 as &u8) { ret alloc.alloc_atomic(new_size) }
+    new_ptr := alloc.alloc_atomic(new_size)
+    if new_ptr != (0 as &u8) and old_size > 0 {
+        copy_bytes := if old_size < new_size { old_size } else { new_size }
+        mem.mem_copy(new_ptr, old_ptr, copy_bytes)
+    }
+    new_ptr
+}
+
+realloc_non_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    #(
+        if not @has_method(A, "alloc") {
+            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
+        } else if @has_method(A, "realloc") {
+            "alloc.realloc(old_ptr, old_size, new_size)"
+        } else {
+            "realloc_fallback(A, alloc, old_ptr, old_size, new_size)"
+        }
+    )
+}
+
+realloc_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    #(
+        if not @has_method(A, "alloc") {
+            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
+        } else if @has_method(A, "realloc_atomic") {
+            "alloc.realloc_atomic(old_ptr, old_size, new_size)"
+        } else if @has_method(A, "alloc_atomic") {
+            "realloc_atomic_fallback(A, alloc, old_ptr, old_size, new_size)"
+        } else if @has_method(A, "realloc") {
+            "alloc.realloc(old_ptr, old_size, new_size)"
+        } else {
+            "realloc_fallback(A, alloc, old_ptr, old_size, new_size)"
+        }
+    )
+}
+
+free_mem :: fn(A type, alloc &A, ptr &u8) {
+    #(
+        if @has_method(A, "free") {
+            "if ptr != (0 as &u8) { alloc.free(ptr) }"
+        } else if @has_method(A, "retire") {
+            "if ptr != (0 as &u8) { alloc.retire(ptr) }"
+        } else {
+            "_alloc := alloc, _ptr := ptr"
+        }
+    )
+}
+
+alloc_typed :: fn(T type, A type, alloc &A, size u64) &u8 {
+    #(
+        if cmpt { info_is_atomic(@type_info(T)) } {
+            "alloc_atomic_mem(A, alloc, size)"
+        } else {
+            "alloc_mem(A, alloc, size)"
+        }
+    )
+}
+
+realloc_typed :: fn(T type, A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    #(
+        if cmpt { info_is_atomic(@type_info(T)) } {
+            "realloc_atomic_mem(A, alloc, old_ptr, old_size, new_size)"
+        } else {
+            "realloc_non_atomic_mem(A, alloc, old_ptr, old_size, new_size)"
+        }
+    )
+}
+
+HeapAlloc :: struct {
+    new :: fn() Self {
+        .{}
+    }
+
+    alloc :: fn(self &Self, size u64) &u8 {
+        needed := if size == 0 { 1 as u64 } else { size }
+        mem.malloc(needed)
+    }
+
+    realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        needed := if new_size == 0 { 1 as u64 } else { new_size }
+        if old_ptr == (0 as &u8) { ret mem.malloc(needed) }
+        mem.realloc(old_ptr, needed)
+    }
+
+    free :: fn(self &Self, ptr &u8) {
+        if ptr != (0 as &u8) { mem.free(ptr) }
+    }
 }
 
 ArenaChunk :: struct {
@@ -75,14 +233,14 @@ Arena :: struct {
 
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
         if new_size > max_aligned { ret 0 as &u8 }
-        if new_size <= old_size {
+        if new_size <= old_size and old_ptr != (0 as &u8) {
             ret old_ptr
         }
         aligned_old := align_up(old_size)
         aligned_new := align_up(new_size)
         curr := self.current
 
-        if curr != (0 as &ArenaChunk) and curr.offset >= aligned_old {
+        if old_ptr != (0 as &u8) and curr != (0 as &ArenaChunk) and curr.offset >= aligned_old {
             last_alloc_ptr := curr.memory + (curr.offset - aligned_old)
             if old_ptr == last_alloc_ptr {
                 diff := aligned_new - aligned_old
@@ -110,5 +268,59 @@ Arena :: struct {
         }
 
         self.current = 0 as &ArenaChunk
+    }
+}
+
+FixedBufferAlloc :: fn(cmpt N u64) type {
+    struct {
+        buf    [N]u8
+        offset u64
+
+        new :: fn() Self {
+            res: Self
+            res.offset = 0
+            if N > 0 { mem.mem_set(&res.buf[0], 0, N) }
+            res
+        }
+
+        alloc :: fn(self &Self, size u64) &u8 {
+            if N == 0 or size > max_aligned { ret 0 as &u8 }
+            aligned_size := align_up(size)
+            if aligned_size > N - self.offset { ret 0 as &u8 }
+            ptr := &self.buf[0] + self.offset
+            self.offset = self.offset + aligned_size
+            ptr
+        }
+
+        realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+            if N == 0 or new_size > max_aligned { ret 0 as &u8 }
+            if new_size <= old_size and old_ptr != (0 as &u8) { ret old_ptr }
+            aligned_old := align_up(old_size)
+            aligned_new := align_up(new_size)
+            base := &self.buf[0]
+            if old_ptr != (0 as &u8) and self.offset >= aligned_old {
+                last_ptr := base + (self.offset - aligned_old)
+                if old_ptr == last_ptr {
+                    diff := aligned_new - aligned_old
+                    if diff <= N - self.offset {
+                        self.offset = self.offset + diff
+                        ret old_ptr
+                    }
+                }
+            }
+            new_ptr := self.alloc(new_size)
+            if new_ptr != (0 as &u8) and old_ptr != (0 as &u8) and old_size > 0 {
+                mem.mem_copy(new_ptr, old_ptr, old_size)
+            }
+            new_ptr
+        }
+
+        reset :: fn(self &Self) {
+            self.offset = 0
+        }
+
+        remaining :: fn(self &Self) u64 {
+            if N > self.offset { N - self.offset } else { 0 }
+        }
     }
 }
