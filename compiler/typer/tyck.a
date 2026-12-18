@@ -180,6 +180,10 @@ splice_literal :: fn(db &Nexus, node u32) u32 {
             if value != hir.hir_none() and tbl.kind(value) == hir.hir_kind.lit_str { ret value }
         }
     }
+    if kind == hir.hir_kind.block {
+        items := db.get_list(tbl.lhs(node))
+        if items.len == 1 { ret splice_literal(db, items.get(0)) }
+    }
     if kind == hir.hir_kind.k_if {
         cond := tbl.lhs(node)
         bits := @import("compiler/air/eval").fold_hir(db, cond, 12)
@@ -575,7 +579,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     mono_func_ty := db.get_mono_type(sym_id)
     real_sym := db.resolve_sym(orig_sym)
 
-    if db.is_sym_mono_resolving(real_sym) {
+    if db.is_sym_mono_resolving(real_sym) and db.mono_context(sym_id) != type_defs.ty_id_none() {
         ret
     }
     func_id := db.get_fn_node(real_sym)
