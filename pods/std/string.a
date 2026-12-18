@@ -1,117 +1,140 @@
 Str :: @import("core/string").Str
-Arena :: @import("std/allocator").Arena
-Convert :: @import("std/convert").Convert
-value_code :: @import("std/convert").value_code
+allocator :: @import("std/allocator")
+Arena :: allocator.Arena
+convert :: @import("std/convert")
+value_code :: convert.value_code
 mem_copy :: @import("std/mem").mem_copy
 
-String :: struct {
-    arena &Arena
-    ptr   &u8
-    len   u64
-    cap   u64
-    new :: fn(a &Arena) String {
-        .{ arena: a, ptr: 0 as &u8, len: 0, cap: 0 }
-    }
+StringOf :: fn(A type) type {
+    struct {
+        alloc &A
+        ptr   &u8
+        len   u64
+        cap   u64
 
-    of :: fn(T type, arena &Arena, value T) Self {
-        buffer := String.new(arena)
-        out := &buffer
-        #value_code(@type_info(T), "value")
-        buffer
-    }
-
-    try_reserve :: fn(self &Self, needed u64) bool {
-        if needed <= self.cap { ret true }
-        capacity := self.cap
-        if capacity < 64 { capacity = 64 }
-        while capacity < needed {
-            if capacity > (~(0 as u64) >> 1) { capacity = needed, break }
-            capacity = capacity * 2
+        new :: fn(a &A) Self {
+            .{ alloc: a, ptr: 0 as &u8, len: 0, cap: 0 }
         }
-        ptr := self.arena.realloc(self.ptr, self.len, capacity)
-        if ptr == null() { ret false }
-        self.ptr = ptr
-        self.cap = capacity
-        true
-    }
 
-    reserve :: fn(self &Self, needed u64) {
-        if not self.try_reserve(needed) { @trap() }
-    }
+        of :: fn(T type, a &A, value T) Self {
+            buffer := Self.new(a)
+            out := &buffer
+            #value_code(@type_info(T), "value")
+            buffer
+        }
 
-    push_char :: fn(self &Self, c u8) {
-        self.reserve(self.len + 1)
-        *(self.ptr + self.len) = c
-        self.len = self.len + 1
-    }
+        destroy :: fn(self &Self) {
+            allocator.free_mem(A, self.alloc, self.ptr)
+            self.ptr = 0 as &u8
+            self.len = 0
+            self.cap = 0
+        }
 
-    push_codepoint :: fn(self &Self, cp u32) {
-        if cp < 128 {
-            self.push_char(cp as u8)
-        } else if cp < 2048 {
-            self.reserve(self.len + 2)
-            *(self.ptr + self.len) = (192 | (cp >> 6)) as u8
-            *(self.ptr + self.len + 1) = (128 | (cp & 63)) as u8
-            self.len = self.len + 2
-        } else if cp < 65536 {
-            self.reserve(self.len + 3)
-            *(self.ptr + self.len) = (224 | (cp >> 12)) as u8
-            *(self.ptr + self.len + 1) = (128 | ((cp >> 6) & 63)) as u8
-            *(self.ptr + self.len + 2) = (128 | (cp & 63)) as u8
-            self.len = self.len + 3
-        } else {
-            self.reserve(self.len + 4)
-            *(self.ptr + self.len) = (240 | (cp >> 18)) as u8
-            *(self.ptr + self.len + 1) = (128 | ((cp >> 12) & 63)) as u8
-            *(self.ptr + self.len + 2) = (128 | ((cp >> 6) & 63)) as u8
-            *(self.ptr + self.len + 3) = (128 | (cp & 63)) as u8
-            self.len = self.len + 4
+        try_reserve :: fn(self &Self, needed u64) bool {
+            if needed <= self.cap { ret true }
+            capacity := self.cap
+            if capacity < 64 { capacity = 64 }
+            while capacity < needed {
+                if capacity > (~(0 as u64) >> 1) { capacity = needed, break }
+                capacity = capacity * 2
+            }
+            ptr := allocator.realloc_atomic_mem(A, self.alloc, self.ptr, self.cap, capacity)
+            if ptr == null() { ret false }
+            self.ptr = ptr
+            self.cap = capacity
+            true
+        }
+
+        reserve :: fn(self &Self, needed u64) {
+            if not self.try_reserve(needed) { @trap() }
+        }
+
+        push_char :: fn(self &Self, c u8) {
+            self.reserve(self.len + 1)
+            *(self.ptr + self.len) = c
+            self.len = self.len + 1
+        }
+
+        push_codepoint :: fn(self &Self, cp u32) {
+            if cp < 128 {
+                self.push_char(cp as u8)
+            } else if cp < 2048 {
+                self.reserve(self.len + 2)
+                *(self.ptr + self.len) = (192 | (cp >> 6)) as u8
+                *(self.ptr + self.len + 1) = (128 | (cp & 63)) as u8
+                self.len = self.len + 2
+            } else if cp < 65536 {
+                self.reserve(self.len + 3)
+                *(self.ptr + self.len) = (224 | (cp >> 12)) as u8
+                *(self.ptr + self.len + 1) = (128 | ((cp >> 6) & 63)) as u8
+                *(self.ptr + self.len + 2) = (128 | (cp & 63)) as u8
+                self.len = self.len + 3
+            } else {
+                self.reserve(self.len + 4)
+                *(self.ptr + self.len) = (240 | (cp >> 18)) as u8
+                *(self.ptr + self.len + 1) = (128 | ((cp >> 12) & 63)) as u8
+                *(self.ptr + self.len + 2) = (128 | ((cp >> 6) & 63)) as u8
+                *(self.ptr + self.len + 3) = (128 | (cp & 63)) as u8
+                self.len = self.len + 4
+            }
+        }
+
+        push_str :: fn(self &Self, s Str) {
+            if s.len == 0 {
+                ret
+            }
+            self.reserve(self.len + s.len)
+            mem_copy(self.ptr + self.len, s.ptr, s.len)
+            self.len = self.len + s.len
+        }
+
+        as_str :: fn(self &Self) Str {
+            Str.new(self.ptr, self.len)
+        }
+
+        mark :: fn(self &Self) u64 {
+            self.len
+        }
+
+        reset :: fn(self &Self, mark u64) {
+            self.len = mark
+        }
+
+        ptr_at :: fn(self &Self, offset u64) &u8 {
+            self.ptr + offset
+        }
+
+        push_u32 :: fn(self &Self, val u32) {
+            convert.write_unsigned64(self, val as u64)
+        }
+
+        append :: fn(self &Self, value Str) &Self {
+            self.push_str(value)
+            self
+        }
+
+        append_u32 :: fn(self &Self, value u32) &Self {
+            self.push_u32(value)
+            self
+        }
+
+        append_u64 :: fn(self &Self, value u64) &Self {
+            convert.write_unsigned64(self, value)
+            self
         }
     }
+}
 
-    push_str :: fn(self &Self, s Str) {
-        if s.len == 0 {
-            ret
-        }
-        self.reserve(self.len + s.len)
-        mem_copy(self.ptr + self.len, s.ptr, s.len)
-        self.len = self.len + s.len
-    }
+String :: StringOf(Arena)
 
-    as_str :: fn(self &Self) Str {
-        Str.new(self.ptr, self.len)
-    }
+string_in :: fn(alloc &A: type) StringOf(A) {
+    StringOf(A).new(alloc)
+}
 
-    mark :: fn(self &Self) u64 {
-        self.len
-    }
-
-    reset :: fn(self &Self, mark u64) {
-        self.len = mark
-    }
-
-    ptr_at :: fn(self &Self, offset u64) &u8 {
-        self.ptr + offset
-    }
-
-    push_u32 :: fn(self &Self, val u32) {
-        Convert.unsigned64(self, val as u64)
-    }
-
-    append :: fn(self &Self, value Str) &Self {
-        self.push_str(value)
-        self
-    }
-
-    append_u32 :: fn(self &Self, value u32) &Self {
-        self.push_u32(value)
-        self
-    }
-
-    append_u64 :: fn(self &Self, value u64) &Self {
-        Convert.unsigned64(self, value)
-        self
-    }
+string_from :: fn(alloc &A: type, s Str) StringOf(A) {
+    out := StringOf(A).new(alloc)
+    out.push_str(s)
+    out
 }
 
 parse_u32 :: fn(s Str) Maybe(u32) {
@@ -164,8 +187,8 @@ parse_u32 :: fn(s Str) Maybe(u32) {
     Maybe(u32).some(res)
 }
 
-to_cstr :: fn(arena &Arena, s Str) &u8 {
-    buf := arena.alloc(s.len + 1)
+to_cstr :: fn(alloc &A: type, s Str) &u8 {
+    buf := allocator.alloc_atomic_mem(A, alloc, s.len + 1)
     i: u64 = 0
     while i < s.len {
         *(buf + i) = *(s.ptr + i)

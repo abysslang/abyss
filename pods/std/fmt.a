@@ -1,8 +1,10 @@
 Arena :: @import("std/allocator").Arena
-Convert :: @import("std/convert").Convert
+convert :: @import("std/convert")
+Convert :: convert.Convert
 conversion_error :: @import("std/convert").conversion_error
 Str :: @import("std/string").Str
 String :: @import("std/string").String
+StringOf :: @import("std/string").StringOf
 write_console :: @import("std/sys").write_console
 
 Escape :: struct {
@@ -95,113 +97,117 @@ escape :: fn() Escape {
     }
 }
 
-Fmt :: struct {
-    buf String
-    new :: fn(arena &Arena) Self {
-        .{ buf: String.new(arena) }
-    }
-
-    str :: fn(self &Self, s Str) &Self {
-        self.buf.push_str(s)
-        ret self
-    }
-
-    cstr :: fn(self &Self, s &u8) &Self {
-        self.str(Str.of(s))
-        ret self
-    }
-
-    char :: fn(self &Self, c u8) &Self {
-        self.buf.push_char(c)
-        ret self
-    }
-
-    uint32 :: fn(self &Self, v u32) &Self {
-        self.buf.push_u32(v)
-        ret self
-    }
-
-    uint64 :: fn(self &Self, v u64) &Self {
-        Convert.unsigned64(&self.buf, v)
-        ret self
-    }
-
-    int32 :: fn(self &Self, v i32) &Self {
-        Convert.signed64(&self.buf, v as i64)
-        ret self
-    }
-
-    boolean :: fn(self &Self, v bool) &Self {
-        Convert.boolean(&self.buf, v)
-        ret self
-    }
-
-    space :: fn(self &Self) &Self {
-        self.buf.push_char(32 as u8)
-        ret self
-    }
-
-    newline :: fn(self &Self) &Self {
-        self.buf.push_char(10 as u8)
-        ret self
-    }
-
-    semi :: fn(self &Self) &Self {
-        self.str(Str.of(";\n"))
-        ret self
-    }
-
-    comma :: fn(self &Self) &Self {
-        self.str(Str.of(", "))
-        ret self
-    }
-
-    paren :: fn(self &Self, inner Str) &Self {
-        self.buf.push_char(40 as u8)
-        self.str(inner)
-        self.buf.push_char(41 as u8)
-        ret self
-    }
-
-    wrap :: fn(self &Self, left Str, inner Str, right Str) &Self {
-        self.str(left)
-        self.str(inner)
-        self.str(right)
-        ret self
-    }
-
-    sym :: fn(self &Self, prefix Str, id u32) &Self {
-        self.str(prefix)
-        self.uint32(id)
-        ret self
-    }
-
-    binary :: fn(self &Self, op Str, lhs Str, rhs Str) &Self {
-        self.buf.push_char(40 as u8)
-        self.str(lhs)
-        self.str(op)
-        self.str(rhs)
-        self.buf.push_char(41 as u8)
-        ret self
-    }
-
-    indent :: fn(self &Self, level u32) &Self {
-        i: u32 = 0
-        while i < level {
-            self.str(Str.of("    "))
-            i = i + 1
+FmtOf :: fn(A type) type {
+    struct {
+        buf StringOf(A)
+        new :: fn(alloc &A) Self {
+            .{ buf: StringOf(A).new(alloc) }
         }
-        ret self
-    }
 
-    as_str :: fn(self &Self) Str {
-        self.buf.as_str()
-    }
+        str :: fn(self &Self, s Str) &Self {
+            self.buf.push_str(s)
+            ret self
+        }
 
-    print :: fn(self &Self) {
-        write_console(self.buf.as_str())
+        cstr :: fn(self &Self, s &u8) &Self {
+            self.str(Str.of(s))
+            ret self
+        }
+
+        char :: fn(self &Self, c u8) &Self {
+            self.buf.push_char(c)
+            ret self
+        }
+
+        uint32 :: fn(self &Self, v u32) &Self {
+            self.buf.push_u32(v)
+            ret self
+        }
+
+        uint64 :: fn(self &Self, v u64) &Self {
+            convert.write_unsigned64(&self.buf, v)
+            ret self
+        }
+
+        int32 :: fn(self &Self, v i32) &Self {
+            convert.write_signed64(&self.buf, v as i64)
+            ret self
+        }
+
+        boolean :: fn(self &Self, v bool) &Self {
+            convert.write_boolean(&self.buf, v)
+            ret self
+        }
+
+        space :: fn(self &Self) &Self {
+            self.buf.push_char(32 as u8)
+            ret self
+        }
+
+        newline :: fn(self &Self) &Self {
+            self.buf.push_char(10 as u8)
+            ret self
+        }
+
+        semi :: fn(self &Self) &Self {
+            self.str(Str.of(";\n"))
+            ret self
+        }
+
+        comma :: fn(self &Self) &Self {
+            self.str(Str.of(", "))
+            ret self
+        }
+
+        paren :: fn(self &Self, inner Str) &Self {
+            self.buf.push_char(40 as u8)
+            self.str(inner)
+            self.buf.push_char(41 as u8)
+            ret self
+        }
+
+        wrap :: fn(self &Self, left Str, inner Str, right Str) &Self {
+            self.str(left)
+            self.str(inner)
+            self.str(right)
+            ret self
+        }
+
+        sym :: fn(self &Self, prefix Str, id u32) &Self {
+            self.str(prefix)
+            self.uint32(id)
+            ret self
+        }
+
+        binary :: fn(self &Self, op Str, lhs Str, rhs Str) &Self {
+            self.buf.push_char(40 as u8)
+            self.str(lhs)
+            self.str(op)
+            self.str(rhs)
+            self.buf.push_char(41 as u8)
+            ret self
+        }
+
+        indent :: fn(self &Self, level u32) &Self {
+            i: u32 = 0
+            while i < level {
+                self.str(Str.of("    "))
+                i = i + 1
+            }
+            ret self
+        }
+
+        as_str :: fn(self &Self) Str {
+            self.buf.as_str()
+        }
+
+        print :: fn(self &Self) {
+            write_console(self.buf.as_str())
+        }
     }
 }
+
+Fmt :: FmtOf(Arena)
 
 format_code :: fn(pattern Str, info &TypeInfo()) Str {
     if (info.kind != TypeKind.tuple) and
@@ -251,12 +257,12 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
     out.as_str()
 }
 
-fmt_into :: fn(out &String, cmpt pattern Str, args T: type) {
+fmt_into :: fn(out &StringOf(A: type), cmpt pattern Str, args T: type) {
     #format_code(pattern, @type_info(T))
 }
 
-fmt :: fn(arena &Arena, cmpt pattern Str, args T: type) String {
-    buffer := String.new(arena)
+fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) StringOf(A) {
+    buffer := StringOf(A).new(alloc)
     out := &buffer
     #format_code(pattern, @type_info(T))
     buffer
