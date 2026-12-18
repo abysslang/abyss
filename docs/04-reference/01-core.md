@@ -31,7 +31,8 @@ main :: fn() {
 | `Iterator(T)`, `RefIterator(T)` | Structural iteration protocols. |
 | `SourceLocation` | Record for `@source_location()`. |
 | `TypeInfo`, `FieldInfo`, `TypeKind` | Reflection records. |
-| `Vec`, `HashMap`, `HashSet`, `Worklist` | Core collections. |
+| `Vec`, `HashMap`, `HashSet`, `Worklist` | Standalone collections. |
+| `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString` | Allocator-parameterized collections and `Arena`/`GC` string aliases. |
 | `print`, `printf` | Formatted output. |
 
 Importing a module does not re-export these names; they are already visible, and a module you import is not required to declare them.
