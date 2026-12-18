@@ -149,19 +149,19 @@ write_type_info :: fn(out &S: type, info &TypeInfo()) {
 }
 
 Convert :: struct {
-    unsigned64 :: fn(out &String, value u64) { write_unsigned64(out, value) }
-    signed64 :: fn(out &String, value i64) { write_signed64(out, value) }
-    unsigned128 :: fn(out &String, value u128) { write_unsigned128(out, value) }
-    signed128 :: fn(out &String, value i128) { write_signed128(out, value) }
-    float64 :: fn(out &String, value f64) { write_float64(out, value) }
-    boolean :: fn(out &String, value bool) { write_boolean(out, value) }
-    quoted :: fn(out &String, value Str) { write_quoted(out, value) }
-    type_list :: fn(out &String, label Str, items &&TypeInfo(), count u64) {
+    unsigned64 :: fn(out &String(Arena), value u64) { write_unsigned64(out, value) }
+    signed64 :: fn(out &String(Arena), value i64) { write_signed64(out, value) }
+    unsigned128 :: fn(out &String(Arena), value u128) { write_unsigned128(out, value) }
+    signed128 :: fn(out &String(Arena), value i128) { write_signed128(out, value) }
+    float64 :: fn(out &String(Arena), value f64) { write_float64(out, value) }
+    boolean :: fn(out &String(Arena), value bool) { write_boolean(out, value) }
+    quoted :: fn(out &String(Arena), value Str) { write_quoted(out, value) }
+    type_list :: fn(out &String(Arena), label Str, items &&TypeInfo(), count u64) {
         write_type_list(out, label, items, count)
     }
-    type_info :: fn(out &String, info &TypeInfo()) { write_type_info(out, info) }
+    type_info :: fn(out &String(Arena), info &TypeInfo()) { write_type_info(out, info) }
 
-    quote_source :: fn(out &String, value Str) {
+    quote_source :: fn(out &String(Arena), value Str) {
         out.push_char('"')
         i: u64 = 0
         while i < value.len {
@@ -187,7 +187,7 @@ Convert :: struct {
         out.push_char('"')
     }
 
-    literal :: fn(out &String, text Str) {
+    literal :: fn(out &String(Arena), text Str) {
         if text.len == 0 {
             ret
         }
@@ -197,13 +197,13 @@ Convert :: struct {
         } else {
             out.push_str("out.push_str(\"")
         }
-        quoted := String.new(out.alloc)
+        quoted := String(Arena).new(out.alloc)
         Convert.quote_source(&quoted, text)
         out.push_str(quoted.as_str().sub(1, quoted.len - 2))
         out.push_str("\")\n")
     }
 
-    indent :: fn(out &String, depth u32) {
+    indent :: fn(out &String(Arena), depth u32) {
         i: u32 = 0
         while i < depth {
             Convert.literal(out, "    ")
@@ -211,7 +211,7 @@ Convert :: struct {
         }
     }
 
-    call :: fn(out &String, function Str, value Str) {
+    call :: fn(out &String(Arena), function Str, value Str) {
         out.push_str("convert.write_")
         out.push_str(function)
         out.push_str("(out, ")
@@ -219,7 +219,7 @@ Convert :: struct {
         out.push_str(")\n")
     }
 
-    value :: fn(out &String, info &TypeInfo(), value Str, depth u32) {
+    value :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32) {
         kind := info.kind
         if (kind == TypeKind.int) or (kind == TypeKind.uint) or (kind == TypeKind.untyped_int) {
             function := "signed64"
@@ -236,7 +236,7 @@ Convert :: struct {
                     target = "u128"
                 }
             }
-            expr := String.new(out.alloc)
+            expr := String(Arena).new(out.alloc)
             expr.push_str("(")
             expr.push_str(value)
             expr.push_str(" as ")
@@ -255,9 +255,8 @@ Convert :: struct {
             Convert.call(out, "boolean", value)
             ret
         }
-        if (kind == TypeKind.string) or (info.id == @type_info(String).id) or
-            info.name.starts_with("StringOf(") {
-            expr := String.new(out.alloc)
+        if (kind == TypeKind.string) or info.name.starts_with("String(") {
+            expr := String(Arena).new(out.alloc)
             expr.push_str(value)
             if kind != TypeKind.string {
                 expr.push_str(".as_str()")
@@ -294,7 +293,7 @@ Convert :: struct {
         }
         if kind == TypeKind.struct_ and info.name.eq("TypeInfo") and
             info.id == @type_info(TypeInfo()).id {
-            expr := String.new(out.alloc)
+            expr := String(Arena).new(out.alloc)
             expr.push_str("&(")
             expr.push_str(value)
             expr.push_char(')')
@@ -347,7 +346,7 @@ Convert :: struct {
                 out.push_str(") == ")
                 write_unsigned64(out, i)
                 out.push_str(" {\n")
-                expr := String.new(out.alloc)
+                expr := String(Arena).new(out.alloc)
                 expr.push_str("(")
                 expr.push_str(value)
                 expr.push_str(" as @type_from_id(")
@@ -381,7 +380,7 @@ Convert :: struct {
             i: u64 = 0
             while i < count {
                 Convert.indent(out, depth + 1)
-                expr := String.new(out.alloc)
+                expr := String(Arena).new(out.alloc)
                 expr.push_str("(")
                 expr.push_str(value)
                 expr.push_str(")")
@@ -426,7 +425,7 @@ Convert :: struct {
 
 value_code :: fn(info &TypeInfo(), value Str) Str {
     arena := Arena.new(4096)
-    out := String.new(&arena)
+    out := String(Arena).new(&arena)
     Convert.value(&out, info, value, 0)
     out.as_str()
 }

@@ -4,7 +4,6 @@ Convert :: convert.Convert
 conversion_error :: @import("std/convert").conversion_error
 Str :: @import("std/string").Str
 String :: @import("std/string").String
-StringOf :: @import("std/string").StringOf
 write_console :: @import("std/sys").write_console
 
 Escape :: struct {
@@ -97,11 +96,11 @@ escape :: fn() Escape {
     }
 }
 
-FmtOf :: fn(A type) type {
+Fmt :: fn(A type) type {
     struct {
-        buf StringOf(A)
+        buf String(A)
         new :: fn(alloc &A) Self {
-            .{ buf: StringOf(A).new(alloc) }
+            .{ buf: String(A).new(alloc) }
         }
 
         str :: fn(self &Self, s Str) &Self {
@@ -207,16 +206,14 @@ FmtOf :: fn(A type) type {
     }
 }
 
-Fmt :: FmtOf(Arena)
-
 format_code :: fn(pattern Str, info &TypeInfo()) Str {
     if (info.kind != TypeKind.tuple) and
         ((info.kind != TypeKind.struct_) or (info.field_count != 0)) {
         conversion_error("[format error] format arguments must be a tuple\n")
     }
     arena := Arena.new(4096)
-    out := String.new(&arena)
-    text := String.new(&arena)
+    out := String(Arena).new(&arena)
+    text := String(Arena).new(&arena)
     argument: u64 = 0
     i: u64 = 0
     while i < pattern.len {
@@ -239,7 +236,7 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
             Convert.literal(&out, text.as_str())
             text.reset(0)
             field := *(info.fields + argument)
-            expr := String.new(&arena)
+            expr := String(Arena).new(&arena)
             expr.push_str("args.")
             expr.push_str(field.name)
             Convert.value(&out, field.type_info, expr.as_str(), 0)
@@ -257,12 +254,12 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
     out.as_str()
 }
 
-fmt_into :: fn(out &StringOf(A: type), cmpt pattern Str, args T: type) {
+fmt_into :: fn(out &String(A: type), cmpt pattern Str, args T: type) {
     #format_code(pattern, @type_info(T))
 }
 
-fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) StringOf(A) {
-    buffer := StringOf(A).new(alloc)
+fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) String(A) {
+    buffer := String(A).new(alloc)
     out := &buffer
     #format_code(pattern, @type_info(T))
     buffer
