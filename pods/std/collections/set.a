@@ -1,0 +1,107 @@
+allocator :: @import("std/allocator")
+hm :: @import("./hash_map")
+hs :: @import("./hash_set")
+mem_set :: @import("std/mem").mem_set
+
+Set :: fn(T type, A type) type {
+    struct {
+        alloc    &A
+        keys     &T
+        occupied &bool
+        len      u64
+        cap      u64
+
+        new :: fn(alloc &A) Self { Self.with_cap(alloc, 16) }
+        empty :: fn(alloc &A) Self {
+            .{ alloc: alloc, keys: 0 as &T, occupied: 0 as &bool, len: 0, cap: 0 }
+        }
+        hash_key :: fn(val &T) u64 { hm.hash_bytes(T, val) }
+        keys_equal :: fn(a &T, b &T) bool { hm.bytes_equal(T, a, b) }
+
+        with_cap :: fn(alloc &A, initial_cap u64) Self {
+            cap := hm.next_pow2_min16(initial_cap)
+            k_mem := allocator.alloc_typed(T, A, alloc, cap * @sizeof(T)) as &T
+            o_mem := allocator.alloc_atomic_mem(A, alloc, cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
+            mem_set(o_mem as &u8, 0 as u8, cap * @sizeof(bool))
+            .{ alloc: alloc, keys: k_mem, occupied: o_mem, len: 0, cap: cap }
+        }
+
+        destroy :: fn(self &Self) {
+            if self.cap != 0 {
+                allocator.free_mem(A, self.alloc, self.keys as &u8)
+                allocator.free_mem(A, self.alloc, self.occupied as &u8)
+            }
+            self.keys = 0 as &T
+            self.occupied = 0 as &bool
+            self.len = 0
+            self.cap = 0
+        }
+
+        contains :: fn(self &Self, val T) bool {
+            if self.cap == 0 { ret false }
+            *(self.occupied + hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val))
+        }
+
+        insert :: fn(self &Self, val T) bool {
+            if self.cap == 0 or (self.len + 1) * 2 >= self.cap { self.grow() }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if *(self.occupied + idx) { ret false }
+            *(self.keys + idx) = val
+            *(self.occupied + idx) = true
+            self.len = self.len + 1
+            true
+        }
+
+        remove :: fn(self &Self, val T) bool {
+            if self.cap == 0 { ret false }
+            idx := hm.hm_find_slot(T, self.keys, self.occupied, self.cap, &val)
+            if not *(self.occupied + idx) { ret false }
+            *(self.occupied + idx) = false
+            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
+                mem_set((self.keys + idx) as &u8, 0, @sizeof(T))
+            }
+            self.len = self.len - 1
+            true
+        }
+
+        is_empty :: fn(self &Self) bool { self.len == 0 }
+
+        clear :: fn(self &Self) {
+            if self.cap > 0 {
+                mem_set(self.occupied as &u8, 0 as u8, self.cap * @sizeof(bool))
+                if cmpt {
+                    not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire")
+                } {
+                    mem_set(self.keys as &u8, 0, self.cap * @sizeof(T))
+                }
+                self.len = 0
+            }
+        }
+
+        grow :: fn(self &Self) {
+            old_keys := self.keys
+            old_occ := self.occupied
+            old_cap := self.cap
+            new_cap := if old_cap == 0 { 16 as u64 } else { old_cap * 2 }
+            k_mem := allocator.alloc_typed(T, A, self.alloc, new_cap * @sizeof(T)) as &T
+            o_mem := allocator.alloc_atomic_mem(A, self.alloc, new_cap * @sizeof(bool)) as &bool
+            if k_mem == (0 as &T) or o_mem == (0 as &bool) { @trap() }
+            mem_set(o_mem as &u8, 0 as u8, new_cap * @sizeof(bool))
+            self.keys = k_mem
+            self.occupied = o_mem
+            self.cap = new_cap
+            self.len = hs.hs_rehash(T, old_keys, old_occ, old_cap, k_mem, o_mem, new_cap)
+            if old_cap != 0 {
+                allocator.free_mem(A, self.alloc, old_keys as &u8)
+                allocator.free_mem(A, self.alloc, old_occ as &u8)
+            }
+        }
+    }
+}
+
+ASet :: fn(T type) type { Set(T, allocator.Arena) }
+GSet :: fn(T type) type { Set(T, @import("std/gc").GC) }
+
+set_in :: fn(T type, alloc &A: type) Set(T, A) { Set(T, A).new(alloc) }
+set_with_cap :: fn(T type, alloc &A: type, cap u64) Set(T, A) { Set(T, A).with_cap(alloc, cap) }
