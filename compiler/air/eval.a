@@ -191,6 +191,30 @@ fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
     if kind == k.lit_char { ret Maybe(u64).some(decode_char_lit(db.interner.get(left)) as u64) }
     if kind == k.lit_bool_true { ret Maybe(u64).some(1) }
     if kind == k.lit_bool_false { ret Maybe(u64).some(0) }
+    if kind == k.member {
+        if table.kind(left) == k.builtin_call and
+            db.interner.get(table.lhs(left)).eq("type_info") and
+            db.interner.get(table.lhs(right)).eq("kind") {
+            target := db.get_const_type(left)
+            if target != types.ty_id_none() {
+                ret Maybe(u64).some(storage.reflection_kind(db, target))
+            }
+        }
+        if db.get_node_type(left) == types.ty_id_type() {
+            enum_ty := db.get_const_type(left)
+            if enum_ty != types.ty_id_none() and db.types.kind(enum_ty) == types.TyKind.enum_ {
+                variant_name := table.lhs(right)
+                variants := db.types.enum_variants(enum_ty)
+                i: u64 = 0
+                while i < variants.len / 2 {
+                    if variants.ptr[i * 2] == variant_name {
+                        ret Maybe(u64).some(variants.ptr[i * 2 + 1] as u64)
+                    }
+                    i = i + 1
+                }
+            }
+        }
+    }
     if kind == k.unary_neg or kind == k.unary_not or kind == k.unary_bit_not or kind == k.cast {
         source := db.get_node_type(left)
         target := db.get_node_type(node)
