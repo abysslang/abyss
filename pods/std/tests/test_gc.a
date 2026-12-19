@@ -71,17 +71,11 @@ contains_hash :: fn(roots Slice(u64), target_hash u64) bool {
     false
 }
 
-setup_global :: fn() u64 {
-    p := mem.malloc(24)
+setup_global :: fn(arena &Arena) u64 {
+    p := arena.alloc(24)
     *p = 77
     global_ref = p as u64
     mix64(p as u64)
-}
-
-clear_global :: fn() {
-    p := global_ref as &u8
-    global_ref = 0
-    if p != (0 as &u8) { mem.free(p) }
 }
 
 check_global_hash :: fn(arena &Arena, target_hash u64, depth i32) bool {
@@ -207,12 +201,12 @@ outer_scan :: fn(t &Test, arena &Arena, seed u64) {
 
 test_gc_global_roots :: fn(t &Test) {
     arena := Arena.new(4096)
-    expected := setup_global()
+    expected := setup_global(&arena)
     _ := scrub_stack(8)
-    t.assert_true(check_global_hash(&arena, expected, 1), "")
-    clear_global()
+    t.assert_true(check_global_hash(&arena, expected, 1), "global is visible")
+    global_ref = 0
     _ = scrub_stack(8)
-    t.assert_false(check_global_hash(&arena, expected, 1), "")
+    t.assert_false(check_global_hash(&arena, expected, 1), "cleared global is absent")
     arena.destroy()
 }
 
@@ -377,7 +371,9 @@ allocate_temp_batch :: fn(heap &gc.Heap, idx u64) {
 }
 
 test_gc_auto_collection_under_pressure :: fn(t &Test) {
-    heap := gc.Heap.with_threshold(4096)
+    heap := GC.new()
+    heap.set_threshold(4096)
+    t.assert_eq(u64, heap.stats().next_gc, 4096, "")
     anchor := heap.dupe_str("persistent-gc-string")
     i: u64 = 0
     while i < 64 {
@@ -558,6 +554,146 @@ test_gc_root_truncation_and_many_slots :: fn(t &Test) {
     arena.destroy()
 }
 
+test_gc_slot_boundaries :: fn(t &Test) {
+    heap := GC.new()
+    other := GC.new()
+    sizes: [22]u64 = .[
+        1
+        15
+        16
+        17
+        31
+        33
+        48
+        65
+        127
+        128
+        129
+        160
+        257
+        513
+        1025
+        2049
+        4095
+        4097
+        8191
+        8192
+        8193
+        65539
+    ]
+    for size in sizes {
+        for i in 3 {
+            ptr := heap.alloc_atomic(size)
+            last := ptr + (size - 1)
+            t.assert_true(heap.base_of(last) == ptr, "")
+            t.assert_eq(u64, heap.size_of(last), size, "")
+            t.assert_true(heap.is_block_atomic(last), "")
+            t.assert_false(heap.contains(ptr + size), "")
+            t.assert_false(other.contains(ptr), "")
+            t.assert_eq(u8, *last, 0, "")
+            *last = (i + 1) as u8
+        }
+    }
+    zero := heap.alloc(0)
+    t.assert_true(heap.contains(zero), "")
+    t.assert_eq(u64, heap.size_of(zero), 0, "")
+    t.assert_false(heap.contains(zero + 1), "")
+    t.assert_false(heap.contains(null()), "")
+    t.assert_false(heap.contains((~(0 as u64)) as &u8), "")
+    t.assert_true(heap.alloc(~(0 as u64)) == null(), "")
+    t.assert_eq(u64, heap.alloc_slice(u64, ~(0 as u64)).len, 0, "")
+    heap.destroy()
+    other.destroy()
+}
+
+test_gc_sparse_survivors :: fn(t &Test) {
+    heap := GC.new()
+    saved := heap.alloc_slice(&u8, 24)
+    t.assert_true(heap.pin(saved.ptr as &u8), "")
+    for round in 3 as u64 {
+        for i in 1536 as u64 {
+            p := heap.alloc(47)
+            t.assert_eq(u8, p[46], 0, "")
+            p[46] = (i / 64 + 1) as u8
+            if round == 0 and i % 64 == 63 { saved.ptr[i / 64] = p + 46 }
+        }
+        _ := heap.collect()
+        for i in saved.len {
+            p := saved.ptr[i]
+            t.assert_eq(u64, heap.size_of(p), 47, "")
+            t.assert_eq(u8, *p, (i + 1) as u8, "")
+        }
+        stats := heap.stats()
+        t.assert_eq(
+            u64
+            stats.total_allocated_bytes
+            stats.total_freed_bytes + stats.live_bytes
+            ""
+        )
+        t.assert_eq(u64, stats.total_freed_objects + stats.live_objects, (round + 1) * 1536 + 1, "")
+        t.assert_true(stats.total_freed_objects > 1000, "")
+    }
+    heap.destroy()
+}
+
+test_gc_resize_and_pin :: fn(t &Test) {
+    heap := GC.with_threshold(32)
+    finalized_sum = 0
+    p := heap.alloc_finalized(24, record_finalizer)
+    *(p as &u64) = 123
+    t.assert_true(heap.pin(p + 3), "")
+    t.assert_true(heap.pin(p), "")
+    t.assert_true(heap.unpin(p + 1), "")
+    t.assert_eq(u64, heap.stats().pinned_objects, 1, "")
+    heap.retire(p)
+    t.assert_eq(u64, heap.size_of(p), 24, "")
+    t.assert_true(heap.realloc(p, 24, ~(0 as u64)) == null(), "")
+    grown := heap.realloc(p, 24, 16387)
+    t.assert_eq(u64, *(grown as &u64), 123, "")
+    t.assert_eq(u8, grown[16386], 0, "")
+    t.assert_eq(u64, heap.size_of(grown + 16386), 16387, "")
+    t.assert_eq(u64, *(p as &u64), 123, "")
+    t.assert_true(heap.unpin(p), "")
+    t.assert_false(heap.unpin(p), "")
+    grown[1000] = 15
+    shrunk := heap.realloc_atomic(grown, 16387, 16)
+    t.assert_true(shrunk == grown, "")
+    t.assert_true(heap.is_block_atomic(shrunk), "")
+    t.assert_eq(u64, heap.size_of(shrunk), 16, "")
+    t.assert_eq(u8, grown[1000], 0, "")
+    moved := heap.realloc(shrunk, 16, 32)
+    t.assert_eq(u64, *(moved as &u64), 123, "")
+    t.assert_true(heap.is_block_atomic(moved), "")
+    t.assert_eq(u64, heap.size_of(shrunk), 0, "")
+    t.assert_eq(u64, *(shrunk as &u64), 0, "")
+    t.assert_eq(u64, finalized_sum, 0, "")
+    heap.destroy()
+    t.assert_eq(u64, finalized_sum, 123, "")
+}
+
+test_gc_large_churn :: fn(t &Test) {
+    heap := GC.new()
+    heap.disable()
+    anchor := heap.alloc(9001)
+    t.assert_true(heap.pin(anchor + 9000), "")
+    for i in 8 as u64 {
+        child := heap.alloc(12001 + i)
+        child[12000] = (i + 1) as u8
+        *(anchor as &&u8) = child + 12000
+        for j in 8 as u64 {
+            p := heap.alloc_atomic(9000 + j)
+            p[0] = 12
+        }
+        _ := heap.collect()
+        t.assert_true(heap.contains(anchor + 9000), "")
+        t.assert_eq(u64, heap.size_of(*(anchor as &&u8)), 12001 + i, "")
+        t.assert_eq(u8, **(anchor as &&u8), (i + 1) as u8, "")
+    }
+    t.assert_eq(u64, heap.stats().collections, 8, "")
+    t.assert_true(heap.stats().total_freed_objects > 48, "")
+    heap.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
@@ -572,6 +708,11 @@ main :: fn() {
     suite.add("gc_nested_ast_under_pressure", test_gc_nested_ast_under_pressure)
     suite.add("gc_atomic_blocks_and_retire", test_gc_atomic_blocks_and_retire)
     suite.add("gc_root_truncation_and_many_slots", test_gc_root_truncation_and_many_slots)
+    suite.add("gc_slot_boundaries", test_gc_slot_boundaries)
+    suite.add("gc_sparse_survivors", test_gc_sparse_survivors)
+    suite.add("gc_resize_and_pin", test_gc_resize_and_pin)
+    suite.add("gc_large_churn", test_gc_large_churn)
     suite.run_and_exit()
+    suite.entries.destroy()
     arena.destroy()
 }

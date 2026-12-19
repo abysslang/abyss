@@ -1,0 +1,148 @@
+layout :: @import("./span")
+mem :: @import("../mem")
+Span :: layout.Span
+Object :: layout.Object
+
+Space :: struct {
+    spans        Vec(&Span)
+    active       [layout.CLASS_COUNT]&Span
+    pages        HashMap(u64, &Span)
+    unused_pages u64
+    first_page   u64
+    last_page    u64
+    recent       &Span
+
+    destroy :: fn(self &Self) {
+        for span in self.spans { span.destroy() }
+        self.spans.destroy()
+        self.pages.destroy()
+        mem.mem_set(self as &u8, 0, @sizeof(Self))
+    }
+
+    register :: fn(self &Self, span &Span) {
+        first := span.first_page()
+        last := span.last_page()
+        if self.pages.len == 0 or first < self.first_page { self.first_page = first }
+        if last > self.last_page { self.last_page = last }
+        for page in range(first, last + 1) {
+            if not self.pages.insert(page, span) { self.unused_pages -= 1 }
+        }
+    }
+
+    release :: fn(self &Self, span &Span) {
+        for page in range(span.first_page(), span.last_page() + 1) {
+            entry := self.pages.get(page)
+            *entry = null()
+            self.unused_pages += 1
+        }
+        span.destroy()
+    }
+
+    add_span :: fn(self &Self, stride u64) &Span {
+        span := Span.new(stride)
+        if span != null() {
+            self.spans.push(span)
+            self.register(span)
+        }
+        span
+    }
+
+    refill :: fn(self &Self, class u64) &Span {
+        span := self.active[class]
+        while span != null() and not span.find_run() { span = span.next }
+        if span == null() { span = self.add_span(layout.class_stride(class)) }
+        self.active[class] = span
+        span
+    }
+
+    allocate_slow :: fn(self &Self, size, extent u64, atomic bool) &u8 {
+        if extent > layout.SMALL_LIMIT {
+            large := self.add_span(extent)
+            if large == null() { ret null() }
+            large.large_size = size
+            large.large_atomic = atomic
+            large.cursor = 1
+            ret large.base
+        }
+        span := self.refill(layout.class_index(extent))
+        if span == null() { ret null() }
+        span.take(size, extent, atomic)
+    }
+
+    lookup :: fn(self &Self, address u64) &Span {
+        span := self.recent
+        if span != null() and address - span.base as u64 < span.stride * span.capacity {
+            ret span
+        }
+        entry := self.pages.get(address >> layout.PAGE_SHIFT)
+        if entry == null() { ret null() }
+        span = *entry
+        if span == null() or address - span.base as u64 >= span.stride * span.capacity {
+            ret null()
+        }
+        self.recent = span
+        span
+    }
+
+    find :: fn(self &Self, address u64) Object {
+        page := address >> layout.PAGE_SHIFT
+        if page < self.first_page or page > self.last_page { ret Object.none() }
+        span := self.lookup(address)
+        if span == null() { ret Object.none() }
+        span.lookup(address - span.base as u64)
+    }
+
+    finalize :: fn(self &Self, all bool) {
+        for span in self.spans {
+            if span.special == null() { cont }
+            for i in span.capacity {
+                extra := span.special + i
+                if not all and (span.marked[i >> 6] & layout.bit(i)) != 0 { cont }
+                if extra.finalizer.is_some() {
+                    cb := extra.finalizer.unwrap()
+                    extra.finalizer = Maybe(layout.Finalizer).none()
+                    cb(span.base + i * span.stride)
+                }
+            }
+        }
+    }
+
+    sweep :: fn(self &Self) {
+        self.recent = null()
+        mem.mem_set(&self.active as &u8, 0, @sizeof(&Span) * layout.CLASS_COUNT)
+        kept := 0 as u64
+        for span in self.spans {
+            if span.stride > layout.SMALL_LIMIT {
+                if span.survivors == 0 {
+                    self.release(span)
+                    cont
+                }
+            } else {
+                class := layout.class_index(span.stride)
+                if span.idle and span.cursor == 0 {
+                    self.release(span)
+                    cont
+                }
+                if span.survivors < span.capacity {
+                    span.next = self.active[class]
+                    self.active[class] = span
+                }
+            }
+            span.reset_marks()
+            span.survivors = 0
+            self.spans.ptr[kept] = span
+            kept += 1
+        }
+        self.spans.len = kept
+        if self.unused_pages > self.pages.len / 3 {
+            if self.pages.len - self.unused_pages < self.pages.cap / 8 {
+                self.pages.destroy()
+            } else {
+                self.pages.clear()
+            }
+            self.unused_pages = 0
+            self.last_page = 0
+            for span in self.spans { self.register(span) }
+        }
+    }
+}

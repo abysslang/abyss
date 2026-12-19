@@ -1,0 +1,198 @@
+mem :: @import("../mem")
+
+Finalizer :: &fn(&u8)
+PAGE_SHIFT :: 12 as u64
+PAGE_MASK :: ((1 as u64) << PAGE_SHIFT) - 1
+SPAN_BYTES :: 32768 as u64
+SMALL_LIMIT :: 8192 as u64
+CLASS_COUNT :: 32 as u64
+
+class_index :: fn(size u64) u64 {
+    if size <= 128 { ret (size - 1) >> 4 }
+    unit_size := 32 as u64
+    index := 8 as u64
+    while size > unit_size * 8 {
+        unit_size *= 2
+        index += 4
+    }
+    index + (size - 1) / unit_size - 4
+}
+
+class_stride :: fn(index u64) u64 {
+    if index < 8 { ret (index + 1) * 16 }
+    ((5 + (index & 3)) * 32) << ((index - 8) >> 2)
+}
+
+bit :: fn(index u64) u64 { (1 as u64) << (index & 63) }
+
+ATOMIC :: 32768 as u32
+SIZE_MASK :: 32767 as u32
+
+Special :: struct {
+    pins      u32
+    finalizer Maybe(Finalizer)
+}
+
+Span :: struct {
+    base         &u8
+    stride       u64
+    index_scale  u64
+    capacity     u64
+    cursor       u64
+    limit        u64
+    allocated    &u64
+    marked       &u64
+    slots        &u32
+    special      &Special
+    next         &Span
+    survivors    u64
+    large_size   u64
+    large_atomic bool
+    idle         bool
+
+    new :: fn(stride u64) &Self {
+        capacity := if stride > SMALL_LIMIT { 1 as u64 } else { SPAN_BYTES / stride }
+        words := (capacity + 63) >> 6
+        header := @sizeof(Self) + words * 16 + capacity * @sizeof(u32)
+        if stride > ~(0 as u64) - header - PAGE_MASK { ret null() }
+        raw := mem.malloc(header + PAGE_MASK + capacity * stride)
+        if raw == null() { ret null() }
+        mem.mem_set(raw, 0, @sizeof(Self) + words * 16)
+        span := raw as &Self
+        span.base = ((raw as u64 + header + PAGE_MASK) & ~PAGE_MASK) as &u8
+        span.stride = stride
+        if stride <= SMALL_LIMIT {
+            span.index_scale = (((1 as u64) << 32) + stride - 1) / stride
+        }
+        span.capacity = capacity
+        span.limit = capacity
+        span.allocated = (raw + @sizeof(Self)) as &u64
+        span.marked = span.allocated + words
+        span.slots = (span.marked + words) as &u32
+        span
+    }
+
+    first_page :: fn(self &Self) u64 { self.base as u64 >> PAGE_SHIFT }
+
+    last_page :: fn(self &Self) u64 {
+        (self.base as u64 + self.stride * self.capacity - 1) >> PAGE_SHIFT
+    }
+
+    destroy :: fn(self &Self) {
+        if self.special != null() { mem.free(self.special as &u8) }
+        mem.free(self as &u8)
+    }
+
+    extras :: fn(self &Self, index u64) &Special {
+        if self.special == null() {
+            bytes := self.capacity * @sizeof(Special)
+            raw := mem.malloc(bytes)
+            if raw == null() { @trap() }
+            mem.mem_set(raw, 0, bytes)
+            self.special = raw as &Special
+        }
+        self.special + index
+    }
+
+    find_run :: fn(self &Self) bool {
+        while self.cursor < self.capacity {
+            word := self.allocated[self.cursor >> 6]
+            end := (self.cursor & ~63) + 64
+            if end > self.capacity { end = self.capacity }
+            if word == 0 {
+                self.limit = end
+                ret true
+            }
+            if word == ~(0 as u64) { self.cursor = end, cont }
+            while self.cursor < end and (word & bit(self.cursor)) != 0 { self.cursor += 1 }
+            self.limit = self.cursor
+            while self.limit < end and (word & bit(self.limit)) == 0 { self.limit += 1 }
+            if self.cursor < self.limit { ret true }
+        }
+        false
+    }
+
+    lookup :: fn(self &Self, offset u64) Object {
+        index := (offset * self.index_scale) >> 32
+        if index >= self.cursor and (self.allocated[index >> 6] & bit(index)) == 0 {
+            ret Object.none()
+        }
+        obj: Object = .{ span: self, index: index }
+        if offset - index * self.stride >= obj.extent() { ret Object.none() }
+        obj
+    }
+
+    take :: fn(self &Self, size, extent u64, atomic bool) &u8 {
+        index := self.cursor
+        self.cursor += 1
+        flags := if atomic { ATOMIC } else { 0 as u32 }
+        self.slots[index] = (extent as u32 << 16) | (size as u32) | flags
+        self.base + index * self.stride
+    }
+
+    reset_marks :: fn(self &Self) {
+        old := self.allocated
+        self.allocated = self.marked
+        self.marked = old
+        mem.mem_set(old as &u8, 0, ((self.capacity + 63) >> 6) * 8)
+        self.cursor = 0
+        self.limit = if self.survivors == 0 { self.capacity } else { 0 as u64 }
+        self.idle = self.survivors == 0
+    }
+}
+
+Object :: struct {
+    span  &Span
+    index u64
+
+    none :: fn() Self { .{ span: null(), index: 0 } }
+
+    base :: fn(self &Self) &u8 { self.span.base + self.index * self.span.stride }
+
+    extent :: fn(self &Self) u64 {
+        if self.span.stride > SMALL_LIMIT { ret self.span.stride }
+        (self.span.slots[self.index] >> 16) as u64
+    }
+
+    size :: fn(self &Self) u64 {
+        if self.span.stride > SMALL_LIMIT { ret self.span.large_size }
+        (self.span.slots[self.index] & SIZE_MASK) as u64
+    }
+
+    atomic :: fn(self &Self) bool {
+        if self.span.stride > SMALL_LIMIT { ret self.span.large_atomic }
+        (self.span.slots[self.index] & ATOMIC) != 0
+    }
+
+    resize :: fn(self &Self, size u64, atomic bool) {
+        if self.span.stride > SMALL_LIMIT {
+            self.span.large_size = size
+            self.span.large_atomic = atomic
+        } else {
+            flags := if atomic { ATOMIC } else { 0 as u32 }
+            self.span.slots[self.index] = (self.extent() as u32 << 16) | (size as u32) | flags
+        }
+    }
+
+    pinned :: fn(self &Self) bool {
+        self.span.special != null() and self.span.special[self.index].pins != 0
+    }
+
+    finalizer :: fn(self &Self) Maybe(Finalizer) {
+        if self.span.special == null() { ret Maybe(Finalizer).none() }
+        self.span.special[self.index].finalizer
+    }
+
+    clear_finalizer :: fn(self &Self) {
+        if self.span.special != null() {
+            self.span.special[self.index].finalizer = Maybe(Finalizer).none()
+        }
+    }
+
+    retire :: fn(self &Self) {
+        if self.pinned() { ret }
+        mem.mem_set(self.base(), 0, self.extent())
+        self.resize(0, true)
+        self.clear_finalizer()
+    }
+}

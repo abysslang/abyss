@@ -12,13 +12,12 @@ is_atomic :: allocator.is_atomic
 
 abyss_gc_read_roots :: extern fn(out &u64, cap u64) u64
 
-ADDR_MASK :: 0x9e3779b97f4a7c15
-FLAG_MARKED :: 1 as u8
-FLAG_ATOMIC :: 2 as u8
-DEFAULT_THRESHOLD :: 65536 as u64
+layout :: @import("./gc/span")
+Space :: @import("./gc/space").Space
+Object :: layout.Object
+Finalizer :: layout.Finalizer
+DEFAULT_THRESHOLD :: 1048576 as u64
 DEFAULT_GROWTH_PERCENT :: 200 as u64
-
-Finalizer :: &fn(&u8)
 
 Stats :: struct {
     live_objects          u64
@@ -57,71 +56,12 @@ collect_roots :: fn(arena &Arena) Slice(u64) {
     Slice(u64).empty()
 }
 
-Block :: struct {
-    masked_addr u64
-    size        u64
-    span        u64
-    finalizer   Maybe(Finalizer)
-    pins        u32
-    flags       u8
-
-    base :: fn(self &Self) u64 {
-        self.masked_addr ^ ADDR_MASK
-    }
-
-    end :: fn(self &Self) u64 {
-        (self.masked_addr ^ ADDR_MASK) + self.span
-    }
-
-    is_marked :: fn(self &Self) bool {
-        (self.flags & FLAG_MARKED) != 0
-    }
-
-    is_atomic_block :: fn(self &Self) bool {
-        (self.flags & FLAG_ATOMIC) != 0
-    }
-}
-
-sift_blocks :: fn(blocks Slice(Block), root_idx u64, end u64) {
-    root := root_idx
-    while root < end / 2 {
-        child := root * 2 + 1
-        if (child + 1 < end) and ((blocks.ptr + child).base() < (blocks.ptr + (child + 1)).base()) {
-            child = child + 1
-        }
-        if not ((blocks.ptr + root).base() < (blocks.ptr + child).base()) {
-            break
-        }
-        tmp := *(blocks.ptr + root)
-        *(blocks.ptr + root) = *(blocks.ptr + child)
-        *(blocks.ptr + child) = tmp
-        root = child
-    }
-}
-
-sort_blocks :: fn(blocks Slice(Block)) {
-    count := blocks.len
-    if count <= 1 { ret }
-    start := count / 2
-    while start > 0 {
-        start = start - 1
-        sift_blocks(blocks, start, count)
-    }
-    end := count
-    while end > 1 {
-        end = end - 1
-        tmp := *blocks.ptr
-        *blocks.ptr = *(blocks.ptr + end)
-        *(blocks.ptr + end) = tmp
-        sift_blocks(blocks, 0, end)
-    }
-}
-
 Heap :: struct {
-    blocks                Vec(Block)
+    space                 Space
     roots                 Vec(u64)
-    worklist              Vec(u64)
-    doomed                Vec(Block)
+    worklist              Vec(Slice(u64))
+    protected_object      Object
+    live_objects          u64
     live_bytes            u64
     total_allocated_bytes u64
     total_freed_bytes     u64
@@ -131,7 +71,6 @@ Heap :: struct {
     next_gc               u64
     growth_percent        u64
     pinned_objects        u64
-    sorted_len            u64
     enabled               bool
     collecting            bool
 
@@ -140,51 +79,23 @@ Heap :: struct {
     }
 
     with_threshold :: fn(initial_threshold u64) Self {
-        threshold := if initial_threshold == 0 { 1024 as u64 } else { initial_threshold }
-        .{
-            blocks: Vec(Block).empty()
-            roots: Vec(u64).empty()
-            worklist: Vec(u64).empty()
-            doomed: Vec(Block).empty()
-            live_bytes: 0
-            total_allocated_bytes: 0
-            total_freed_bytes: 0
-            total_freed_objects: 0
-            collections: 0
-            min_threshold: threshold
-            next_gc: threshold
-            growth_percent: DEFAULT_GROWTH_PERCENT
-            pinned_objects: 0
-            sorted_len: 0
-            enabled: true
-            collecting: false
-        }
+        heap: Self
+        mem.mem_set(&heap as &u8, 0, @sizeof(Self))
+        heap.set_threshold(initial_threshold)
+        heap.growth_percent = DEFAULT_GROWTH_PERCENT
+        heap.enabled = true
+        heap
     }
 
     destroy :: fn(self &Self) {
         self.collecting = true
-        i: u64 = 0
-        while i < self.blocks.len {
-            blk := *(self.blocks.ptr + i)
-            if blk.finalizer.is_some() {
-                cb := blk.finalizer.unwrap()
-                cb(blk.base() as &u8)
-            }
-            i = i + 1
-        }
-        i = 0
-        while i < self.blocks.len {
-            blk := *(self.blocks.ptr + i)
-            mem.free(blk.base() as &u8)
-            i = i + 1
-        }
-        self.blocks.destroy()
+        self.space.finalize(true)
+        self.space.destroy()
         self.roots.destroy()
         self.worklist.destroy()
-        self.doomed.destroy()
+        self.live_objects = 0
         self.live_bytes = 0
         self.pinned_objects = 0
-        self.sorted_len = 0
         self.collecting = false
     }
 
@@ -202,10 +113,10 @@ Heap :: struct {
 
     set_threshold :: fn(self &Self, threshold u64) {
         clean := if threshold == 0 { 1024 as u64 } else { threshold }
-        self.min_threshold = clean
-        if self.next_gc < clean {
+        if self.next_gc == self.min_threshold or self.next_gc < clean {
             self.next_gc = clean
         }
+        self.min_threshold = clean
     }
 
     set_growth_percent :: fn(self &Self, percent u64) {
@@ -214,7 +125,7 @@ Heap :: struct {
 
     stats :: fn(self &Self) Stats {
         .{
-            live_objects: self.blocks.len
+            live_objects: self.live_objects
             live_bytes: self.live_bytes
             total_allocated_bytes: self.total_allocated_bytes
             total_freed_bytes: self.total_freed_bytes
@@ -225,172 +136,115 @@ Heap :: struct {
         }
     }
 
-    ensure_sorted :: fn(self &Self) {
-        if self.sorted_len < self.blocks.len {
-            sort_blocks(self.blocks.as_slice())
-            self.sorted_len = self.blocks.len
-        }
-    }
-
-    find_index :: fn(self &Self, candidate u64) Maybe(u64) {
-        if self.blocks.len == 0 or candidate == 0 {
-            ret Maybe(u64).none()
-        }
-        i := self.blocks.len
-        while i > self.sorted_len {
-            i = i - 1
-            blk := self.blocks.ptr + i
-            if candidate >= blk.base() and candidate < blk.end() {
-                ret Maybe(u64).some(i)
-            }
-        }
-        if self.sorted_len == 0 {
-            ret Maybe(u64).none()
-        }
-        first_base := self.blocks.ptr.base()
-        last_blk := self.blocks.ptr + (self.sorted_len - 1)
-        if candidate < first_base or candidate >= last_blk.end() {
-            ret Maybe(u64).none()
-        }
-        lo: u64 = 0
-        hi: u64 = self.sorted_len
-        while lo < hi {
-            mid := lo + (hi - lo) / 2
-            if (self.blocks.ptr + mid).base() <= candidate {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        if lo == 0 { ret Maybe(u64).none() }
-        idx := lo - 1
-        blk := self.blocks.ptr + idx
-        if candidate >= blk.base() and candidate < blk.end() {
-            ret Maybe(u64).some(idx)
-        }
-        Maybe(u64).none()
-    }
-
     contains :: fn(self &Self, ptr &u8) bool {
-        self.find_index(ptr as u64).is_some()
+        self.space.find(ptr as u64).span != null()
     }
 
     base_of :: fn(self &Self, ptr &u8) &u8 {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret 0 as &u8 }
-        (self.blocks.ptr + found.unwrap()).base() as &u8
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() { ret null() }
+        obj.base()
     }
 
     size_of :: fn(self &Self, ptr &u8) u64 {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret 0 }
-        (self.blocks.ptr + found.unwrap()).size
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() { ret 0 }
+        obj.size()
     }
 
     is_block_atomic :: fn(self &Self, ptr &u8) bool {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret false }
-        (self.blocks.ptr + found.unwrap()).is_atomic_block()
+        obj := self.space.find(ptr as u64)
+        obj.span != null() and obj.atomic()
     }
 
     pin :: fn(self &Self, ptr &u8) bool {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret false }
-        blk := self.blocks.ptr + found.unwrap()
-        if blk.pins == 0 {
-            self.pinned_objects = self.pinned_objects + 1
-        }
-        blk.pins = blk.pins + 1
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() { ret false }
+        extra := obj.span.extras(obj.index)
+        if extra.pins == ~(0 as u32) { ret false }
+        if extra.pins == 0 { self.pinned_objects += 1 }
+        extra.pins += 1
         true
     }
 
     unpin :: fn(self &Self, ptr &u8) bool {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret false }
-        blk := self.blocks.ptr + found.unwrap()
-        if blk.pins == 0 { ret false }
-        blk.pins = blk.pins - 1
-        if blk.pins == 0 {
-            self.pinned_objects = self.pinned_objects - 1
-        }
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() or not obj.pinned() { ret false }
+        extra := obj.span.special + obj.index
+        extra.pins -= 1
+        if extra.pins == 0 { self.pinned_objects -= 1 }
         true
     }
 
     set_finalizer :: fn(self &Self, ptr &u8, finalizer Finalizer) bool {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret false }
-        blk := self.blocks.ptr + found.unwrap()
-        blk.finalizer = Maybe(Finalizer).some(finalizer)
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() { ret false }
+        extra := obj.span.extras(obj.index)
+        extra.finalizer = Maybe(Finalizer).some(finalizer)
         true
     }
 
     clear_finalizer :: fn(self &Self, ptr &u8) bool {
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret false }
-        blk := self.blocks.ptr + found.unwrap()
-        blk.finalizer = Maybe(Finalizer).none()
+        obj := self.space.find(ptr as u64)
+        if obj.span == null() { ret false }
+        obj.clear_finalizer()
         true
     }
 
     retire :: fn(self &Self, ptr &u8) {
-        if ptr == (0 as &u8) { ret }
-        found := self.find_index(ptr as u64)
-        if found.is_none() { ret }
-        blk := self.blocks.ptr + found.unwrap()
-        if blk.pins > 0 { ret }
-        if blk.span > 0 {
-            mem.mem_set(blk.base() as &u8, 0, blk.span)
-        }
-        blk.size = 0
-        blk.flags = blk.flags | FLAG_ATOMIC
-        blk.finalizer = Maybe(Finalizer).none()
+        obj := self.space.find(ptr as u64)
+        if obj.span != null() { obj.retire() }
     }
 
-    alloc_raw :: fn(self &Self, size u64, atomic bool, finalizer Maybe(Finalizer)) &u8 {
-        span := if size == 0 { 1 as u64 } else { size }
-        if self.enabled and not self.collecting and self.live_bytes + span >= self.next_gc {
+    allocate_slow :: fn(self &Self, size, extent u64, atomic bool) &u8 {
+        if self.enabled and not self.collecting and
+            (self.live_bytes >= self.next_gc or extent >= self.next_gc - self.live_bytes) {
             _ := self.collect()
         }
-        raw := mem.malloc(span)
-        if raw == (0 as &u8) and not self.collecting {
+        raw := self.space.allocate_slow(size, extent, atomic)
+        if raw == null() and not self.collecting {
             _ := self.collect()
-            raw = mem.malloc(span)
+            raw = self.space.allocate_slow(size, extent, atomic)
         }
-        if raw == (0 as &u8) { ret 0 as &u8 }
-        mem.mem_set(raw, 0, span)
-        addr := raw as u64
-        flags := if atomic { FLAG_ATOMIC } else { 0 as u8 }
-        self.blocks.push(
-            .{
-                masked_addr: addr ^ ADDR_MASK
-                size: size
-                span: span
-                finalizer: finalizer
-                pins: 0
-                flags: flags
-            }
-        )
-        count := self.blocks.len
-        if self.sorted_len == count - 1 {
-            if self.sorted_len == 0 or addr >= (self.blocks.ptr + (self.sorted_len - 1)).base() {
-                self.sorted_len = count
-            }
-        } else if count - self.sorted_len >= 64 {
-            sort_blocks(self.blocks.as_slice())
-            self.sorted_len = count
-        }
-        self.live_bytes = self.live_bytes + span
-        self.total_allocated_bytes = self.total_allocated_bytes + span
         raw
     }
 
-    alloc :: fn(self &Self, size u64) &u8 {
-        self.alloc_raw(size, false, Maybe(Finalizer).none())
+    allocate_sized :: fn(self &Self, T type, count u64, atomic bool) &u8 {
+        if @sizeof(T) != 0 and count > (~(0 as u64)) / @sizeof(T) { ret null() }
+        size := @sizeof(T) * count
+        extent := if size == 0 { 1 as u64 } else { size }
+        raw: &u8 = null()
+        if extent <= layout.SMALL_LIMIT and
+            (self.live_bytes + extent < self.next_gc or not self.enabled) {
+            span := self.space.active[layout.class_index(extent)]
+            if span != null() and span.cursor < span.limit {
+                raw = span.take(size, extent, atomic)
+            }
+        }
+        if raw == null() { raw = self.allocate_slow(size, extent, atomic) }
+        if raw == null() { ret null() }
+        mem.mem_set(raw, 0, extent)
+        self.live_objects += 1
+        self.live_bytes += extent
+        self.total_allocated_bytes += extent
+        raw
     }
 
-    alloc_atomic :: fn(self &Self, size u64) &u8 {
-        self.alloc_raw(size, true, Maybe(Finalizer).none())
+    allocate :: fn(self &Self, size u64, atomic bool) &u8 {
+        self.allocate_sized(u8, size, atomic)
     }
+
+    alloc_raw :: fn(self &Self, size u64, atomic bool, finalizer Maybe(Finalizer)) &u8 {
+        ptr := self.allocate(size, atomic)
+        if ptr != null() and finalizer.is_some() {
+            _ := self.set_finalizer(ptr, finalizer.unwrap())
+        }
+        ptr
+    }
+
+    alloc :: fn(self &Self, size u64) &u8 { self.allocate(size, false) }
+
+    alloc_atomic :: fn(self &Self, size u64) &u8 { self.allocate(size, true) }
 
     alloc_finalized :: fn(self &Self, size u64, finalizer Finalizer) &u8 {
         self.alloc_raw(size, false, Maybe(Finalizer).some(finalizer))
@@ -403,47 +257,26 @@ Heap :: struct {
         new_size u64
         force_atomic bool
     ) &u8 {
-        if old_ptr == (0 as &u8) {
-            ret self.alloc_raw(new_size, force_atomic, Maybe(Finalizer).none())
+        if old_ptr == null() { ret self.allocate(new_size, force_atomic) }
+        obj := self.space.find(old_ptr as u64)
+        if obj.span == null() { ret null() }
+        base := obj.base()
+        size := obj.size()
+        atomic := force_atomic or obj.atomic()
+        if new_size <= size {
+            if new_size < size { mem.mem_set(base + new_size, 0, size - new_size) }
+            obj.resize(new_size, atomic)
+            ret base
         }
-        found := self.find_index(old_ptr as u64)
-        if found.is_none() { ret 0 as &u8 }
-        idx := found.unwrap()
-        old_blk := *(self.blocks.ptr + idx)
-        old_base := old_blk.base() as &u8
-        if new_size <= old_blk.size {
-            if new_size < old_blk.size {
-                mem.mem_set(old_base + new_size, 0, old_blk.size - new_size)
-            }
-            blk_ptr := self.blocks.ptr + idx
-            blk_ptr.size = new_size
-            if force_atomic {
-                blk_ptr.flags = blk_ptr.flags | FLAG_ATOMIC
-            }
-            ret old_base
-        }
-        was_pinned := old_blk.pins > 0
-        if not was_pinned {
-            _ := self.pin(old_base)
-        }
-        target_atomic := force_atomic or old_blk.is_atomic_block()
-        new_ptr := self.alloc_raw(new_size, target_atomic, old_blk.finalizer)
-        if not was_pinned {
-            _ := self.unpin(old_base)
-        }
-        if new_ptr == (0 as &u8) { ret 0 as &u8 }
-        copy_len := old_blk.size
-        if old_size > 0 and old_size < copy_len {
-            copy_len = old_size
-        }
-        if copy_len > 0 {
-            mem.mem_copy(new_ptr, old_base, copy_len)
-        }
-        _ := self.clear_finalizer(old_base)
-        if not was_pinned {
-            self.retire(old_base)
-        }
-        new_ptr
+        self.protected_object = obj
+        ptr := self.alloc_raw(new_size, atomic, obj.finalizer())
+        self.protected_object = Object.none()
+        if ptr == null() { ret null() }
+        copied := if old_size > 0 and old_size < size { old_size } else { size }
+        if copied > 0 { @memcpy(ptr, base, copied) }
+        obj.clear_finalizer()
+        obj.retire()
+        ptr
     }
 
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
@@ -455,7 +288,7 @@ Heap :: struct {
     }
 
     create :: fn(self &Self, T type) &T {
-        self.alloc_raw(@sizeof(T), is_atomic(T), Maybe(Finalizer).none()) as &T
+        self.allocate_sized(T, 1, is_atomic(T)) as &T
     }
 
     box :: fn(self &Self, value T: type) &T {
@@ -468,11 +301,7 @@ Heap :: struct {
 
     alloc_slice :: fn(self &Self, T type, len u64) Slice(T) {
         if len == 0 { ret Slice(T).empty() }
-        stride := @sizeof(T)
-        if stride != 0 and len > (~(0 as u64)) / stride {
-            ret Slice(T).empty()
-        }
-        raw := self.alloc_raw(len * stride, is_atomic(T), Maybe(Finalizer).none())
+        raw := self.allocate_sized(T, len, is_atomic(T))
         if raw == (0 as &u8) { ret Slice(T).empty() }
         Slice(T).new(raw as &T, len)
     }
@@ -483,7 +312,7 @@ Heap :: struct {
         if out.len == 0 { ret out }
         bytes := src.len * @sizeof(T)
         if bytes > 0 {
-            mem.mem_copy(out.ptr as &u8, src.ptr as &u8, bytes)
+            @memcpy(out.ptr as &u8, src.ptr as &u8, bytes)
         }
         out
     }
@@ -492,7 +321,7 @@ Heap :: struct {
         if text.len == 0 { ret "" }
         raw := self.alloc_atomic(text.len)
         if raw == (0 as &u8) { ret "" }
-        mem.mem_copy(raw, text.ptr, text.len)
+        @memcpy(raw, text.ptr, text.len)
         Str.new(raw, text.len)
     }
 
@@ -531,54 +360,55 @@ Heap :: struct {
     }
 
     capture_roots :: fn(self &Self) {
-        needed := root_count() + 64
         self.roots.clear()
+        if self.roots.cap == 0 { self.roots.reserve(512) }
         while true {
-            if self.roots.cap < needed {
-                self.roots.reserve(needed - self.roots.len)
-            }
             found := abyss_gc_read_roots(self.roots.ptr, self.roots.cap)
             if found <= self.roots.cap {
                 self.roots.len = found
                 ret
             }
-            needed = found + 64
+            self.roots.reserve(found + 64)
         }
     }
 
-    mark_index :: fn(self &Self, idx u64) {
-        blk := self.blocks.ptr + idx
-        if blk.is_marked() { ret }
-        blk.flags = blk.flags | FLAG_MARKED
-        if not blk.is_atomic_block() {
-            self.worklist.push(idx)
+    mark :: fn(self &Self, obj Object) {
+        span := obj.span
+        if span == null() { ret }
+        bits := span.marked + (obj.index >> 6)
+        mask := layout.bit(obj.index)
+        if (*bits & mask) != 0 { ret }
+        *bits |= mask
+        span.survivors += 1
+        self.live_objects += 1
+        self.live_bytes += obj.extent()
+        if not obj.atomic() {
+            words := obj.size() >> 3
+            if words > 0 { self.worklist.push(Slice(u64).new(obj.base() as &u64, words)) }
         }
     }
 
-    mark_address :: fn(self &Self, candidate u64) {
-        found := self.find_index(candidate)
-        if found.is_some() {
-            self.mark_index(found.unwrap())
+    mark_words :: fn(self &Self, words Slice(u64)) {
+        i := 0 as u64
+        while i < words.len {
+            word := words.ptr[i]
+            i += 1
+            page := word >> layout.PAGE_SHIFT
+            if page < self.space.first_page or page > self.space.last_page { cont }
+            span := self.space.lookup(word)
+            if span != null() { self.mark(span.lookup(word - span.base as u64)) }
         }
     }
 
-    scan_payload :: fn(self &Self, base u64, size u64) {
-        if size < @sizeof(u64) { ret }
-        ptr := base as &u8
-        limit := size - @sizeof(u64)
-        off: u64 = 0
-        while off <= limit {
-            word := *((ptr + off) as &u64)
-            self.mark_address(word)
-            off = off + @sizeof(u64)
-        }
-    }
-
-    drain_worklist :: fn(self &Self) {
-        while not self.worklist.is_empty() {
-            idx := self.worklist.pop()
-            blk := *(self.blocks.ptr + idx)
-            self.scan_payload(blk.base(), blk.size)
+    mark_pins :: fn(self &Self) {
+        if self.pinned_objects == 0 { ret }
+        for span in self.space.spans {
+            if span.special == null() { cont }
+            for i in span.capacity {
+                if span.special[i].pins != 0 {
+                    self.mark(.{ span: span, index: i })
+                }
+            }
         }
     }
 
@@ -591,90 +421,35 @@ Heap :: struct {
         self.next_gc = if grown > self.min_threshold { grown } else { self.min_threshold }
     }
 
-    collect_captured :: fn(self &Self) u64 {
-        self.ensure_sorted()
-        self.worklist.clear()
-
-        i: u64 = 0
-        while i < self.blocks.len {
-            blk := self.blocks.ptr + i
-            blk.flags = blk.flags & ~FLAG_MARKED
-            if blk.pins > 0 {
-                self.mark_index(i)
-            }
-            i = i + 1
-        }
-
-        i = 0
-        while i < self.roots.len {
-            self.mark_address(self.roots.get(i))
-            i = i + 1
-        }
-        if self.roots.len > 0 {
-            mem.mem_set(self.roots.ptr as &u8, 0, self.roots.len * @sizeof(u64))
-        }
-        self.roots.clear()
-
-        self.drain_worklist()
-
-        self.doomed.clear()
-        write_idx: u64 = 0
-        surviving_bytes: u64 = 0
-        freed_bytes: u64 = 0
-        i = 0
-        while i < self.blocks.len {
-            blk := *(self.blocks.ptr + i)
-            if blk.is_marked() {
-                blk.flags = blk.flags & ~FLAG_MARKED
-                *(self.blocks.ptr + write_idx) = blk
-                write_idx = write_idx + 1
-                surviving_bytes = surviving_bytes + blk.span
-            } else {
-                freed_bytes = freed_bytes + blk.span
-                self.doomed.push(blk)
-            }
-            i = i + 1
-        }
-        self.blocks.len = write_idx
-        self.sorted_len = write_idx
-        self.live_bytes = surviving_bytes
-        freed_count := self.doomed.len
-        self.total_freed_bytes = self.total_freed_bytes + freed_bytes
-        self.total_freed_objects = self.total_freed_objects + freed_count
-        self.collections = self.collections + 1
-        self.update_next_gc()
-
-        i = 0
-        while i < self.doomed.len {
-            blk := *(self.doomed.ptr + i)
-            if blk.finalizer.is_some() {
-                cb := blk.finalizer.unwrap()
-                cb(blk.base() as &u8)
-            }
-            i = i + 1
-        }
-        i = 0
-        while i < self.doomed.len {
-            blk := *(self.doomed.ptr + i)
-            mem.free(blk.base() as &u8)
-            i = i + 1
-        }
-        self.doomed.clear()
-        freed_count
-    }
-
     collect :: fn(self &Self) u64 {
         if self.collecting { ret 0 }
-        if self.blocks.len == 0 {
-            self.collections = self.collections + 1
+        self.collections += 1
+        if self.live_objects == 0 {
+            if not self.space.spans.is_empty() { self.space.sweep() }
             self.update_next_gc()
             ret 0
         }
         self.collecting = true
         self.capture_roots()
-        freed_count := self.collect_captured()
+        previous_count := self.live_objects
+        previous_bytes := self.live_bytes
+        self.live_objects = 0
+        self.live_bytes = 0
+        self.mark(self.protected_object)
+        self.mark_pins()
+        self.mark_words(self.roots.as_slice())
+        self.roots.clear()
+        while not self.worklist.is_empty() {
+            self.mark_words(self.worklist.pop())
+        }
+        freed := previous_count - self.live_objects
+        self.total_freed_objects += freed
+        self.total_freed_bytes += previous_bytes - self.live_bytes
+        self.update_next_gc()
+        self.space.finalize(false)
+        self.space.sweep()
         self.collecting = false
-        freed_count
+        freed
     }
 }
 
