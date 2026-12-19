@@ -34,6 +34,7 @@ main :: fn() {
 | `Vec`, `HashMap`, `HashSet`, `Worklist` | Standalone collections. |
 | `Arena`, `GC` | Default arena and conservative mark-sweep GC heap types. |
 | `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString` | Allocator-parameterized collections and `Arena`/`GC` string aliases. |
+| `fall` | Source-location abort splice (`#fall`). |
 | `print`, `printf` | Formatted output. |
 
 Importing a module does not re-export these names; they are already visible, and a module you import is not required to declare them.

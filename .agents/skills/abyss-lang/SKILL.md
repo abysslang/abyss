@@ -47,7 +47,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
      - From `core/prelude`: `Maybe`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Choice`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
-     - From `std/prelude`: `Arena`, `GC`, `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString`, `Vec`, `HashSet`, `HashMap`, `Worklist`, `print`, `printf`.
+     - From `std/prelude`: `Arena`, `GC`, `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString`, `Vec`, `HashSet`, `HashMap`, `Worklist`, `fall`, `print`, `printf`.
    - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `@int(bits)`, `@uint(bits)`, or `@float(bits)`; they return those same canonical types.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
