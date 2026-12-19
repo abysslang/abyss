@@ -12,11 +12,11 @@ Hardware is not an abstract mathematical canvas. It has caches with line sizes, 
 
 Abyss encourages data layout and code patterns that work with the hardware. Contiguous arrays beat pointer-chasing linked lists, and Abyss makes writing data-oriented code feel natural instead of ceremonial.
 
-## 2. No Garbage Collector
+## 2. Explicit Memory Management
 
 A garbage collector is convenient until it pauses your program in the middle of an audio callback or a game frame.
 
-Abyss has no garbage collector. You allocate when you need memory and release it when the phase is over. Latency stays deterministic from the first microsecond to the last. The everyday tool for this is the scoped arena described in [Pointers, Arrays & Memory](../03-the-guide/05-pointers-and-memory.md).
+The everyday tool in Abyss is a [scoped arena](../03-the-guide/05-pointers-and-memory.md). You allocate as needed and release the entire arena at the end of a phase. For graphs whose objects have independent lifetimes, you can opt into a [single-threaded heap](../04-reference/05-allocators-and-mem.md#4-optional-collection-with-stdgc). Only that heap's allocations participate in collection.
 
 ## 3. No Hidden Costs
 

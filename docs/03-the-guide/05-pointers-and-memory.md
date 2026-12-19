@@ -1,6 +1,6 @@
 # Pointers, Arrays & Memory
 
-Abyss gives you raw addresses, fixed arrays, slices, and a scoped arena allocator. There is no garbage collector and no hidden allocation: every byte is either on the stack, in an array, in an arena, or freed by you.
+Abyss gives you raw addresses, fixed arrays, slices, and a scoped arena allocator. You choose the lifetime of each allocation. The standard library also offers an [optional managed heap](../04-reference/05-allocators-and-mem.md#4-optional-collection-with-stdgc).
 
 ```abyss
 Arena :: @import("std/allocator").Arena

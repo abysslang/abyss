@@ -141,10 +141,38 @@ main :: fn() {
 | A growing list or map | `Vec` / `HashMap` / `HashSet` | They reuse `realloc` and own their storage. |
 | One long-lived object | `malloc` / a dedicated `Arena` | Match the object's lifetime. |
 | Text building | `String` over an arena | Reuses one arena for many fragments. |
+| Graphs with cycles and independent lifetimes | `GC` | Reclaims unreachable objects without moving survivors. |
 
-## 4. Ownership Discipline
+## 4. Optional collection with `std/gc`
 
-Abyss has no garbage collector and no hidden ownership. Adopt these rules and leaks disappear:
+```abyss
+Node :: struct {
+    next &Node
+    value u64
+}
+
+main :: fn() {
+    heap := GC.new()
+    root := heap.create(Node)
+    root.value = 42
+    root.next = root
+    _ := heap.collect()
+    print(root.next.value)
+    heap.destroy()
+}
+```
+
+Each `GC` owns a single-threaded, non-moving heap. Use `create(T)` for a zeroed object, `box(value)` to copy a value, or `alloc_slice(T, len)` for a contiguous array. Typed allocations skip scanning when `is_atomic(T)` proves that the type contains no pointers. Use `alloc_atomic` for raw buffers only when they cannot hold managed references.
+
+The collector treats words in registers, the active stack, mutable globals and reachable non-atomic objects as potential pointers. An interior pointer keeps the entire allocation alive. A coincidental address can also keep an object alive. References stored only in an arena, a manual collection or another heap are invisible to this scan. Use `heap.pin(ptr)` while such a reference is needed and balance each pin with `heap.unpin(ptr)`. A finalizer must not allocate into or mutate its collecting heap.
+
+Small objects up to 8 KiB share spans of equal-sized slots. Larger objects get dedicated spans. Collection pauses the calling thread, marks reachable slots and exchanges the allocation and mark bitmaps. The allocator finds free runs on demand and zeroes each allocation before returning it. Empty small spans can be reused for one cycle before being released. `heap.destroy()` releases all spans immediately.
+
+`GC.new()` starts with a 1 MiB collection threshold. Use `GC.with_threshold(bytes)` to choose another minimum or `heap.set_threshold(bytes)` to adjust it later. The default next threshold is the greater of this minimum and twice the surviving payload bytes. `heap.stats().live_bytes` includes allocations since the last collection and excludes slot padding, reserved spans and allocator metadata. Lower thresholds can reduce memory consumption at the cost of more frequent scans. Call `heap.collect()` to collect explicitly, including while automatic collection is disabled.
+
+## 5. Ownership Discipline
+
+Use an arena by default when allocations share a lifetime. Keep ownership explicit for every allocation strategy.
 
 - Every `Arena.new`, `String`, `Vec`, `HashMap`, and `HashSet` has an owner, and the owner calls `destroy`.
 - Slices and `Worklist` are views; they are never freed.
