@@ -67,7 +67,7 @@ main :: fn() {
 }
 ```
 
-This is the key to incremental, order-independent code: a module is loaded when its value is first needed, so declarations may appear in any order within a file and modules may refer to each other freely.
+Module loading is order-independent: a module is loaded when its value is first needed, so declarations may appear in any order within a file and modules may refer to each other freely.
 
 ## 2. Module Values Are First-Class
 
@@ -169,7 +169,7 @@ main :: fn() {
 path :: "./counter"
 ```
 
-Both reads observe the same mutable global, and the module's code is emitted once no matter how many aliases point at it. That is what keeps incremental builds fast and output small: an import is a reference, never a copy of the file's contents.
+Both reads observe the same mutable global, and the module's code is emitted once no matter how many aliases point at it. An import references the existing module instead of copying its contents.
 
 ## 5. Re-exports
 
