@@ -52,6 +52,7 @@ reject() {
 }
 
 reject 'unknown option: --typo' b --typo
+reject 'unknown option: --incremental' b --incremental
 reject 'unknown option: --dump-air' --dump-air
 reject 'unknown option: --guest' r "$source_file" --guest
 reject 'unexpected argument: extra' b "$source_file" "$work/no.c" extra

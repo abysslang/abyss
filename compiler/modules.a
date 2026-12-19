@@ -3,7 +3,6 @@ target :: @import("core/target")
 Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 fs :: @import("std/fs")
-inputs :: @import("./incremental/inputs")
 Path :: @import("std/path").Path
 String :: @import("std/string").String
 diagnostics :: @import("./diagnostics")
@@ -35,7 +34,24 @@ is_embedded_path :: fn(path Str) bool {
         path.starts_with("core\\")
 }
 
-try_load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
+ReadFile :: &fn(&u8, &Arena, Str) Str
+SourceLoader :: &fn(&u8, &nexus.Nexus, &Arena, Str) Str
+
+read_disk :: fn(context &u8, arena &Arena, path Str) Str {
+    fs.File.read_to_string(arena, path).unwrap_or(Str.empty())
+}
+
+load_disk_source :: fn(context &u8, db &nexus.Nexus, arena &Arena, path Str) Str {
+    try_load_source(db, arena, path, read_disk, context)
+}
+
+try_load_source :: fn(
+    db &nexus.Nexus
+    arena &Arena
+    target_path Str
+    read ReadFile
+    context &u8
+) Str {
     os := target.os_name(db.target_os)
     arch := target.arch_name(db.target_arch)
     if target_path.eq("core/target_values.a") {
@@ -62,16 +78,16 @@ try_load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
     candidate.push_char('.')
     candidate.push_str(arch)
     candidate.push_str(".a")
-    source := load_source(db, arena, candidate.as_str())
+    source := load_source(db, arena, candidate.as_str(), read, context)
     if source.ptr != null() { ret source }
     candidate.len = stem.len + 1 + os.len
     candidate.push_str(".a")
-    source = load_source(db, arena, candidate.as_str())
+    source = load_source(db, arena, candidate.as_str(), read, context)
     if source.ptr != null() { ret source }
-    load_source(db, arena, target_path)
+    load_source(db, arena, target_path, read, context)
 }
 
-load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
+load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str, read ReadFile, context &u8) Str {
     embedded := lookup_embedded(target_path)
     if embedded.ptr != null() {
         ret embedded
@@ -83,11 +99,11 @@ load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
             dev_str := Str.of(env_dev)
             if (not dev_str.eq("1")) and (not dev_str.eq("true")) {
                 dev_pod := Path.join(arena, dev_str, pod_rel)
-                text := inputs.read(arena, db.inputs, db.cwd, dev_pod)
+                text := read(context, arena, dev_pod)
                 if text.ptr != null() { ret text }
             }
         }
-        text := inputs.read(arena, db.inputs, db.cwd, pod_rel)
+        text := read(context, arena, pod_rel)
         if text.ptr != null() { ret text }
         if Env.args_len() > 0 {
             arg0 := Env.arg(0)
@@ -99,32 +115,22 @@ load_source :: fn(db &nexus.Nexus, arena &Arena, target_path Str) Str {
                         arena
                         Path.join(arena, bin_dir, "..")
                     )
-                    parent := inputs.read(
-                        arena
-                        db.inputs
-                        db.cwd
-                        Path.join(arena, cand_parent, pod_rel)
-                    )
+                    parent := read(context, arena, Path.join(arena, cand_parent, pod_rel))
                     if parent.ptr != null() { ret parent }
                     cand_bin := Path.join(arena, bin_dir, pod_rel)
-                    bin := inputs.read(arena, db.inputs, db.cwd, cand_bin)
+                    bin := read(context, arena, cand_bin)
                     if bin.ptr != null() { ret bin }
                 }
             }
         }
         install_dir := Env.abyss_home(arena)
         if install_dir.len > 0 {
-            installed := inputs.read(
-                arena
-                db.inputs
-                db.cwd
-                Path.join(arena, install_dir, pod_rel)
-            )
+            installed := read(context, arena, Path.join(arena, install_dir, pod_rel))
             if installed.ptr != null() { ret installed }
         }
         ret Str.empty()
     }
-    inputs.read(arena, db.inputs, db.cwd, target_path)
+    read(context, arena, target_path)
 }
 
 remap_module :: fn(db &nexus.Nexus, arena &Arena, path Str) Str {
@@ -153,35 +159,17 @@ file_key :: fn(db &nexus.Nexus, arena &Arena, path Str) u32 {
     db.interner.intern(if path.starts_with("../") { Path.normalize(arena, full) } else { full })
 }
 
-SourceOverlay :: struct {
-    path, source Str
-}
-
 load_candidate :: fn(
     db &nexus.Nexus
     arena &Arena
     path Str
-    overlays Slice(SourceOverlay)
+    loader SourceLoader
+    context &u8
 ) FileId {
     key := file_key(db, arena, path)
     known := db.find_file_id(key)
     if known != FileId.none { ret known }
-    watching := db.inputs != null() and db.inputs.watch_overlays
-    if overlays.len != 0 or watching {
-        full := if Path.is_absolute(path) { path } else { Path.join(arena, db.cwd, path) }
-        if watching {
-            db.inputs.observe(Path.normalize(arena, full), Str.empty(), inputs.Kind.overlay)
-        }
-        for overlay in overlays {
-            if overlay.path.eq(full) {
-                text := if watching { String(Arena).of(Str, arena, overlay.source).as_str() } else {
-                    overlay.source
-                }
-                ret db.add_file(path, text, key)
-            }
-        }
-    }
-    source := try_load_source(db, arena, path)
+    source := loader(context, db, arena, path)
     if source.ptr == null() { ret FileId.none }
     db.add_file(path, source, key)
 }
@@ -192,7 +180,8 @@ resolve_module :: fn(
     fid FileId
     site nexus.Span
     base, request Str
-    overlays Slice(SourceOverlay)
+    loader SourceLoader
+    context &u8
 ) FileId {
     if request.len == 0 {
         ret import_error(db, fid, site, "empty module path", request)
@@ -237,7 +226,7 @@ resolve_module :: fn(
     }
     for candidate in .[ direct, folder ] {
         if candidate.len == 0 { cont }
-        loaded := load_candidate(db, arena, candidate, overlays)
+        loaded := load_candidate(db, arena, candidate, loader, context)
         if loaded == FileId.none and not relative and not Path.is_absolute(candidate) and
             not is_embedded_path(candidate) {
             for dir in db.import_dirs {
@@ -245,7 +234,8 @@ resolve_module :: fn(
                     db
                     arena
                     Path.normalize(arena, Path.join(arena, dir, candidate))
-                    overlays
+                    loader
+                    context
                 )
                 if loaded != FileId.none { break }
             }

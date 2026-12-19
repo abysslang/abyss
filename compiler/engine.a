@@ -21,25 +21,40 @@ TokenStream :: @import("./token").TokenStream
 check_global_var :: @import("./typer/global").check_global_var
 tyck :: @import("./typer/tyck")
 type_defs :: @import("./types")
-syntax :: @import("./incremental/syntax")
-record :: @import("./incremental/record")
 eval :: @import("./air/eval")
 
+Tokenizer :: &fn(&u8, &TokenStream, Str, &Nexus, FileId) &TokenStream
+
+tokenize_source :: fn(
+    context &u8
+    tokens &TokenStream
+    source Str
+    db &Nexus
+    fid FileId
+) &TokenStream {
+    lex(tokens, source, db, fid, id_none())
+    tokens
+}
+
 Engine :: struct {
-    nexus         Nexus
-    arena         &Arena
-    tokens        TokenStream
-    splice_tokens TokenStream
-    overlays      Slice(modules.SourceOverlay)
-    syntax        &syntax.Syntax
+    nexus          Nexus
+    arena          &Arena
+    tokens         TokenStream
+    splice_tokens  TokenStream
+    load_source    modules.SourceLoader
+    source_context &u8
+    tokenize       Tokenizer
+    token_context  &u8
     new :: fn(arena &Arena) Self {
         res: Self = .{
             nexus: Nexus.new()
             arena: arena
             tokens: TokenStream.new()
             splice_tokens: TokenStream.new()
-            overlays: Slice(modules.SourceOverlay).empty()
-            syntax: null()
+            load_source: modules.load_disk_source
+            source_context: null()
+            tokenize: tokenize_source
+            token_context: null()
         }
         res.nexus.init_tuple_names()
         res
@@ -57,30 +72,11 @@ Engine :: struct {
         source := db.get_file_source(fid)
         profile.source(source)
         tokens := &self.tokens
-        key: u64 = 0
-        if self.syntax != null() {
-            key = record.digest(source)
-            saved := self.syntax.lookup(key, source)
-            if saved != null() {
-                borrowed := *saved
-                borrowed.source = source
-                self.parse_tokens(fid, &borrowed)
-                ret
-            }
-        }
         tokens.clear()
-        if self.syntax == null() or not self.syntax.load(key, source, tokens) {
-            before := db.diagnostics.len
-            lex(tokens, source, db, fid, id_none())
-            if self.syntax != null() and before == db.diagnostics.len {
-                if self.syntax.paths.len == 0 {
-                    self.syntax.remember(key, tokens)
-                } else {
-                    self.syntax.save(key, tokens)
-                }
-            }
-        }
-        self.parse_tokens(fid, tokens)
+        stream := self.tokenize(self.token_context, tokens, source, db, fid)
+        view := *stream
+        view.source = source
+        self.parse_tokens(fid, &view)
     }
 
     parse_tokens :: fn(self &Self, fid FileId, tokens &TokenStream) {
@@ -110,7 +106,8 @@ Engine :: struct {
             site
             base
             path
-            self.overlays
+            self.load_source
+            self.source_context
         )
         profile.leave(span)
         if module == count {
