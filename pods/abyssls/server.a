@@ -2,14 +2,14 @@ FileId :: @import("compiler/nexus/id").FileId
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 Path :: @import("std/path").Path
-Syntax :: @import("../../compiler/incremental/syntax").Syntax
-Sources :: @import("../../compiler/incremental/sources").Sources
+Syntax :: @import("./syntax").Syntax
+Sources :: @import("./sources").Sources
 nexus :: @import("../../compiler/nexus/nexus")
 Nexus :: nexus.Nexus
 ScopeProbe :: nexus.ScopeProbe
 hir_none :: @import("../../compiler/hir").hir_none
 hir :: @import("../../compiler/hir")
-modules :: @import("../../compiler/modules")
+SourceOverlay :: @import("./inputs").SourceOverlay
 analysis :: @import("./analysis")
 completion :: @import("./completion")
 catalog :: @import("./catalog")
@@ -27,7 +27,7 @@ copy :: fn(arena &Arena, text Str) Str { String(Arena).of(Str, arena, text).as_s
 Document :: struct {
     arena               Arena
     uri                 Str
-    file                modules.SourceOverlay
+    file                SourceOverlay
     version             Maybe(u64)
     snapshot            &analysis.Snapshot
     completion_snapshot &analysis.Snapshot
@@ -38,7 +38,7 @@ Document :: struct {
     new :: fn(uri, path, text Str, version Json) Self {
         arena := Arena.new(4096)
         name := copy(&arena, uri)
-        file: modules.SourceOverlay = .{ path: copy(&arena, path), source: copy(&arena, text) }
+        file: SourceOverlay = .{ path: copy(&arena, path), source: copy(&arena, text) }
         .{
             arena: arena
             uri: name
@@ -106,7 +106,7 @@ Server :: struct {
             documents: Vec(Document).new()
             published: Vec(Str).new()
             publication: Arena.new(4096)
-            syntax: Syntax.new(Str.empty())
+            syntax: Syntax.new()
             sources: Sources.new()
         }
     }
@@ -133,8 +133,8 @@ Server :: struct {
         Maybe(u64).none()
     }
 
-    overlays :: fn(self &Self) Vec(modules.SourceOverlay) {
-        files := Vec(modules.SourceOverlay).with_cap(self.documents.len)
+    overlays :: fn(self &Self) Vec(SourceOverlay) {
+        files := Vec(SourceOverlay).with_cap(self.documents.len)
         for doc in self.documents { files.push(doc.file) }
         files
     }
@@ -146,7 +146,7 @@ Server :: struct {
     snapshot :: fn(
         self &Self
         doc &Document
-        files Slice(modules.SourceOverlay)
+        files Slice(SourceOverlay)
     ) &analysis.Snapshot {
         if doc.snapshot == null() {
             doc.snapshot = analysis.Snapshot.new(
@@ -164,10 +164,10 @@ Server :: struct {
     invalidate :: fn(self &Self, path Str, disk bool) {
         for doc in self.documents.iter_ref() {
             if doc.snapshot != null() and
-                (doc.file.path.eq(path) or doc.snapshot.inputs.affects(path, disk)) {
+                (doc.file.path.eq(path) or doc.snapshot.affected_by(path, disk)) {
                 doc.invalidate()
             } else if doc.completion_snapshot != null() and
-                doc.completion_snapshot.inputs.affects(path, disk) {
+                doc.completion_snapshot.affected_by(path, disk) {
                 doc.invalidate_completion()
             }
         }
@@ -392,7 +392,7 @@ Server :: struct {
         doc Document
         cursor completion.Cursor
         probe ScopeProbe
-        files Slice(modules.SourceOverlay)
+        files Slice(SourceOverlay)
     ) {
         out.append("{\"isIncomplete\":").append(
             if cursor.member { "false" } else { "true" }
@@ -437,7 +437,7 @@ Server :: struct {
                         &items
                         arena
                         opened.exports.items.as_slice()
-                        Slice(modules.SourceOverlay).empty()
+                        Slice(SourceOverlay).empty()
                         doc.file.path
                         namespace
                     )

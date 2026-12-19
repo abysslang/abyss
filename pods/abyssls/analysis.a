@@ -5,13 +5,15 @@ String :: @import("std/string").String
 mem :: @import("std/mem")
 sort :: @import("std/sort").sort
 compiler :: @import("../../compiler/engine")
-Syntax :: @import("../../compiler/incremental/syntax").Syntax
-Inputs :: @import("../../compiler/incremental/inputs").Inputs
-Sources :: @import("../../compiler/incremental/sources").Sources
+tokens :: @import("./syntax")
+Syntax :: tokens.Syntax
+inputs :: @import("./inputs")
+Inputs :: inputs.Inputs
+SourceOverlay :: inputs.SourceOverlay
+Sources :: @import("./sources").Sources
 Nexus :: @import("../../compiler/nexus/nexus").Nexus
 ScopeProbe :: @import("../../compiler/nexus/nexus").ScopeProbe
 diagnostics :: @import("../../compiler/diagnostics")
-modules :: @import("../../compiler/modules")
 hir :: @import("../../compiler/hir")
 types :: @import("../../compiler/types")
 source :: @import("./source")
@@ -34,24 +36,25 @@ Snapshot :: struct {
     new :: fn(
         syntax &Syntax
         sources &Sources
-        files Slice(modules.SourceOverlay)
-        file modules.SourceOverlay
+        files Slice(SourceOverlay)
+        file SourceOverlay
         options Options
         probe &ScopeProbe
     ) &Self {
         result := mem.malloc(@sizeof(Self)) as &Self
         result.arena = Arena.new(65536)
-        result.inputs = Inputs.new(true)
-        result.inputs.sources = sources
+        result.inputs = Inputs.new(sources, files)
         result.engine = compiler.Engine.new(&result.arena)
-        result.engine.syntax = syntax
-        result.engine.nexus.inputs = &result.inputs
+        result.engine.tokenize = tokens.tokenize
+        result.engine.token_context = syntax as &u8
+        result.engine.load_source = inputs.load_source
+        result.engine.source_context = &result.inputs as &u8
         result.engine.nexus.scope_probe = probe
         input := file
         input.source = String(Arena).of(Str, &result.arena, file.source).as_str()
-        result.file = analyze(&result.engine, files, input, options)
+        result.file = analyze(&result.engine, input, options)
         result.engine.nexus.scope_probe = null()
-        result.engine.overlays = Slice(modules.SourceOverlay).empty()
+        result.inputs.overlays = Slice(SourceOverlay).empty()
         result.names = Vec(u64).empty()
         result.ends = Vec(u32).empty()
         result.indexed = false
@@ -65,6 +68,12 @@ Snapshot :: struct {
         self.ends.destroy()
         self.arena.destroy()
         mem.free(self as &u8)
+    }
+
+    affected_by :: fn(self &Self, path Str, disk bool) bool {
+        db := &self.engine.nexus
+        (disk and (db.comptime_air != null() or db.diagnostics.len != 0)) or
+            self.inputs.affects(path)
     }
 
     index :: fn(self &Self) {
@@ -120,11 +129,9 @@ Snapshot :: struct {
 
 analyze :: fn(
     engine &compiler.Engine
-    files Slice(modules.SourceOverlay)
-    file modules.SourceOverlay
+    file SourceOverlay
     options Options
 ) FileId {
-    engine.overlays = files
     engine.nexus.native_output = true
     for path in options.imports { engine.nexus.import_dirs.push(path) }
     for map in options.maps {

@@ -140,6 +140,36 @@ def incremental(server, root):
             process.wait()
 
 
+def import_overlay(server, root):
+    app = root / "overlay_app.a"
+    direct = root / "overlay_dep.a"
+    nested = root / "overlay_dep" / "overlay_dep.a"
+    nested.parent.mkdir()
+    nested.write_text("answer :: 42\n")
+    text = 'dep :: @import("./overlay_dep")\nmain :: fn() i32 { dep.answer }\n'
+    uri = app.as_uri()
+    direct_uri = direct.as_uri()
+    column = text.splitlines()[1].index("answer")
+    events, _ = run(server, root, [
+        message("initialize", {"rootUri": root.as_uri()}, 0),
+        opened(uri, text),
+        lookup("definition", uri, 1, 1, column),
+        opened(direct_uri, "\nanswer :: 43\n"),
+        lookup("definition", uri, 2, 1, column),
+        changed(direct_uri, 2, "\n\nanswer :: 44\n"),
+        lookup("definition", uri, 3, 1, column),
+        message("textDocument/didClose", {"textDocument": {"uri": direct_uri}}),
+        lookup("definition", uri, 4, 1, column),
+        message("shutdown", request=5),
+        message("exit"),
+    ])
+    results = {event["id"]: event["result"] for event in events if "id" in event}
+    for request, target, line in [(1, nested.as_uri(), 0), (2, direct_uri, 1), (3, direct_uri, 2)]:
+        assert results[request]["uri"] == target, results[request]
+        assert results[request]["range"]["start"]["line"] == line, results[request]
+    assert results[4] == results[1]
+
+
 def generic_hover(server, root):
     source = root / "types.a"
     uri = source.as_uri()
@@ -343,6 +373,7 @@ def main(server, compiler):
         generic_hover(server, root)
         completions(server, compiler, root)
         incremental(server, root)
+        import_overlay(server, root)
 
 
 if __name__ == "__main__":

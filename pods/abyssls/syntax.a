@@ -1,0 +1,73 @@
+Arena :: @import("std/allocator").Arena
+String :: @import("std/string").String
+digest :: @import("./digest").digest
+TokenStream :: @import("../../compiler/token").TokenStream
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+ids :: @import("../../compiler/nexus/id")
+lex :: @import("../../compiler/lexer").lex
+
+Syntax :: struct {
+    arena   Arena
+    entries Vec(TokenStream)
+    index   HashMap(u64, u64)
+    bytes   u64
+
+    new :: fn() Self {
+        .{
+            arena: Arena.new(16384)
+            entries: Vec(TokenStream).new()
+            index: HashMap(u64, u64).new()
+            bytes: 0
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        for stream in self.entries { stream.destroy() }
+        self.entries.destroy()
+        self.index.destroy()
+        self.arena.destroy()
+    }
+
+    lookup :: fn(self &Self, key u64, source Str) &TokenStream {
+        index := self.index.get(key)
+        if index == null() { ret null() }
+        stream := self.entries.ptr_at(*index)
+        if stream.source.eq(source) { stream } else { null() }
+    }
+
+    remember :: fn(self &Self, key u64, stream &TokenStream) {
+        bytes := stream.source.len + stream.count() * 20
+        if bytes > 32 * 1024 * 1024 { ret }
+        if self.bytes + bytes > 32 * 1024 * 1024 {
+            self.destroy()
+            *self = Self.new()
+        }
+        saved := TokenStream.new()
+        saved.source = String(Arena).of(Str, &self.arena, stream.source).as_str()
+        count := stream.count()
+        saved.kinds.extend(stream.kinds.ptr, count)
+        saved.starts.extend(stream.starts.ptr, count)
+        saved.lens.extend(stream.lens.ptr, count)
+        saved.newline_befores.extend(stream.newline_befores.ptr, count)
+        self.index.insert(key, self.entries.len)
+        self.entries.push(saved)
+        self.bytes = self.bytes + bytes
+    }
+}
+
+tokenize :: fn(
+    context &u8
+    tokens &TokenStream
+    source Str
+    db &Nexus
+    fid ids.FileId
+) &TokenStream {
+    syntax := context as &Syntax
+    key := digest(source)
+    saved := syntax.lookup(key, source)
+    if saved != null() { ret saved }
+    before := db.diagnostics.len
+    lex(tokens, source, db, fid, ids.id_none())
+    if before == db.diagnostics.len { syntax.remember(key, tokens) }
+    tokens
+}

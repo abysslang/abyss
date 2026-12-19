@@ -1,0 +1,64 @@
+Arena :: @import("std/allocator").Arena
+Path :: @import("std/path").Path
+String :: @import("std/string").String
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+modules :: @import("../../compiler/modules")
+sources :: @import("./sources")
+
+SourceOverlay :: struct {
+    path, source Str
+}
+
+Inputs :: struct {
+    paths    Vec(Str)
+    overlays Slice(SourceOverlay)
+    sources  &sources.Sources
+
+    new :: fn(cache &sources.Sources, overlays Slice(SourceOverlay)) Self {
+        .{ paths: Vec(Str).new(), overlays: overlays, sources: cache }
+    }
+
+    destroy :: fn(self &Self) { self.paths.destroy() }
+
+    affects :: fn(self &Self, path Str) bool {
+        for candidate in self.paths {
+            if sources.touches(candidate, path) { ret true }
+        }
+        false
+    }
+
+    overlay :: fn(self &Self, arena &Arena, absolute Str) Str {
+        self.paths.push(absolute)
+        for file in self.overlays {
+            if file.path.eq(absolute) {
+                ret String(Arena).of(Str, arena, file.source).as_str()
+            }
+        }
+        Str.empty()
+    }
+}
+
+absolute_path :: fn(arena &Arena, cwd, path Str) Str {
+    Path.normalize(arena, if Path.is_absolute(path) { path } else { Path.join(arena, cwd, path) })
+}
+
+FileReader :: struct {
+    inputs &Inputs
+    cwd    Str
+}
+
+read_file :: fn(context &u8, arena &Arena, path Str) Str {
+    reader := context as &FileReader
+    absolute := absolute_path(arena, reader.cwd, path)
+    source := reader.inputs.overlay(arena, absolute)
+    if source.ptr != null() { ret source }
+    reader.inputs.sources.read(arena, absolute)
+}
+
+load_source :: fn(context &u8, db &Nexus, arena &Arena, path Str) Str {
+    inputs := context as &Inputs
+    source := inputs.overlay(arena, absolute_path(arena, db.cwd, path))
+    if source.ptr != null() { ret source }
+    reader: FileReader = .{ inputs: inputs, cwd: db.cwd }
+    modules.try_load_source(db, arena, path, read_file, &reader as &u8)
+}

@@ -6,8 +6,9 @@ fs :: @import("std/fs")
 Path :: @import("std/path").Path
 String :: @import("std/string").String
 compiler :: @import("../../compiler/engine")
-Syntax :: @import("../../compiler/incremental/syntax").Syntax
-modules :: @import("../../compiler/modules")
+tokens :: @import("./syntax")
+Syntax :: tokens.Syntax
+SourceOverlay :: @import("./inputs").SourceOverlay
 hir :: @import("../../compiler/hir")
 completion :: @import("./completion")
 json :: @import("../json")
@@ -50,7 +51,8 @@ Catalog :: struct {
         self.ready = true
         scratch := Arena.new(32768)
         engine := compiler.Engine.new(&scratch)
-        engine.syntax = syntax
+        engine.tokenize = tokens.tokenize
+        engine.token_context = syntax as &u8
         if root.len != 0 {
             self.walk(&engine, root, "", false, 0)
         }
@@ -189,7 +191,7 @@ module_path :: fn(arena &Arena, prefix, file, dir Str) Str {
 
 owned :: fn(arena &Arena, value Str) Str { String(Arena).of(Str, arena, value).as_str() }
 
-skip :: fn(file, current Str, overlays Slice(modules.SourceOverlay)) bool {
+skip :: fn(file, current Str, overlays Slice(SourceOverlay)) bool {
     if file.eq(current) { ret true }
     for overlay in overlays {
         if overlay.path.eq(file) { ret true }
@@ -201,7 +203,7 @@ offer :: fn(
     items &completion.Items
     arena &Arena
     candidates Slice(Candidate)
-    overlays Slice(modules.SourceOverlay)
+    overlays Slice(SourceOverlay)
     current, namespace Str
 ) {
     for item in candidates {
@@ -237,7 +239,7 @@ has_crlf :: fn(text Str) bool {
     false
 }
 
-open_file :: fn(result &Catalog, syntax &Syntax, file modules.SourceOverlay, root Str) {
+open_file :: fn(result &Catalog, syntax &Syntax, file SourceOverlay, root Str) {
     if result.ready or root.len == 0 or not file.path.ends_with(".a") { ret }
     result.ready = true
     scratch := Arena.new(4096)
@@ -246,7 +248,8 @@ open_file :: fn(result &Catalog, syntax &Syntax, file modules.SourceOverlay, roo
     }
     if file.path.starts_with(prefix) {
         engine := compiler.Engine.new(&scratch)
-        engine.syntax = syntax
+        engine.tokenize = tokens.tokenize
+        engine.token_context = syntax as &u8
         rel := file.path.sub(prefix.len, file.path.len - prefix.len)
         library := rel.starts_with("pods/std/") or rel.starts_with("pods/core/")
         path := if library {
