@@ -1,0 +1,135 @@
+format :: @import("std/fmt")
+io :: @import("std/io")
+Fixed :: @import("std/allocator").FixedBufferAlloc(512)
+Interner :: @import("std/interner").Interner
+Duration :: @import("std/time").Duration
+gc := cmpt GC.new()
+
+Point :: struct {
+    x i32
+    y i32
+    display :: fn(self &Self, F type, f &F) {
+        f.write("({}, {})", .(self.x, self.y))
+    }
+}
+
+Tone :: enum {
+    warm
+    cold
+    display :: fn(self &Self, F type, f &F) {
+        f.str(if *self == Self.warm { "red" } else { "blue" })
+    }
+}
+
+Tag :: struct {
+    label Str
+    display :: fn(self &Self, F type, f &F) {
+        f.char('<')
+        f.value(self.label)
+        f.char('>')
+    }
+}
+
+Box :: struct {
+    point Point
+    label Str
+}
+
+main :: fn() {
+    arr := gc.list(i32)
+    for i in 10 { arr.push(i) }
+    print(arr)
+    print(arr.as_slice())
+    empty := GC.new()
+    print(empty)
+    empty.destroy()
+    p: Point = .{ x: 2, y: 3 }
+    b: Box = .{ point: p, label: "abc" }
+    printf("{} {:?}\n", .(p, p))
+    print(b)
+    printf("{:?}\n", .(b))
+    arena := Arena.new(2048)
+    lists := AList(GList(i32)).new(&arena)
+    lists.push(arr)
+    lists.push(GList(i32).empty(&gc))
+    print(lists)
+    raw := format.fmt(&arena, "{:?}", .(arr))
+    print(raw.as_str().starts_with("List(i32, Heap) {\n    alloc: &Heap("))
+    print(raw.as_str().ends_with("    len: 10,\n    cap: 16,\n}"))
+    print(format.fmt(&gc, "{}: {}", .(p, b.point)))
+    print(AString.of(Point, &arena, p))
+    text := AString.new(&arena)
+    text.reserve(256)
+    base := text.ptr
+    format.fmt_into(&text, "{{{}}} {:?} {}", .(Tone.warm, Tone.cold, arr))
+    print(text)
+    print(base == text.ptr)
+    tag: Tag = .{ label: "abc" }
+    io.write(tag)
+    print("")
+    items := Vec(Point).new()
+    items.push(p)
+    items.push(.{ x: 4, y: 5 })
+    print(items)
+    queue := Worklist(Point).new(&items)
+    queue.next()
+    print(queue)
+    print(queue.remaining())
+    items.destroy()
+    names := AList(Str).new(&arena)
+    names.push("one")
+    names.push("two\n")
+    print(names)
+    strings := AList(AString).new(&arena)
+    strings.push(AString.of(Str, &arena, "three"))
+    print(strings)
+    print(Slice(i32).empty())
+    index := gc.map(Str, Point)
+    index.insert("first", p)
+    print(index)
+    codes := HashMap(i32, Str).new()
+    codes.insert(2, "second")
+    codes.insert(3, "third")
+    codes.remove(2)
+    print(codes)
+    codes.destroy()
+    set := ASet(Str).new(&arena)
+    set.insert("first")
+    print(set)
+    flags := HashSet(i32).new()
+    print(flags)
+    flags.insert(5)
+    print(flags)
+    flags.destroy()
+    builder := format.Fmt(Arena).new(&arena)
+    builder.value(p).str(" ").value(42)
+    print(builder)
+    ptr: &Point = null()
+    print(ptr)
+    printf("{:?} {:?}\n", .("quoted", 1 as &u8))
+    choice: Point | bool = p
+    print(choice)
+    result := cmpt {
+        a := Arena.new(64)
+        point: Point = .{ x: 8, y: 9 }
+        format.fmt(&a, "{}", .(point)).as_str()
+    }
+    print(result)
+    print(arena)
+    stack := Fixed.new()
+    print(stack)
+    print(format.fmt(&stack, "{} {}", .(p, arr)))
+    print(Duration.from_nanos(42))
+    symbols := Interner.new()
+    print(symbols)
+    symbols.destroy()
+    bytes := AList(u8).new(&arena)
+    bytes.push(255)
+    print(bytes)
+    debug_bytes := format.fmt(&arena, "{:?}", .(bytes))
+    print(debug_bytes.as_str().ends_with("    len: 1,\n    cap: 4,\n}"))
+    zero: GList(i32) = GList(i32).empty(&gc)
+    print(zero)
+    arena.destroy()
+    gc.destroy()
+}
