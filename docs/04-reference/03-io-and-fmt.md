@@ -100,9 +100,11 @@ Line and token reads preserve input bytes without validating UTF-8.
 
 ## 3. Format Templates
 
-A format template is a compile-time `Str` with `{}` placeholders and `{{`/`}}` escapes. It is checked against the argument tuple before code is generated:
+A format template is a compile-time `Str`. The formatter checks the template against the argument tuple before generating code.
 
-- Each `{}` consumes the next tuple element.
+- Each `{}` or `{:?}` consumes the next tuple element. Write `{{` and `}}` for literal braces.
+- `{}` uses the same display rules as `print`, `write`, `String(A).of` and `Fmt(A).value`.
+- `{:?}` shows the structure of the value. It skips custom display methods throughout the value, quotes `Str` and prints pointer addresses, including `&u8` buffers.
 - Too few or too many arguments, an unclosed `{`, an unmatched `}`, or a non-tuple argument list is a compile error.
 - The pattern must be a compile-time `Str`; a runtime pattern is rejected.
 
@@ -117,14 +119,42 @@ main :: fn() {
 }
 ```
 
+### Custom display
+
+```abyss
+Point :: struct {
+    x i32
+    y i32
+
+    display :: fn(self &Self, F type, f &F) {
+        f.write("({}, {})", .(self.x, self.y))
+    }
+}
+
+main :: fn() {
+    arena := Arena.new(512)
+    points := AList(Point).new(&arena)
+    points.push(.{ x: 2, y: 3 })
+    print(points)
+    printf("{:?}\n", .(points.get(0)))
+    arena.destroy()
+}
+```
+
+`print(points)` writes `[(2, 3)]`. The `{:?}` placeholder shows the fields of `Point`. A struct or enum can define `display` with the signature above. The formatter checks for the method at compile time and generates a direct call. Values without a method use the existing reflection rules. Pass the value itself to select its display method. Printing a pointer does not select the method of its target.
+
+The formatter borrows the destination for the duration of the call. Use `f.str(s)` for literal bytes, `f.char(c)` for one byte, `f.write(pattern, args)` for a template and `f.value(item)` for a nested value. Use `f.text(s)` for string-like values that need quoting when nested. Write directly to the formatter and leave the final newline to the caller.
+
+Lists, vectors and slices print their elements in order. A worklist shows only the remaining items. Maps and sets visit occupied slots in table order, which can change after a resize. Formatting elements reuses the destination buffer. Growing the buffer can still allocate memory.
+
 ## 4. Building Strings with `std/fmt`
 
 `fmt` allocates a fresh `String`; `fmt_into` appends to an existing buffer without an intermediate allocation:
 
 | Function | Signature | Notes |
 | :--- | :--- | :--- |
-| `fmt` | `fn(arena &Arena, cmpt pattern Str, args T) String` | New buffer in `arena`. |
-| `fmt_into` | `fn(out &String, cmpt pattern Str, args T)` | Append into `out`. |
+| `fmt` | `fn(alloc &A: type, cmpt pattern Str, args T: type) String(A)` | New buffer in `alloc`. |
+| `fmt_into` | `fn(out &String(A: type), cmpt pattern Str, args T: type)` | Append into `out`. |
 
 ```abyss
 fmt :: @import("std/fmt").fmt
@@ -152,17 +182,17 @@ Arena :: @import("std/allocator").Arena
 
 main :: fn() {
     arena := Arena.new(256)
-    text := fmt.Fmt.new(&arena).str("point(").uint32(3).comma().uint32(4).str(")").as_str()
+    text := fmt.Fmt(Arena).new(&arena).str("point(").value(3).comma().value(4).str(")").as_str()
     print(text)
     arena.destroy()
 }
 ```
 
-The builder exposes `str`, `cstr`, `char`, `uint32`, `uint64`, `int32`, `boolean`, `space`, `newline`, `semi`, `comma`, `paren`, `wrap`, `sym`, `binary`, `indent`, `as_str`, and `print`.
+The builder exposes `value`, `str`, `cstr`, `char`, `uint32`, `uint64`, `int32`, `boolean`, `space`, `newline`, `semi`, `comma`, `paren`, `wrap`, `sym`, `binary`, `indent`, `as_str`, and `print`.
 
 ## 5. `String`
 
-`std/string.String` is a growable UTF-8 buffer backed by an arena. Prefer `fmt` for templates and `String` for building byte-by-byte:
+`std/string.String(A)` is a growable UTF-8 buffer backed by allocator `A`. Prefer `fmt` for templates and `String` for building byte-by-byte:
 
 ```abyss
 String :: @import("std/string").String
@@ -170,7 +200,7 @@ Arena :: @import("std/allocator").Arena
 
 main :: fn() {
     arena := Arena.new(256)
-    s := String.new(&arena)
+    s := String(Arena).new(&arena)
     s.push_str("Hello")
     s.push_char(' ')
     s.push_str("World")
@@ -182,8 +212,8 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn(a &Arena) String` | Empty buffer. |
-| `of` | `fn(T type, arena &Arena, value T) Self` | Format a value into a new buffer. |
+| `new` | `fn(a &A) String(A)` | Empty buffer. |
+| `of` | `fn(T type, alloc &A, value T) Self` | Format a value into a new buffer. |
 | `push_str` | `fn(self &Self, s Str)` | Append bytes. |
 | `push_char` | `fn(self &Self, c u8)` | Append one byte. |
 | `push_codepoint` | `fn(self &Self, cp u32)` | Append a code point as UTF-8. |
