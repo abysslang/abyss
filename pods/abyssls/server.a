@@ -83,6 +83,7 @@ Publication :: struct {
 Server :: struct {
     fd          i32
     state       u8
+    markdown    bool
     settings    Arena
     imports     Vec(Str)
     maps        Vec((Str, Str))
@@ -98,6 +99,7 @@ Server :: struct {
         .{
             fd: fd
             state: 0
+            markdown: false
             settings: Arena.new(4096)
             imports: Vec(Str).new()
             maps: Vec((Str, Str)).new()
@@ -185,6 +187,15 @@ Server :: struct {
     configure :: fn(self &Self, params Json) {
         root := source.uri_path(&self.settings, string(params, "rootUri"))
         self.root = root
+        document := field(field(params, "capabilities"), "textDocument")
+        formats := field(field(document, "hover"), "contentFormat")
+        if formats.kind == json.JsonKind.arr_val {
+            for format in formats.vals {
+                if format.kind != json.JsonKind.str_val { cont }
+                if format.str_val.eq("plaintext") { break }
+                if format.str_val.eq("markdown") { self.markdown = true, break }
+            }
+        }
         options := field(params, "initializationOptions")
         paths := field(options, "importPaths")
         for path in paths.vals {
@@ -377,7 +388,7 @@ Server :: struct {
             } else if method.eq("textDocument/definition") {
                 analysis.definition(out, arena, db, snapshot.node_at(offset))
             } else {
-                analysis.hover(out, db, snapshot.node_at(offset))
+                analysis.hover(out, snapshot, snapshot.node_at(offset), self.markdown)
             }
         }
         files.destroy()

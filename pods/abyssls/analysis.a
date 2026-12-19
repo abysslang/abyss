@@ -17,6 +17,7 @@ diagnostics :: @import("../../compiler/diagnostics")
 hir :: @import("../../compiler/hir")
 types :: @import("../../compiler/types")
 source :: @import("./source")
+presentation :: @import("./presentation")
 json :: @import("../json")
 
 Options :: struct {
@@ -25,13 +26,14 @@ Options :: struct {
 }
 
 Snapshot :: struct {
-    arena   Arena
-    engine  compiler.Engine
-    inputs  Inputs
-    file    FileId
-    names   Vec(u64)
-    ends    Vec(u32)
-    indexed bool
+    arena      Arena
+    engine     compiler.Engine
+    inputs     Inputs
+    file       FileId
+    parameters HashMap(SymbolId, u32)
+    names      Vec(u64)
+    ends       Vec(u32)
+    indexed    bool
 
     new :: fn(
         syntax &Syntax
@@ -55,6 +57,7 @@ Snapshot :: struct {
         result.file = analyze(&result.engine, input, options)
         result.engine.nexus.scope_probe = null()
         result.inputs.overlays = Slice(SourceOverlay).empty()
+        result.parameters = HashMap(SymbolId, u32).empty()
         result.names = Vec(u64).empty()
         result.ends = Vec(u32).empty()
         result.indexed = false
@@ -64,6 +67,7 @@ Snapshot :: struct {
     destroy :: fn(self &Self) {
         self.engine.destroy()
         self.inputs.destroy()
+        self.parameters.destroy()
         self.names.destroy()
         self.ends.destroy()
         self.arena.destroy()
@@ -83,9 +87,14 @@ Snapshot :: struct {
         node: u32 = 0
         while node < db.hir.len() {
             if db.get_hir_file(node) == self.file {
-                kind := db.hir.kind(node)
+                if db.hir.kind(node) == hir.hir_kind.arg {
+                    symbol := db.get_hir_symbol(node)
+                    if symbol.is_some() { self.parameters.insert(symbol, node) }
+                }
+                target := name_target(db, node)
+                kind := db.hir.kind(target)
                 if (kind == hir.hir_kind.ident or kind == hir.hir_kind.member) and
-                    (db.get_hir_symbol(node).is_some() or has_type(db, node)) {
+                    (db.get_hir_symbol(target).is_some() or has_type(db, target)) {
                     span := name_span(db, node)
                     self.names.push(((span.start as u64) << 32) | (node as u64))
                 }
@@ -144,7 +153,15 @@ analyze :: fn(
     fid
 }
 
-name_span :: fn(db &Nexus, node u32) @import("../../compiler/nexus/nexus").Span {
+name_target :: fn(db &Nexus, node u32) u32 {
+    if db.hir.kind(node) == hir.hir_kind.call and db.hir.lhs(node) != hir.hir_none() {
+        ret db.hir.lhs(node)
+    }
+    node
+}
+
+name_span :: fn(db &Nexus, site u32) @import("../../compiler/nexus/nexus").Span {
+    node := name_target(db, site)
     name := if db.hir.kind(node) == hir.hir_kind.member { db.hir.rhs(node) } else { node }
     db.get_hir_span(name)
 }
@@ -156,7 +173,7 @@ has_type :: fn(db &Nexus, node u32) bool {
 
 definition :: fn(out &String(Arena), arena &Arena, db &Nexus, node u32) {
     if node != hir.hir_none() {
-        symbol := db.resolve_sym(db.get_hir_symbol(node))
+        symbol := db.resolve_sym(db.get_hir_symbol(name_target(db, node)))
         decl := declaration_name(db, symbol)
         target_file := db.get_hir_file(decl)
         if target_file.is_some() {
@@ -176,18 +193,76 @@ definition :: fn(out &String(Arena), arena &Arena, db &Nexus, node u32) {
     out.append("null")
 }
 
-hover :: fn(out &String(Arena), db &Nexus, node u32) {
-    if node == hir.hir_none() or not has_type(db, node) {
-        out.append("null")
-        ret
-    }
+hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str {
+    db := &snapshot.engine.nexus
+    if site == hir.hir_none() { ret Str.empty() }
+    node := name_target(db, site)
+    ident := if db.hir.kind(node) == hir.hir_kind.member { db.hir.rhs(node) } else { node }
+    name := presentation.identifier(db, ident)
     ty := db.get_node_type(node)
-    if ty == types.ty_id_type() {
+    symbol := db.get_hir_symbol(node)
+    param := snapshot.parameters.get(symbol)
+    if param != null() {
+        text := AString.new(arena)
+        if markdown { text.append(name).append(": ") }
+        declared := db.hir.rhs(*param)
+        if declared != hir.hir_none() and db.types.kind(ty) == types.TyKind.infer and
+            db.hir.kind(declared) == hir.hir_kind.ident {
+            text.append(presentation.identifier(db, declared))
+        } else {
+            presentation.annotation(&text, db, declared, ty)
+        }
+        ret text.as_str()
+    }
+    if db.types.kind(ty) == types.TyKind.func or ty == types.ty_id_none() or
+        ty == types.ty_id_error() {
+        func := db.get_fn_node(symbol)
+        if func != hir.hir_none() {
+            if site != node {
+                specialized := db.get_mono_type(db.call_target(site))
+                if specialized == types.ty_id_none() and
+                    db.get_node_type(site) != types.ty_id_type() {
+                    specialized = db.get_const_type(site)
+                }
+                if db.types.kind(specialized) == types.TyKind.func { ty = specialized }
+            } else if node == ident and db.hir.extra(ident) != hir.ident_reference {
+                ty = types.ty_id_none()
+            }
+            ret presentation.signature(arena, db, func, ty, name)
+        }
+    }
+    is_type := ty == types.ty_id_type()
+    if is_type {
         concrete := db.get_const_type(node)
         if concrete != types.ty_id_none() and concrete != types.ty_id_error() { ty = concrete }
     }
-    out.append("{\"contents\":{\"kind\":\"plaintext\",\"value\":")
-    json.write_string(out, db.reflection_name(ty))
+    detail := presentation.type_text(arena, db, ty)
+    if not markdown or detail.len == 0 or name.eq(detail) { ret detail }
+    text := AString.new(arena)
+    text.append(name).append(if is_type { " :: " } else { ": " }).append(detail)
+    text.as_str()
+}
+
+hover :: fn(out &String(Arena), snapshot &Snapshot, site u32, markdown bool) {
+    text := hover_text(out.alloc, snapshot, site, markdown)
+    if text.len == 0 { out.append("null"), ret }
+    if markdown {
+        block := AString.new(out.alloc)
+        fence: u64 = 3
+        run: u64 = 0
+        for byte in Slice(u8).new(text.ptr, text.len) {
+            if byte == 96 { run += 1 } else { run = 0 }
+            if run >= fence { fence = run + 1 }
+        }
+        for _ in fence { block.push_char(96) }
+        block.append("abyss\n").append(text).append("\n")
+        for _ in fence { block.push_char(96) }
+        out.append("{\"contents\":{\"kind\":\"markdown\",\"value\":")
+        json.write_string(out, block.as_str())
+    } else {
+        out.append("{\"contents\":{\"kind\":\"plaintext\",\"value\":")
+        json.write_string(out, text)
+    }
     out.append("}}")
 }
 

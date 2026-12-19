@@ -1,0 +1,182 @@
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+hir :: @import("../../compiler/hir")
+types :: @import("../../compiler/types")
+convert :: @import("std/convert")
+
+identifier :: fn(db &Nexus, node u32) Str {
+    if node == hir.hir_none() or db.hir.kind(node) != hir.hir_kind.ident { ret Str.empty() }
+    db.interner.get(db.hir.lhs(node))
+}
+
+type_text :: fn(arena &Arena, db &Nexus, ty u32) Str {
+    if ty == types.ty_id_none() or ty == types.ty_id_error() { ret Str.empty() }
+    out := AString.new(arena)
+    write_type(&out, db, ty, 0)
+    out.as_str()
+}
+
+write_list :: fn(out &AString, db &Nexus, items Slice(u32), separator Str, depth u32) {
+    first := true
+    for item in items {
+        if not first { out.append(separator) }
+        first = false
+        write_type(out, db, item, depth + 1)
+    }
+}
+
+write_argument :: fn(out &AString, db &Nexus, owner, arg u32, index u64) {
+    store := &db.types
+    func := db.get_fn_node(store.get_nominal_creator_sym(store.nominal_origin(owner)))
+    if func == hir.hir_none() or db.hir.lhs(func) == hir.hir_none() { out.push_char('_'), ret }
+    params := db.get_list(db.hir.lhs(func))
+    if index >= params.len { out.push_char('_'), ret }
+    ty := db.get_const_type(db.hir.rhs(params.get(index)))
+    value := store.const_arg_value(arg)
+    match store.kind(ty) {
+        bool { convert.write_boolean(out, value != 0) }
+        int { convert.write_signed64(out, value as i64) }
+        uint { convert.write_unsigned64(out, value) }
+        else { out.push_char('_') }
+    }
+}
+
+write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
+    store := &db.types
+    if depth >= 32 { out.append("…"), ret }
+    match store.kind(ty) {
+        infer {
+            slot := store.infer_slot(ty)
+            if slot as u64 < db.unify.origins.len {
+                origin := db.unify.origins.get(slot as u64).value()
+                if origin != hir.hir_none() and db.hir.kind(origin) == hir.hir_kind.ident {
+                    out.push_str(identifier(db, origin))
+                    ret
+                }
+                resolved := db.unify.resolve_type(slot)
+                if resolved != ty and resolved != types.ty_id_none() {
+                    write_type(out, db, resolved, depth + 1)
+                    ret
+                }
+            }
+            out.push_str("_")
+        }
+        unknown, error { out.push_str("_") }
+        untyped_int { out.push_str("integer") }
+        untyped_float { out.push_str("float") }
+        type_ { out.push_str("type") }
+        unit { out.push_str("unit") }
+        ptr {
+            out.push_str("&")
+            child := store.payload(ty)
+            grouped := store.kind(child) == types.TyKind.union_
+            if grouped { out.push_str("(") }
+            write_type(out, db, child, depth + 1)
+            if grouped { out.push_str(")") }
+        }
+        array {
+            out.append("[").append_u32(store.get_array_len(ty)).append("]")
+            write_type(out, db, store.get_array_type(ty), depth + 1)
+        }
+        nominal {
+            out.push_str(store.nominal_name(ty))
+            args := store.get_nominal_creator_args(store.nominal_origin(ty))
+            if args.len != 0 {
+                out.push_str("(")
+                index: u64 = 0
+                for arg in args {
+                    if index != 0 { out.append(", ") }
+                    if store.kind(arg) == types.TyKind.const_arg {
+                        write_argument(out, db, ty, arg, index)
+                    } else {
+                        write_type(out, db, arg, depth + 1)
+                    }
+                    index += 1
+                }
+                out.push_str(")")
+            }
+        }
+        const_arg { out.push_char('_') }
+        func {
+            out.push_str("&fn(")
+            write_list(out, db, store.func_params(ty), ", ", depth)
+            out.push_str(")")
+            result := store.func_return(ty)
+            if result != types.ty_id_unit() {
+                out.push_str(" ")
+                write_type(out, db, result, depth + 1)
+            }
+        }
+        union_ { write_list(out, db, store.union_members(ty), " | ", depth) }
+        struct_ {
+            tuple := store.is_tuple(ty)
+            fields := store.get_struct_fields(ty)
+            out.push_str(if tuple { "(" } else { "struct { " })
+            i: u64 = 0
+            while i < fields.len {
+                if i != 0 { out.push_str(", ") }
+                if not tuple { out.append(db.interner.get(fields.get(i))).append(" ") }
+                write_type(out, db, fields.get(i + 1), depth + 1)
+                i += 2
+            }
+            if tuple and fields.len == 2 { out.push_str(",") }
+            out.push_str(if tuple { ")" } else { " }" })
+        }
+        else { store.format_type(out, ty, false) }
+    }
+}
+
+annotation :: fn(out &AString, db &Nexus, node, ty u32) {
+    if ty != types.ty_id_none() and ty != types.ty_id_error() and
+        db.types.kind(ty) != types.TyKind.infer {
+        write_type(out, db, ty, 0)
+        ret
+    }
+    file := db.get_hir_file(node)
+    if file.is_some() {
+        text := db.get_file_source(file)
+        span := db.get_hir_span(node)
+        if db.hir.kind(node) == hir.hir_kind.ident and db.hir.extra(node) == hir.ident_capture {
+            span = db.get_hir_span(db.hir.rhs(node))
+        }
+        if span.end > span.start and span.end as u64 <= text.len {
+            out.append(text.sub(span.start as u64, (span.end - span.start) as u64))
+            ret
+        }
+    }
+    write_type(out, db, ty, 0)
+}
+
+signature :: fn(arena &Arena, db &Nexus, func, ty u32, name Str) Str {
+    out := AString.new(arena)
+    if name.len != 0 { out.append(name).append(" :: ") }
+    if db.is_extern_fn(func) { out.append("extern ") }
+    out.append("fn(")
+    list := db.hir.lhs(func)
+    params := if list == hir.hir_none() { Slice(u32).empty() } else { db.get_list(list) }
+    actual := Slice(u32).empty()
+    result := types.ty_id_none()
+    if db.types.kind(ty) == types.TyKind.func {
+        actual = db.types.func_params(ty)
+        result = db.types.func_return(ty)
+    }
+    index: u64 = 0
+    for param in params {
+        if index != 0 { out.append(", ") }
+        if db.hir.extra(param) == 1 { out.append("cmpt ") }
+        label := identifier(db, db.hir.lhs(param))
+        if label.len != 0 { out.append(label).append(" ") }
+        declared := db.hir.rhs(param)
+        arg := if index < actual.len { actual.get(index) } else { types.ty_id_none() }
+        if db.get_const_type(declared) == types.ty_id_type() {
+            arg = types.ty_id_type()
+        }
+        annotation(&out, db, declared, arg)
+        index += 1
+    }
+    out.append(")")
+    if db.hir.rhs(func) != hir.hir_none() {
+        out.append(" ")
+        annotation(&out, db, db.hir.rhs(func), result)
+    }
+    out.as_str()
+}

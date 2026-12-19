@@ -8,6 +8,7 @@ nexus :: @import("../../compiler/nexus/nexus")
 hir :: @import("../../compiler/hir")
 types :: @import("../../compiler/types")
 source :: @import("./source")
+presentation :: @import("./presentation")
 json :: @import("../json")
 
 Cursor :: struct {
@@ -105,11 +106,6 @@ Items :: struct {
     }
 }
 
-type_detail :: fn(db &nexus.Nexus, ty u32) Str {
-    if ty == types.ty_id_none() or ty == types.ty_id_error() { ret Str.empty() }
-    db.reflection_name(ty)
-}
-
 symbol :: fn(items &Items, db &nexus.Nexus, id SymbolId) {
     name := db.interner.get(db.sym_name(id))
     if not name.starts_with(items.cursor.prefix) or items.names.contains(items.keys.intern(name)) {
@@ -118,13 +114,22 @@ symbol :: fn(items &Items, db &nexus.Nexus, id SymbolId) {
     target := db.resolve_sym(id)
     node := db.get_sym_hir(target)
     ty := db.get_node_type(node)
-    kind: u32 = if db.get_fn_node(target) != hir.hir_none() { 3 } else if ty == types.ty_id_type() {
+    func := db.get_fn_node(target)
+    kind: u32 = if func != hir.hir_none() { 3 } else if ty == types.ty_id_type() {
         if db.module_file(db.get_const_type(node)).is_some() { 9 } else { 22 }
     } else if db.is_sym_const(target) { 21 } else { 6 }
     items.local(
         name
         kind
-        type_detail(db, if ty == types.ty_id_type() { db.get_const_type(node) } else { ty })
+        if func != hir.hir_none() {
+            presentation.signature(items.out.alloc, db, func, types.ty_id_none(), "")
+        } else {
+            presentation.type_text(
+                items.out.alloc
+                db
+                if ty == types.ty_id_type() { db.get_const_type(node) } else { ty }
+            )
+        }
     )
 }
 
@@ -182,7 +187,7 @@ members :: fn(items &Items, db &nexus.Nexus, node u32) {
         for field in fields.chunks(2) {
             name := db.interner.get(field.get(0))
             if name.starts_with(items.cursor.prefix) {
-                items.local(name, 5, type_detail(db, field.get(1)))
+                items.local(name, 5, presentation.type_text(items.out.alloc, db, field.get(1)))
             }
         }
     }
@@ -196,6 +201,12 @@ members :: fn(items &Items, db &nexus.Nexus, node u32) {
         method := db.hir.kind(value) == hir.hir_kind.function
         if not is_type and (not method or not db.func_has_self(value)) { cont }
         name := db.interner.get(db.hir.lhs(db.hir.lhs(binding)))
-        items.local(name, if method { 2 } else { 21 }, "")
+        if not name.starts_with(items.cursor.prefix) { cont }
+        detail := if method {
+            presentation.signature(items.out.alloc, db, value, types.ty_id_none(), "")
+        } else {
+            presentation.type_text(items.out.alloc, db, db.get_node_type(value))
+        }
+        items.local(name, if method { 2 } else { 21 }, detail)
     }
 }
