@@ -262,13 +262,406 @@ run_in :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
     result
 }
 
+MAX_SROA_SIZE :: 128 as u32
+MAX_SROA_FIELDS :: 16 as u64
+
+AggField :: struct {
+    off  u32
+    size u32
+    ty   Ty
+    slot Val
+}
+
+AggSlot :: struct {
+    val           Val
+    def           Inst
+    size          u32
+    expected_uses u32
+    field_count   u32
+    has_agg_use   bool
+    invalid       bool
+    fields        [16]AggField
+}
+
+OffInfo :: struct {
+    inst          Inst
+    val           Val
+    owner         u32
+    off           u32
+    expected_uses u32
+}
+
+add_agg_field :: fn(slot &AggSlot, off u32, size u32, ty Ty) bool {
+    i: u32 = 0
+    while i < slot.field_count {
+        f := &slot.fields[i as u64]
+        if f.off == off {
+            ret f.ty == ty and f.size == size
+        }
+        if off < f.off + f.size and f.off < off + size {
+            ret false
+        }
+        i = i + 1
+    }
+    if slot.field_count as u64 >= MAX_SROA_FIELDS { ret false }
+    slot.fields[slot.field_count as u64] = .{ off: off, size: size, ty: ty, slot: Val.none }
+    slot.field_count = slot.field_count + 1
+    true
+}
+
+find_agg_field :: fn(slot &AggSlot, off u32) &AggField {
+    i: u32 = 0
+    while i < slot.field_count {
+        f := &slot.fields[i as u64]
+        if f.off == off { ret f }
+        i = i + 1
+    }
+    null()
+}
+
+count_val_uses :: fn(body &Function, val Val) u32 {
+    uses := &body.graph.uses
+    use := uses.head(val)
+    actual: u32 = 0
+    while use != Use.none {
+        actual = actual + 1
+        use = uses.node(use).next
+    }
+    actual
+}
+
+sroa :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
+    arena := &ws.arena
+    orig_vals := body.value_count()
+    val_agg := table(u32, arena, orig_vals)
+    val_off := table(u32, arena, orig_vals)
+    agg_count: u64 = 0
+    for index in Range.new(1, ((body.graph.ops.len + 1) as i32)) {
+        inst := index as Inst
+        if body.opcode(inst) == Op.stack and body.inst_block(inst) != Block.none and
+            body.payload(inst, 2) == 0 {
+            sz := body.payload(inst, 0)
+            if sz > 0 and sz <= MAX_SROA_SIZE {
+                agg_count = agg_count + 1
+            }
+        }
+    }
+    if agg_count == 0 { ret false }
+    aggs := table(AggSlot, arena, agg_count)
+    agg_idx: u64 = 0
+    for index in Range.new(1, ((body.graph.ops.len + 1) as i32)) {
+        inst := index as Inst
+        if body.opcode(inst) == Op.stack and body.inst_block(inst) != Block.none and
+            body.payload(inst, 2) == 0 {
+            sz := body.payload(inst, 0)
+            if sz > 0 and sz <= MAX_SROA_SIZE {
+                val := body.result(inst)
+                aggs[agg_idx].val = val
+                aggs[agg_idx].def = inst
+                aggs[agg_idx].size = sz
+                val_agg[id.slot(val)] = (agg_idx + 1) as u32
+                agg_idx = agg_idx + 1
+            }
+        }
+    }
+    off_cap: u64 = 0
+    for op in body.graph.ops {
+        if op == Op.offset { off_cap = off_cap + 1 }
+    }
+    offs := if off_cap > 0 { table(OffInfo, arena, off_cap) } else { null() }
+    off_count: u64 = 0
+    copies := &ws.insts
+    copies.clear()
+    for b in Range.new(1, ((body.block_count() + 1) as i32)) {
+        inst := body.first_inst(b as Block)
+        while inst != Inst.none {
+            op := body.opcode(inst)
+            if op == Op.offset {
+                base := body.operand(inst, 0)
+                base_slot := id.slot(base)
+                owner := if base_slot < orig_vals { val_agg[base_slot] } else { 0 as u32 }
+                base_off: u32 = 0
+                from_off: u32 = 0
+                if owner == 0 and base_slot < orig_vals {
+                    from_off = val_off[base_slot]
+                    if from_off != 0 {
+                        parent := offs + (from_off - 1) as u64
+                        owner = parent.owner
+                        base_off = parent.off
+                    }
+                }
+                if owner != 0 {
+                    agg := aggs + (owner - 1) as u64
+                    if from_off != 0 {
+                        parent := offs + (from_off - 1) as u64
+                        parent.expected_uses = parent.expected_uses + 1
+                    } else {
+                        agg.expected_uses = agg.expected_uses + 1
+                    }
+                    agg.has_agg_use = true
+                    idx_def := body.defining_inst(body.operand(inst, 1))
+                    stride := body.payload(inst, 2)
+                    if idx_def == Inst.none or body.opcode(idx_def) != Op.constant or
+                        stride > MAX_SROA_SIZE {
+                        agg.invalid = true
+                    } else {
+                        idx_bits := body.constant_bits(idx_def)
+                        if idx_bits > MAX_SROA_SIZE as u64 {
+                            agg.invalid = true
+                        } else {
+                            byte_off := base_off as u64 + idx_bits * stride as u64
+                            if byte_off >= agg.size as u64 {
+                                agg.invalid = true
+                            } else {
+                                res := body.result(inst)
+                                offs[off_count] = .{
+                                    inst: inst
+                                    val: res
+                                    owner: owner
+                                    off: byte_off as u32
+                                    expected_uses: 0
+                                }
+                                off_count = off_count + 1
+                                val_off[id.slot(res)] = off_count as u32
+                            }
+                        }
+                    }
+                }
+            } else if op == Op.load or op == Op.store {
+                addr := body.operand(inst, 0)
+                addr_slot := id.slot(addr)
+                owner := if addr_slot < orig_vals { val_agg[addr_slot] } else { 0 as u32 }
+                off_id: u32 = 0
+                byte_off: u32 = 0
+                if owner == 0 and addr_slot < orig_vals {
+                    off_id = val_off[addr_slot]
+                    if off_id != 0 {
+                        info := offs + (off_id - 1) as u64
+                        owner = info.owner
+                        byte_off = info.off
+                    }
+                }
+                if owner != 0 {
+                    agg := aggs + (owner - 1) as u64
+                    if off_id != 0 {
+                        info := offs + (off_id - 1) as u64
+                        info.expected_uses = info.expected_uses + 1
+                    } else {
+                        agg.expected_uses = agg.expected_uses + 1
+                    }
+                    if not agg.invalid {
+                        val := if op == Op.load { body.result(inst) } else { body.operand(inst, 1) }
+                        ty := body.value_type(val)
+                        fsize := ops.bytes(ty, pointer_bytes)
+                        if fsize == 0 or ty == Ty.void_ or byte_off + fsize > agg.size or
+                            not add_agg_field(agg, byte_off, fsize, ty) {
+                            agg.invalid = true
+                        }
+                    }
+                }
+            } else if op == Op.copy {
+                dst := body.operand(inst, 0)
+                src := body.operand(inst, 1)
+                d_slot := id.slot(dst)
+                s_slot := id.slot(src)
+                d_id := if d_slot < orig_vals { val_agg[d_slot] } else { 0 as u32 }
+                s_id := if s_slot < orig_vals { val_agg[s_slot] } else { 0 as u32 }
+                if d_id != 0 or s_id != 0 {
+                    if d_id != 0 {
+                        d_agg := aggs + (d_id - 1) as u64
+                        d_agg.expected_uses = d_agg.expected_uses + 1
+                    }
+                    if s_id != 0 {
+                        s_agg := aggs + (s_id - 1) as u64
+                        s_agg.expected_uses = s_agg.expected_uses + 1
+                    }
+                    if d_id == 0 or s_id == 0 or d_id == s_id {
+                        if d_id != 0 { aggs[(d_id - 1) as u64].invalid = true }
+                        if s_id != 0 { aggs[(s_id - 1) as u64].invalid = true }
+                    } else {
+                        csz := body.payload(inst, 2)
+                        d_agg := aggs + (d_id - 1) as u64
+                        s_agg := aggs + (s_id - 1) as u64
+                        if csz != d_agg.size or csz != s_agg.size {
+                            d_agg.invalid = true
+                            s_agg.invalid = true
+                        } else {
+                            d_agg.has_agg_use = true
+                            s_agg.has_agg_use = true
+                            copies.push(inst)
+                        }
+                    }
+                }
+            }
+            inst = body.next_inst(inst)
+        }
+    }
+    i: u64 = 0
+    while i < agg_count {
+        agg := aggs + i
+        if not agg.invalid and agg.has_agg_use {
+            if count_val_uses(body, agg.val) != agg.expected_uses {
+                agg.invalid = true
+            }
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < off_count {
+        info := offs + i
+        agg := aggs + (info.owner - 1) as u64
+        if not agg.invalid and count_val_uses(body, info.val) != info.expected_uses {
+            agg.invalid = true
+        }
+        i = i + 1
+    }
+    propagated := true
+    while propagated {
+        propagated = false
+        ci: u64 = 0
+        while ci < copies.len {
+            copy_inst := copies.get(ci)
+            ci = ci + 1
+            d_agg := aggs + (val_agg[id.slot(body.operand(copy_inst, 0))] - 1) as u64
+            s_agg := aggs + (val_agg[id.slot(body.operand(copy_inst, 1))] - 1) as u64
+            if d_agg.invalid or s_agg.invalid {
+                if not d_agg.invalid { d_agg.invalid = true, propagated = true }
+                if not s_agg.invalid { s_agg.invalid = true, propagated = true }
+                cont
+            }
+            fi: u32 = 0
+            while fi < d_agg.field_count {
+                f := &d_agg.fields[fi as u64]
+                before := s_agg.field_count
+                if not add_agg_field(s_agg, f.off, f.size, f.ty) {
+                    d_agg.invalid = true
+                    s_agg.invalid = true
+                    propagated = true
+                    break
+                }
+                if s_agg.field_count != before { propagated = true }
+                fi = fi + 1
+            }
+            if d_agg.invalid or s_agg.invalid { cont }
+            fi = 0
+            while fi < s_agg.field_count {
+                f := &s_agg.fields[fi as u64]
+                before := d_agg.field_count
+                if not add_agg_field(d_agg, f.off, f.size, f.ty) {
+                    d_agg.invalid = true
+                    s_agg.invalid = true
+                    propagated = true
+                    break
+                }
+                if d_agg.field_count != before { propagated = true }
+                fi = fi + 1
+            }
+        }
+    }
+    any_split := false
+    i = 0
+    while i < agg_count {
+        agg := aggs + i
+        if not agg.invalid and agg.has_agg_use and agg.field_count > 0 {
+            any_split = true
+            fi: u32 = 0
+            while fi < agg.field_count {
+                f := &agg.fields[fi as u64]
+                f.slot = body.insert_stack_before(agg.def, f.size, f.size)
+                fi = fi + 1
+            }
+        } else {
+            agg.invalid = true
+        }
+        i = i + 1
+    }
+    if not any_split { ret false }
+    ci: u64 = 0
+    while ci < copies.len {
+        copy_inst := copies.get(ci)
+        ci = ci + 1
+        d_agg := aggs + (val_agg[id.slot(body.operand(copy_inst, 0))] - 1) as u64
+        s_agg := aggs + (val_agg[id.slot(body.operand(copy_inst, 1))] - 1) as u64
+        if d_agg.invalid or s_agg.invalid { cont }
+        fi: u32 = 0
+        while fi < d_agg.field_count {
+            df := &d_agg.fields[fi as u64]
+            sf := find_agg_field(s_agg, df.off)
+            if sf == null() { #fall }
+            loaded := body.insert_load_before(copy_inst, df.ty, sf.slot)
+            body.insert_store_before(copy_inst, df.slot, loaded)
+            fi = fi + 1
+        }
+        if not body.remove(copy_inst) { #fall }
+    }
+    for b in Range.new(1, ((body.block_count() + 1) as i32)) {
+        inst := body.first_inst(b as Block)
+        while inst != Inst.none {
+            op := body.opcode(inst)
+            if op == Op.load or op == Op.store {
+                addr := body.operand(inst, 0)
+                addr_slot := id.slot(addr)
+                if addr_slot < orig_vals {
+                    owner := val_agg[addr_slot]
+                    byte_off: u32 = 0
+                    if owner == 0 {
+                        off_id := val_off[addr_slot]
+                        if off_id != 0 {
+                            info := offs + (off_id - 1) as u64
+                            owner = info.owner
+                            byte_off = info.off
+                        }
+                    }
+                    if owner != 0 {
+                        agg := aggs + (owner - 1) as u64
+                        if not agg.invalid {
+                            f := find_agg_field(agg, byte_off)
+                            if f == null() { #fall }
+                            body.graph.uses.set(body.payload(inst, 0) as Use, f.slot)
+                        }
+                    }
+                }
+            }
+            inst = body.next_inst(inst)
+        }
+    }
+    removed_off := true
+    while removed_off {
+        removed_off = false
+        i = off_count
+        while i > 0 {
+            i = i - 1
+            info := offs + i
+            agg := aggs + (info.owner - 1) as u64
+            if not agg.invalid and body.inst_block(info.inst) != Block.none and
+                not body.has_uses(info.val) {
+                if body.remove(info.inst) { removed_off = true }
+            }
+        }
+    }
+    i = 0
+    while i < agg_count {
+        agg := aggs + i
+        if not agg.invalid and not body.remove(agg.def) { #fall }
+        i = i + 1
+    }
+    true
+}
+
 run_impl :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
     found := false
+    has_agg := false
     for op in body.graph.ops {
-        if op == Op.stack { found = true, break }
+        if op == Op.stack {
+            found = true
+        } else if op == Op.offset or op == Op.copy {
+            has_agg = true
+        }
     }
     if not found { ret false }
     ws.reset()
+    sroa_changed := if has_agg { sroa(body, pointer_bytes, ws) } else { false }
+    if has_agg { ws.reset() }
     arena := &ws.arena
     slots := table(Slot, arena, body.value_count())
     next := table(Inst, arena, body.graph.ops.len)
@@ -331,5 +724,5 @@ run_impl :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
         }
         if actual == item.count and pass.rewrite(address, item) { changed = true }
     }
-    changed
+    changed or sroa_changed
 }

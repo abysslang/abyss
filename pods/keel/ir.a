@@ -608,6 +608,32 @@ Function :: struct {
         self.result(inst)
     }
 
+    insert_stack_before :: fn(self &Self, before Inst, size, align u32) Val {
+        if self.inst_block(before) == Block.none { #fall }
+        self.layout.add_inst()
+        inst := self.graph.inst(Op.stack, Ty.ptr, size, align, 0)
+        self.layout.insert_before(before, inst)
+        self.result(inst)
+    }
+
+    insert_load_before :: fn(self &Self, before Inst, ty Ty, address Val) Val {
+        if self.inst_block(before) == Block.none { #fall }
+        left := self.graph.uses.add(address)
+        self.layout.add_inst()
+        inst := self.graph.inst(Op.load, ty, left, 0, 0)
+        self.layout.insert_before(before, inst)
+        self.result(inst)
+    }
+
+    insert_store_before :: fn(self &Self, before Inst, address, value Val) {
+        if self.inst_block(before) == Block.none { #fall }
+        left := self.graph.uses.add(address)
+        right := self.graph.uses.add(value)
+        self.layout.add_inst()
+        inst := self.graph.inst(Op.store, Ty.void_, left, right, 0)
+        self.layout.insert_before(before, inst)
+    }
+
     rewrite_iadd :: fn(self &Self, inst Inst, lhs, rhs Val) bool {
         if self.inst_block(inst) == Block.none or self.opcode(inst) != Op.iadd { ret false }
         ty := self.value_type(self.result(inst))
