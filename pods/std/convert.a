@@ -1,6 +1,7 @@
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 sys :: @import("std/sys")
+Formatter :: @import("./formatter").Formatter
 
 write_unsigned64 :: fn(out &S: type, value u64) {
     digits: [20]u8
@@ -220,6 +221,26 @@ Convert :: struct {
     }
 
     value :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32) {
+        Convert.emit(out, info, value, depth, false)
+    }
+
+    emit :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32, debug bool) {
+        if not debug and ((info.kind == TypeKind.struct_) or (info.kind == TypeKind.enum_)) {
+            out.push_str("#convert.record_code(@type_info(@typeof(")
+            out.push_str(value)
+            out.push_str(")), ")
+            Convert.quote_source(out, value)
+            out.push_str(", ")
+            write_unsigned64(out, depth as u64)
+            out.push_str(", @has_method(@typeof(")
+            out.push_str(value)
+            out.push_str("), \"display\"))\n")
+            ret
+        }
+        Convert.reflect(out, info, value, depth, debug)
+    }
+
+    reflect :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32, debug bool) {
         kind := info.kind
         if (kind == TypeKind.int) or (kind == TypeKind.uint) or (kind == TypeKind.untyped_int) {
             function := "signed64"
@@ -255,25 +276,22 @@ Convert :: struct {
             Convert.call(out, "boolean", value)
             ret
         }
-        if (kind == TypeKind.string) or info.name.starts_with("String(") {
-            expr := String(Arena).new(out.alloc)
-            expr.push_str(value)
-            if kind != TypeKind.string {
-                expr.push_str(".as_str()")
-            }
-            if depth == 0 {
+        if kind == TypeKind.string {
+            if depth == 0 and not debug {
                 out.push_str("out.push_str(")
-                out.push_str(expr.as_str())
+                out.push_str(value)
                 out.push_str(")\n")
             } else {
-                Convert.call(out, "quoted", expr.as_str())
+                Convert.call(out, "quoted", value)
             }
             ret
         }
         if kind == TypeKind.ptr {
-            if info.element.name.eq("TypeInfo") and info.element.id == @type_info(TypeInfo()).id {
+            if not debug and info.element.name.eq("TypeInfo") and
+                info.element.id == @type_info(TypeInfo()).id {
                 Convert.call(out, "type_info", value)
-            } else if (info.element.kind == TypeKind.uint) and (info.element.bits == 8) {
+            } else if not debug and (info.element.kind == TypeKind.uint) and
+                (info.element.bits == 8) {
                 out.push_str("if ")
                 out.push_str(value)
                 out.push_str(" == (0 as &u8) {\n")
@@ -291,7 +309,7 @@ Convert :: struct {
             }
             ret
         }
-        if kind == TypeKind.struct_ and info.name.eq("TypeInfo") and
+        if not debug and kind == TypeKind.struct_ and info.name.eq("TypeInfo") and
             info.id == @type_info(TypeInfo()).id {
             expr := String(Arena).new(out.alloc)
             expr.push_str("&(")
@@ -352,7 +370,7 @@ Convert :: struct {
                 expr.push_str(" as @type_from_id(")
                 write_unsigned64(&expr, member.id as u64)
                 expr.push_str("))")
-                Convert.value(out, member, expr.as_str(), depth)
+                Convert.emit(out, member, expr.as_str(), depth, debug)
                 out.push_str("}\n")
                 i = i + 1
             }
@@ -399,7 +417,7 @@ Convert :: struct {
                     expr.push_str(".")
                     expr.push_str(field.name)
                 }
-                Convert.value(out, child, expr.as_str(), depth + 1)
+                Convert.emit(out, child, expr.as_str(), depth + 1, debug)
                 Convert.literal(out, ",\n")
                 i = i + 1
             }
@@ -423,10 +441,29 @@ Convert :: struct {
     }
 }
 
+record_code :: fn(info &TypeInfo(), value Str, depth u32, custom bool) Str {
+    arena := Arena.new(512)
+    out := String(Arena).new(&arena)
+    if custom {
+        out.push_str("{ formatter: convert.Formatter(@typeof(*out), ")
+        write_boolean(&out, depth != 0)
+        out.push_str(") = .{ out: out }\n(")
+        out.push_str(value)
+        out.push_str(").display(@typeof(formatter), &formatter) }\n")
+    } else {
+        Convert.reflect(&out, info, value, depth, false)
+    }
+    out.as_str()
+}
+
 value_code :: fn(info &TypeInfo(), value Str) Str {
+    nested_code(info, value, 0)
+}
+
+nested_code :: fn(info &TypeInfo(), value Str, depth u32) Str {
     arena := Arena.new(4096)
     out := String(Arena).new(&arena)
-    Convert.value(&out, info, value, 0)
+    Convert.value(&out, info, value, depth)
     out.as_str()
 }
 

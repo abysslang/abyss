@@ -1,6 +1,7 @@
 Arena :: @import("std/allocator").Arena
 convert :: @import("std/convert")
 Convert :: convert.Convert
+Formatter :: convert.Formatter
 conversion_error :: @import("std/convert").conversion_error
 Str :: @import("std/string").Str
 String :: @import("std/string").String
@@ -196,6 +197,14 @@ Fmt :: fn(A type) type {
             ret self
         }
 
+        display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
+
+        value :: fn(self &Self, item T: type) &Self {
+            out := &self.buf
+            #convert.value_code(@type_info(T), "item")
+            self
+        }
+
         as_str :: fn(self &Self) Str {
             self.buf.as_str()
         }
@@ -227,8 +236,9 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
             if c == '}' {
                 conversion_error("[format error] unmatched '}' in format string\n")
             }
-            if (i + 1 >= pattern.len) or (*(pattern.ptr + i + 1) != '}') {
-                conversion_error("[format error] expected '{}' placeholder or '{{' escape\n")
+            debug := i + 3 < pattern.len and pattern.sub(i, 4).eq("{:?}")
+            if not debug and ((i + 1 >= pattern.len) or (*(pattern.ptr + i + 1) != '}')) {
+                conversion_error("[format error] expected '{}', '{:?}' or '{{' escape\n")
             }
             if argument >= info.field_count {
                 conversion_error("[format error] not enough arguments for format string\n")
@@ -239,9 +249,9 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
             expr := String(Arena).new(&arena)
             expr.push_str("args.")
             expr.push_str(field.name)
-            Convert.value(&out, field.type_info, expr.as_str(), 0)
+            Convert.emit(&out, field.type_info, expr.as_str(), 0, debug)
             argument = argument + 1
-            i = i + 2
+            i = i + (if debug { 4 } else { 2 })
         } else {
             text.push_char(c)
             i = i + 1
