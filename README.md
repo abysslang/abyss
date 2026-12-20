@@ -60,7 +60,7 @@ compile :: fn(ops Str) &fn(i64) i64 {
             '*'  { 0x01e0c148 }                -- shl rax, 1
             '+'  { 0x01c08348 }                -- add rax, 1
             '-'  { 0x01e88348 }                -- sub rax, 1
-            else { cont }
+            else cont
         }
         p += 1
     }
