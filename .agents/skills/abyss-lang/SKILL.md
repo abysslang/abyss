@@ -161,7 +161,7 @@ Access positions with `.0` and `.1`. Use `(T,)` for a one-element structural typ
 ### Destructuring
 
 - Always dot the pattern. Use `.(a, b) := pair`, `.{ name } := person` or `.[x, y] := array`. A prefix such as `Pair.(a, b)`, `Person.{ name }`, `Box(T).{ item }` or `[2]i32.[x, y]` checks the source type and gives context to the initializer. Arrays have structural length and element types.
-- Use `:=` for fresh locals and `=` for existing writable places. In `.(a, b) = (b, a)` or `.[xs[1], xs[0]] = xs`, destination addresses are captured left to right, then the source is evaluated once, then stores occur in pattern order. Prefer `.(b, a)` as the ordinary tuple literal.
+- Use `:=` for fresh locals and `=` for existing writable places. In `.(a, b) = .(b, a)` or `.[xs[1], xs[0]] = xs`, destination addresses are captured left to right, then the source is evaluated once, then stores occur in pattern order. Always dot tuple literals, even when nested or on the right of a destructuring operation. Ordinary parentheses group one expression or form a tuple type.
 - Match tuple arity and fixed array length exactly. Use `_` to discard positions. Select any subset of struct fields by name. Nest patterns as in `.{ point: .(x, y) }`. For renaming, write `label := person.name`. In a literal, `.{ name }` means `.{ name: name }`.
 - Each name must be unique across a pattern or lockstep loop. In `match .(a, b) in value` each explicit arm checks its own payload and binds fresh locals. A composite binder introduces no names in `else`. A single-name binder keeps the whole value there.
 

@@ -126,7 +126,7 @@ A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b
 
 `pattern := value` introduces names and `pattern = value` assigns to existing places. Composite patterns use the same dot as constructors, with an optional type qualifier. Tuple and fixed array patterns cover every position. Struct patterns select fields by name. A subpattern can itself be qualified, as in `.(Pair.(a, b), .{ name }, .[x, _])`. A named field can lead into another composite pattern via `.{ point: .(x, y) }`. Field aliases are invalid. Single names cannot repeat. The discard `_` can repeat.
 
-Ordinary parentheses group expressions or construct tuple types. On the right of a destructuring operation a parenthesized tuple list can also supply values, so `.(a, b) = (b, a)` swaps the two. The left side always requires dotted composite patterns. Assignment evaluates target addresses left to right, evaluates the source once and writes in order.
+Ordinary parentheses group expressions or construct tuple types. Tuple literals and tuple patterns always require the dot, including nested tuples. Use `.(a, b) = .(b, a)` to swap values. A tuple-valued expression such as `pair`, `(pair)` or `get_pair()` can supply the source directly. Assignment evaluates target addresses left to right, evaluates the source once and writes in order.
 
 `for pattern in source` binds each item. `match pattern in subject` checks a composite binder separately in every explicit arm, after payload narrowing. Composite names stay out of `else`. A single identifier still binds the entire subject there.
 

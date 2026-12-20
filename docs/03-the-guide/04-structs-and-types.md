@@ -197,7 +197,7 @@ main :: fn() {
 
     pair := Pair.(2, 5)
     Pair.(left, right) := pair
-    .(left, right) = (right, left)
+    .(left, right) = .(right, left)
     print(left)
 
     scores := [2]i32.[10, 20]
@@ -217,7 +217,7 @@ main :: fn() {
 
 A qualifier checks the source type and can supply the expected type of a literal or factory call. A named struct or tuple must have the same nominal identity. Array types compare by length and element type. A slice has a runtime length, so it cannot satisfy a fixed array pattern.
 
-Use `_` to discard a position. A single-element tuple pattern is `.(item)` and the empty one is `.()`. The dot on a pattern is required, including at each nested level. On the right of a destructuring operation, `(b, a)` is also accepted as a tuple value. Elsewhere, use `.(b, a)` for a value and `(T, U)` for a type.
+Use `_` to discard a position. A single-element tuple pattern is `.(item)` and the empty one is `.()`. Tuple patterns and literals always need a dot, including at each nested level. Write `.(a, b) = .(b, a)` to swap values. Parentheses alone group one expression or form a tuple type such as `(T, U)`. An existing tuple can still be unpacked directly with `.(a, b) = pair`.
 
 ```abyss
 main :: fn() {
