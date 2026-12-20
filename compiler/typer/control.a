@@ -3,260 +3,152 @@ Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/id").id_none
 synth_node :: @import("compiler/typer/tyck").synth_node
 type_defs :: @import("compiler/types")
 type_common :: @import("./common")
-synth_type_node :: @import("./var").synth_type_node
 synth_pattern :: @import("./var").synth_pattern
 
-synth_match :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types := &(*db).types
-    unify := &(*db).unify
-    slot := unify.new_slot(id)
-    value := tbl.lhs(id)
-    value_slot := unify.get_slot(value)
-    value_ty := type_defs.ty_id_none()
-    if value_slot != SlotId.none {
-        value_ty = unify.resolve_type_deep(types, value_slot)
+HashSet :: @import("std/collections/hash_set").HashSet
+Kind :: type_defs.TyKind
+
+synth_match_binding :: fn(eng &Engine, id u32) {
+    db := &eng.nexus
+    tbl := &db.hir
+    ty := db.get_node_type(tbl.rhs(id))
+    patterns := db.get_list(tbl.extra(id))
+    if db.types.kind(ty) == Kind.union_ and patterns.len != 0 {
+        if patterns.len != 1 {
+            db.type_error(id, "cannot bind variable in match arm with multiple patterns")
+            ret
+        }
+        ty = union_pattern(eng, ty, patterns.get(0))
     }
-    if value_ty == type_defs.ty_id_none() {
+    if ty != type_defs.ty_id_none() { db.bind_type(db.ensure_slot(id), ty) }
+}
+
+union_pattern :: fn(eng &Engine, ty, pat u32) u32 {
+    db := &eng.nexus
+    member := db.get_const_type(pat)
+    if db.get_node_type(pat) != type_defs.ty_id_type() or member == type_defs.ty_id_none() {
+        db.type_error(pat, "match union pattern is not a type")
+    } else if not db.types.union_contains(ty, member) {
+        db.type_error(pat, "match pattern is not a member of the union")
+    }
+    member
+}
+
+pattern_key :: fn(eng &Engine, ty, pat u32) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    kind := db.types.kind(ty)
+    k := hir.hir_kind
+    if kind == Kind.union_ { ret union_pattern(eng, ty, pat) }
+    if kind == Kind.enum_ {
+        if tbl.kind(pat) != k.member {
+            db.type_error(pat, "expected '.variant' or a qualified enum variant")
+            ret hir.hir_none()
+        }
+        type_common.resolve_context(eng, pat, ty)
+        base := tbl.lhs(pat)
+        if db.get_node_type(base) != type_defs.ty_id_type() or db.get_const_type(base) != ty {
+            db.type_error(pat, "enum variant does not belong to the matched enum type")
+        }
+        if not db.has_const_val(pat) or db.get_hir_symbol(pat).is_some() {
+            db.type_error(pat, "match pattern is not an enum variant")
+        }
+        ret tbl.lhs(tbl.rhs(pat))
+    }
+    type_common.check_value(eng, pat, ty)
+    if kind == Kind.bool and db.has_const_val(pat) { ret db.get_const_val(pat) as u32 }
+    hir.hir_none()
+}
+
+synth_match :: fn(eng &Engine, id u32) {
+    db := &eng.nexus
+    tbl := &db.hir
+    value := tbl.lhs(id)
+    ty := db.get_node_type(value)
+    if ty == type_defs.ty_id_none() {
         db.type_error(value, "match value type is unresolved")
         ret
     }
-    value_kind := types.kind(value_ty)
-    if (value_kind != type_defs.TyKind.enum_) and (value_kind != type_defs.TyKind.union_) {
-        db.type_error(value, "match requires an enum or union value")
+    arms := tbl.rhs(id)
+    covered := HashSet(u32).new()
+    result := type_defs.ty_id_none()
+    fallback := false
+    pending := false
+    mixed := false
+    for index in db.get_list(arms).len {
+        arm := db.get_list(arms).get(index)
+        patterns := db.get_list(tbl.lhs(arm))
+        if fallback {
+            if patterns.len == 0 { db.type_error(arm, "match has more than one else arm") } else {
+                db.type_error(arm, "else must be the last match arm")
+            }
+            break
+        }
+        fallback = patterns.len == 0
+        for i in patterns.len {
+            pat := db.get_list(tbl.lhs(arm)).get(i)
+            key := pattern_key(eng, ty, pat)
+            if db.type_failed { break }
+            if key != hir.hir_none() and not covered.insert(key) {
+                db.type_error(pat, "match pattern is duplicated")
+                break
+            }
+        }
+        if db.type_failed { break }
+        body := tbl.rhs(arm)
+        actual := db.get_node_type(body)
+        if actual == type_defs.ty_id_never() or mixed { cont }
+        if actual == type_defs.ty_id_none() {
+            pending = true
+            cont
+        }
+        if result == type_defs.ty_id_none() {
+            result = actual
+        } else {
+            result = db.merge_types(result, actual)
+            if result == type_defs.ty_id_error() or result == type_defs.ty_id_none() {
+                mixed = true
+            }
+        }
+    }
+    if not fallback and not db.type_failed {
+        required := match db.types.kind(ty) {
+            .enum_ { db.types.enum_variant_count(ty) }
+            .union_ { db.types.union_members_len(ty) }
+            .bool { 2 as u32 }
+            else {
+                db.type_error(id, "match on this type requires an else arm")
+                0 as u32
+            }
+        }
+        if covered.len < required as u64 {
+            db.type_error(id, "non-exhaustive match; add the missing cases or else")
+        }
+    }
+    covered.destroy()
+    if db.type_failed { ret }
+    slot := db.ensure_slot(id)
+    if mixed {
+        eng.pending.push(slot)
         ret
     }
-    arms := db.get_list(tbl.rhs(id))
-    covered := Vec(u32).new()
-    result_ty := type_defs.ty_id_none()
-    has_else := false
-    i: u64 = 0
-    while i < arms.len {
-        arm := arms.ptr[i]
-        patterns := db.get_list(tbl.lhs(arm))
-        marker := tbl.extra(arm)
-        if patterns.len == 0 {
-            if has_else {
-                db.type_error(arm, "match has more than one else arm")
-                covered.destroy()
-                ret
-            }
-            has_else = true
-        }
-        p_i: u64 = 0
-        while p_i < patterns.len {
-            pat := patterns.ptr[p_i]
-            if value_kind == type_defs.TyKind.enum_ {
-                name_id := tbl.lhs(pat)
-                if tbl.kind(pat) == hir.hir_kind.member {
-                    lhs_node := tbl.lhs(pat)
-                    lhs_ty := synth_type_node(eng, lhs_node)
-                    if (lhs_ty != type_defs.ty_id_none()) and (lhs_ty != value_ty) {
-                        db.type_error(pat, "enum variant does not belong to the matched enum type")
-                        covered.destroy()
-                        ret
-                    }
-                    name_id = tbl.lhs(tbl.rhs(pat))
-                }
-                if not types.enum_has_variant(value_ty, name_id) {
-                    db.type_error(pat, "match pattern is not an enum variant")
-                    covered.destroy()
-                    ret
-                }
-                if vec_u32_contains(&covered, name_id) {
-                    db.type_error(pat, "match pattern is duplicated")
-                    covered.destroy()
-                    ret
-                }
-                covered.push(name_id)
-            } else {
-                pat_ty := synth_type_node(eng, pat)
-                if pat_ty == type_defs.ty_id_none() {
-                    db.type_error(pat, "match union pattern is not a type")
-                    covered.destroy()
-                    ret
-                }
-                if not types.union_contains(value_ty, pat_ty) {
-                    db.type_error(pat, "match pattern is not a member of the union")
-                    covered.destroy()
-                    ret
-                }
-                if vec_u32_contains(&covered, pat_ty) {
-                    db.type_error(pat, "match pattern is duplicated")
-                    covered.destroy()
-                    ret
-                }
-                covered.push(pat_ty)
-            }
-            p_i = p_i + 1
-        }
-        body := tbl.rhs(arm)
-        binder := hir.hir_none()
-        if tbl.extra(id) != hir.hir_none() and
-            tbl.kind(tbl.extra(id)) == hir.hir_kind.match_binding {
-            binder = tbl.extra(arm)
-            if binder != hir.hir_none() {
-                if patterns.len > 1 {
-                    db.type_error(arm, "cannot bind variable in match arm with multiple patterns")
-                    covered.destroy()
-                    ret
-                }
-                bind_ty := value_ty
-                if patterns.len == 1 {
-                    pat_ty := synth_type_node(eng, patterns.ptr[0])
-                    if pat_ty != type_defs.ty_id_none() {
-                        bind_ty = pat_ty
-                    }
-                }
-                db.set_const_type(binder, bind_ty)
-                bind_slot := unify.get_slot(binder)
-                if bind_slot == SlotId.none {
-                    bind_slot = unify.new_slot(binder)
-                }
-                db.bind_type(bind_slot, bind_ty)
-            }
-        }
-        body_slot := unify.get_slot(body)
-        body_ty := type_defs.ty_id_none()
-        if body_slot != SlotId.none {
-            body_ty = unify.resolve_type_deep(types, body_slot)
-        }
-        if body_ty != type_defs.ty_id_none() and body_ty != type_defs.ty_id_never() {
-            if result_ty == type_defs.ty_id_none() or result_ty == type_defs.ty_id_never() {
-                result_ty = body_ty
-            } else {
-                merged := db.merge_types(result_ty, body_ty)
-                if (merged == type_defs.ty_id_error()) or (merged == type_defs.ty_id_none()) {
-                    db.type_error(body, "match arms have incompatible result types")
-                    covered.destroy()
-                    ret
-                }
-                result_ty = merged
-            }
-        }
-        i = i + 1
+    if result == type_defs.ty_id_none() {
+        if not pending { db.bind_type(slot, type_defs.ty_id_never()) }
+        ret
     }
-
-    if not has_else {
-        required: u32 = 0
-        if value_kind == type_defs.TyKind.enum_ {
-            required = types.enum_variant_count(value_ty)
-        } else {
-            required = types.union_members_len(value_ty)
-        }
-        if covered.len < (required as u64) {
-            db.type_error(id, "non-exhaustive match; add the missing cases or else")
-            covered.destroy()
-            ret
+    if pending {
+        for index in db.get_list(arms).len {
+            arm := db.get_list(arms).get(index)
+            body := tbl.rhs(arm)
+            if db.get_node_type(body) == type_defs.ty_id_none() {
+                type_common.check_value(eng, body, result)
+            }
         }
     }
-    if result_ty == type_defs.ty_id_none() {
-        result_ty = type_defs.ty_id_never()
-    }
-    db.bind_type(slot, result_ty)
-    covered.destroy()
-}
-
-prepare_match_bindings :: fn(eng &Engine, start u32, len u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types := &(*db).types
-    unify := &(*db).unify
-    i := start
-    while i < len {
-        if tbl.kind(i) != hir.hir_kind.k_match {
-            i = i + 1
-            cont
-        }
-        meta := tbl.extra(i)
-        if meta == hir.hir_none() or tbl.kind(meta) != hir.hir_kind.match_binding {
-            i = i + 1
-            cont
-        }
-        value := tbl.lhs(i)
-        value_slot := unify.get_slot(value)
-        value_ty := type_defs.ty_id_none()
-        if value_slot != SlotId.none {
-            value_ty = unify.resolve_type_deep(types, value_slot)
-        }
-        if value_ty == type_defs.ty_id_none() {
-            if tbl.kind(value) == hir.hir_kind.ident {
-                sym_id := db.get_hir_symbol(value)
-                if sym_id.is_some() {
-                    decl_hir := db.get_sym_hir(sym_id)
-                    if decl_hir != id_none() {
-                        ty_node := tbl.rhs(decl_hir)
-                        if ty_node != hir.hir_none() {
-                            value_ty = synth_type_node(eng, ty_node)
-                        } else {
-                            val_node := tbl.extra(decl_hir)
-                            if val_node != hir.hir_none() {
-                                synth_node(eng, val_node)
-                                v_slot := unify.get_slot(val_node)
-                                if v_slot != SlotId.none {
-                                    value_ty = unify.resolve_type_deep(types, v_slot)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                synth_node(eng, value)
-                value_slot = unify.get_slot(value)
-                if value_slot != SlotId.none {
-                    value_ty = unify.resolve_type_deep(types, value_slot)
-                }
-            }
-        }
-        arms := db.get_list(tbl.rhs(i))
-        a: u64 = 0
-        while a < arms.len {
-            arm := arms.ptr[a]
-            binder := tbl.extra(arm)
-            if binder == hir.hir_none() {
-                a = a + 1
-                cont
-            }
-            patterns := db.get_list(tbl.lhs(arm))
-            if patterns.len > 1 {
-                db.type_error(arm, "cannot bind variable in match arm with multiple patterns")
-                ret
-            }
-            bind_ty := value_ty
-            if patterns.len == 1 {
-                pat_ty := synth_type_node(eng, patterns.ptr[0])
-                if pat_ty != type_defs.ty_id_none() {
-                    bind_ty = pat_ty
-                }
-            }
-            if bind_ty != type_defs.ty_id_none() {
-                db.set_const_type(binder, bind_ty)
-                bind_slot := unify.get_slot(binder)
-                if bind_slot == SlotId.none {
-                    bind_slot = unify.new_slot(binder)
-                }
-                db.bind_type(bind_slot, bind_ty)
-            }
-            a = a + 1
-        }
-        i = i + 1
-    }
-}
-
-vec_u32_contains :: fn(v &Vec(u32), value u32) bool {
-    i: u64 = 0
-    while i < v.len {
-        if v.get(i) == value {
-            ret true
-        }
-        i = i + 1
-    }
-    false
+    db.bind_type(slot, result)
 }
 
 iterator_kind :: fn(eng &Engine, ty u32, id u32) u8 {
@@ -428,139 +320,102 @@ synth_for :: fn(eng &Engine, id u32) {
     normalized.destroy()
 }
 
-synth_block :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
-
-    slot := (unify_ptr).new_slot(id)
-    list_id := (tbl).lhs(id)
-    items := db.get_list(list_id)
-
-    if items.len > 0 {
-        last_id := items.ptr[items.len - 1]
-        target_id := last_id
-        if tbl.kind(last_id) == hir.hir_kind.k_ret {
-            target_id = tbl.lhs(last_id)
-        }
-        last_slot := unify_ptr.get_slot(last_id)
-        if last_slot != SlotId.none {
-            if unify_ptr.resolve_type(last_slot) == type_defs.ty_id_never() {
-                db.bind_type(slot, type_defs.ty_id_never())
-            } else {
-                db.union(slot, last_slot)
-            }
-        }
-        if (target_id != hir.hir_none()) and db.is_const(target_id) {
-            db.set_is_const(id, true)
-            if items.len == 1 and db.has_const_val(target_id) {
-                db.set_const_val(id, db.get_const_val(target_id))
-            }
-            target_slot := unify_ptr.get_slot(target_id)
-            if target_slot != SlotId.none {
-                if unify_ptr.resolve_type_deep(types_ptr, target_slot) == type_defs.ty_id_type() {
-                    ty_val := db.get_const_type(target_id)
-                    if ty_val != type_defs.ty_id_none() {
-                        db.set_const_type(id, ty_val)
-                    }
-                }
-            }
-        }
-    } else {
-        (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_unit())
+synth_block :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
+    slot := db.unify.new_slot(id)
+    items := db.get_list(tbl.lhs(id))
+    if items.len == 0 {
+        db.bind_type(slot, type_defs.ty_id_unit())
+        ret
     }
-
-    fn_id := (tbl).rhs(id)
-    if fn_id != hir.hir_none() {
-        func_ty := db.get_const_type(fn_id)
-        if func_ty != type_defs.ty_id_none() {
-            ret_ty := (&(*types_ptr)).func_return(func_ty)
-            if ret_ty != type_defs.ty_id_unit() {
-                if items.len > 0 {
-                    last_id := items.ptr[items.len - 1]
-                    type_common.check_value(db, last_id, ret_ty)
-                }
-                (&(*db).unify).bind_type(&(*db).types, slot, ret_ty)
-            }
+    last := items.get(items.len - 1)
+    source := db.unify.get_slot(last)
+    if source != SlotId.none {
+        if db.unify.resolve_type(source) == type_defs.ty_id_never() {
+            db.bind_type(slot, type_defs.ty_id_never())
+        } else {
+            db.union(slot, source)
         }
+    }
+    target := if tbl.kind(last) == hir.hir_kind.k_ret { tbl.lhs(last) } else { last }
+    if target != hir.hir_none() and db.is_const(target) {
+        db.set_is_const(id, true)
+        if items.len == 1 and db.has_const_val(target) {
+            db.set_const_val(id, db.get_const_val(target))
+        }
+        if db.get_node_type(target) == type_defs.ty_id_type() {
+            db.set_const_type(id, db.get_const_type(target))
+        }
+    }
+    owner := tbl.rhs(id)
+    if owner == hir.hir_none() { ret }
+    signature := db.get_const_type(owner)
+    if signature == type_defs.ty_id_none() { ret }
+    result := db.types.func_return(signature)
+    if result != type_defs.ty_id_unit() {
+        type_common.check_value(eng, last, result)
+        db.unify.bind_type(&db.types, slot, result)
     }
 }
 
-synth_if :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
-
-    slot := (unify_ptr).new_slot(id)
-    cond := (tbl).lhs(id)
-    thenb := (tbl).rhs(id)
-    elseb := (tbl).extra(id)
-
-    type_common.check_bool_operand(db, cond, c"'if' condition")
+synth_if :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
+    unify_ptr := &db.unify
+    slot := unify_ptr.new_slot(id)
+    cond := tbl.lhs(id)
+    thenb := tbl.rhs(id)
+    elseb := tbl.extra(id)
+    type_common.check_bool_operand(eng, cond, c"'if' condition")
 
     if elseb != hir.hir_none() {
-        then_slot := (unify_ptr).get_slot(thenb)
-        else_slot := (unify_ptr).get_slot(elseb)
-
-        then_ty := type_defs.ty_id_none()
-        if then_slot != SlotId.none {
-            then_ty = (unify_ptr).resolve_type_deep(types_ptr, then_slot)
+        then_ty := db.get_node_type(thenb)
+        else_ty := db.get_node_type(elseb)
+        if then_ty == type_defs.ty_id_none() and else_ty != type_defs.ty_id_never() and
+            type_common.needs_context(db, thenb) {
+            type_common.check_value(eng, thenb, else_ty)
+            then_ty = db.get_node_type(thenb)
         }
-        else_ty := type_defs.ty_id_none()
-        if else_slot != SlotId.none {
-            else_ty = (unify_ptr).resolve_type_deep(types_ptr, else_slot)
+        if else_ty == type_defs.ty_id_none() and then_ty != type_defs.ty_id_never() and
+            type_common.needs_context(db, elseb) {
+            type_common.check_value(eng, elseb, then_ty)
+            else_ty = db.get_node_type(elseb)
         }
-        if (then_ty != type_defs.ty_id_none()) and (else_ty != type_defs.ty_id_none()) {
+        if then_ty != type_defs.ty_id_none() and else_ty != type_defs.ty_id_none() {
             unified := db.merge_types(then_ty, else_ty)
-            unified_k := types_ptr.kind(unified)
-            if (unified != type_defs.ty_id_error()) and (unified != type_defs.ty_id_unit()) and
-                (unified_k != type_defs.TyKind.unit) {
-                if then_slot != SlotId.none {
-                    db.union(slot, then_slot)
-                }
-                if else_slot != SlotId.none {
-                    db.union(slot, else_slot)
-                }
+            if unified != type_defs.ty_id_error() and unified != type_defs.ty_id_unit() {
+                db.union(slot, unify_ptr.get_slot(thenb))
+                db.union(slot, unify_ptr.get_slot(elseb))
                 db.bind_type(slot, unified)
             }
         }
         if db.is_const(cond) {
-            cond_val := eval_const(db, cond)
-            chosen := elseb
-            if cond_val != 0 {
-                chosen = thenb
+            chosen := if eval_const(db, cond) != 0 { thenb } else { elseb }
+            if db.is_const(chosen) {
+                db.set_is_const(id, true)
+                if db.has_const_val(chosen) { db.set_const_val(id, db.get_const_val(chosen)) }
             }
-            if chosen != hir.hir_none() {
-                if db.is_const(chosen) {
-                    db.set_is_const(id, true)
-                    if db.has_const_val(chosen) {
-                        db.set_const_val(id, db.get_const_val(chosen))
-                    }
-                }
-                chosen_slot := unify_ptr.get_slot(chosen)
-                if chosen_slot != SlotId.none {
-                    if unify_ptr.resolve_type_deep(types_ptr, chosen_slot) ==
-                        type_defs.ty_id_type() {
-                        chosen_ty := db.get_const_type(chosen)
-                        if chosen_ty != type_defs.ty_id_none() {
-                            db.set_const_type(id, chosen_ty)
-                            db.bind_type(slot, type_defs.ty_id_type())
-                        }
-                    }
+            if db.get_node_type(chosen) == type_defs.ty_id_type() {
+                chosen_ty := db.get_const_type(chosen)
+                if chosen_ty != type_defs.ty_id_none() {
+                    db.set_const_type(id, chosen_ty)
+                    db.bind_type(slot, type_defs.ty_id_type())
                 }
             }
         }
     } else {
-        (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_unit())
+        db.bind_type(slot, type_defs.ty_id_unit())
     }
 }
 
-synth_while :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
+synth_while :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
     cond := tbl.lhs(id)
     if db.get_node_type(cond) != type_defs.ty_id_never() {
-        type_common.check_bool_operand(db, cond, c"'while' condition")
+        type_common.check_bool_operand(eng, cond, c"'while' condition")
     }
 }
 
-loop_result :: fn(db &Nexus, loop_id u32, slot SlotId, value, site u32) bool {
+loop_result :: fn(db &Nexus, mixed &bool, slot SlotId, value, site u32) bool {
     if value == hir.hir_none() {
         current := db.unify.resolve_type(slot)
         if current != type_defs.ty_id_none() and current != type_defs.ty_id_unit() {
@@ -580,16 +435,18 @@ loop_result :: fn(db &Nexus, loop_id u32, slot SlotId, value, site u32) bool {
             if current == type_defs.ty_id_unit() {
                 db.type_error(site, "loop exits have incompatible result types")
             } else {
-                db.set_loop_mismatch(loop_id, site)
+                *mixed = true
             }
-        } else if not db.has_loop_mismatch(loop_id) {
+        } else if not *mixed {
             db.union(slot, src)
         }
     }
     true
 }
 
-synth_loop :: fn(db &Nexus, id u32) {
+synth_loop :: fn(eng &Engine, id u32) {
+    db := &eng.nexus
+    mixed := false
     tbl := &db.hir
     slot := db.ensure_slot(id)
     probe := db.unify.tmp_slot()
@@ -598,7 +455,7 @@ synth_loop :: fn(db &Nexus, id u32) {
     exits := false
     normal := db.loop_can_finish(header)
     if normal {
-        exits = loop_result(db, id, probe, fallback, id)
+        exits = loop_result(db, &mixed, probe, fallback, id)
     }
     jump := tbl.extra(header)
     while jump != hir.hir_none() {
@@ -610,16 +467,18 @@ synth_loop :: fn(db &Nexus, id u32) {
             db.type_error(jump, "a loop with 'break' values needs an 'else' result")
             ret
         }
-        exits = loop_result(db, id, probe, value, jump) or exits
+        exits = loop_result(db, &mixed, probe, value, jump) or exits
         jump = tbl.rhs(jump)
     }
     if not normal and fallback != hir.hir_none() and exits and
         db.unify.resolve_type(probe) != type_defs.ty_id_unit() {
-        loop_result(db, id, probe, fallback, id)
+        loop_result(db, &mixed, probe, fallback, id)
     }
     if not exits {
         db.bind_type(slot, type_defs.ty_id_never())
-    } else if not db.has_loop_mismatch(id) {
+    } else if mixed {
+        eng.pending.push(slot)
+    } else {
         db.union(slot, probe)
     }
 }

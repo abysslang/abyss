@@ -113,7 +113,7 @@ for key in ("lines", "files", "source_bytes"):
 assert profile["files"] >= 2
 assert set(profile["phases"]) >= {
     "frontend/lex", "frontend/parse", "frontend/modules", "type/check",
-    "type/check_match", "type/check_synth", "type/check_globals",
+    "type/check_synth", "type/check_globals",
     "type/infer_templates", "type/infer_apply", "type/infer_rebuild",
     "type/specialize", "comptime/air", "backend/lower",
     "backend/mem2reg", "backend/fold", "backend/dce", "backend/cfg", "backend/c99_body",

@@ -15,21 +15,21 @@ Formatter :: struct {
 
     format_node :: fn(self &Self, node &CstNode, level u32) {
         match node.kind {
-            file { self.format_file(node) }
-            binding_stmt {
+            .file { self.format_file(node) }
+            .binding_stmt {
                 self.layout.push_str(node.text)
                 self.layout.space_and_text("::")
                 self.layout.spaces(1)
                 self.format_node(node.child(0), level)
             }
-            var_decl_stmt { self.format_var_decl(node, level) }
-            destructure_stmt {
+            .var_decl_stmt { self.format_var_decl(node, level) }
+            .destructure_stmt {
                 self.format_node(node.child(0), level)
                 self.layout.space_and_text(":=")
                 self.layout.spaces(1)
                 self.format_node(node.child(1), level)
             }
-            extern_decl {
+            .extern_decl {
                 self.layout.push_str("extern ")
                 for part in node.children {
                     self.format_node(part, level)
@@ -37,42 +37,42 @@ Formatter :: struct {
                         part.kind == CstKind.extern_header { self.layout.spaces(1) }
                 }
             }
-            extern_header {
+            .extern_header {
                 self.layout.push_str("[")
                 self.layout.push_str(node.text)
                 self.layout.push_str("]")
             }
-            fn_def { self.format_fn(node, level) }
-            fn_param { self.format_typed_names(node, level, 0) }
-            struct_def { self.format_struct(node, level) }
-            struct_field { self.format_typed_names(node, level, 0) }
-            enum_def { self.format_enum(node, level) }
-            enum_variant {
+            .fn_def { self.format_fn(node, level) }
+            .fn_param { self.format_typed_names(node, level, 0) }
+            .struct_def { self.format_struct(node, level) }
+            .struct_field { self.format_typed_names(node, level, 0) }
+            .enum_def { self.format_enum(node, level) }
+            .enum_variant {
                 self.layout.push_str(node.text)
                 if node.child_count() > 0 {
                     self.layout.push_str(" = ")
                     self.format_node(node.child(0), level)
                 }
             }
-            if_expr {
+            .if_expr {
                 self.layout.push_str("if ")
                 self.format_node(node.child(0), level)
                 self.format_control_body(node, 1, level)
             }
-            while_expr {
+            .while_expr {
                 self.layout.push_str("while ")
                 self.format_node(node.child(0), level)
                 self.format_control_body(node, 1, level)
             }
-            for_expr {
+            .for_expr {
                 self.layout.push_str("for ")
                 self.format_joined(node.child(0).children, level)
                 self.layout.push_str(" in ")
                 self.format_joined(node.child(1).children, level)
                 self.format_control_body(node, 2, level)
             }
-            match_expr { self.format_match(node, level) }
-            match_arm {
+            .match_expr { self.format_match(node, level) }
+            .match_arm {
                 last := node.child_count() - 1
                 if node.text.eq("else") {
                     self.layout.push_str("else")
@@ -82,17 +82,17 @@ Formatter :: struct {
                 self.layout.spaces(1)
                 self.format_node(node.child(last), level)
             }
-            continued_expr { self.format_continuation(node, level) }
-            block_expr { self.format_list(node.children, "{", "}", 1, level, node.multiline) }
-            binary_expr { self.format_binary(node, level) }
-            assign_expr {
+            .continued_expr { self.format_continuation(node, level) }
+            .block_expr { self.format_list(node.children, "{", "}", 1, level, node.multiline) }
+            .binary_expr { self.format_binary(node, level) }
+            .assign_expr {
                 self.format_node(node.child(0), level)
                 self.layout.spaces(1)
                 self.layout.push_str(node.text)
                 self.layout.spaces(1)
                 self.format_node(node.child(1), level)
             }
-            unary_expr {
+            .unary_expr {
                 self.layout.push_str(node.text)
                 arg := node.child(0)
                 if node.text.eq("not") or
@@ -101,7 +101,7 @@ Formatter :: struct {
                 }
                 self.format_node(arg, level)
             }
-            call_expr {
+            .call_expr {
                 self.format_node(node.child(0), level)
                 self.format_list(
                     node.children.sub(1, node.child_count() - 1)
@@ -112,7 +112,7 @@ Formatter :: struct {
                     node.multiline
                 )
             }
-            member_expr {
+            .member_expr {
                 self.format_node(node.child(0), level)
                 if node.child(0).kind == CstKind.lit_int and node.text.len > 0 and
                     *(node.text.ptr) >= '0' and
@@ -122,14 +122,14 @@ Formatter :: struct {
                 self.layout.push_str(".")
                 self.layout.push_str(node.text)
             }
-            index_expr {
+            .index_expr {
                 self.format_node(node.child(0), level)
                 self.layout.push_str("[")
                 self.format_node(node.child(1), level)
                 self.layout.push_str("]")
             }
-            struct_init { self.format_list(node.children, ".{", "}", 1, level, node.multiline) }
-            struct_init_field {
+            .struct_init { self.format_list(node.children, ".{", "}", 1, level, node.multiline) }
+            .struct_init_field {
                 if node.text.len > 0 {
                     self.layout.push_str(node.text)
                     self.layout.push_str(":")
@@ -137,45 +137,45 @@ Formatter :: struct {
                 }
                 self.format_node(node.child(0), level)
             }
-            array_lit { self.format_list(node.children, ".[", "]", 1, level, node.multiline) }
-            paren_expr {
+            .array_lit { self.format_list(node.children, ".[", "]", 1, level, node.multiline) }
+            .paren_expr {
                 if node.text.eq("(,") {
                     self.format_list(node.children, "(", ",)", 0, level, false)
                 } else {
                     self.format_list(node.children, node.text, ")", 0, level, node.multiline)
                 }
             }
-            ret_expr, break_expr {
+            .ret_expr, .break_expr {
                 self.layout.push_str(node.text)
                 if node.child_count() > 0 {
                     self.layout.spaces(1)
                     self.format_node(node.child(0), level)
                 }
             }
-            cmpt_expr {
+            .cmpt_expr {
                 self.layout.push_str("cmpt ")
                 self.format_node(node.child(0), level)
             }
-            splice_expr {
+            .splice_expr {
                 self.layout.push_str(node.text)
                 self.format_node(node.child(0), level)
             }
-            builtin_expr {
+            .builtin_expr {
                 self.layout.push_str("@")
                 self.layout.push_str(node.text)
                 self.format_list(node.children, "(", ")", 0, level, node.multiline)
             }
-            type_slice {
+            .type_slice {
                 self.layout.push_str("[]")
                 self.format_node(node.child(0), level)
             }
-            type_array {
+            .type_array {
                 self.layout.push_str("[")
                 self.format_node(node.child(0), level)
                 self.layout.push_str("]")
                 self.format_node(node.child(1), level)
             }
-            comment_stmt { self.layout.comment(node.text, false) }
+            .comment_stmt { self.layout.comment(node.text, false) }
             else { self.layout.push_str(node.text) }
         }
     }

@@ -33,9 +33,9 @@ write_argument :: fn(out &AString, db &Nexus, owner, arg u32, index u64) {
     ty := db.get_const_type(db.hir.rhs(params.get(index)))
     value := store.const_arg_value(arg)
     match store.kind(ty) {
-        bool { convert.write_boolean(out, value != 0) }
-        int { convert.write_signed64(out, value as i64) }
-        uint { convert.write_unsigned64(out, value) }
+        .bool { convert.write_boolean(out, value != 0) }
+        .int { convert.write_signed64(out, value as i64) }
+        .uint { convert.write_unsigned64(out, value) }
         else { out.push_char('_') }
     }
 }
@@ -44,7 +44,7 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
     store := &db.types
     if depth >= 32 { out.append("…"), ret }
     match store.kind(ty) {
-        infer {
+        .infer {
             slot := store.infer_slot(ty)
             if slot as u64 < db.unify.origins.len {
                 origin := db.unify.origins.get(slot as u64).value()
@@ -60,12 +60,12 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
             }
             out.push_str("_")
         }
-        unknown, error { out.push_str("_") }
-        untyped_int { out.push_str("integer") }
-        untyped_float { out.push_str("float") }
-        type_ { out.push_str("type") }
-        unit { out.push_str("unit") }
-        ptr {
+        .unknown, .error { out.push_str("_") }
+        .untyped_int { out.push_str("integer") }
+        .untyped_float { out.push_str("float") }
+        .type_ { out.push_str("type") }
+        .unit { out.push_str("unit") }
+        .ptr {
             out.push_str("&")
             child := store.payload(ty)
             grouped := store.kind(child) == types.TyKind.union_
@@ -73,11 +73,11 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
             write_type(out, db, child, depth + 1)
             if grouped { out.push_str(")") }
         }
-        array {
+        .array {
             out.append("[").append_u32(store.get_array_len(ty)).append("]")
             write_type(out, db, store.get_array_type(ty), depth + 1)
         }
-        nominal {
+        .nominal {
             out.push_str(store.nominal_name(ty))
             args := store.get_nominal_creator_args(store.nominal_origin(ty))
             if args.len != 0 {
@@ -95,8 +95,8 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
                 out.push_str(")")
             }
         }
-        const_arg { out.push_char('_') }
-        func {
+        .const_arg { out.push_char('_') }
+        .func {
             out.push_str("&fn(")
             write_list(out, db, store.func_params(ty), ", ", depth)
             out.push_str(")")
@@ -106,8 +106,8 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
                 write_type(out, db, result, depth + 1)
             }
         }
-        union_ { write_list(out, db, store.union_members(ty), " | ", depth) }
-        struct_ {
+        .union_ { write_list(out, db, store.union_members(ty), " | ", depth) }
+        .struct_ {
             tuple := store.is_tuple(ty)
             fields := store.get_struct_fields(ty)
             out.push_str(if tuple { "(" } else { "struct { " })

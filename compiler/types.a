@@ -441,22 +441,33 @@ TypeStorage :: struct {
         self.items(id, 4, self.enum_variant_count(id) as u64 * 2)
     }
 
-    enum_has_variant :: fn(self &Self, id u32, name_id u32) bool {
-        for variant in self.enum_variants(id).chunks(2) {
-            if variant.get(0) == name_id {
-                ret true
-            }
+    variant_value :: fn(self &Self, id, name u32) &u32 {
+        variants := self.enum_variants(id)
+        i: u64 = 0
+        while i < variants.len {
+            if variants.ptr[i] == name { ret &variants.ptr[i + 1] }
+            i += 2
         }
-        false
+        null()
     }
 
-    enum_variant_val :: fn(self &Self, id u32, name_id u32) u32 {
-        for variant in self.enum_variants(id).chunks(2) {
-            if variant.get(0) == name_id {
-                ret variant.get(1)
-            }
+    enum_has_variant :: fn(self &Self, id, name u32) bool {
+        self.variant_value(id, name) != null()
+    }
+
+    enum_variant_val :: fn(self &Self, id, name u32) u32 {
+        value := self.variant_value(id, name)
+        if value == null() { 0 as u32 } else { *value }
+    }
+
+    field_type :: fn(self &Self, id, name u32) u32 {
+        fields := self.get_struct_fields(id)
+        i: u64 = 0
+        while i < fields.len {
+            if fields.ptr[i] == name { ret fields.ptr[i + 1] }
+            i += 2
         }
-        0
+        ty_id_none()
     }
 
     alloc_union :: fn(self &Self, members Slice(u32)) u32 {
@@ -647,12 +658,12 @@ TypeStorage :: struct {
         }
         kind := self.kind(id)
         match kind {
-            int, uint, float {
+            .int, .uint, .float {
                 prefix := match kind {
-                    int {
+                    .int {
                         "i"
                     }
-                    uint {
+                    .uint {
                         "u"
                     }
                     else {
@@ -662,7 +673,7 @@ TypeStorage :: struct {
                 out.append(prefix).append_u32(self.payload(id))
                 ret
             }
-            ptr {
+            .ptr {
                 out.append(if mangled {
                     "R_"
                 } else {
@@ -671,7 +682,7 @@ TypeStorage :: struct {
                 self.format_type(out, self.payload(id), mangled)
                 ret
             }
-            array {
+            .array {
                 out.append(if mangled {
                     "A_"
                 } else {
@@ -685,14 +696,14 @@ TypeStorage :: struct {
                 }
                 ret
             }
-            func {
+            .func {
                 out.append(if mangled { "fn(" } else { "&fn(" })
                 self.format_list(out, self.func_params(id), ", ", mangled)
                 out.append(") ")
                 self.format_type(out, self.func_return(id), mangled)
                 ret
             }
-            struct_ {
+            .struct_ {
                 if self.is_tuple(id) and not mangled {
                     out.append("(")
                     fields := self.get_struct_fields(id)
@@ -720,12 +731,12 @@ TypeStorage :: struct {
                 }
                 ret
             }
-            enum_, nominal {
+            .enum_, .nominal {
                 out.append(self.nominal_name(id))
                 ,
                 ret
             }
-            union_ {
+            .union_ {
                 if mangled {
                     out.append("U_")
                 }
@@ -736,27 +747,27 @@ TypeStorage :: struct {
                 }, mangled)
                 ret
             }
-            infer {
+            .infer {
                 out.append("Infer(").append_u32(self.payload(id)).append(")")
                 ,
                 ret
             }
-            bool {
+            .bool {
                 out.append("bool")
                 ,
                 ret
             }
-            unit {
+            .unit {
                 out.append("void")
                 ,
                 ret
             }
-            never {
+            .never {
                 out.append("!")
                 ,
                 ret
             }
-            error {
+            .error {
                 out.append("Err!")
                 ,
                 ret

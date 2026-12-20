@@ -15,7 +15,8 @@ specialize :: @import("compiler/typer/specialize")
 signatures :: @import("./signatures")
 synth_node :: @import("compiler/typer/tyck").synth_node
 types :: @import("compiler/types")
-check_value :: @import("./common").check_value
+common :: @import("./common")
+check_value :: common.check_value
 synth_type_node :: @import("./var").synth_type_node
 
 constant_argument :: fn(db &Nexus, id u32) bool {
@@ -259,34 +260,19 @@ synth_func :: fn(eng &Engine, id u32) {
     }
 }
 
-synth_return :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
-
-    slot := (unify_ptr).new_slot(id)
-    (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_never())
-
-    fn_id := (tbl).rhs(id)
-    if fn_id == hir.hir_none() {
-        ret
-    }
-    func_ty := db.get_const_type(fn_id)
-    ret_ty := types.ty_id_unit()
-    if func_ty != types.ty_id_none() {
-        ret_ty = (&(*types_ptr)).func_return(func_ty)
-    }
-    val_id := (tbl).lhs(id)
-    if val_id != hir.hir_none() {
-        check_value(db, val_id, ret_ty)
-        val_slot := (unify_ptr).get_slot(val_id)
-        if val_slot != SlotId.none {
-            (&(*db).unify).bind_type(&(*db).types, val_slot, ret_ty)
-        }
-    } else {
-        if ret_ty != types.ty_id_unit() {
-            db.type_error(id, "return with no value in function returning a value")
-            ret
-        }
+synth_return :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
+    db.bind_type(db.ensure_slot(id), types.ty_id_never())
+    owner := tbl.rhs(id)
+    if owner == hir.hir_none() { ret }
+    signature := db.get_const_type(owner)
+    if signature == types.ty_id_none() { ret }
+    expected := db.types.func_return(signature)
+    value := tbl.lhs(id)
+    if value != hir.hir_none() {
+        check_value(eng, value, expected)
+    } else if expected != types.ty_id_unit() {
+        db.type_error(id, "return with no value in function returning a value")
     }
 }
 
@@ -326,7 +312,7 @@ unify_call_arg :: fn(eng &Engine, arg_node, expected_ty u32) {
             db.type_error(arg_node, "cannot resolve argument")
         }
     }
-    check_value(db, arg_node, expected_ty)
+    check_value(eng, arg_node, expected_ty)
 }
 
 implicit_receiver :: fn(db &Nexus, callee u32) u32 {
@@ -402,7 +388,7 @@ synth_type_func_call :: fn(
                     arg_slot = unify_ptr.get_slot(arg_node)
                 }
                 if (expected_p_ty != types.ty_id_none()) and (arg_slot != SlotId.none) {
-                    check_value(db, arg_node, expected_p_ty)
+                    check_value(eng, arg_node, expected_p_ty)
                 }
                 if db.is_const(arg_node) {
                     concrete_args.push(types_ptr.alloc_const_arg(eval_const(db, arg_node)))
@@ -755,6 +741,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
     }
     callee_ty := unify_ptr.resolve_type_deep(types_ptr, callee_slot)
     if callee_ty == types.ty_id_none() {
+        if common.defer_context(db, id) { ret }
         callee_ty = db.get_const_type(callee)
     }
     if types_ptr.kind(callee_ty) != types.TyKind.func {

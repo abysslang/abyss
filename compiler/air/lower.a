@@ -697,21 +697,21 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
     db := ctx.db
     table := &db.hir
     match table.kind(node) {
-        lit_bool_true, lit_bool_false, lit_int, lit_float, lit_char, lit_str, lit_cstr {
+        .lit_bool_true, .lit_bool_false, .lit_int, .lit_float, .lit_char, .lit_str, .lit_cstr {
             ret true
         }
-        ident {
+        .ident {
             sym := db.get_hir_symbol(node)
             ret sym != except_sym and ctx.has_local(sym) and
                 not storage.aggregate(db, db.get_node_type(node))
         }
-        struct_init {
+        .struct_init, .tuple_init {
             for item in items(db, table.rhs(node)) {
                 if not quiet(ctx, item, except_sym) { ret false }
             }
             ret true
         }
-        array_init {
+        .array_init {
             for item in items(db, table.lhs(node)) {
                 if not quiet(ctx, item, except_sym) { ret false }
             }
@@ -858,22 +858,22 @@ while_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
 
 binary_op :: fn(kind HirExprKind) Op {
     match kind {
-        binary_add { Op.iadd }
-        binary_sub { Op.sub }
-        binary_mul { Op.mul }
-        binary_div { Op.div }
-        binary_mod { Op.rem }
-        binary_eq_eq { Op.eq }
-        binary_neq { Op.ne }
-        binary_lt { Op.lt }
-        binary_lt_eq { Op.le }
-        binary_gt { Op.gt }
-        binary_gt_eq { Op.ge }
-        binary_bit_and { Op.band }
-        binary_bit_or { Op.bor }
-        binary_bit_xor { Op.bxor }
-        binary_shl { Op.shl }
-        binary_shr { Op.shr }
+        .binary_add { Op.iadd }
+        .binary_sub { Op.sub }
+        .binary_mul { Op.mul }
+        .binary_div { Op.div }
+        .binary_mod { Op.rem }
+        .binary_eq_eq { Op.eq }
+        .binary_neq { Op.ne }
+        .binary_lt { Op.lt }
+        .binary_lt_eq { Op.le }
+        .binary_gt { Op.gt }
+        .binary_gt_eq { Op.ge }
+        .binary_bit_and { Op.band }
+        .binary_bit_or { Op.bor }
+        .binary_bit_xor { Op.bxor }
+        .binary_shl { Op.shl }
+        .binary_shr { Op.shr }
         else { Op.trap }
     }
 }
@@ -947,21 +947,21 @@ record_field :: fn(ctx &Context, address Val, ty, name, node u32) Val {
 addressable :: fn(ctx &Context, node u32) bool {
     db := ctx.db
     match db.hir.kind(node) {
-        ident {
+        .ident {
             sym := db.get_hir_symbol(node)
             ret ctx.find_local(sym) != Val.none or db.global_var(sym) != none()
         }
-        member {
+        .member {
             base := db.hir.lhs(node)
             ret db.global_var(db.get_hir_symbol(node)) != none() or
                 db.types.kind(db.get_node_type(base)) == Kind.ptr or
                 addressable(ctx, base)
         }
-        index {
+        .index {
             base := db.hir.lhs(node)
             ret db.types.kind(db.get_node_type(base)) == Kind.ptr or addressable(ctx, base)
         }
-        unary_deref { ret true }
+        .unary_deref { ret true }
         else { ret false }
     }
 }
@@ -977,7 +977,7 @@ place :: fn(ctx &Context, node u32) Val {
     table := &db.hir
     left := table.lhs(node)
     match table.kind(node) {
-        ident, member {
+        .ident, .member {
             found := find_address(ctx, db.get_hir_symbol(node), node)
             if found != Val.none { ret found }
             if table.kind(node) == k.member {
@@ -993,7 +993,7 @@ place :: fn(ctx &Context, node u32) Val {
             storage.error(db, node, "expression has no AIR address")
             ret Val.none
         }
-        unary_deref {
+        .unary_deref {
             address := expr(ctx, left)
             if not ctx.open() { ret Val.none }
             if db.get_node_type(left) == db.str_type {
@@ -1002,7 +1002,7 @@ place :: fn(ctx &Context, node u32) Val {
             }
             ret address
         }
-        index {
+        .index {
             base := record_base(ctx, left)
             if not ctx.open() { ret Val.none }
             source := db.get_node_type(left)
@@ -1278,10 +1278,6 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     if table.kind(node) == k.member {
         lhs := table.lhs(node)
         lhs_type := db.get_node_type(lhs)
-        if lhs_type == types.ty_id_type() and db.types.kind(ty) == Kind.enum_ {
-            value := db.types.enum_variant_val(ty, table.lhs(table.rhs(node)))
-            ret ctx.out.constant(storage.scalar(db, ty, node), value as u64)
-        }
         if lhs_type != types.ty_id_type() and db.module_receiver(lhs).is_none() {
             address = place(ctx, node)
             if not ctx.open() { ret Val.none }
@@ -1456,20 +1452,20 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
     right := table.rhs(node)
     extra := table.extra(node)
     match kind {
-        empty, binding, struct_, enum_, nominal_tuple, tuple_type { ret Val.none }
-        lit_bool_true, lit_bool_false {
+        .empty, .binding, .struct_, .enum_, .nominal_tuple, .tuple_type { ret Val.none }
+        .lit_bool_true, .lit_bool_false {
             ret ctx.out.constant(Ty.i1, (kind == k.lit_bool_true) as u64)
         }
-        lit_int, lit_char {
+        .lit_int, .lit_char {
             value := if kind == k.lit_int { left as u64 } else { db.get_const_val(node) }
             target := storage.scalar(db, ty, node)
             if target == Ty.f32_ or target == Ty.f64_ { ret number(ctx, target, value as f64) }
             ret ctx.out.constant(target, value)
         }
-        lit_float {
+        .lit_float {
             ret number(ctx, storage.scalar(db, ty, node), parse_float(db.interner.get(left)))
         }
-        lit_str, lit_cstr {
+        .lit_str, .lit_cstr {
             ret literal_text(
                 ctx
                 node
@@ -1477,13 +1473,13 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
                 dest
             )
         }
-        ident, member { ret name_value(ctx, node, ty, dest) }
-        function {
+        .ident, .member { ret name_value(ctx, node, ty, dest) }
+        .function {
             if db.types.func_has_type_param(ty) { ret Val.none }
             ret ctx.out.address(ctx.module.function_address(db.get_hir_symbol(node), node))
         }
-        call { ret call(ctx, node, dest) }
-        block {
+        .call { ret call(ctx, node, dest) }
+        .block {
             xs := items(db, left)
             if xs.len == 0 { ret Val.none }
             last := xs.len - 1
@@ -1495,7 +1491,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             }
             ret expr_into(ctx, xs.get(last), dest)
         }
-        var {
+        .var {
             decl_ty := db.get_node_type(left)
             if decl_ty == types.ty_id_type() or db.types.func_has_type_param(decl_ty) {
                 ret Val.none
@@ -1511,12 +1507,12 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if ctx.open() { ctx.local(left, decl_ty, value) }
             ret Val.none
         }
-        destructure {
+        .destructure {
             value := expr(ctx, extra)
             if ctx.open() { unpack(ctx, left, db.get_node_type(extra), value) }
             ret Val.none
         }
-        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
+        .binary_assign, .binary_assign_add, .binary_assign_sub, .binary_assign_mul, .binary_assign_div, .binary_assign_mod, .binary_assign_bit_and, .binary_assign_bit_or, .binary_assign_bit_xor, .binary_assign_shl, .binary_assign_shr {
             address := place(ctx, left)
             if not ctx.open() { ret Val.none }
             target := db.get_node_type(left)
@@ -1537,17 +1533,17 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ctx.write(target, node, address, value)
             ret ctx.fit(value, ty, node, dest)
         }
-        binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_lt_eq, binary_gt, binary_gt_eq, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {
+        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr {
             ret binary_expr(ctx, node, left, right)
         }
-        binary_and, binary_or { ret logical(ctx, kind, left, right) }
-        unary_neg, unary_not, unary_bit_not {
+        .binary_and, .binary_or { ret logical(ctx, kind, left, right) }
+        .unary_neg, .unary_not, .unary_bit_not {
             value := expr(ctx, left)
             if not ctx.open() { ret Val.none }
             op := if kind == k.unary_neg { Op.neg } else { Op.invert }
             ret ctx.out.unary(op, value)
         }
-        unary_addr_of {
+        .unary_addr_of {
             operand := db.get_node_type(left)
             if storage.aggregate(db, operand) { ret record_base(ctx, left) }
             if addressable(ctx, left) { ret place(ctx, left) }
@@ -1557,12 +1553,12 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ctx.write(operand, node, address, value)
             ret address
         }
-        unary_deref, index {
+        .unary_deref, .index {
             address := place(ctx, node)
             if not ctx.open() { ret Val.none }
             ret ctx.read(ty, node, address, dest)
         }
-        cast {
+        .cast {
             if table.kind(left) == k.lit_int and table.lhs(left) > 2147483647 {
                 target := storage.scalar(db, ty, node)
                 if target == Ty.f32_ or target == Ty.f64_ {
@@ -1593,17 +1589,17 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if storage.aggregate(db, ty) { ret ctx.fit(value, ty, node, dest) }
             ret ctx.out.cast(storage.scalar(db, ty, node), value)
         }
-        k_if { ret conditional(ctx, node, left, right, extra, dest) }
-        k_loop {
+        .k_if { ret conditional(ctx, node, left, right, extra, dest) }
+        .k_loop {
             if table.kind(left) == k.k_for { ret for_loop(ctx, node, left, ty, dest) }
             ret while_loop(ctx, node, left, ty, dest)
         }
-        k_match { ret match_expr(ctx, node, ty, dest) }
-        k_ret { returning(ctx, left), ret Val.none }
-        k_break { send_loop_value(ctx.loop, ctx, left), ret Val.none }
-        k_cont { ctx.out.jump(ctx.loop.head), ret Val.none }
-        struct_init, array_init { ret record_init(ctx, node, ty, dest) }
-        k_cmpt {
+        .k_match { ret match_expr(ctx, node, ty, dest) }
+        .k_ret { returning(ctx, left), ret Val.none }
+        .k_break { send_loop_value(ctx.loop, ctx, left), ret Val.none }
+        .k_cont { ctx.out.jump(ctx.loop.head), ret Val.none }
+        .struct_init, .tuple_init, .array_init { ret record_init(ctx, node, ty, dest) }
+        .k_cmpt {
             if db.has_const_val(node) {
                 bits := db.get_const_val(node)
                 if db.types.kind(ty) == Kind.union_ and db.types.kind(right) != Kind.union_ and
@@ -1627,11 +1623,11 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             storage.error(db, node, "comptime expression has no evaluated value")
             ret Val.none
         }
-        splice {
+        .splice {
             if right == 1 { ret call(ctx, extra, dest) }
             ret expr_into(ctx, extra, dest)
         }
-        builtin_call { ret builtin(ctx, node, ty, dest) }
+        .builtin_call { ret builtin(ctx, node, ty, dest) }
         else { storage.error(db, node, hir.hir_kind_name(kind)), ret Val.none }
     }
     Val.none
@@ -1738,37 +1734,37 @@ mark_addressed :: fn(ctx &Context, node u32) {
     right := table.rhs(node)
     extra := table.extra(node)
     match kind {
-        unary_addr_of {
+        .unary_addr_of {
             mark_place_sym(ctx, left)
             mark_addressed(ctx, left)
         }
-        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
+        .binary_assign, .binary_assign_add, .binary_assign_sub, .binary_assign_mul, .binary_assign_div, .binary_assign_mod, .binary_assign_bit_and, .binary_assign_bit_or, .binary_assign_bit_xor, .binary_assign_shl, .binary_assign_shr {
             mark_place_sym(ctx, left)
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
         }
-        call {
+        .call {
             mark_addressed(ctx, left)
             for arg in items(db, db.call_args(node)) { mark_addressed(ctx, arg) }
         }
-        block {
+        .block {
             for item in items(db, left) { mark_addressed(ctx, item) }
         }
-        struct_init {
+        .struct_init, .tuple_init {
             for item in items(db, right) { mark_addressed(ctx, item) }
         }
-        array_init {
+        .array_init {
             for item in items(db, left) { mark_addressed(ctx, item) }
         }
-        builtin_call {
+        .builtin_call {
             for item in items(db, right) { mark_addressed(ctx, item) }
         }
-        k_if {
+        .k_if {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
             mark_addressed(ctx, extra)
         }
-        k_loop {
+        .k_loop {
             if table.kind(left) == k.k_for {
                 for iter in items(db, table.rhs(left)) {
                     if table.kind(iter) == k.for_iter {
@@ -1784,18 +1780,21 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, right)
             mark_addressed(ctx, extra)
         }
-        k_match {
+        .k_match {
             mark_addressed(ctx, left)
-            for arm in items(db, right) { mark_addressed(ctx, table.rhs(arm)) }
+            for arm in items(db, right) {
+                for pattern in items(db, table.lhs(arm)) { mark_addressed(ctx, pattern) }
+                mark_addressed(ctx, table.rhs(arm))
+            }
         }
-        var, destructure, splice {
+        .var, .destructure, .splice {
             mark_addressed(ctx, extra)
         }
-        binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_eq_eq, binary_neq, binary_lt, binary_lt_eq, binary_gt, binary_gt_eq, binary_and, binary_or, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr, index {
+        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_or, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .index {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
         }
-        member, unary_neg, unary_not, unary_bit_not, unary_deref, cast, k_ret, k_break {
+        .member, .unary_neg, .unary_not, .unary_bit_not, .unary_deref, .cast, .k_ret, .k_break {
             mark_addressed(ctx, left)
         }
         else {}
@@ -2088,16 +2087,116 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     finish_loop(&exit, ctx, fallback, true)
 }
 
+match_value :: fn(ctx &Context, node, ty u32) Val {
+    if ty == types.ty_id_type() {
+        ret ctx.out.constant(Ty.u32_, ctx.db.get_const_type(node) as u64)
+    }
+    expr(ctx, node)
+}
+
+compare_fields :: fn(ctx &Context, node, ty u32, a, b Val, fail Block) {
+    db := ctx.db
+    if ty == types.ty_id_unit() { ret }
+    if not storage.aggregate(db, ty) {
+        scalar := storage.scalar(db, ty, node)
+        compare_scalar(ctx, ctx.out.load(scalar, a), ctx.out.load(scalar, b), fail)
+        ret
+    }
+    kind := db.types.kind(ty)
+    if ty == db.str_type or kind == Kind.array {
+        length := Val.none
+        elem := types.ty_id_none()
+        if ty == db.str_type {
+            len := ctx.module.sym_len_name
+            ptr := ctx.module.sym_ptr_name
+            length = ctx.out.load(Ty.u64_, record_field(ctx, a, ty, len, node))
+            compare_scalar(
+                ctx
+                length
+                ctx.out.load(Ty.u64_, record_field(ctx, b, ty, len, node))
+                fail
+            )
+            a = ctx.out.load(Ty.ptr, record_field(ctx, a, ty, ptr, node))
+            b = ctx.out.load(Ty.ptr, record_field(ctx, b, ty, ptr, node))
+            elem = db.types.alloc_uint(8)
+        } else {
+            length = ctx.out.constant(Ty.u64_, db.types.get_array_len(ty) as u64)
+            elem = db.types.get_array_type(ty)
+        }
+        head := ctx.out.block_with_param(Ty.u64_)
+        body := ctx.out.block()
+        end := ctx.out.block()
+        jump_to(ctx, head, Ty.u64_, ctx.out.constant(Ty.u64_, 0))
+        ctx.out.begin(head)
+        idx := ctx.out.parameter(head, 0)
+        ctx.out.branch(ctx.out.binary(Op.eq, idx, length), end, body)
+        ctx.out.begin(body)
+        compare_fields(
+            ctx
+            node
+            elem
+            ctx.element(a, idx, elem, node)
+            ctx.element(b, idx, elem, node)
+            fail
+        )
+        jump_to(ctx, head, Ty.u64_, ctx.out.binary(Op.iadd, idx, ctx.out.constant(Ty.u64_, 1)))
+        ctx.out.begin(end)
+        ret
+    }
+    if kind == Kind.union_ {
+        tag := ctx.out.load(Ty.u32_, a)
+        compare_scalar(ctx, tag, ctx.out.load(Ty.u32_, b), fail)
+        end := ctx.out.block()
+        index: u64 = 0
+        for member in db.types.union_members(ty) {
+            body := ctx.out.block()
+            next := ctx.out.block()
+            ctx.out.branch(ctx.out.binary(Op.eq, tag, ctx.out.constant(Ty.u32_, index)), body, next)
+            ctx.out.begin(body)
+            compare_fields(
+                ctx
+                node
+                member
+                ctx.union_payload(a, ty, node)
+                ctx.union_payload(b, ty, node)
+                fail
+            )
+            ctx.out.jump(end)
+            ctx.out.begin(next)
+            index = index + 1
+        }
+        ctx.out.jump(fail)
+        ctx.out.begin(end)
+        ret
+    }
+    for field in db.types.get_struct_fields(ty).chunks(2) {
+        name := field.get(0)
+        compare_fields(
+            ctx
+            node
+            field.get(1)
+            record_field(ctx, a, ty, name, node)
+            record_field(ctx, b, ty, name, node)
+            fail
+        )
+    }
+}
+
+compare_scalar :: fn(ctx &Context, a, b Val, fail Block) {
+    next := ctx.out.block()
+    ctx.out.branch(ctx.out.binary(Op.eq, a, b), next, fail)
+    ctx.out.begin(next)
+}
+
 match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
     source := table.lhs(node)
-    value := expr(ctx, source)
-    if not ctx.open() { ret Val.none }
     ty := db.get_node_type(source)
+    value := match_value(ctx, source, ty)
+    if not ctx.open() { ret Val.none }
     union := db.types.kind(ty) == Kind.union_
     tag := if union { ctx.out.load(Ty.u32_, value) } else { value }
-    tag_ty := ctx.out.value_type(tag)
     is_agg := result_ty != types.ty_id_none() and storage.aggregate(db, result_ty)
     agg_dest := if is_agg {
         if dest != Val.none { dest } else { ctx.slot(result_ty, node) }
@@ -2109,62 +2208,55 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     incoming := false
     for arm in items(db, table.rhs(node)) {
         patterns := items(db, table.lhs(arm))
+        resume := ctx.out.current
         if patterns.len != 0 {
             pass := ctx.out.block()
             for pattern in patterns {
-                index := if union {
-                    db.types.union_member_index(ty, db.get_const_type(pattern))
-                } else {
-                    name := if table.kind(pattern) == k.member {
-                        table.lhs(table.rhs(pattern))
-                    } else { table.lhs(pattern) }
-                    db.types.enum_variant_val(ty, name)
-                }
                 next := ctx.out.block()
-                test := ctx.out.binary(Op.eq, tag, ctx.out.constant(tag_ty, index as u64))
-                ctx.out.branch(test, pass, next)
+                other := if union {
+                    index := db.types.union_member_index(ty, db.get_const_type(pattern))
+                    ctx.out.constant(Ty.u32_, index as u64)
+                } else {
+                    match_value(ctx, pattern, ty)
+                }
+                if not ctx.open() { ret Val.none }
+                if not union and storage.aggregate(db, ty) {
+                    compare_fields(ctx, pattern, ty, value, other, next)
+                    ctx.out.jump(pass)
+                } else if ty == types.ty_id_unit() {
+                    ctx.out.jump(pass)
+                } else {
+                    test := ctx.out.binary(Op.eq, tag, ctx.out.cast(ctx.out.value_type(tag), other))
+                    ctx.out.branch(test, pass, next)
+                }
                 ctx.out.begin(next)
             }
-            resume := ctx.out.current
+            resume = ctx.out.current
             ctx.out.suspend()
             ctx.out.begin(pass)
-            binder := table.extra(arm)
-            if binder != none() and table.extra(node) != none() and
-                table.kind(table.extra(node)) == k.match_binding {
-                item_ty := db.get_node_type(binder)
-                if union and storage.aggregate(db, item_ty) {
-                    slot := ctx.slot(item_ty, binder)
-                    ctx.copy(item_ty, binder, slot, ctx.union_payload(value, ty, node))
-                    ctx.bind_local(db.get_hir_symbol(binder), slot)
-                } else {
-                    item := if union {
-                        ctx.read(item_ty, binder, ctx.union_payload(value, ty, node), Val.none)
-                    } else {
-                        value
-                    }
-                    ctx.local(binder, item_ty, item)
-                }
-            }
-            item := expr_into(ctx, table.rhs(arm), agg_dest)
-            if ctx.open() {
-                incoming = true
-                if is_agg and item != agg_dest and item != Val.none {
-                    ctx.copy(result_ty, node, agg_dest, item)
-                }
-            }
-            jump_to(ctx, end, result, item)
-            ctx.out.begin(resume)
-        } else {
-            item := expr_into(ctx, table.rhs(arm), agg_dest)
-            if ctx.open() {
-                incoming = true
-                if is_agg and item != agg_dest and item != Val.none {
-                    ctx.copy(result_ty, node, agg_dest, item)
-                }
-            }
-            jump_to(ctx, end, result, item)
-            break
         }
+        binder := table.extra(arm)
+        if binder != none() {
+            item_ty := db.get_node_type(binder)
+            item := value
+            if union and patterns.len != 0 {
+                item = ctx.union_payload(value, ty, node)
+                if not storage.aggregate(db, item_ty) {
+                    item = ctx.read(item_ty, binder, item, Val.none)
+                }
+            }
+            ctx.local(binder, item_ty, item)
+        }
+        item := expr_into(ctx, table.rhs(arm), agg_dest)
+        if ctx.open() {
+            incoming = true
+            if is_agg and item != agg_dest and item != Val.none {
+                ctx.copy(result_ty, node, agg_dest, item)
+            }
+        }
+        jump_to(ctx, end, result, item)
+        if patterns.len == 0 { break }
+        ctx.out.begin(resume)
     }
     if ctx.open() { ctx.out.trap() }
     output := open_join(ctx, end, result)

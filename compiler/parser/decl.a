@@ -101,7 +101,7 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
         }
         val = parse_expr(p, 0)
     } else {
-        ty = parse_expr(p, Precedence.above_var_def as u8)
+        ty = parser.parse_type(p, null())
         if ty == hir.hir_none() {
             p.error("expected a type after ':'")
         }
@@ -149,7 +149,7 @@ reject_ellipsis :: fn(p &Parser) {
 
 type_start :: fn(kind Token) bool {
     match kind {
-        ident, o_paren, amp, star, o_bracket, at, kw_struct, kw_enum, hash, kw_cmpt, kw_if, kw_match {
+        .ident, .o_paren, .amp, .star, .o_bracket, .at, .kw_struct, .kw_enum, .hash, .kw_cmpt, .kw_if, .kw_match {
             true
         }
         else { false }
@@ -172,7 +172,7 @@ parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
         if not type_start(p.peek()) or p.at_line_break() {
             p.error("expected a type after parameter name")
         }
-        ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
+        ty := parser.parse_type(p, captures)
         for name in names.as_slice() {
             arg := push_arg(p, name, ty)
             if comptime { p.hir.set_extra(arg, 1) }
@@ -192,7 +192,7 @@ parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
 parse_type_params :: fn(p &Parser, args, captures &Vec(u32)) {
     while p.peek() != Token.c_paren and not p.is_eof() {
         reject_ellipsis(p)
-        ty := parse_pattern(p, Precedence.above_var_def as u8, captures)
+        ty := parser.parse_type(p, captures)
         args.push(push_arg(p, hir.hir_none(), ty))
         p.separator(
             Token.c_paren
@@ -212,7 +212,7 @@ finish_signature :: fn(
     ret_ty := hir.hir_none()
     end := p.previous_span()
     if type_start(p.peek()) and not p.at_line_break() {
-        ret_ty = parse_pattern(p, Precedence.above_var_def as u8, captures)
+        ret_ty = parser.parse_type(p, captures)
         end = parse_common.span_of_hir(p, ret_ty)
         if captures != null() and captures.len != 0 and
             p.hir.kind(ret_ty) == hir.hir_kind.splice and
@@ -451,9 +451,9 @@ parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool, captures &
     }
     if not p.consume(t.c_paren) { p.error("expected ')' after tuple elements") }
     list := parse_common.add_list(p, &values)
-    node := if kind == hir.hir_kind.struct_init {
+    node := if kind == hir.hir_kind.tuple_init {
         fields := tuple_fields(p, values.as_slice())
-        p.hir.push(kind, fields, list, 1)
+        p.hir.push(kind, fields, list, hir.hir_none())
     } else {
         p.hir.push(kind, list, hir.hir_none(), hir.hir_none())
     }
@@ -566,7 +566,7 @@ parse_call :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
 
 parse_type_splice :: fn(cursor &Parser, owner u32, symbol SymbolId) u32 {
     start := cursor.span()
-    body := parser.parse_splice_operand(cursor, 0, "expected ')' after macro expression")
+    body := parser.parse_splice_operand(cursor, 0, true, "expected ')' after macro expression")
     node := cursor.hir.push(hir.hir_kind.splice, body, owner, hir.hir_none())
     cursor.capture_splice_scope(node)
     parse_common.set_span(cursor, node, span_merge(start, cursor.previous_span()))
@@ -629,7 +629,7 @@ parse_struct :: fn(p &Parser) u32 {
         if p.peek() == t.colon {
             p.error("struct fields use 'name Type' without ':'")
         }
-        ty := parse_expr(p, Precedence.above_var_def as u8)
+        ty := parser.parse_type(p, null())
         if ty == hir.hir_none() {
             p.error("expected a field type")
         }
@@ -688,15 +688,19 @@ parse_struct :: fn(p &Parser) u32 {
 parse_struct_init :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
-    sp_start := p.span()
+    sp_start := p.previous_span()
     p.bump()
-    p.consume(t.o_brace)
 
     fields := Vec(u32).new()
     values := Vec(u32).new()
 
     while p.peek() != t.c_brace and not p.is_eof() {
         f := parse_ident(p)
+        for previous in fields {
+            if p.hir.lhs(previous) == p.hir.lhs(f) {
+                p.error_at("duplicate field name", p.db.get_hir_span(f))
+            }
+        }
         if not p.consume(t.colon) {
             p.error("expected 'name: value' in struct literal")
         }
@@ -790,7 +794,7 @@ parse_enum :: fn(p &Parser) u32 {
 
     backing_ty := hir.hir_none()
     if p.peek() != t.o_brace {
-        backing_ty = parse_expr(p, Precedence.above_var_def as u8)
+        backing_ty = parser.parse_type(p, null())
     }
     if not p.consume(t.o_brace) {
         p.error("expected '{' after enum")

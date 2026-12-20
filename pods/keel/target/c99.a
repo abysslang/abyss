@@ -46,10 +46,10 @@ unsigned_word :: fn(ty Ty) Str {
 
 width :: fn(ty Ty) u32 {
     match ty {
-        i8_, u8_ { 8 as u32 }
-        i16_, u16_ { 16 as u32 }
-        i32_, u32_ { 32 as u32 }
-        i64_, u64_ { 64 as u32 }
+        .i8_, .u8_ { 8 as u32 }
+        .i16_, .u16_ { 16 as u32 }
+        .i32_, .u32_ { 32 as u32 }
+        .i64_, .u64_ { 64 as u32 }
         else { 128 as u32 }
     }
 }
@@ -145,9 +145,9 @@ foreign_name :: fn(out &String(Arena), air &program.Program, symbol Symbol) {
 abi_name :: fn(out &String(Arena), air &program.Program, key u32) {
     ty := air.abi_type(key)
     match ty.kind {
-        scalar { out.push_str(type_name(ty.scalar)) }
-        pointer { abi_name(out, air, ty.inner), out.push_char('*') }
-        header { out.push_str(ty.name) }
+        .scalar { out.push_str(type_name(ty.scalar)) }
+        .pointer { abi_name(out, air, ty.inner), out.push_char('*') }
+        .header { out.push_str(ty.name) }
         else {
             put_str_u32(out, "kt_", key)
             ret
@@ -183,14 +183,14 @@ abi_types_impl :: fn(out &String(Arena), air &program.Program) {
     for key in air.abi_order.iter() {
         ty := air.abi_type(key)
         match ty.kind {
-            function {
+            .function {
                 out.push_str("typedef ")
                 abi_name(out, air, ty.inner)
                 out.append(" (*kt_").append_u32(key).push_str(")(")
                 abi_params(out, air, ty, false)
                 out.push_str(");\n")
             }
-            record, union_, array {
+            .record, .union_, .array {
                 out.append("struct kt_").append_u32(key).push_str(" { ")
                 if ty.kind == abi.Kind.array {
                     abi_name(out, air, ty.inner)
@@ -549,14 +549,14 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
     }
 
     match op {
-        select {
+        .select {
             assignment(out, result)
             put_v(out, lhs)
             put_str_u32(out, " ? v", rhs)
             put_str_u32(out, " : v", body.operand(inst, 2) as u32)
             out.push_str(";\n")
         }
-        rol {
+        .rol {
             assignment(out, result)
             put_v(out, lhs)
             put_str_u32(out, " << ", arg1)
@@ -564,7 +564,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             put_str_u32(out, " >> ", width(ty) - arg1)
             out.push_str(";\n")
         }
-        neg {
+        .neg {
             if integer(ty) {
                 put_v(out, value)
                 out.push_str(" = (")
@@ -579,7 +579,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
                 out.push_str(";\n")
             }
         }
-        invert {
+        .invert {
             sign := if ty == Ty.i1 { "!" } else { "~" }
             put_v(out, value)
             out.push_str(" = ")
@@ -587,7 +587,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             put_v(out, lhs)
             out.push_str(";\n")
         }
-        cast {
+        .cast {
             if ty == Ty.ptr {
                 put_v(out, value)
                 put_str_u32(out, " = (void *)(uintptr_t)v", lhs)
@@ -606,7 +606,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
                 out.push_str(";\n")
             }
         }
-        constant {
+        .constant {
             bits := (arg1 as u64 << 32) | arg0 as u64
             put_v(out, value)
             if ty == Ty.f32_ {
@@ -628,7 +628,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
                 out.push_str("ULL;\n")
             }
         }
-        stack {
+        .stack {
             if arg2 == 0 {
                 size := if arg0 == 0 { 1 as u32 } else { arg0 }
                 put_str_u32(out, "uint8_t stack_", value)
@@ -644,7 +644,7 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             put_str_u32(out, " = &stack_", value)
             out.push_str(";\n")
         }
-        address {
+        .address {
             put_v(out, value)
             out.push_str(" = (void *)&")
             symbol := arg0 as Symbol
@@ -653,26 +653,26 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             }
             out.push_str(";\n")
         }
-        offset {
+        .offset {
             put_v(out, value)
             put_str_u32(out, " = (void *)((uintptr_t)v", lhs)
             put_str_u32(out, " + (uintptr_t)v", rhs)
             put_str_u32(out, " * ", arg2)
             out.push_str("U);\n")
         }
-        load {
+        .load {
             put_str_u32(out, "keel_scalar(&v", value)
             put_str_u32(out, ", v", lhs)
             put_str_u32(out, ", sizeof(v", value)
             out.push_str("));\n")
         }
-        store {
+        .store {
             put_str_u32(out, "keel_scalar(v", lhs)
             put_str_u32(out, ", &v", rhs)
             put_str_u32(out, ", sizeof(v", rhs)
             out.push_str("));\n")
         }
-        copy {
+        .copy {
             if arg2 != 0 {
                 put_str_u32(out, "keel_copy(v", lhs)
                 put_str_u32(out, ", v", rhs)
@@ -680,13 +680,13 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
                 out.push_str("U);\n")
             }
         }
-        copy_bytes {
+        .copy_bytes {
             put_str_u32(out, "keel_copy(v", lhs)
             put_str_u32(out, ", v", rhs)
             put_str_u32(out, ", v", body.operand(inst, 2) as u32)
             out.push_str(");\n")
         }
-        zero {
+        .zero {
             if arg2 != 0 {
                 put_str_u32(out, "keel_zero(v", lhs).push_str(", sizeof(")
                 abi_name(out, air, arg1)
@@ -695,13 +695,13 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
                 put_str_u32(put_str_u32(out, "keel_zero(v", lhs), ", ", arg1).push_str("U);\n")
             }
         }
-        abi_size {
+        .abi_size {
             assignment(out, result)
             out.push_str("sizeof(")
             abi_name(out, air, arg0)
             out.push_str(");\n")
         }
-        abi_field {
+        .abi_field {
             assignment(out, result)
             out.push_str("offsetof(")
             abi_name(out, air, arg0)
@@ -715,13 +715,13 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             }
             out.push_str(");\n")
         }
-        c_value {
+        .c_value {
             assignment(out, result)
             out.append("(").append(type_name(ty)).append(")(").append(
                 air.names.get(arg1 as u64)
             ).push_str(");\n")
         }
-        call, call_indirect {
+        .call, .call_indirect {
             symbol := if op == Op.call { arg0 as Symbol } else { Symbol.none }
             if symbol == Symbol.none and arg0 != 0 {
                 abi_call(out, air, body, inst, symbol, arg0)
@@ -756,24 +756,24 @@ instruction :: fn(out &String(Arena), air &program.Program, body &ir.Function, i
             }
             out.push_str(");\n")
         }
-        jump {
+        .jump {
             out.push_str("{\n")
             edge(out, body, body.successor(inst, 0))
             out.push_str("}\n")
         }
-        branch {
+        .branch {
             put_str_u32(out, "if (v", lhs).push_str(") {\n")
             edge(out, body, body.successor(inst, 0))
             out.push_str("} else {\n")
             edge(out, body, body.successor(inst, 1))
             out.push_str("}\n")
         }
-        ret_ {
+        .ret_ {
             if first == id.Val.none { out.push_str("return;\n") } else {
                 put_str_u32(out, "return v", lhs).push_str(";\n")
             }
         }
-        trap { out.push_str("__builtin_trap();\n") }
+        .trap { out.push_str("__builtin_trap();\n") }
         else {}
     }
 }
@@ -876,7 +876,7 @@ static void keel_zero(void *dest, size_t n) {
         index = index + 1
         symbol := index as Symbol
         match decl.kind {
-            function, external {
+            .function, .external {
                 if decl.kind == program.Kind.function {
                     signature(&out, air, symbol)
                     out.push_str(";\n")
@@ -910,7 +910,7 @@ static void keel_zero(void *dest, size_t n) {
                 }
                 out.push_str(";\n")
             }
-            global {
+            .global {
                 if decl.layout != 0 {
                     out.push_str("static ")
                     abi_name(&out, air, decl.layout)
@@ -922,7 +922,7 @@ static void keel_zero(void *dest, size_t n) {
                     ).append("] __attribute__((aligned(").append_u32(decl.align).push_str(")));\n")
                 }
             }
-            data {
+            .data {
                 put_str_u32(&out, "static const uint8_t k_", index).push_str("[] = \"")
                 out.reserve(out.len + decl.bytes.len * 4 + 4)
                 dst := out.ptr + out.len

@@ -29,7 +29,7 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
     tbl := &db.hir
     kind := tbl.kind(id)
     match kind {
-        ident, member {
+        .ident, .member {
             sym := db.get_hir_symbol(id)
             if db.global_var(sym) != hir.hir_none() {
                 ret false
@@ -44,14 +44,16 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
             }
             ret db.is_const(id)
         }
-        function {
+        .function {
             ret tbl.extra(id) != hir.hir_none() or db.is_extern_fn(id)
         }
-        unary_addr_of {
+        .unary_addr_of {
             ret static_address(db, tbl.lhs(id))
         }
-        block, array_init, struct_init {
-            list := if kind == hir.hir_kind.struct_init { tbl.rhs(id) } else { tbl.lhs(id) }
+        .block, .array_init, .struct_init, .tuple_init {
+            list := if kind == hir.hir_kind.block or kind == hir.hir_kind.array_init {
+                tbl.lhs(id)
+            } else { tbl.rhs(id) }
             if list != hir.hir_none() {
                 for item in db.get_list(list) {
                     if not global_initializer_is_const(db, item) {
@@ -61,10 +63,10 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
             }
             ret true
         }
-        binding, splice {
+        .binding, .splice {
             ret global_initializer_is_const(db, tbl.extra(id))
         }
-        k_if {
+        .k_if {
             cond := tbl.lhs(id)
             if not global_initializer_is_const(db, cond) {
                 ret false
@@ -72,16 +74,16 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
             chosen := if eval_const(db, cond) != 0 { tbl.rhs(id) } else { tbl.extra(id) }
             ret global_initializer_is_const(db, chosen)
         }
-        index {
+        .index {
             lhs := tbl.lhs(id)
             ret db.types.kind(db.get_node_type(lhs)) == type_defs.TyKind.array and
                 global_initializer_is_const(db, lhs) and
                 global_initializer_is_const(db, tbl.rhs(id))
         }
-        cast, unary_neg, unary_not, unary_bit_not {
+        .cast, .unary_neg, .unary_not, .unary_bit_not {
             ret global_initializer_is_const(db, tbl.lhs(id))
         }
-        binary_div, binary_mod {
+        .binary_div, .binary_mod {
             left := tbl.lhs(id)
             right := tbl.rhs(id)
             if not global_initializer_is_const(db, left) or
@@ -95,7 +97,7 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
             }
             ret true
         }
-        binary_add, binary_sub, binary_mul, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr, binary_eq_eq, binary_neq, binary_lt, binary_lt_eq, binary_gt, binary_gt_eq, binary_and, binary_or {
+        .binary_add, .binary_sub, .binary_mul, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_or {
             ret global_initializer_is_const(db, tbl.lhs(id)) and
                 global_initializer_is_const(db, tbl.rhs(id))
         }
@@ -108,13 +110,13 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
 default_global_type :: fn(db &Nexus, ty u32) u32 {
     types := &db.types
     match types.kind(ty) {
-        untyped_int { ret types.alloc_int(32) }
-        untyped_float { ret types.alloc_float(64) }
-        array {
+        .untyped_int { ret types.alloc_int(32) }
+        .untyped_float { ret types.alloc_float(64) }
+        .array {
             elem := default_global_type(db, types.get_array_type(ty))
             ret types.alloc_array(elem, types.get_array_len(ty))
         }
-        struct_ {
+        .struct_ {
             fields := Vec(u32).new()
             count := types.get_struct_fields(ty).len
             i: u64 = 0

@@ -47,8 +47,8 @@ dependent :: fn(db &Nexus, cache &Vec(u8), ty u32) bool {
     result := storage.native(db, ty) != storage.hir_none()
     if not result {
         match table.kind(ty) {
-            array { result = dependent(db, cache, table.get_array_type(ty)), {} }
-            union_ {
+            .array { result = dependent(db, cache, table.get_array_type(ty)), {} }
+            .union_ {
                 for item in table.union_members(ty) {
                     if dependent(db, cache, item) { result = true, break }
                 }
@@ -90,19 +90,19 @@ lower :: fn(
         value.header = db.extern_header(native)
     } else {
         match table.kind(ty) {
-            ptr {
+            .ptr {
                 value.kind = abi.Kind.pointer
                 value.inner = lower(db, air, cache, scratch, table.payload(ty), node, interpreted)
                 {}
             }
-            struct_, nominal {
+            .struct_, .nominal {
                 value.kind = abi.Kind.record
                 for pair in table.get_struct_fields(ty).chunks(2) {
                     child := lower(db, air, cache, scratch, pair.get(1), node, interpreted)
                     scratch.push(.{ ty: child, name: Str.empty() })
                 }
             }
-            union_ {
+            .union_ {
                 value.kind = abi.Kind.union_
                 for item in table.union_members(ty) {
                     scratch.push(
@@ -113,7 +113,7 @@ lower :: fn(
                     )
                 }
             }
-            array {
+            .array {
                 value.kind = abi.Kind.array
                 value.inner = lower(
                     db
@@ -127,7 +127,7 @@ lower :: fn(
                 value.count = table.get_array_len(ty)
                 {}
             }
-            func {
+            .func {
                 value.kind = abi.Kind.function
                 value.inner = lower(
                     db

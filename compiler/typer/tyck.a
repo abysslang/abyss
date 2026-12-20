@@ -16,7 +16,8 @@ Parser :: @import("compiler/parser/core").Parser
 parse_expr :: @import("compiler/parser/parser").parse_expr
 token :: @import("compiler/token")
 type_defs :: @import("compiler/types")
-unescape_splice_str :: @import("./common").unescape_splice_str
+common :: @import("./common")
+unescape_splice_str :: common.unescape_splice_str
 control :: @import("./control")
 decl :: @import("./decl")
 expr :: @import("./expr")
@@ -39,126 +40,55 @@ synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
     db.type_error_origin = id
     tbl := &db.hir
     match kind {
-        lit_int {
-            expr.synth_lit_int(db, tbl, id)
+        .lit_int { expr.synth_lit_int(db, tbl, id) }
+        .ident { vars.synth_ident(eng, id) }
+        .var, .binding { vars.synth_var_or_binding(eng, id) }
+        .destructure { vars.synth_destructure(eng, id) }
+        .arg { vars.synth_arg(db, tbl, id) }
+        .function, .function_type { functions.synth_func(eng, id) }
+        .k_ret { functions.synth_return(eng, tbl, id) }
+        .call { functions.synth_call(eng, id) }
+        .builtin_call { expr.synth_builtin_call(eng, id) }
+        .block { control.synth_block(eng, tbl, id) }
+        .binary_assign, .binary_assign_add, .binary_assign_sub, .binary_assign_mul, .binary_assign_div, .binary_assign_mod, .binary_assign_bit_and, .binary_assign_bit_or, .binary_assign_bit_xor, .binary_assign_shl, .binary_assign_shr {
+            expr.synth_assign(eng, tbl, id, kind)
         }
-        ident {
-            vars.synth_ident(eng, id)
-        }
-        var, binding {
-            vars.synth_var_or_binding(eng, id)
-        }
-        destructure {
-            vars.synth_destructure(eng, id)
-        }
-        arg {
-            vars.synth_arg(db, tbl, id)
-        }
-        function, function_type {
-            functions.synth_func(eng, id)
-        }
-        k_ret {
-            functions.synth_return(db, tbl, id)
-        }
-        call {
-            functions.synth_call(eng, id)
-        }
-        builtin_call {
-            expr.synth_builtin_call(eng, id)
-        }
-        block {
-            control.synth_block(db, tbl, id)
-        }
-        binary_assign, binary_assign_add, binary_assign_sub, binary_assign_mul, binary_assign_div, binary_assign_mod, binary_assign_bit_and, binary_assign_bit_or, binary_assign_bit_xor, binary_assign_shl, binary_assign_shr {
-            expr.synth_assign(db, tbl, id, kind)
-        }
-        lit_float {
-            expr.synth_lit_float(db, tbl, id)
-        }
-        lit_bool_true, lit_bool_false {
-            expr.synth_lit_bool(db, tbl, id)
-        }
-        lit_str {
-            expr.synth_lit_str(eng, id)
-        }
-        lit_char {
-            expr.synth_lit_char(db, tbl, id)
-        }
-        lit_cstr {
-            expr.synth_lit_cstr(db, tbl, id)
-        }
-        unary_neg, unary_bit_not {
-            expr.synth_unary_num(db, tbl, id)
-        }
-        unary_not {
-            expr.synth_unary_not(db, tbl, id)
-        }
-        unary_addr_of {
-            expr.synth_unary_addr_of(db, tbl, id)
-        }
-        unary_deref {
-            expr.synth_unary_deref(db, tbl, id)
-        }
-        k_break, k_cont {
-            db.bind_type(db.ensure_slot(id), type_defs.ty_id_never())
-        }
-        k_if {
-            control.synth_if(db, tbl, id)
-        }
-        k_while {
-            control.synth_while(db, tbl, id)
-        }
-        k_for {
-            control.synth_for(eng, id)
-        }
-        k_loop {
-            control.synth_loop(db, id)
-        }
-        k_match {
-            control.synth_match(eng, id)
-        }
-        cast {
-            expr.synth_cast(eng, id)
-        }
-        struct_ {
-            decl.synth_struct(eng, id)
-        }
-        tuple_type, nominal_tuple {
-            decl.synth_tuple(eng, id)
-        }
-        struct_init {
-            decl.synth_struct_init(db, tbl, id)
-        }
-        enum_ {
-            decl.synth_enum(eng, id)
-        }
-        member {
-            decl.synth_member(eng, id)
-        }
-        binary_and, binary_or {
-            expr.synth_logic_and_or(db, tbl, id)
-        }
-        binary_add, binary_sub, binary_mul, binary_div, binary_mod, binary_bit_and, binary_bit_or, binary_bit_xor, binary_shl, binary_shr {
+        .lit_float { expr.synth_lit_float(db, tbl, id) }
+        .lit_bool_true, .lit_bool_false { expr.synth_lit_bool(db, tbl, id) }
+        .lit_str { expr.synth_lit_str(eng, id) }
+        .lit_char { expr.synth_lit_char(db, tbl, id) }
+        .lit_cstr { expr.synth_lit_cstr(db, tbl, id) }
+        .unary_neg, .unary_bit_not { expr.synth_unary_num(db, tbl, id) }
+        .unary_not { expr.synth_unary_not(db, tbl, id) }
+        .unary_addr_of { expr.synth_unary_addr_of(db, tbl, id) }
+        .unary_deref { expr.synth_unary_deref(db, tbl, id) }
+        .k_break, .k_cont { db.bind_type(db.ensure_slot(id), type_defs.ty_id_never()) }
+        .k_if { control.synth_if(eng, tbl, id) }
+        .k_while { control.synth_while(eng, tbl, id) }
+        .k_for { control.synth_for(eng, id) }
+        .k_loop { control.synth_loop(eng, id) }
+        .k_match { control.synth_match(eng, id) }
+        .cast { expr.synth_cast(eng, id) }
+        .struct_ { decl.synth_struct(eng, id) }
+        .tuple_type, .nominal_tuple { decl.synth_tuple(eng, id) }
+        .struct_init, .tuple_init, .array_init { decl.synth_literal(eng, id) }
+        .match_binding { control.synth_match_binding(eng, id) }
+        .enum_ { decl.synth_enum(eng, id) }
+        .member { decl.synth_member(eng, id) }
+        .binary_and, .binary_or { expr.synth_logic_and_or(eng, tbl, id) }
+        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr {
             expr.synth_binary(db, tbl, id, kind, false)
         }
-        binary_eq_eq, binary_neq, binary_lt, binary_lt_eq, binary_gt, binary_gt_eq {
-            expr.synth_binary_comp(db, tbl, id)
+        .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq {
+            expr.synth_binary_comp(eng, tbl, id)
         }
-        k_cmpt {
-            synth_cmpt(eng, id)
+        .k_cmpt { synth_cmpt(eng, id) }
+        .splice { synth_splice(eng, id) }
+        .context {
+            eng.pending.push(db.ensure_slot(id))
         }
-        splice {
-            synth_splice(eng, id)
-        }
-        array_init {
-            expr.synth_array_init(eng, id)
-        }
-        index {
-            expr.synth_index(eng, id)
-        }
-        array {
-            expr.synth_array_type(eng, id)
-        }
+        .index { expr.synth_index(eng, id) }
+        .array { expr.synth_array_type(eng, id) }
         else {}
     }
 }
@@ -328,7 +258,7 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     }
     tbl.set_extra(id, parsed_node)
     db.set_expansion_loc(node_start, node_end, id)
-    type_check(eng, node_start, node_end)
+    synth_range(eng, node_start, node_end)
     if db.type_failed { ret }
     parsed_slot := unify_ptr.get_slot(parsed_node)
     if parsed_slot != SlotId.none {
@@ -351,49 +281,6 @@ synth_splice_impl :: fn(eng &Engine, id u32) {
     }
 }
 
-clear_cmpt_mismatches :: fn(db &Nexus, tbl &hir.HirTable, node u32) {
-    if node == hir.hir_none() or db.type_failed { ret }
-    kind := tbl.kind(node)
-    if kind == hir.hir_kind.k_loop {
-        site := db.take_loop_mismatch(node)
-        if site != id_none() {
-            db.type_error(site, "loop exits have incompatible result types")
-            ret
-        }
-    }
-    match kind {
-        block {
-            for item in db.get_list(tbl.lhs(node)) { clear_cmpt_mismatches(db, tbl, item) }
-        }
-        k_if {
-            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
-            clear_cmpt_mismatches(db, tbl, tbl.rhs(node))
-            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
-        }
-        k_loop {
-            header := tbl.lhs(node)
-            if tbl.kind(header) == hir.hir_kind.k_while {
-                clear_cmpt_mismatches(db, tbl, tbl.lhs(header))
-            } else {
-                for iter in db.get_list(tbl.rhs(header)) { clear_cmpt_mismatches(db, tbl, iter) }
-            }
-            clear_cmpt_mismatches(db, tbl, tbl.rhs(node))
-            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
-        }
-        k_match {
-            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
-            for arm in db.get_list(tbl.rhs(node)) { clear_cmpt_mismatches(db, tbl, tbl.rhs(arm)) }
-        }
-        var, destructure, splice {
-            clear_cmpt_mismatches(db, tbl, tbl.extra(node))
-        }
-        k_ret, k_break, k_cmpt {
-            clear_cmpt_mismatches(db, tbl, tbl.lhs(node))
-        }
-        else {}
-    }
-}
-
 synth_cmpt :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -405,6 +292,11 @@ synth_cmpt :: fn(eng &Engine, id u32) {
     if child_slot != SlotId.none {
         db.union(slot, child_slot)
     }
+    child_ty := db.get_node_type(child)
+    if child_ty == type_defs.ty_id_none() or db.types.has_infer(child_ty) {
+        eng.pending.push(slot)
+        ret
+    }
     db.set_is_const(id, true)
 
     child_ty_val := db.get_const_type(child)
@@ -415,8 +307,17 @@ synth_cmpt :: fn(eng &Engine, id u32) {
         db.set_const_val(id, child_ty_val as u64)
         ret
     }
+    first := tbl.extra(id)
+    i := eng.pending.len
+    while i != 0 and not db.type_failed {
+        i = i - 1
+        pending := eng.pending.get(i)
+        node := db.unify.origin(pending)
+        if node < first { break }
+        if node < id { finish_pending(eng, pending) }
+    }
+    if db.type_failed { ret }
     process_mono_funcs(eng)
-    if db.loop_mismatches.len != 0 { clear_cmpt_mismatches(db, tbl, child) }
     if db.type_failed { ret }
     tbl.set_rhs(id, db.get_node_type(child))
     val := eval_const(db, child)
@@ -429,12 +330,51 @@ synth_cmpt :: fn(eng &Engine, id u32) {
 
 type_check :: fn(eng &Engine, start u32, len u32) {
     db := &eng.nexus
+    mark := eng.pending.len
+    synth_range(eng, start, len)
+    i := mark
+    while i < eng.pending.len and not db.type_failed {
+        finish_pending(eng, eng.pending.get(i))
+        i = i + 1
+    }
+    eng.pending.len = mark
+}
+
+finish_pending :: fn(eng &Engine, slot SlotId) {
+    db := &eng.nexus
+    node := db.unify.origin(slot)
+    if db.unify.get_slot(node) != slot { ret }
+    tbl := &db.hir
+    match tbl.kind(node) {
+        .context {
+            if db.get_const_type(node) != type_defs.ty_id_none() { ret }
+            root := tbl.rhs(node)
+            common.resolve_context(eng, root, db.get_node_type(root))
+            if db.get_const_type(node) == type_defs.ty_id_none() {
+                db.type_error(node, "cannot infer the type before '.'")
+            }
+        }
+        .k_cmpt {
+            if db.is_const(node) { ret }
+            ty := db.get_node_type(node)
+            if ty == type_defs.ty_id_none() or db.types.has_infer(ty) {
+                db.type_error(node, "cannot infer the type of the compile-time expression")
+            } else {
+                common.check_value(eng, node, ty)
+            }
+        }
+        .k_loop { db.type_error(node, "loop exits have incompatible result types") }
+        .k_match { db.type_error(node, "match arms have incompatible result types") }
+        .array_init { db.type_error(node, "array elements have incompatible types") }
+        else {}
+    }
+}
+
+synth_range :: fn(eng &Engine, start u32, len u32) {
+    db := &eng.nexus
     tbl := &db.hir
     k := hir.hir_kind
     origin := db.type_error_origin
-    matches := profile.enter(Phase.type_check_match)
-    control.prepare_match_bindings(eng, start, len)
-    profile.leave(matches)
     synthesis := profile.enter(Phase.type_check_synth)
     i := start
     while i < len and not db.type_failed {
@@ -630,7 +570,6 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     orig_params := db.types.func_params(template)
     args_list_id := tbl.lhs(func_id)
     dirty_mark := db.unify.dirty_mark()
-    mismatch_mark := db.loop_mismatches.len
     if args_list_id != hir.hir_none() {
         fn_args := db.get_list(args_list_id)
         p_idx: u64 = 0
@@ -699,7 +638,6 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
         }
         type_check(eng, func_id + 1, body_id + 1)
     }
-    db.report_loop_mismatches(mismatch_mark)
     if not db.type_failed { finalize_inferred_types_range(eng, func_id, dirty_mark) }
     db.unify.truncate_dirty(dirty_mark)
 

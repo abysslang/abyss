@@ -1,3 +1,4 @@
+UnifyFailure :: @import("compiler/unify").UnifyFailure
 Arena :: @import("std/allocator").Arena
 SlotId :: @import("compiler/nexus/id").SlotId
 fmt :: @import("std/fmt").fmt
@@ -250,12 +251,12 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, com
 writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
     kind := tbl.kind(node)
     match kind {
-        ident {
+        .ident {
             sym := db.resolve_sym(db.get_hir_symbol(node))
             ret sym.is_some() and not db.is_sym_const(sym)
         }
-        unary_deref { ret true }
-        member, index {
+        .unary_deref { ret true }
+        .member, .index {
             if kind == hir.hir_kind.member and db.global_var(db.get_hir_symbol(node)) != id_none() {
                 ret true
             }
@@ -275,7 +276,8 @@ writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
     }
 }
 
-synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
+synth_assign :: fn(eng &Engine, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
+    db := &eng.nexus
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
 
@@ -307,7 +309,7 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
     if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
         lhs_ty := db.unify.resolve_type(lhs_slot)
         if lhs_ty != type_defs.ty_id_none() {
-            type_common.check_value(db, rhs, lhs_ty)
+            type_common.check_value(eng, rhs, lhs_ty)
         }
         rhs_slot = db.unify.get_slot(rhs)
         db.union(lhs_slot, rhs_slot)
@@ -318,42 +320,31 @@ synth_assign :: fn(db &Nexus, tbl &hir.HirTable, id u32, kind hir.HirExprKind) {
     }
 }
 
-synth_binary_comp :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
+synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
     slot := db.unify.new_slot(id)
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
-    lhs_slot := db.unify.get_slot(lhs)
-    rhs_slot := db.unify.get_slot(rhs)
-    if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
-        db.union(lhs_slot, rhs_slot)
-        lhs_ty := db.unify.resolve_type_deep(&db.types, lhs_slot)
-        rhs_ty := db.unify.resolve_type_deep(&db.types, rhs_slot)
-        lhs_kind := db.types.kind(lhs_ty)
-        rhs_kind := db.types.kind(rhs_ty)
-        lhs_num := (lhs_kind == type_defs.TyKind.int) or (lhs_kind == type_defs.TyKind.uint) or
-            (lhs_kind == type_defs.TyKind.float) or
-            (lhs_kind == type_defs.TyKind.untyped_int) or
-            (lhs_kind == type_defs.TyKind.untyped_float)
-        rhs_num := (rhs_kind == type_defs.TyKind.int) or (rhs_kind == type_defs.TyKind.uint) or
-            (rhs_kind == type_defs.TyKind.float) or
-            (rhs_kind == type_defs.TyKind.untyped_int) or
-            (rhs_kind == type_defs.TyKind.untyped_float)
-        valid := lhs_num and rhs_num
-        if not valid {
-            op := tbl.kind(id)
-            if (op == hir.hir_kind.binary_eq_eq) or (op == hir.hir_kind.binary_neq) {
-                valid = (
-                    (lhs_kind == type_defs.TyKind.bool) and (rhs_kind == type_defs.TyKind.bool)
-                ) or
-                    ((lhs_kind == type_defs.TyKind.ptr) and (rhs_kind == type_defs.TyKind.ptr)) or
-                    ((lhs_kind == type_defs.TyKind.enum_) and (rhs_kind == type_defs.TyKind.enum_))
-            }
-        }
-        if not valid {
-            db.type_error(id, "invalid comparison operands")
-            ret
-        }
-    } else {
+    if db.get_node_type(lhs) == type_defs.ty_id_none() {
+        type_common.check_value(eng, lhs, db.get_node_type(rhs))
+    }
+    if db.get_node_type(rhs) == type_defs.ty_id_none() {
+        type_common.check_value(eng, rhs, db.get_node_type(lhs))
+    }
+    left := db.unify.get_slot(lhs)
+    right := db.unify.get_slot(rhs)
+    if left == SlotId.none or right == SlotId.none {
+        db.type_error(id, "invalid comparison operands")
+        ret
+    }
+    db.union(left, right)
+    k := type_defs.TyKind
+    kind := db.types.kind(db.get_node_type(lhs))
+    op := tbl.kind(id)
+    equality := op == hir.hir_kind.binary_eq_eq or op == hir.hir_kind.binary_neq
+    numeric := kind == k.int or kind == k.uint or kind == k.float or kind == k.untyped_int or
+        kind == k.untyped_float
+    if not numeric and not (equality and (kind == k.bool or kind == k.ptr or kind == k.enum_)) {
         db.type_error(id, "invalid comparison operands")
         ret
     }
@@ -363,12 +354,13 @@ synth_binary_comp :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     }
 }
 
-synth_logic_and_or :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
+synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
+    db := &eng.nexus
     slot := db.unify.new_slot(id)
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
-    type_common.check_bool_operand(db, lhs, c"logical operator operand")
-    type_common.check_bool_operand(db, rhs, c"logical operator operand")
+    type_common.check_bool_operand(eng, lhs, c"logical operator operand")
+    type_common.check_bool_operand(eng, rhs, c"logical operator operand")
     db.bind_type(slot, type_defs.ty_id_bool())
     if db.is_const(lhs) and db.is_const(rhs) {
         db.set_is_const(id, true)
@@ -398,6 +390,9 @@ synth_cast :: fn(eng &Engine, id u32) {
         }
     }
     if rhs_type != type_defs.ty_id_none() {
+        if db.get_node_type(lhs) == type_defs.ty_id_none() {
+            type_common.check_value(eng, lhs, rhs_type)
+        }
         lhs_slot := db.unify.get_slot(lhs)
         lhs_type := type_defs.ty_id_none()
         if lhs_slot != SlotId.none {
@@ -692,9 +687,9 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
             ret
         }
         bytes := db.types.alloc_ptr(db.types.alloc_uint(8))
-        type_common.check_value(db, args.ptr[0], bytes)
-        type_common.check_value(db, args.ptr[1], bytes)
-        type_common.check_value(db, args.ptr[2], db.types.alloc_uint(64))
+        type_common.check_value(eng, args.ptr[0], bytes)
+        type_common.check_value(eng, args.ptr[1], bytes)
+        type_common.check_value(eng, args.ptr[2], db.types.alloc_uint(64))
         db.bind_type(slot, type_defs.ty_id_unit())
         ret
     }
@@ -826,38 +821,25 @@ synth_array_type :: fn(eng &Engine, id u32) {
 }
 
 synth_array_init :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types_ptr := &(*db).types
-    unify_ptr := &(*db).unify
-
-    list_id := tbl.lhs(id)
-    arr_slot := unify_ptr.new_slot(id)
-    elem_slot := unify_ptr.tmp_slot()
-    elem_infer_ty := types_ptr.alloc_infer(elem_slot)
-
-    if list_id == hir.hir_none() {
-        arr_ty := types_ptr.alloc_array(elem_infer_ty, 0)
-        db.bind_type(arr_slot, arr_ty)
-        db.set_const_type(id, arr_ty)
-        ret
-    }
-    elements := db.get_list(list_id)
-    len := elements.len as u32
-    i: u64 = 0
-    while i < elements.len {
-        elem_node := elements.ptr[i]
-        tyck.synth_node(eng, elem_node)
-        e_slot := unify_ptr.get_slot(elem_node)
-        if e_slot != SlotId.none {
-            db.union(elem_slot, e_slot)
+    db := &eng.nexus
+    elements := db.get_list(db.hir.lhs(id))
+    elem := db.unify.tmp_slot()
+    slot := db.ensure_slot(id)
+    for item in elements {
+        source := db.ensure_slot(item)
+        if db.unify.union(&db.types, elem, source) == SlotId.none {
+            if db.unify.failure != UnifyFailure.mismatch {
+                db.report_unify_failure()
+                ret
+            }
+            db.unify.failure = UnifyFailure.none
+            eng.pending.push(slot)
+            ret
         }
-        i = i + 1
     }
-
-    arr_ty := types_ptr.alloc_array(elem_infer_ty, len)
-    db.bind_type(arr_slot, arr_ty)
-    db.set_const_type(id, arr_ty)
+    ty := db.types.alloc_array(db.types.alloc_infer(elem), elements.len as u32)
+    db.bind_type(slot, ty)
+    db.set_const_type(id, ty)
 }
 
 synth_index :: fn(eng &Engine, id u32) {

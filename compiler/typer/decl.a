@@ -1,3 +1,4 @@
+expressions :: @import("./expr")
 SlotId :: @import("compiler/nexus/id").SlotId
 SymbolId :: @import("compiler/nexus/id").SymbolId
 fmt :: @import("std/fmt").fmt
@@ -16,7 +17,8 @@ storage :: @import("compiler/air/layout")
 specialize :: @import("compiler/typer/specialize")
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
-unescape_splice_str :: @import("./common").unescape_splice_str
+common :: @import("./common")
+unescape_splice_str :: common.unescape_splice_str
 functions :: @import("./fn")
 synth_type_node :: @import("./var").synth_type_node
 
@@ -411,51 +413,45 @@ synth_enum :: fn(eng &Engine, id u32) {
     }
 }
 
-synth_struct_init :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    types_ptr := &db.types
-
-    slot := db.unify.new_slot(id)
-    fields_list := tbl.lhs(id)
-    vals_list := tbl.rhs(id)
-
-    fields := db.get_list(fields_list)
-    vals := db.get_list(vals_list)
-
-    fields_vec := Vec(u32).new()
-
-    i: u64 = 0
-    while (i < fields.len) and (i < vals.len) {
-        f_node := fields.ptr[i]
-        v_node := vals.ptr[i]
-
-        name_id := tbl.lhs(f_node)
-
-        j: u64 = 0
-        while j < fields_vec.len {
-            if fields_vec.get(j) == name_id {
-                db.type_error(f_node, "duplicate field name")
-            }
-            j = j + 2
+synth_literal :: fn(eng &Engine, id u32) {
+    db := &eng.nexus
+    tbl := &db.hir
+    owner := tbl.extra(id)
+    if owner != hir.hir_none() {
+        if db.get_node_type(owner) != type_defs.ty_id_type() {
+            db.type_error(owner, "literal receiver must be a type")
+            ret
         }
-
-        v_slot := db.ensure_slot(v_node)
-        infer_ty := types_ptr.alloc_infer(v_slot)
-
-        fields_vec.push(name_id)
-        fields_vec.push(infer_ty)
-        i = i + 1
+        expected := db.get_const_type(owner)
+        kind := db.types.kind(expected)
+        if tbl.kind(id) == hir.hir_kind.array_init {
+            if kind != type_defs.TyKind.array {
+                db.type_error(owner, "array literal requires an array type")
+                ret
+            }
+        } else if kind != type_defs.TyKind.nominal and kind != type_defs.TyKind.struct_ {
+            db.type_error(owner, "record literal requires a struct or tuple type")
+            ret
+        }
+        db.ensure_slot(id)
+        common.check_value(eng, id, expected)
+        ret
     }
-
-    ptr := null()
-    if fields_vec.len > 0 {
-        ptr = fields_vec.ptr_at(0)
+    if tbl.kind(id) == hir.hir_kind.array_init {
+        expressions.synth_array_init(eng, id)
+        ret
     }
-    slice: Slice(u32) = .{ ptr: ptr, len: fields_vec.len }
-
-    tyid := types_ptr.alloc_record(slice, if tbl.extra(id) == 1 { 2 as u32 } else { 0 as u32 })
-    fields_vec.destroy()
-
-    db.bind_type(slot, tyid)
+    fields := Vec(u32).new()
+    names := db.get_list(tbl.lhs(id))
+    values := db.get_list(tbl.rhs(id))
+    for name, value in names, values {
+        fields.push(tbl.lhs(name))
+        fields.push(db.types.alloc_infer(db.ensure_slot(value)))
+    }
+    shape := if tbl.kind(id) == hir.hir_kind.tuple_init { 2 as u32 } else { 0 as u32 }
+    ty := db.types.alloc_record(fields.as_slice(), shape)
+    fields.destroy()
+    db.bind_type(db.ensure_slot(id), ty)
 }
 
 synth_member :: fn(eng &Engine, id u32) {
@@ -466,24 +462,18 @@ synth_member :: fn(eng &Engine, id u32) {
     slot := db.ensure_slot(id)
     lhs_id := tbl.lhs(id)
 
-    is_type := false
-    lhs_ty := type_defs.ty_id_none()
-    deref_depth: u32 = 0
-    lhs_slot := db.unify.get_slot(lhs_id)
-    if lhs_slot == SlotId.none {
-        tyck.synth_node(eng, lhs_id)
-        lhs_slot = db.unify.get_slot(lhs_id)
-    }
-    if lhs_slot == SlotId.none {
-        db.type_error(lhs_id, "cannot resolve member receiver")
+    if unify_ptr.get_slot(lhs_id) == SlotId.none { tyck.synth_node(eng, lhs_id) }
+    lhs_ty := db.get_node_type(lhs_id)
+    if lhs_ty == type_defs.ty_id_none() {
+        if not common.defer_context(db, id) {
+            db.type_error(lhs_id, "cannot resolve member receiver")
+        }
         ret
     }
-    lhs_ty = db.unify.resolve_type_deep(types_ptr, lhs_slot)
-    if lhs_ty == type_defs.ty_id_type() {
-        lhs_ty = db.get_const_type(lhs_id)
-        is_type = true
-    } else {
-        lhs_ty = types_ptr.unwrap_ptr_depth(lhs_ty, &deref_depth)
+    is_type := lhs_ty == type_defs.ty_id_type()
+    deref_depth: u32 = 0
+    lhs_ty = if is_type { db.get_const_type(lhs_id) } else {
+        types_ptr.unwrap_ptr_depth(lhs_ty, &deref_depth)
     }
     db.set_auto_deref_depth(id, deref_depth)
 
@@ -547,28 +537,24 @@ synth_member :: fn(eng &Engine, id u32) {
     rhs_id := tbl.rhs(id)
     name_id := tbl.lhs(rhs_id)
 
-    if kind == type_defs.TyKind.enum_ {
-        if is_type {
-            if types_ptr.enum_has_variant(lhs_ty, name_id) {
-                db.bind_type(slot, lhs_ty)
-                ret
-            }
+    if is_type and kind == type_defs.TyKind.enum_ {
+        value := types_ptr.variant_value(lhs_ty, name_id)
+        if value != null() {
+            bits := *value as u64
+            db.bind_type(slot, lhs_ty)
+            db.set_is_const(id, true)
+            db.set_const_val(id, bits)
+            ret
         }
-    }
-    if (not is_type) and (kind != type_defs.TyKind.enum_) {
-        fields := types_ptr.get_struct_fields(lhs_ty)
-        i: u64 = 0
-        while i < fields.len / 2 {
-            if fields.ptr[i * 2] == name_id {
-                field_ty := fields.ptr[i * 2 + 1]
-                if types_ptr.kind(field_ty) == type_defs.TyKind.infer {
-                    db.union(slot, types_ptr.infer_slot(field_ty))
-                } else {
-                    db.bind_type(slot, field_ty)
-                }
-                ret
+    } else if not is_type and kind != type_defs.TyKind.enum_ {
+        field := types_ptr.field_type(lhs_ty, name_id)
+        if field != type_defs.ty_id_none() {
+            if types_ptr.kind(field) == type_defs.TyKind.infer {
+                db.union(slot, types_ptr.infer_slot(field))
+            } else {
+                db.bind_type(slot, field)
             }
-            i = i + 1
+            ret
         }
     }
     for binding in db.type_members(lhs_ty) {

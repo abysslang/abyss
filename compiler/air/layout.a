@@ -103,13 +103,13 @@ LayoutCache :: struct {
             if db.type_failed { ret Shape.new(0, 1) }
         }
         res := match table.kind(ty) {
-            nominal {
+            .nominal {
                 if db.native_type_node(ty) != hir_none() {
                     error(db, node, "AIR cannot determine the layout of a C header type")
                 }
                 self.shape_at(db, table.nominal_base(ty), node, depth + 1)
             }
-            array {
+            .array {
                 item := self.shape_at(db, table.get_array_type(ty), node, depth + 1)
                 size := item.size as u64 * table.get_array_len(ty) as u64
                 if size > 4294967295 as u64 {
@@ -118,7 +118,7 @@ LayoutCache :: struct {
                 }
                 Shape.new(size as u32, item.align)
             }
-            struct_ {
+            .struct_ {
                 fields := table.get_struct_fields(ty)
                 offset: u32 = 0
                 alignment: u32 = 1
@@ -131,7 +131,7 @@ LayoutCache :: struct {
                 }
                 Shape.new(align_up(offset, alignment), alignment)
             }
-            union_ {
+            .union_ {
                 alignment: u32 = 4
                 size: u32 = 0
                 for member in table.union_members(ty) {
@@ -143,13 +143,13 @@ LayoutCache :: struct {
             }
             else {
                 size := match scalar(db, ty, node) {
-                    void_ { 0 as u32 }
-                    i1, i8_, u8_ { 1 as u32 }
-                    i16_, u16_ { 2 as u32 }
-                    i32_, u32_, f32_ { 4 as u32 }
-                    i64_, u64_, f64_ { 8 as u32 }
-                    i128_, u128_ { 16 as u32 }
-                    ptr { self.pointer_bytes }
+                    .void_ { 0 as u32 }
+                    .i1, .i8_, .u8_ { 1 as u32 }
+                    .i16_, .u16_ { 2 as u32 }
+                    .i32_, .u32_, .f32_ { 4 as u32 }
+                    .i64_, .u64_, .f64_ { 8 as u32 }
+                    .i128_, .u128_ { 16 as u32 }
+                    .ptr { self.pointer_bytes }
                 }
                 Shape.new(size, if size == 0 { 1 as u32 } else { size })
             }
@@ -242,15 +242,15 @@ native :: fn(db &Nexus, ty u32) u32 {
 scalar :: fn(db &Nexus, ty, node u32) Ty {
     table := &db.types
     match table.kind(ty) {
-        unit, never { ret Ty.void_ }
-        bool { ret Ty.i1 }
-        type_ { ret Ty.u32_ }
-        untyped_int { ret Ty.i32_ }
-        untyped_float { ret Ty.f64_ }
-        ptr, func, array, struct_, nominal, union_ { ret Ty.ptr }
-        enum_ { ret scalar(db, table.enum_backing(ty), node) }
-        float { ret if table.payload(ty) == 32 { Ty.f32_ } else { Ty.f64_ } }
-        int, uint {
+        .unit, .never { ret Ty.void_ }
+        .bool { ret Ty.i1 }
+        .type_ { ret Ty.u32_ }
+        .untyped_int { ret Ty.i32_ }
+        .untyped_float { ret Ty.f64_ }
+        .ptr, .func, .array, .struct_, .nominal, .union_ { ret Ty.ptr }
+        .enum_ { ret scalar(db, table.enum_backing(ty), node) }
+        .float { ret if table.payload(ty) == 32 { Ty.f32_ } else { Ty.f64_ } }
+        .int, .uint {
             signed := table.kind(ty) == Kind.int
             bits := table.payload(ty)
             if bits == 8 { ret if signed { Ty.i8_ } else { Ty.u8_ } }
@@ -302,13 +302,13 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
         if db.type_failed { ret Shape.new(0, 1) }
     }
     match table.kind(ty) {
-        nominal {
+        .nominal {
             if db.native_type_node(ty) != hir_none() {
                 error(db, node, "AIR cannot determine the layout of a C header type")
             }
             ret shape_at(db, table.nominal_base(ty), node, depth + 1)
         }
-        array {
+        .array {
             item := shape_at(db, table.get_array_type(ty), node, depth + 1)
             size := item.size as u64 * table.get_array_len(ty) as u64
             if size > 4294967295 as u64 {
@@ -317,7 +317,7 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
             }
             ret .{ size: size as u32, align: item.align }
         }
-        struct_ {
+        .struct_ {
             fields := table.get_struct_fields(ty)
             offset: u32 = 0
             alignment: u32 = 1
@@ -330,7 +330,7 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
             }
             ret .{ size: align_up(offset, alignment), align: alignment }
         }
-        union_ {
+        .union_ {
             alignment: u32 = 4
             size: u32 = 0
             for member in table.union_members(ty) {
@@ -342,13 +342,13 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
         }
         else {
             size := match scalar(db, ty, node) {
-                void_ { 0 as u32 }
-                i1, i8_, u8_ { 1 as u32 }
-                i16_, u16_ { 2 as u32 }
-                i32_, u32_, f32_ { 4 as u32 }
-                i64_, u64_, f64_ { 8 as u32 }
-                i128_, u128_ { 16 as u32 }
-                ptr { if db.target_arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 } }
+                .void_ { 0 as u32 }
+                .i1, .i8_, .u8_ { 1 as u32 }
+                .i16_, .u16_ { 2 as u32 }
+                .i32_, .u32_, .f32_ { 4 as u32 }
+                .i64_, .u64_, .f64_ { 8 as u32 }
+                .i128_, .u128_ { 16 as u32 }
+                .ptr { if db.target_arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 } }
             }
             ret .{ size: size, align: if size == 0 { 1 as u32 } else { size } }
         }

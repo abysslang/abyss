@@ -14,7 +14,7 @@ HashSet :: @import("std/collections/hash_set").HashSet
 parse_arm :: fn(p &Parser) u32 {
     if p.peek() == Token.o_brace { ret parse_block(p) }
     empty := match p.peek() {
-        c_brace, eof, comma, kw_else, c_paren, c_bracket { true }
+        .c_brace, .eof, .comma, .kw_else, .c_paren, .c_bracket { true }
         else { false }
     }
     if empty {
@@ -187,7 +187,7 @@ parse_jump :: fn(p &Parser, kind hir.HirExprKind) u32 {
     p.bump()
     value := hir.hir_none()
     ends := match p.peek() {
-        comma, c_brace, c_paren, c_bracket, eof, kw_else { true }
+        .comma, .c_brace, .c_paren, .c_bracket, .eof, .kw_else { true }
         else { false }
     }
     if not ends and not p.at_line_break() {
@@ -224,14 +224,6 @@ parse_cont :: fn(p &Parser) u32 {
     parse_common.set_span(p, node, sp)
 }
 
-parse_match_pattern :: fn(p &Parser) u32 {
-    pattern := parse_expr(p, Precedence.logic_or as u8)
-    if pattern != hir.hir_none() and p.hir.kind(pattern) == hir.hir_kind.ident {
-        p.hir.set_extra(pattern, 0)
-    }
-    pattern
-}
-
 parse_match :: fn(p &Parser) u32 {
     t := Token
     k := hir.hir_kind
@@ -241,7 +233,6 @@ parse_match :: fn(p &Parser) u32 {
     first := parse_expr(p, 0 as u8)
     value := first
     binder_name := hir.hir_none()
-    binding_mode := false
     if p.consume(t.kw_in) {
         second := parse_expr(p, 0 as u8)
         if p.hir.kind(first) != k.ident {
@@ -252,9 +243,7 @@ parse_match :: fn(p &Parser) u32 {
         }
         p.hir.set_extra(first, 0)
         value = second
-        binder_name = p.hir.push(k.match_binding, p.hir.lhs(first), hir.hir_none(), hir.hir_none())
-        parse_common.set_span(p, binder_name, p.db.get_hir_span(first))
-        binding_mode = true
+        binder_name = first
     }
     if not p.consume(t.o_brace) {
         p.error("expected '{' after match value")
@@ -269,7 +258,7 @@ parse_match :: fn(p &Parser) u32 {
             p.bump()
             is_else = true
         } else {
-            patterns.push(parse_match_pattern(p))
+            patterns.push(parse_expr(p, Precedence.logic_or as u8))
             while (p.peek() != t.o_brace) and (not p.is_eof()) {
                 p.separator(
                     t.o_brace
@@ -278,19 +267,16 @@ parse_match :: fn(p &Parser) u32 {
                 if p.peek() == t.o_brace {
                     break
                 }
-                patterns.push(parse_match_pattern(p))
+                patterns.push(parse_expr(p, Precedence.logic_or as u8))
             }
         }
 
+        patterns_id := parse_common.add_list(p, &patterns)
+        patterns.destroy()
         arm_env_mark := p.env.mark()
         binder_ident := hir.hir_none()
-        if binding_mode {
-            binder_ident = p.hir.push(
-                k.ident
-                p.hir.lhs(binder_name)
-                hir.hir_none()
-                hir.hir_none()
-            )
+        if binder_name != hir.hir_none() {
+            binder_ident = p.hir.push(k.match_binding, p.hir.lhs(binder_name), value, patterns_id)
             parse_common.set_span(p, binder_ident, p.db.get_hir_span(binder_name))
             binder_sym := p.db.alloc_local_symbol(p.file_id, p.hir.lhs(binder_name), binder_ident)
             p.env.define(p.hir.lhs(binder_name), binder_sym)
@@ -298,16 +284,10 @@ parse_match :: fn(p &Parser) u32 {
         if p.peek() != t.o_brace {
             p.error("expected '{' after match pattern")
         }
-        body := parse_expr(p, 0 as u8)
+        body := parse_block(p)
         p.env.reset(arm_env_mark)
 
-        patterns_id := parse_common.add_list(p, &patterns)
-        patterns.destroy()
-        marker := hir.hir_none()
-        if binding_mode {
-            marker = binder_ident
-        }
-        arm := p.hir.push(k.match_arm, patterns_id, body, marker)
+        arm := p.hir.push(k.match_arm, patterns_id, body, binder_ident)
         parse_common.set_span(p, arm, span_merge(arm_sp_start, p.previous_span()))
         arms.push(arm)
         p.separator(t.c_brace, "expected ',' or newline between match arms")

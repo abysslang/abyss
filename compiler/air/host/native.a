@@ -245,15 +245,15 @@ ffi_signature :: fn(slot &&u8, key &u32) &FfiSignature {
 
 ffi_read :: fn(slot &&u8, kind FfiKind, data &u8, size u64) u64 {
     match kind {
-        unit { 0 }
-        i8_ { *(data as &i8) as u64 }
-        i16_ { *(data as &i16) as u64 }
-        i32_ { *(data as &i32) as u64 }
-        u8_ { *data as u64 }
-        u16_ { *(data as &u16) as u64 }
-        u32_, f32_ { *(data as &u32) as u64 }
-        pointer, callback { *(data as &&u8) as u64 }
-        record {
+        .unit { 0 }
+        .i8_ { *(data as &i8) as u64 }
+        .i16_ { *(data as &i16) as u64 }
+        .i32_ { *(data as &i32) as u64 }
+        .u8_ { *data as u64 }
+        .u16_ { *(data as &u16) as u64 }
+        .u32_, .f32_ { *(data as &u32) as u64 }
+        .pointer, .callback { *(data as &&u8) as u64 }
+        .record {
             copy := ffi_alloc(slot, size)
             mem.mem_copy(copy, data, size)
             copy as u64
@@ -272,11 +272,11 @@ ffi_write :: fn(
 ) {
     kind := *descriptor as FfiKind
     match kind {
-        unit {}
-        i8_, u8_ { *dest = value as u8, ret }
-        i16_, u16_ { *(dest as &u16) = value as u16, ret }
-        i32_, u32_, f32_ { *(dest as &u32) = value as u32, ret }
-        callback {
+        .unit {}
+        .i8_, .u8_ { *dest = value as u8, ret }
+        .i16_, .u16_ { *(dest as &u16) = value as u16, ret }
+        .i32_, .u32_, .f32_ { *(dest as &u32) = value as u32, ret }
+        .callback {
             address := value
             if (address >> 63) != 0 {
                 address = ffi_callback(slot, invoke, chunk, address as u32, descriptor + 1)
@@ -287,8 +287,8 @@ ffi_write :: fn(
             *(dest as &&u8) = address as &u8
             ret
         }
-        pointer { *(dest as &&u8) = value as &u8, ret }
-        record { mem.mem_copy(dest, value as &u8, size) }
+        .pointer { *(dest as &&u8) = value as &u8, ret }
+        .record { mem.mem_copy(dest, value as &u8, size) }
         else { *(dest as &u64) = value, ret }
     }
 }
