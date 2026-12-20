@@ -182,6 +182,10 @@ main :: fn() i32 {
     nested := Vec(Vec(i32)).new()
     flags := Vec(bool).new()
     box: Box(i32, 4096) = .{ value: 0 }
+    .(label, .[first, _]) := .("ok", [2]u8.[1, 2])
+    Box(i32, 4096).{value} := box
+    for .(entry, _) in .[.(true, 1)] { print(entry) }
+    print(first)
     flags.push(true)
     values.destroy()
     nested.destroy()
@@ -196,11 +200,21 @@ main :: fn() i32 {
     for name in expected:
         line = next(index for index, line in enumerate(lines) if line.startswith(f"    {name} ") or line.startswith(f"    {name}:"))
         requests.append(lookup("hover", uri, name, line, lines[line].index(name)))
+    bindings = {"label": "Str", "first": "u8", "value": "i32", "entry": "bool"}
+    for name in bindings:
+        line = next(i for i, row in enumerate(lines) if name in row and row.startswith(("    .(", "    Box(", "    for .(")))
+        requests.append(lookup("hover", uri, name, line, lines[line].index(name)))
+    expected.update(bindings)
+    use = lines.index("    print(first)")
+    requests.append(lookup("definition", uri, "binding", use, lines[use].index("first")))
     requests.extend([message("shutdown", request=1), message("exit")])
     events, _ = run(server, root, requests)
     for event in events:
         if event.get("method") == "textDocument/publishDiagnostics":
             assert not event["params"]["diagnostics"], event
+    definition = next(event["result"] for event in events if event.get("id") == "binding")
+    site = next(i for i, row in enumerate(lines) if row.startswith("    .(label"))
+    assert definition["range"]["start"] == {"line": site, "character": lines[site].index("first")}, definition
     replies = {event["id"]: event["result"] for event in events if event.get("id") in expected}
     assert replies.keys() == expected.keys(), replies
     for name, spelling in expected.items():
