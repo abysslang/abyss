@@ -4,12 +4,7 @@
 
 **Built for the deep. Weightless on the surface.**
 
-Abyss is a self-hosted systems language powered by **Keel**—a unified backend that lowers straight from HIR to AIR and emits native x86-64 ELF, JIT, ISO C99, WASI, and bytecode VM output. Pay zero runtime cost by default, or opt into high-level tooling like a span-based mark-sweep GC whenever a problem calls for it.
-
-- **One backbone, five targets** — Iterate instantly on the AIR interpreter or native JIT; ship x86-64 ELF objects, standalone C99, or isolated `abyssc.wasm`.
-- **Zero runtime by default, opt-in GC** — Empty binaries match C byte-for-byte with zero background machinery. When you want managed memory, `GC` and duck-typed allocators (`Arena`, `HeapAlloc`, `FixedBufferAlloc`) plug straight into `List`, `Map`, `Set`, `String(A)`, and `Fmt(A)`.
-- **Compile-time first** — First-class types, `cmpt`, layout reflection, macro splices, checked `printf`, and custom display/debug formatting resolve before execution.
-- **Deterministic to the bit** — Self-hosting reaches bit-identical multi-generation C and ELF fixed points across a sub-megabyte compiler binary (`abyssc`, `sonar`, `abyssfmt`, `abyssls`).
+Abyss is a self-hosted systems language with zero runtime by default, opt-in garbage collection, and native x86-64, C99, and WebAssembly output.
 
 ---
 
@@ -81,17 +76,6 @@ main :: fn() {
 
 ---
 
-## Benchmarks
-
-Measured on `x86_64` Linux (`Intel i5-1035G1`, 100K-line equivalent workload, no `ccache`, median of 3–5 runs):
-
-- **Compile time (fastest cold build)**: `0.48s` (`ELF + gcc`) vs `Zig 1.11s`, `Clang -O0 1.12s`, `Go 1.94s`, `Rust 3.66s`
-- **Binary size (smallest stripped)**: `507 KB` (`C99 → GCC -Os -s`) matching `C/C++ 507 KB`, vs `Zig 608 KB`, `Rust 967 KB`, `Go 2.97 MB`
-- **Compiler size (core binary)**: `0.9 MB` (`abyssc`) vs `GCC 44 MB`, `Go 53 MB`, `Zig 173 MB`, `Rust 355 MB`
-- **Runtime speed (peak optimized)**: `405 ms` (`C99 → Clang -O3`) alongside `Rust 390 ms`, `Zig 399 ms`, `C/C++ 407 ms`, vs `Go 2.40 s`
-
----
-
 ## Installation
 
 ```sh
@@ -104,7 +88,7 @@ irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 |
 
 ---
 
-## Website
+## Dive Deeper
 
 Visit the official website at [jhosein58.github.io/abyss](https://jhosein58.github.io/abyss), or read the [Into the Abyss](docs/README.md) book directly in this repository.
 
