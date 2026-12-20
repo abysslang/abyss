@@ -219,6 +219,7 @@ def completions(server, compiler, root):
     fmt.mkdir()
     (fmt / "fmt.a").write_text("format :: fn() i32 { 0 }\n", encoding="utf-8")
     base = """lib :: @import("./first")
+Mode :: enum { hot, cold }
 Data :: struct {
     count i32
     limit :: 10
@@ -240,6 +241,9 @@ run :: fn(parameter i32) i32 {
         ("data.|", "members"),
         ("data.re|mainder", "field_edit"),
         ("Data.|", "static"),
+        ("selected: Mode = .|", "context_enum"),
+        ("built: Data = .|", "context_factory"),
+        ("match Mode.hot { .| {}, else {} }", "context_pattern"),
         ("lib.|", "module"),
         ("pri|", "imports"),
         ("fm|", "package"),
@@ -273,6 +277,9 @@ run :: fn(parameter i32) i32 {
     assert [item["detail"] for item in items["shadow"]] == ["bool"], items["shadow"]
     assert labels["members"] == {"count", "read"}, items["members"]
     assert labels["static"] == {"make", "read", "limit"}, items["static"]
+    assert labels["context_enum"] == {"hot", "cold"}, items["context_enum"]
+    assert labels["context_factory"] == labels["static"], items["context_factory"]
+    assert labels["context_pattern"] == labels["context_enum"], items["context_pattern"]
     assert labels["module"] == {"print"}, items["module"]
     assert labels["overlay"] == {"only_in_buffer"}, items["overlay"]
     assert not items["string"] and not items["comment"]

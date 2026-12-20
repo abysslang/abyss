@@ -1,0 +1,149 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+Mode :: enum u8 {
+    cold = 2
+    hot = 7
+}
+Other :: enum {
+    hot
+    cold
+}
+Pair :: struct(Mode, Str)
+Empty :: struct()
+Person :: struct {
+    name Str
+    mode Mode
+    tags [2]Mode
+
+    new :: fn(mode Mode) Self {
+        .{ name: .empty(), mode: mode, tags: .[ .hot, .cold ] }
+    }
+
+    reset :: fn(self Self) Self { .new(.cold) }
+}
+
+Box :: fn(T type) type {
+    struct {
+        item T
+        new :: fn(item T) Self { .{ item: item } }
+    }
+}
+
+identity :: fn(T type, v T) T { v }
+second :: fn(a, b T: type) T { b }
+choose :: fn(T type, b bool) T {
+    if b { ret .cold }
+    .hot
+}
+call :: fn(v Mode, w Other) bool { v == .hot and .cold == w }
+make :: fn(b bool) Mode {
+    match b {
+        true { .hot }
+        false { .cold }
+    }
+}
+make_pair :: fn() Pair { .(.cold, .empty()) }
+global: Mode = .hot
+
+Names :: struct {
+    State :: Mode
+}
+
+forward :: fn(x &Mode) &Mode { x }
+
+check_array_owners :: fn() {
+    a := Mode.hot
+    b := Mode.cold
+    refs := [2]&Mode.[ &a, &b ]
+    grouped := ([2]&Mode).[ &a, &b ]
+    elements := [2](&Mode).[ &a, &b ]
+    expect(refs[0] == grouped[0] and refs[1] == elements[1])
+    expect(.hot == *refs[0] and *refs[1] == .cold)
+    pa := &a
+    pb := &b
+    deep := [2][1]&&Names.State.[ .[ &pa ], .[ &pb ] ]
+    expect(**deep[1][0] == .cold)
+    bx := Box(Mode).{ item: .hot }
+    boxes := [1]&Box(Mode).[ &bx ]
+    expect(boxes[0].item == .hot)
+    callbacks := [1]&fn(&Mode) &Mode.[ forward ]
+    expect(*callbacks[0](&b) == .cold)
+    typed := [1]@typeof(Box(Mode).{ item: .hot }).[ .{ item: .cold } ]
+    expect(typed[0].item == .cold)
+    spliced := [1]#"Mode".[ .hot ]
+    computed := [1]cmpt Mode.[ .cold ]
+    expect(spliced[0] == .hot and computed[0] == .cold)
+    varied := [2]i32 | bool.[ true, 23 ]
+    expect(@is(varied[0], bool) and (varied[1] as i32) == 23)
+    slices := [1][]&Mode.[ .empty() ]
+    expect(slices[0].len == 0)
+}
+
+main :: fn() {
+    check_array_owners()
+    hot := Mode.cold
+    expect(call(.hot, .cold))
+    expect(global == .hot and hot == .cold)
+    m: Mode = .hot
+    m = .cold
+    expect(m == .cold)
+    expect(make(true) == .hot and make(false) == .cold)
+    expect(choose(Mode, false) == .hot and choose(Other, true) == .cold)
+    expect(identity(Mode, .cold) == .cold)
+    expect(second(.hot, Mode.cold) == .cold)
+    expect(second(Other.hot, .cold) == .cold)
+    s: Str = .empty()
+    expect(s.len == 0)
+    p := Person.{ name: "john", mode: .hot, tags: .[ .hot, .cold ] }
+    expect(p.mode == .hot and p.tags[1] == .cold)
+    q: Person = .new(.hot)
+    q = .new(.cold)
+    expect(q.name.len == 0 and q.mode == .cold)
+    b := Box(Person).{ item: .new(.hot) }
+    b2: Box(Mode) = .new(.cold)
+    expect(b.item.mode == .hot and b2.item == .cold)
+    pair := Pair.(.hot, .empty())
+    expect(pair.0 == .hot and pair.1.len == 0)
+    expect(make_pair().0 == .cold)
+    a := [2]Mode.[ .cold, .hot ]
+    x := (Mode, Str).(.hot, .empty())
+    expect(a[0] == .cold and x.0 == .hot)
+    nested: [2]Pair = .[ .(.hot, .empty()), .(.cold, "end") ]
+    expect(nested[1].1.eq("end"))
+    cm: Mode = cmpt .hot
+    y: Mode = if cm == .hot { .cold } else { .hot }
+    loop: Mode = while true { break .hot }
+    expect(loop == .hot and y == .cold)
+    shorthand: Mode = if true .hot else .cold
+    branch := if false { .hot } else { Mode.cold }
+    spliced: Mode = #".hot"
+    frozen: Pair = cmpt .(.cold, "edge")
+    cast := .hot as Mode
+    expect(shorthand == .hot and branch == .cold and spliced == .hot and cast == .hot)
+    expect(frozen.0 == .cold and frozen.1.eq("edge"))
+    expect((if true { .hot } else { .cold }) == Mode.hot)
+    chain: Str = .empty().sub(0, 0)
+    expect(chain.len == 0)
+    grid := [2][1]Mode.[ .[ .cold ], .[ .hot ] ]
+    expect(grid[1][0] == .hot)
+    sum: Mode | bool = .hot
+    person: Person | bool = .{ name: "test", mode: .cold, tags: .[ .hot, .cold ] }
+    expect(@is(sum, Mode) and (sum as Mode) == .hot)
+    expect(@is(person, Person) and (person as Person).mode == .cold)
+    values: [2](i32 | bool) = .[ true, 23 ]
+    expect(@is(values[0], bool) and (values[1] as i32) == 23)
+    mixed: [2]Box(Mode) = .[ Box(Mode).{ item: .hot }, .{ item: .cold } ]
+    chosen: Box(Mode) = match true {
+        true { Box(Mode).{ item: .hot } }
+        false { .{ item: .cold } }
+    }
+    expect(mixed[1].item == .cold and chosen.item == .hot)
+    empty := Empty.()
+    expect(
+        match empty {
+            .() { true }
+            else { false }
+        }
+    )
+    print("ok")
+}
