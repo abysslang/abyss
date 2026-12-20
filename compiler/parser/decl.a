@@ -428,31 +428,37 @@ tuple_fields :: fn(p &Parser, values Slice(u32)) u32 {
     result
 }
 
-parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool, captures &Vec(u32)) u32 {
-    t := Token
+parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
+    k := hir.hir_kind
     start := p.span()
-    p.consume(t.o_paren)
+    array := kind == k.array_init
+    end := if array { Token.c_bracket } else { Token.c_paren }
+    separator := if array { "expected ',' or newline between array elements" } else {
+        "expected ',' or newline between tuple elements"
+    }
+    p.bump()
     values := Vec(u32).new()
-    while p.peek() != t.c_paren and not p.is_eof() {
+    while p.peek() != end and not p.is_eof() {
         value := parse_pattern(p, 0, captures)
-        if value == hir.hir_none() {
-            p.error("expected a tuple element")
-        }
-        if grouped and values.len == 0 and p.peek() == t.c_paren {
-            p.bump()
+        if value == hir.hir_none() { p.error("expected a value") }
+        if kind == k.tuple_type and values.len == 0 and p.consume(end) {
             values.destroy()
             ret parse_common.set_span(p, value, span_merge(start, p.previous_span()))
         }
         values.push(value)
-        p.separator(
-            t.c_paren
-            "expected ',' or newline between tuple elements"
+        p.separator(end, separator)
+    }
+    if not p.consume(end) {
+        p.error_at(
+            if array { "unclosed array literal, expected ']'" } else {
+                "expected ')' after tuple elements"
+            }
+            start
         )
     }
-    if not p.consume(t.c_paren) { p.error("expected ')' after tuple elements") }
     list := parse_common.add_list(p, &values)
-    node := if kind == hir.hir_kind.tuple_init {
-        fields := tuple_fields(p, values.as_slice())
+    node := if array or kind == k.tuple_init {
+        fields := if array { hir.hir_none() } else { tuple_fields(p, values.as_slice()) }
         p.hir.push(kind, fields, list, hir.hir_none())
     } else {
         p.hir.push(kind, list, hir.hir_none(), hir.hir_none())
@@ -461,67 +467,107 @@ parse_paren_list :: fn(p &Parser, kind hir.HirExprKind, grouped bool, captures &
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
-parse_paren :: fn(p &Parser, captures &Vec(u32)) u32 {
-    parse_paren_list(p, hir.hir_kind.tuple_type, true, captures)
-}
-
-parse_tuple :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
+parse_nominal_tuple :: fn(p &Parser, captures &Vec(u32)) u32 {
     start := p.span()
     p.bump()
     toplv := p.toplv_sym
     p.toplv_sym = SymbolId.none
-    node := parse_paren_list(p, kind, false, captures)
+    node := parse_sequence(p, hir.hir_kind.nominal_tuple, captures)
     p.toplv_sym = toplv
-    if kind == hir.hir_kind.nominal_tuple and toplv.is_some() {
-        p.db.set_hir_symbol(node, toplv)
-    }
+    if toplv.is_some() { p.db.set_hir_symbol(node, toplv) }
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
-bind_tuple_pattern :: fn(p &Parser, pattern u32, seen &HashSet(u32)) {
+PatternUse :: enum {
+    local
+    assign
+    arm
+}
+
+prepare_pattern :: fn(p &Parser, node u32, seen &HashSet(u32), use PatternUse) {
+    if p.failed { ret }
     k := hir.hir_kind
-    kind := p.hir.kind(pattern)
-    if kind == k.tuple_type {
-        p.hir.set_kind(pattern, k.empty)
-        for child in p.db.get_list(p.hir.lhs(pattern)) {
-            bind_tuple_pattern(p, child, seen)
+    kind := p.hir.kind(node)
+    if hir.is_literal(kind) {
+        p.hir.set_kind(node, hir.pattern_kind(kind))
+        for i in p.db.get_list(p.hir.rhs(node)).len {
+            child := p.db.get_list(p.hir.rhs(node)).get(i)
+            if kind == k.struct_init and p.db.get_list(p.hir.lhs(node)).get(i) != child and
+                not hir.is_literal(p.hir.kind(child)) {
+                p.error_at("struct patterns bind fields by name", p.db.get_hir_span(child))
+                ret
+            }
+            prepare_pattern(p, child, seen, use)
         }
         ret
     }
-    if not is_plain_ident(p, pattern) {
-        p.error_at(
-            "tuple pattern requires a name, '_' or a tuple pattern"
-            parse_common.span_of_hir(p, pattern)
-        )
+    if use == PatternUse.assign and (kind == k.member or kind == k.index or kind == k.unary_deref) {
+        p.db.glob_stack.push(node)
+        ret
     }
-    name := p.hir.lhs(pattern)
-    p.hir.set_kind(pattern, k.wildcard)
-    p.db.set_hir_symbol(pattern, SymbolId.none)
-    if not p.db.interner.get(name).eq("_") {
-        if not seen.insert(name) {
-            p.error_at(
-                "duplicate binding in tuple pattern"
-                parse_common.span_of_hir(p, pattern)
-            )
-        }
-        sym := p.db.alloc_local_symbol(p.file_id, name, pattern)
-        p.env.define(name, sym)
-        p.db.set_hir_symbol(pattern, sym)
+    if not is_plain_ident(p, node) {
+        p.error_at("expected a name, '_' or a dotted pattern", p.db.get_hir_span(node))
+        ret
+    }
+    name := p.hir.lhs(node)
+    discard := p.db.interner.get(name).eq("_")
+    if not discard and not seen.insert(name) {
+        p.error_at("duplicate name in destructuring pattern", p.db.get_hir_span(node))
+        ret
+    }
+    if use == PatternUse.assign and not discard {
+        p.db.glob_stack.push(node)
+        ret
+    }
+    p.hir.set_kind(node, k.wildcard)
+    p.db.set_hir_symbol(node, SymbolId.none)
+    if not discard and use == PatternUse.local {
+        p.env.define(name, p.db.alloc_local_symbol(p.file_id, name, node))
     }
 }
 
-parse_tuple_binding :: fn(p &Parser, pattern u32) u32 {
-    p.consume(Token.eq)
-    rhs := parse_expr(p, 0 as u8)
+arm_pattern :: fn(p &Parser, node u32) u32 {
+    kind := p.hir.kind(node)
+    left := p.hir.lhs(node)
+    right := p.hir.rhs(node)
+    if hir.is_pattern(kind) {
+        mark := p.db.glob_stack.mark()
+        for i in p.db.get_list(right).len {
+            p.db.glob_stack.push(arm_pattern(p, p.db.get_list(right).get(i)))
+        }
+        right = parse_common.finish_list(p, mark)
+    }
+    copy := p.hir.push(kind, left, right, p.hir.extra(node))
+    parse_common.set_span(p, copy, p.db.get_hir_span(node))
+    if kind == hir.hir_kind.wildcard and not p.db.interner.get(left).eq("_") {
+        p.env.define(left, p.db.alloc_local_symbol(p.file_id, left, copy))
+    }
+    copy
+}
+
+tuple_value :: fn(p &Parser, node u32) {
+    if p.hir.kind(node) != hir.hir_kind.tuple_type { ret }
+    list := p.hir.lhs(node)
+    for i in p.db.get_list(list).len { tuple_value(p, p.db.get_list(list).get(i)) }
+    fields := tuple_fields(p, p.db.get_list(list))
+    p.hir.set_kind(node, hir.hir_kind.tuple_init)
+    p.hir.set_rhs(node, list)
+    p.hir.set_lhs(node, fields)
+}
+
+parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
+    rhs := parse_expr(p, 0)
+    if rhs == hir.hir_none() { p.error("expected a value to destructure") }
+    if not p.failed { tuple_value(p, rhs) }
     seen := HashSet(u32).new()
-    bind_tuple_pattern(p, pattern, &seen)
+    mark := p.db.glob_stack.mark()
+    prepare_pattern(p, pattern, &seen, use)
     seen.destroy()
-    node := p.hir.push(hir.hir_kind.destructure, pattern, hir.hir_none(), rhs)
-    parse_common.set_span(
-        p
-        node
-        span_merge(parse_common.span_of_hir(p, pattern), parse_common.span_of_hir(p, rhs))
-    )
+    list := if use == PatternUse.assign { parse_common.finish_list(p, mark) } else {
+        hir.hir_none()
+    }
+    node := p.hir.push(hir.hir_kind.destructure, pattern, list, rhs)
+    parse_common.set_span(p, node, span_merge(p.db.get_hir_span(pattern), p.previous_span()))
 }
 
 parse_call :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
@@ -701,10 +747,12 @@ parse_struct_init :: fn(p &Parser) u32 {
                 p.error_at("duplicate field name", p.db.get_hir_span(f))
             }
         }
-        if not p.consume(t.colon) {
-            p.error("expected 'name: value' in struct literal")
+        v := if p.consume(t.colon) {
+            parse_expr(p, Precedence.above_var_def as u8)
+        } else {
+            p.hir.set_extra(f, hir.ident_reference)
+            f
         }
-        v := parse_expr(p, Precedence.above_var_def as u8)
         if v == hir.hir_none() {
             p.error("expected a struct field value")
         }

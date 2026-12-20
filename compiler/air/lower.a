@@ -705,14 +705,8 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
             ret sym != except_sym and ctx.has_local(sym) and
                 not storage.aggregate(db, db.get_node_type(node))
         }
-        .struct_init, .tuple_init {
+        .struct_init, .tuple_init, .array_init {
             for item in items(db, table.rhs(node)) {
-                if not quiet(ctx, item, except_sym) { ret false }
-            }
-            ret true
-        }
-        .array_init {
-            for item in items(db, table.lhs(node)) {
                 if not quiet(ctx, item, except_sym) { ret false }
             }
             ret true
@@ -1109,7 +1103,7 @@ record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
     target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
     if db.hir.kind(node) == k.array_init {
         elem := db.types.get_array_type(ty)
-        elems := items(db, db.hir.lhs(node))
+        elems := items(db, db.hir.rhs(node))
         arr_len := db.types.get_array_len(ty)
         if elems.len != arr_len as u64 { ctx.zero(ty, node, target) }
         offset: u32 = 0
@@ -1149,24 +1143,48 @@ record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
     target
 }
 
-unpack :: fn(ctx &Context, pattern, ty u32, value Val) {
+unpack :: fn(ctx &Context, pattern, ty u32, value Val, targets &Slice(Val)) {
     db := ctx.db
-    if db.hir.kind(pattern) != k.empty {
+    kind := db.hir.kind(pattern)
+    if kind == k.wildcard {
         if db.get_hir_symbol(pattern).is_some() { ctx.local(pattern, ty, value) }
         ret
     }
-    index: u32 = 0
-    for item in items(db, db.hir.lhs(pattern)) {
-        if db.hir.kind(item) == k.empty or db.get_hir_symbol(item).is_some() {
-            name := db.tuple_field_name(index)
-            field := ctx.field(ty, name, item)
-            addr := record_field(ctx, value, ty, name, item)
-            part := if storage.aggregate(db, field.ty) { addr } else {
-                ctx.read(field.ty, item, addr, Val.none)
-            }
-            unpack(ctx, item, field.ty, part)
+    if not hir.is_pattern(kind) {
+        target := db.get_node_type(pattern)
+        if db.types.kind(target) == Kind.union_ and target != ty {
+            pack_union(
+                ctx
+                pattern
+                target
+                db.types.union_member_index(target, ty) as u32
+                ty
+                value
+                targets.get(0)
+            )
+        } else {
+            ctx.write(target, pattern, targets.get(0), value)
         }
-        index = index + 1
+        targets.ptr = targets.ptr + 1
+        targets.len -= 1
+        ret
+    }
+    for i, item in count(), items(db, db.hir.rhs(pattern)) {
+        if db.hir.kind(item) == k.wildcard and db.get_hir_symbol(item).is_none() { cont }
+        child_ty := types.ty_id_none()
+        addr := if kind == k.array_pattern {
+            child_ty = db.types.get_array_type(ty)
+            ctx.element(value, ctx.out.constant(Ty.u32_, i as u64), child_ty, item)
+        } else {
+            key := items(db, db.hir.lhs(pattern)).get(i as u64)
+            name := db.hir.lhs(key)
+            child_ty = ctx.field(ty, name, item).ty
+            record_field(ctx, value, ty, name, item)
+        }
+        part := if storage.aggregate(db, child_ty) { addr } else {
+            ctx.read(child_ty, item, addr, Val.none)
+        }
+        unpack(ctx, item, child_ty, part, targets)
     }
 }
 
@@ -1508,8 +1526,19 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret Val.none
         }
         .destructure {
-            value := expr(ctx, extra)
-            if ctx.open() { unpack(ctx, left, db.get_node_type(extra), value) }
+            targets := Vec(Val).new()
+            if right != none() {
+                for target in items(db, right) {
+                    targets.push(place(ctx, target))
+                    if not ctx.open() { break }
+                }
+            }
+            if ctx.open() {
+                value := expr(ctx, extra)
+                addresses := targets.as_slice()
+                if ctx.open() { unpack(ctx, left, db.get_node_type(extra), value, &addresses) }
+            }
+            targets.destroy()
             ret Val.none
         }
         .binary_assign, .binary_assign_add, .binary_assign_sub, .binary_assign_mul, .binary_assign_div, .binary_assign_mod, .binary_assign_bit_and, .binary_assign_bit_or, .binary_assign_bit_xor, .binary_assign_shl, .binary_assign_shr {
@@ -1750,11 +1779,8 @@ mark_addressed :: fn(ctx &Context, node u32) {
         .block {
             for item in items(db, left) { mark_addressed(ctx, item) }
         }
-        .struct_init, .tuple_init {
+        .struct_init, .tuple_init, .array_init {
             for item in items(db, right) { mark_addressed(ctx, item) }
-        }
-        .array_init {
-            for item in items(db, left) { mark_addressed(ctx, item) }
         }
         .builtin_call {
             for item in items(db, right) { mark_addressed(ctx, item) }
@@ -1787,9 +1813,16 @@ mark_addressed :: fn(ctx &Context, node u32) {
                 mark_addressed(ctx, table.rhs(arm))
             }
         }
-        .var, .destructure, .splice {
+        .destructure {
+            if right != none() {
+                for target in items(db, right) {
+                    mark_place_sym(ctx, target)
+                    mark_addressed(ctx, target)
+                }
+            }
             mark_addressed(ctx, extra)
         }
+        .var, .splice { mark_addressed(ctx, extra) }
         .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_or, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .index {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
@@ -2075,7 +2108,7 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     }
     position = 0
     for pattern in variables {
-        unpack(ctx, pattern, db.get_node_type(pattern), values[position])
+        unpack(ctx, pattern, db.get_node_type(pattern), values[position], null())
         position = position + 1
     }
     if states != &stack[0] { mem.free(states as &u8) }
@@ -2245,7 +2278,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
                     item = ctx.read(item_ty, binder, item, Val.none)
                 }
             }
-            ctx.local(binder, item_ty, item)
+            unpack(ctx, table.lhs(binder), item_ty, item, null())
         }
         item := expr_into(ctx, table.rhs(arm), agg_dest)
         if ctx.open() {

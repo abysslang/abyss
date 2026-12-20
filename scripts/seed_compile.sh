@@ -54,6 +54,12 @@ if ! "${COMPILER}" "${WORK_DIR}/probe_has_method.a" "${WORK_DIR}/probe_has_metho
     build_bridge 1dfa74584bc148f47fc3bc15f33149c22d1afb39 reflection
 fi
 
+printf '%s\n' 'main :: fn() i32 { .(a, b) := .(1, 2), a + b }' > "${WORK_DIR}/probe.a"
+if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then stage_sources; fi
+    find compiler pods -name '*.a' -exec sed -E -i 's/^([[:space:]]*)\.\(([^()]*)\)([[:space:]]*:=)/\1(\2)\3/' {} +
+fi
+
 legacy_tuples=true
 legacy_functions=true
 legacy_captures=true

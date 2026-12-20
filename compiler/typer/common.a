@@ -111,13 +111,14 @@ check_value :: fn(eng &Engine, expr u32, expected u32) {
 literal_fits :: fn(db &Nexus, expr, ty u32) bool {
     kind := db.hir.kind(expr)
     k := hir.hir_kind
-    if kind != k.struct_init and kind != k.tuple_init and kind != k.array_init { ret false }
+    if not hir.is_literal(kind) { ret false }
     if db.hir.extra(expr) != hir.hir_none() { ret false }
     target := db.types.kind(ty)
-    fields := db.get_list(db.hir.lhs(expr))
     if kind == k.array_init {
-        ret target == type_defs.TyKind.array and db.types.get_array_len(ty) as u64 == fields.len
+        ret target == type_defs.TyKind.array and
+            db.types.get_array_len(ty) as u64 == db.get_list(db.hir.rhs(expr)).len
     }
+    fields := db.get_list(db.hir.lhs(expr))
     if target != type_defs.TyKind.struct_ and target != type_defs.TyKind.nominal { ret false }
     if db.types.is_tuple(ty) != (kind == k.tuple_init) { ret false }
     if db.types.get_struct_fields(ty).len != fields.len * 2 { ret false }
@@ -139,6 +140,13 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
     }
     kind := tbl.kind(expr)
     if kind == hir.hir_kind.call or kind == hir.hir_kind.member {
+        if types.kind(expected) == type_defs.TyKind.union_ and
+            unify_ptr.resolve_type(slot) != type_defs.ty_id_none() {
+            base := context_base(tbl, expr)
+            if base != hir.hir_none() and db.get_const_type(base) == type_defs.ty_id_none() {
+                slot = unify_ptr.new_slot(expr)
+            }
+        }
         if unify_ptr.resolve_type(slot) == type_defs.ty_id_none() {
             resolve_context(eng, expr, expected)
             if db.type_failed { ret }
@@ -240,7 +248,7 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         ret
     }
     if kind == hir.hir_kind.array_init and expected_kind == type_defs.TyKind.array {
-        list := tbl.lhs(expr)
+        list := tbl.rhs(expr)
         elem := types.get_array_type(expected)
         count := db.get_list(list).len
         if count != types.get_array_len(expected) as u64 {

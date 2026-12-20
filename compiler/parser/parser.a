@@ -128,7 +128,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bo
         .kw_true { expressions.parse_bool(parser, true) }
         .kw_false { expressions.parse_bool(parser, false) }
         .ident { expressions.parse_reference(parser, captures) }
-        .o_paren { decl.parse_paren(parser, captures) }
+        .o_paren { decl.parse_sequence(parser, hir.hir_kind.tuple_type, captures) }
         .o_brace { stmt.parse_block(parser) }
         .o_bracket { expressions.parse_array_type(parser, captures) }
         .kw_if { stmt.parse_if(parser) }
@@ -140,7 +140,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bo
         .kw_match { stmt.parse_match(parser) }
         .kw_struct {
             if parser.peek_at(1) == Token.o_paren {
-                decl.parse_tuple(parser, hir.hir_kind.nominal_tuple, captures)
+                decl.parse_nominal_tuple(parser, captures)
             } else {
                 decl.parse_struct(parser)
             }
@@ -219,15 +219,15 @@ dispatch_infix :: fn(
     captures &Vec(u32)
     literals bool
 ) u32 {
+    if (operator == Token.eq or operator == Token.colon) and hir.is_literal(parser.hir.kind(lhs)) {
+        if operator == Token.eq { ret decl.parse_destructure(parser, lhs, decl.PatternUse.assign) }
+        if parser.consume(Token.eq) {
+            ret decl.parse_destructure(parser, lhs, decl.PatternUse.local)
+        }
+    }
     match operator {
         .colon_colon { decl.parse_binding(parser, lhs, right_bp) }
-        .colon {
-            if parser.hir.kind(lhs) == hir.hir_kind.tuple_type and parser.peek() == Token.eq {
-                decl.parse_tuple_binding(parser, lhs)
-            } else {
-                decl.parse_var_decl(parser, lhs)
-            }
-        }
+        .colon { decl.parse_var_decl(parser, lhs) }
         .o_paren { decl.parse_call(parser, lhs, captures) }
         .o_bracket { expressions.parse_index(parser, lhs, captures) }
         .dot { parse_dot(parser, lhs) }
@@ -239,9 +239,9 @@ parse_dot :: fn(p &Parser, owner u32) u32 {
     start := if owner == hir.hir_none() { p.previous_span() } else { p.db.get_hir_span(owner) }
     k := hir.hir_kind
     node := match p.peek() {
-        .o_paren { decl.parse_paren_list(p, k.tuple_init, false, null()) }
+        .o_paren { decl.parse_sequence(p, k.tuple_init, null()) }
         .o_brace { decl.parse_struct_init(p) }
-        .o_bracket { expressions.parse_array_lit(p) }
+        .o_bracket { decl.parse_sequence(p, k.array_init, null()) }
         else {
             if owner == hir.hir_none() {
                 if p.peek() != Token.ident { ret unexpected_prefix(p) }

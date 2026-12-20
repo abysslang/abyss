@@ -9,6 +9,7 @@ id_none :: @import("compiler/nexus/id").id_none
 synth_node :: @import("compiler/typer/tyck").synth_node
 types :: @import("compiler/types")
 type_common :: @import("./common")
+writable_place :: @import("./expr").writable_place
 
 synth_ident :: fn(eng &Engine, id u32) {
     db := &eng.nexus
@@ -347,37 +348,129 @@ synth_arg :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     }
 }
 
-synth_pattern :: fn(db &Nexus, pattern u32, ty u32) {
-    db.bind_type(db.ensure_slot(pattern), ty)
-    if db.hir.kind(pattern) == hir.hir_kind.empty {
-        synth_pattern_items(db, db.hir.lhs(pattern), ty, pattern)
+synth_pattern :: fn(db &Nexus, node, ty u32) {
+    if db.type_failed { ret }
+    tbl := &db.hir
+    k := hir.hir_kind
+    kind := tbl.kind(node)
+    if kind != k.wildcard and not hir.is_pattern(kind) {
+        if not writable_place(db, tbl, node) {
+            db.type_error(node, "destructuring assignment requires a writable target")
+            ret
+        }
+        target := db.get_node_type(node)
+        if db.types.kind(target) == types.TyKind.union_ and db.types.union_contains(target, ty) {
+            ret
+        }
+    }
+    db.bind_type(db.ensure_slot(node), ty)
+    if not hir.is_pattern(kind) or db.type_failed { ret }
+    owner := tbl.extra(node)
+    if owner != hir.hir_none() {
+        if db.get_node_type(owner) != types.ty_id_type() {
+            db.type_error(owner, "pattern qualifier must be a type")
+            ret
+        }
+        db.bind_type(db.ensure_slot(node), db.get_const_type(owner))
+        if db.type_failed { ret }
+    }
+    count := db.get_list(tbl.rhs(node)).len
+    if kind == k.array_pattern {
+        if db.types.kind(ty) != types.TyKind.array {
+            db.type_error(node, "array pattern requires a fixed-size array")
+            ret
+        }
+        if count != db.types.get_array_len(ty) as u64 {
+            db.type_error(node, "array pattern has wrong number of elements")
+            ret
+        }
+    } else if kind == k.tuple_pattern {
+        if not db.types.is_tuple(ty) {
+            db.type_error(node, "expected tuple on right-hand side of destructuring")
+            ret
+        }
+        if count != db.types.get_struct_fields_len(ty) as u64 {
+            db.type_error(node, "mismatched number of elements in tuple destructuring")
+            ret
+        }
+    } else if db.types.is_tuple(ty) or
+        (db.types.kind(ty) != types.TyKind.struct_ and db.types.kind(ty) != types.TyKind.nominal) {
+        db.type_error(node, "struct pattern requires a struct")
+        ret
+    }
+    for i in count {
+        child := db.get_list(tbl.rhs(node)).get(i)
+        field := if kind == k.array_pattern {
+            db.types.get_array_type(ty)
+        } else if kind == k.tuple_pattern {
+            db.types.get_struct_fields(ty).get(i * 2 + 1)
+        } else {
+            key := db.get_list(tbl.lhs(node)).get(i)
+            name := tbl.lhs(key)
+            value := db.types.field_type(ty, name)
+            if value == types.ty_id_none() {
+                db.type_error(
+                    key
+                    fmt(
+                        &db.comptime_arena
+                        "no field '{}' in destructured struct"
+                        .(db.interner.get(name))
+                    ).as_str()
+                )
+                ret
+            }
+            value
+        }
+        synth_pattern(db, child, field)
     }
 }
 
-synth_pattern_items :: fn(db &Nexus, list u32, ty u32, origin u32) {
-    if not db.types.is_tuple(ty) {
-        db.type_error(origin, "expected tuple on right-hand side of destructuring")
+pattern_context :: fn(eng &Engine, pattern, value u32) {
+    db := &eng.nexus
+    tbl := &db.hir
+    k := hir.hir_kind
+    kind := tbl.kind(pattern)
+    if kind == k.wildcard or db.type_failed { ret }
+    if not hir.is_pattern(kind) {
+        type_common.check_value(eng, value, db.get_node_type(pattern))
         ret
     }
+    owner := tbl.extra(pattern)
+    if owner != hir.hir_none() and db.get_node_type(owner) == types.ty_id_type() {
+        type_common.check_value(eng, value, db.get_const_type(owner))
+        ret
+    }
+    source := tbl.kind(value)
+    if hir.pattern_kind(source) != kind or tbl.extra(value) != hir.hir_none() { ret }
+    list := tbl.rhs(value)
     count := db.get_list(list).len
-    if count != db.types.get_struct_fields_len(ty) as u64 {
-        db.type_error(origin, "mismatched number of elements in tuple destructuring")
-        ret
+    changed := false
+    for i in db.get_list(tbl.rhs(pattern)).len {
+        pos := i
+        if kind == k.struct_pattern {
+            name := tbl.lhs(db.get_list(tbl.lhs(pattern)).get(i))
+            pos = 0
+            while pos < count and tbl.lhs(db.get_list(tbl.lhs(value)).get(pos)) != name { pos += 1 }
+        }
+        if pos < count {
+            item := db.get_list(list).get(pos)
+            original := db.unify.get_slot(item)
+            pattern_context(eng, db.get_list(tbl.rhs(pattern)).get(i), item)
+            if db.unify.get_slot(item) != original { changed = true }
+        }
     }
-    index: u64 = 0
-    while index < count {
-        child := db.get_list(list).get(index)
-        field := db.types.get_struct_fields(ty).get(index * 2 + 1)
-        synth_pattern(db, child, field)
-        index = index + 1
+    if changed and not db.type_failed {
+        db.unify.new_slot(value)
+        synth_node(eng, value)
     }
 }
 
 synth_destructure :: fn(eng &Engine, id u32) {
     db := &eng.nexus
+    pattern := db.hir.lhs(id)
     rhs := db.hir.extra(id)
-    ty := db.get_node_type(rhs)
-    synth_pattern(db, db.hir.lhs(id), ty)
+    pattern_context(eng, pattern, rhs)
+    if db.type_failed { ret }
+    synth_pattern(db, pattern, db.get_node_type(rhs))
     db.bind_type(db.ensure_slot(id), types.ty_id_unit())
-    db.set_const_type(id, types.ty_id_unit())
 }

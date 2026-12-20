@@ -7,7 +7,6 @@ parse_expr :: @import("compiler/parser/parser").parse_expr
 Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
-parse_ident :: @import("./expr").parse_ident
 decl :: @import("./decl")
 HashSet :: @import("std/collections/hash_set").HashSet
 
@@ -67,11 +66,6 @@ parse_while :: fn(p &Parser) u32 {
     end_loop(p, header, body, scope.last_break)
 }
 
-parse_loop_pattern :: fn(p &Parser) u32 {
-    if p.peek() == Token.o_paren { ret decl.parse_paren(p, null()) }
-    parse_ident(p)
-}
-
 end_loop :: fn(p &Parser, header, body, last_break u32) u32 {
     p.hir.set_extra(header, last_break)
     fallback := parse_else(p)
@@ -88,13 +82,13 @@ parse_for :: fn(p &Parser) u32 {
     env_mark := p.env.mark()
 
     vars := Vec(u32).new()
-    vars.push(parse_loop_pattern(p))
+    vars.push(parse_expr(p, Precedence.above_var_def as u8))
     while (p.peek() != t.kw_in) and (not p.is_eof()) {
         p.separator(t.kw_in, "expected ',' or newline between for variables")
         if p.peek() == t.kw_in {
             break
         }
-        vars.push(parse_loop_pattern(p))
+        vars.push(parse_expr(p, Precedence.above_var_def as u8))
     }
 
     if not p.consume(t.kw_in) {
@@ -115,7 +109,7 @@ parse_for :: fn(p &Parser) u32 {
     vars_id := parse_common.add_list(p, &vars)
     iters_id := parse_common.add_list(p, &iters)
     seen := HashSet(u32).new()
-    for pattern in vars { decl.bind_tuple_pattern(p, pattern, &seen) }
+    for pattern in vars { decl.prepare_pattern(p, pattern, &seen, decl.PatternUse.local) }
     seen.destroy()
     vars.destroy()
     iters.destroy()
@@ -172,10 +166,7 @@ parse_block :: fn(p &Parser) u32 {
     p.consume(t.c_brace)
     sp_end := p.previous_span()
 
-    slice: Slice(u32) = .{ ptr: glob_stack.ptr_at(mark), len: glob_stack.len - mark }
-    list_id := db.add_list(slice)
-
-    glob_stack.reset(mark)
+    list_id := parse_common.finish_list(p, mark)
     p.env.reset(env_mark)
 
     node := p.hir.push(k.block, list_id, hir.hir_none(), hir.hir_none())
@@ -232,18 +223,13 @@ parse_match :: fn(p &Parser) u32 {
 
     first := parse_expr(p, 0 as u8)
     value := first
-    binder_name := hir.hir_none()
+    binder := hir.hir_none()
     if p.consume(t.kw_in) {
-        second := parse_expr(p, 0 as u8)
-        if p.hir.kind(first) != k.ident {
-            p.error_at(
-                "match binding must be an identifier"
-                p.db.get_hir_span(first)
-            )
-        }
-        p.hir.set_extra(first, 0)
-        value = second
-        binder_name = first
+        value = parse_expr(p, 0)
+        seen := HashSet(u32).new()
+        decl.prepare_pattern(p, first, &seen, decl.PatternUse.arm)
+        seen.destroy()
+        binder = first
     }
     if not p.consume(t.o_brace) {
         p.error("expected '{' after match value")
@@ -274,12 +260,11 @@ parse_match :: fn(p &Parser) u32 {
         patterns_id := parse_common.add_list(p, &patterns)
         patterns.destroy()
         arm_env_mark := p.env.mark()
-        binder_ident := hir.hir_none()
-        if binder_name != hir.hir_none() {
-            binder_ident = p.hir.push(k.match_binding, p.hir.lhs(binder_name), value, patterns_id)
-            parse_common.set_span(p, binder_ident, p.db.get_hir_span(binder_name))
-            binder_sym := p.db.alloc_local_symbol(p.file_id, p.hir.lhs(binder_name), binder_ident)
-            p.env.define(p.hir.lhs(binder_name), binder_sym)
+        binding := hir.hir_none()
+        if binder != hir.hir_none() and (not is_else or p.hir.kind(binder) == k.wildcard) {
+            pattern := decl.arm_pattern(p, binder)
+            binding = p.hir.push(k.match_binding, pattern, value, patterns_id)
+            parse_common.set_span(p, binding, p.db.get_hir_span(binder))
         }
         if p.peek() != t.o_brace {
             p.error("expected '{' after match pattern")
@@ -287,7 +272,7 @@ parse_match :: fn(p &Parser) u32 {
         body := parse_block(p)
         p.env.reset(arm_env_mark)
 
-        arm := p.hir.push(k.match_arm, patterns_id, body, binder_ident)
+        arm := p.hir.push(k.match_arm, patterns_id, body, binding)
         parse_common.set_span(p, arm, span_merge(arm_sp_start, p.previous_span()))
         arms.push(arm)
         p.separator(t.c_brace, "expected ',' or newline between match arms")
@@ -300,6 +285,6 @@ parse_match :: fn(p &Parser) u32 {
     sp_end := p.previous_span()
     arms_id := parse_common.add_list(p, &arms)
     arms.destroy()
-    node := p.hir.push(k.k_match, value, arms_id, binder_name)
+    node := p.hir.push(k.k_match, value, arms_id, binder)
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
