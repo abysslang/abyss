@@ -118,14 +118,40 @@ literal_fits :: fn(db &Nexus, expr, ty u32) bool {
         ret target == type_defs.TyKind.array and
             db.types.get_array_len(ty) as u64 == db.get_list(db.hir.rhs(expr)).len
     }
-    fields := db.get_list(db.hir.lhs(expr))
     if target != type_defs.TyKind.struct_ and target != type_defs.TyKind.nominal { ret false }
     if db.types.is_tuple(ty) != (kind == k.tuple_init) { ret false }
-    if db.types.get_struct_fields(ty).len != fields.len * 2 { ret false }
-    for field in fields {
+    if db.types.get_struct_fields(ty).len != db.get_list(db.hir.rhs(expr)).len * 2 { ret false }
+    if kind == k.tuple_init { ret true }
+    for field in db.get_list(db.hir.lhs(expr)) {
         if db.types.field_type(ty, db.hir.lhs(field)) == type_defs.ty_id_none() { ret false }
     }
     true
+}
+
+record_element :: fn(db &Nexus, node, ty u32, i u64) u32 {
+    if db.hir.lhs(node) == hir.hir_none() {
+        ret db.types.get_struct_fields(ty).get(i * 2 + 1)
+    }
+    name := db.record_name(node, i)
+    field := db.types.field_type(ty, name)
+    if field == type_defs.ty_id_none() {
+        key := db.get_list(db.hir.lhs(node)).get(i)
+        message := if hir.is_pattern(db.hir.kind(node)) {
+            fmt(
+                &db.comptime_arena
+                "no field '{}' in destructured struct"
+                .(db.interner.get(name))
+            )
+        } else {
+            fmt(
+                &db.comptime_arena
+                "unexpected field '{}' in struct literal"
+                .(db.interner.get(name))
+            )
+        }
+        db.type_error(key, message.as_str())
+    }
+    field
 }
 
 check_value_impl :: fn(eng &Engine, expr, expected u32) {
@@ -266,31 +292,15 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
             db.type_error(expr, "tuple and struct literals require matching types")
             ret
         }
-        target := types.get_struct_fields(expected)
-        names := db.get_list(tbl.lhs(expr))
-        values := db.get_list(tbl.rhs(expr))
-        if (names.len != target.len / 2) or (values.len != names.len) {
+        count := db.get_list(tbl.rhs(expr)).len
+        if count != types.get_struct_fields_len(expected) as u64 {
             db.type_error(expr, "struct literal has wrong number of fields")
             ret
         }
-        i: u64 = 0
-        while i < names.len {
-            field := db.get_list(tbl.lhs(expr)).get(i)
-            name_id := tbl.lhs(field)
-            field_ty := types.field_type(expected, name_id)
-            if field_ty == type_defs.ty_id_none() {
-                db.type_error(
-                    field
-                    fmt(
-                        &db.comptime_arena
-                        "unexpected field '{}' in struct literal"
-                        .(db.interner.get(name_id))
-                    ).as_str()
-                )
-                ret
-            }
-            check_value(eng, db.get_list(tbl.rhs(expr)).get(i), field_ty)
-            i = i + 1
+        for i in count {
+            ty := record_element(db, expr, expected, i)
+            if db.type_failed { ret }
+            check_value(eng, db.get_list(tbl.rhs(expr)).get(i), ty)
         }
         root := unify_ptr.find(slot)
         existing := unify_ptr.resolve_type(slot)

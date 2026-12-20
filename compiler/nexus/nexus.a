@@ -82,6 +82,7 @@ Nexus :: struct {
     glob_stack                Vec(u32)
     u32_items                 Vec(u32)
     interner                  Interner
+    tuple_names               Vec(u32)
     types                     type_defs.TypeStorage
     unify                     unification.UnifyStorage
     type_error_origin         u32
@@ -143,6 +144,7 @@ Nexus :: struct {
             glob_stack: Vec(u32).new()
             u32_items: Vec(u32).new()
             interner: Interner.new()
+            tuple_names: Vec(u32).new()
             types: type_defs.TypeStorage.new()
             unify: unification.UnifyStorage.new()
             type_error_origin: ir.hir_none()
@@ -206,6 +208,7 @@ Nexus :: struct {
         self.glob_stack.destroy()
         self.u32_items.destroy()
         self.interner.destroy()
+        self.tuple_names.destroy()
         self.types.destroy()
         self.unify.destroy()
         self.diagnostics.destroy()
@@ -886,80 +889,17 @@ Nexus :: struct {
     }
 
     tuple_field_name :: fn(self &Self, idx u32) u32 {
-        if idx == 0 {
-            ret self.interner.intern("_0")
-        }
-        if idx == 1 {
-            ret self.interner.intern("_1")
-        }
-        if idx == 2 {
-            ret self.interner.intern("_2")
-        }
-        if idx == 3 {
-            ret self.interner.intern("_3")
-        }
-        if idx == 4 {
-            ret self.interner.intern("_4")
-        }
-        if idx == 5 {
-            ret self.interner.intern("_5")
-        }
-        if idx == 6 {
-            ret self.interner.intern("_6")
-        }
-        if idx == 7 {
-            ret self.interner.intern("_7")
-        }
-        if idx == 8 {
-            ret self.interner.intern("_8")
-        }
-        if idx == 9 {
-            ret self.interner.intern("_9")
-        }
-        if idx == 10 {
-            ret self.interner.intern("_10")
-        }
-        if idx == 11 {
-            ret self.interner.intern("_11")
-        }
-        if idx == 12 {
-            ret self.interner.intern("_12")
-        }
-        if idx == 13 {
-            ret self.interner.intern("_13")
-        }
-        if idx == 14 {
-            ret self.interner.intern("_14")
-        }
-        if idx == 15 {
-            ret self.interner.intern("_15")
-        }
-        buf := self.comptime_arena.alloc(32) as &u8
-        *buf = 95 as u8
-        temp := idx
-        rev_buf := self.comptime_arena.alloc(16) as &u8
-        d_count: u64 = 0
-        while temp > 0 {
-            rev_buf[d_count] = ((temp % 10) + 48) as u8
-            temp = temp / 10
-            d_count = d_count + 1
-        }
-        len: u64 = 1
-        while d_count > 0 {
-            d_count = d_count - 1
-            buf[len] = rev_buf[d_count]
-            len = len + 1
-        }
-        s: Str = .{ ptr: buf, len: len }
-        self.interner.intern(s)
+        if (idx as u64) < self.tuple_names.len { ret self.tuple_names.get(idx as u64) }
+        text := String(Arena).new(&self.comptime_arena)
+        name := self.interner.intern(text.append("_").append_u32(idx).as_str())
+        if (idx as u64) == self.tuple_names.len { self.tuple_names.push(name) }
+        name
     }
 
-    init_tuple_names :: fn(self &Self) {
-        i: u32 = 0
-        while i < 16 {
-            self.tuple_field_name(i)
-            i = i + 1
-        }
+    record_name :: fn(self &Self, node u32, index u64) u32 {
+        fields := self.hir.lhs(node)
+        if fields == ir.hir_none() { ret self.tuple_field_name(index as u32) }
+        self.hir.lhs(self.get_list(fields).get(index))
     }
 
     is_sym_resolving :: fn(self &Self, sym_id ids.SymbolId) bool {

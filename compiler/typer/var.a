@@ -402,24 +402,8 @@ synth_pattern :: fn(db &Nexus, node, ty u32) {
         child := db.get_list(tbl.rhs(node)).get(i)
         field := if kind == k.array_pattern {
             db.types.get_array_type(ty)
-        } else if kind == k.tuple_pattern {
-            db.types.get_struct_fields(ty).get(i * 2 + 1)
         } else {
-            key := db.get_list(tbl.lhs(node)).get(i)
-            name := tbl.lhs(key)
-            value := db.types.field_type(ty, name)
-            if value == types.ty_id_none() {
-                db.type_error(
-                    key
-                    fmt(
-                        &db.comptime_arena
-                        "no field '{}' in destructured struct"
-                        .(db.interner.get(name))
-                    ).as_str()
-                )
-                ret
-            }
-            value
+            type_common.record_element(db, node, ty, i)
         }
         synth_pattern(db, child, field)
     }
@@ -448,9 +432,9 @@ pattern_context :: fn(eng &Engine, pattern, value u32) {
     for i in db.get_list(tbl.rhs(pattern)).len {
         pos := i
         if kind == k.struct_pattern {
-            name := tbl.lhs(db.get_list(tbl.lhs(pattern)).get(i))
+            name := db.record_name(pattern, i)
             pos = 0
-            while pos < count and tbl.lhs(db.get_list(tbl.lhs(value)).get(pos)) != name { pos += 1 }
+            while pos < count and db.record_name(value, pos) != name { pos += 1 }
         }
         if pos < count {
             item := db.get_list(list).get(pos)

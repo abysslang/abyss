@@ -409,25 +409,6 @@ parse_extern :: fn(p &Parser) u32 {
     hir.hir_none()
 }
 
-tuple_fields :: fn(p &Parser, values Slice(u32)) u32 {
-    names := Vec(u32).with_cap(values.len)
-    index: u32 = 0
-    for value in values {
-        name := p.hir.push(
-            hir.hir_kind.ident
-            p.db.tuple_field_name(index)
-            hir.hir_none()
-            hir.hir_none()
-        )
-        parse_common.set_span(p, name, parse_common.span_of_hir(p, value))
-        names.push(name)
-        index = index + 1
-    }
-    result := parse_common.add_list(p, &names)
-    names.destroy()
-    result
-}
-
 parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
     k := hir.hir_kind
     start := p.span()
@@ -458,8 +439,7 @@ parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
     }
     list := parse_common.add_list(p, &values)
     node := if array or kind == k.tuple_init {
-        fields := if array { hir.hir_none() } else { tuple_fields(p, values.as_slice()) }
-        p.hir.push(kind, fields, list, hir.hir_none())
+        p.hir.push(kind, hir.hir_none(), list, hir.hir_none())
     } else {
         p.hir.push(kind, list, hir.hir_none(), hir.hir_none())
     }
@@ -549,10 +529,9 @@ tuple_value :: fn(p &Parser, node u32) {
     if p.hir.kind(node) != hir.hir_kind.tuple_type { ret }
     list := p.hir.lhs(node)
     for i in p.db.get_list(list).len { tuple_value(p, p.db.get_list(list).get(i)) }
-    fields := tuple_fields(p, p.db.get_list(list))
     p.hir.set_kind(node, hir.hir_kind.tuple_init)
     p.hir.set_rhs(node, list)
-    p.hir.set_lhs(node, fields)
+    p.hir.set_lhs(node, hir.hir_none())
 }
 
 parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {

@@ -1116,29 +1116,22 @@ record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
         ret target
     }
     values := items(db, db.hir.rhs(node))
-    fields := items(db, db.hir.lhs(node))
     decl_fields := db.types.get_struct_fields(ty)
-    full := fields.len == values.len and fields.len * 2 == decl_fields.len and
-        ctx.module.is_packed(ty, node)
-    if full {
-        pos: u64 = 0
-        while pos < fields.len {
-            if db.hir.lhs(fields.get(pos)) != decl_fields.get(pos * 2) {
+    full := values.len * 2 == decl_fields.len and ctx.module.is_packed(ty, node)
+    if full and db.hir.lhs(node) != none() {
+        for pos in values.len {
+            if db.record_name(node, pos) != decl_fields.get(pos * 2) {
                 full = false
                 break
             }
-            pos = pos + 1
         }
     }
     if not full { ctx.zero(ty, node, target) }
-    pos: u64 = 0
-    while pos < fields.len and pos < values.len {
-        name := db.hir.lhs(fields.get(pos))
-        item := values.get(pos)
+    for pos, item in count(), values {
+        name := db.record_name(node, pos)
         field := ctx.field(ty, name, item)
         into(ctx, item, field.ty, record_field(ctx, target, ty, name, item))
         if not ctx.open() { ret Val.none }
-        pos = pos + 1
     }
     target
 }
@@ -1176,8 +1169,7 @@ unpack :: fn(ctx &Context, pattern, ty u32, value Val, targets &Slice(Val)) {
             child_ty = db.types.get_array_type(ty)
             ctx.element(value, ctx.out.constant(Ty.u32_, i as u64), child_ty, item)
         } else {
-            key := items(db, db.hir.lhs(pattern)).get(i as u64)
-            name := db.hir.lhs(key)
+            name := db.record_name(pattern, i)
             child_ty = ctx.field(ty, name, item).ty
             record_field(ctx, value, ty, name, item)
         }
