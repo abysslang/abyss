@@ -73,8 +73,8 @@ test_control_flow :: fn(t &Test) {
     res_for_multi := format_source(&arena, src_for_multi)
     t.assert_str_eq(res_for_multi, src_for_multi, "for multi-variable multi-iterator")
 
-    tuple_src := "main::fn(){\nfor n,((x,_),y) in count(),items print(n+x+y)\nfor (x,) in singles print(x)\n}\n"
-    tuple_exp := "main :: fn() {\n    for n, ((x, _), y) in count(), items print(n + x + y)\n    for (x,) in singles print(x)\n}\n"
+    tuple_src := "main::fn(){\nfor n,.(.(x,_),y) in count(),items print(n+x+y)\nfor .(x) in singles print(x)\n}\n"
+    tuple_exp := "main :: fn() {\n    for n, .(.(x, _), y) in count(), items print(n + x + y)\n    for .(x) in singles print(x)\n}\n"
     tuple_fmt := format_source(&arena, tuple_src)
     t.assert_str_eq(tuple_fmt, tuple_exp, "for tuple patterns")
     t.assert_str_eq(
@@ -129,11 +129,37 @@ test_struct_init_and_tuples :: fn(t &Test) {
     res_pos := format_source(&arena, src_pos)
     t.assert_str_eq(res_pos, src_pos, "tuple literal")
 
-    src_destruct := "main :: fn() {\n    (a, b) := .(10, 20)\n    ((x, _), z) := triple\n}\n"
+    src_destruct := "main :: fn() {\n    .(a, b) := .(10, 20)\n    .(.(x, _), z) := triple\n}\n"
     res_destruct := format_source(&arena, src_destruct)
     t.assert_str_eq(res_destruct, src_destruct, "tuple destructuring")
-    dense := "One::(i32,)\nEmpty::()\nNom::struct(i32)\nNomEmpty::struct()\nread::fn(value (i32,Str)) i32 {\n(x,_) := value\nnested := .(1,.(2,3))\n_ = nested.1.0\nx\n}\n"
-    expected := "One :: (i32,)\nEmpty :: ()\nNom :: struct(i32)\nNomEmpty :: struct()\nread :: fn(value (i32, Str)) i32 {\n    (x, _) := value\n    nested := .(1, .(2, 3))\n    _ = nested.1.0\n    x\n}\n"
+    patterns := `main::fn(){
+Person.{name,age}:=p
+.{name}=other
+.(a,b)=(b,a)
+[2]i32.[a,b]=.[b,a]
+.{entry:.(x,_)}:=v
+for n,Box(T).{item},.[i,j] in count(),boxes,rows print(n+i+j)
+match .(a,b) in u{ Pair{print(a+b)},else{} }
+}
+`
+    expected_patterns := `main :: fn() {
+    Person.{ name, age } := p
+    .{ name } = other
+    .(a, b) = (b, a)
+    [2]i32.[ a, b ] = .[ b, a ]
+    .{ entry: .(x, _) } := v
+    for n, Box(T).{ item }, .[ i, j ] in count(), boxes, rows print(n + i + j)
+    match .(a, b) in u {
+        Pair { print(a + b) }
+        else {}
+    }
+}
+`
+    formatted := format_source(&arena, patterns)
+    t.assert_str_eq(formatted, expected_patterns, "consistent patterns")
+    t.assert_str_eq(format_source(&arena, formatted), formatted, "stable patterns")
+    dense := "One::(i32,)\nEmpty::()\nNom::struct(i32)\nNomEmpty::struct()\nread::fn(value (i32,Str)) i32 {\n.(x,_) := value\nnested := .(1,.(2,3))\n_ = nested.1.0\nx\n}\n"
+    expected := "One :: (i32,)\nEmpty :: ()\nNom :: struct(i32)\nNomEmpty :: struct()\nread :: fn(value (i32, Str)) i32 {\n    .(x, _) := value\n    nested := .(1, .(2, 3))\n    _ = nested.1.0\n    x\n}\n"
     formatted := format_source(&arena, dense)
     t.assert_str_eq(formatted, expected, "tuple syntax and singleton comma")
     t.assert_str_eq(format_source(&arena, formatted), formatted, "tuple formatter idempotence")

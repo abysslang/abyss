@@ -514,11 +514,7 @@ CstParser :: struct {
             self.skip_ws_and_nl()
             kind := self.peek()
             if kind == TokenKind.kw_in { break }
-            if kind != TokenKind.ident and kind != TokenKind.o_paren {
-                self.failed = true
-                ret for_node
-            }
-            vars_node.add_child(self.parse_prefix(0, true))
+            vars_node.add_child(self.parse_expr(16))
             self.list_separator(TokenKind.kw_in)
             if self.failed { ret for_node }
         }
@@ -651,14 +647,13 @@ CstParser :: struct {
                     break
                 }
             }
-            if min_bp <= 15 and lhs.kind == CstKind.paren_expr and
-                self.peek() == TokenKind.colon and
+            if min_bp <= 15 and self.peek() == TokenKind.colon and
                 self.peek_non_ws(1).kind == TokenKind.eq {
                 self.bump()
                 self.expect(TokenKind.eq)
                 lhs = cst_binary(
                     self.arena
-                    CstKind.destructure_stmt
+                    CstKind.assign_expr
                     ":="
                     lhs
                     self.parse_expr(0)
@@ -973,10 +968,13 @@ CstParser :: struct {
                 if self.is_eof() or self.peek() == TokenKind.c_brace { break }
                 field_name := self.bump()
                 if field_name.kind != TokenKind.ident { self.failed = true }
-                self.expect(TokenKind.colon)
-                field := cst_new(self.arena, CstKind.struct_init_field, field_name.text)
-                field.add_child(self.parse_type())
-                init_node.add_child(field)
+                if self.consume_if(TokenKind.colon) {
+                    field := cst_new(self.arena, CstKind.struct_init_field, field_name.text)
+                    field.add_child(self.parse_expr(16))
+                    init_node.add_child(field)
+                } else {
+                    init_node.add_child(cst_leaf(self.arena, CstKind.ident, field_name.text))
+                }
                 self.list_separator(TokenKind.c_brace)
             }
             self.expect(TokenKind.c_brace)
