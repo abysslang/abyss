@@ -518,7 +518,7 @@ CstParser :: struct {
                 self.failed = true
                 ret for_node
             }
-            vars_node.add_child(self.parse_prefix(0))
+            vars_node.add_child(self.parse_prefix(0, true))
             self.list_separator(TokenKind.kw_in)
             if self.failed { ret for_node }
         }
@@ -591,7 +591,7 @@ CstParser :: struct {
                 pat := self.parse_expr(0 as u8)
                 arm_node.add_child(pat)
 
-                while self.consume_if(TokenKind.comma) {
+                while self.consume_if(TokenKind.comma) or self.peek() == TokenKind.newline {
                     self.skip_ws_and_nl()
                     if self.peek() == TokenKind.o_brace {
                         break
@@ -613,7 +613,7 @@ CstParser :: struct {
     }
 
     parse_type :: fn(self &Self) &CstNode {
-        self.parse_expr(16 as u8)
+        self.parse_operand(16, false)
     }
 
     parse_array_type :: fn(self &Self) &CstNode {
@@ -631,12 +631,16 @@ CstParser :: struct {
     }
 
     parse_expr :: fn(self &Self, min_bp u8) &CstNode {
+        self.parse_operand(min_bp, true)
+    }
+
+    parse_operand :: fn(self &Self, min_bp u8, literals bool) &CstNode {
         if self.depth >= 256 {
             self.failed = true
             ret cst_leaf(self.arena, CstKind.ident, "")
         }
         self.depth = self.depth + 1
-        lhs := self.parse_prefix(min_bp)
+        lhs := self.parse_prefix(min_bp, literals)
 
         while not self.is_eof() {
             checkpoint := self.cursor
@@ -662,11 +666,11 @@ CstParser :: struct {
                 break
             }
             if self.peek() == TokenKind.dot {
-                next := self.peek_non_ws(1).kind
-                if next == TokenKind.o_paren or next == TokenKind.o_brace or
-                    next == TokenKind.o_bracket {
-                    self.cursor = checkpoint
-                    break
+                if self.cursor > 0 and self.tokens.get(self.cursor - 1).is_whitespace() { break }
+                if not literals {
+                    next := self.peek_non_ws(1).kind
+                    if next == TokenKind.o_brace or next == TokenKind.o_paren or
+                        next == TokenKind.o_bracket { break }
                 }
             }
             bp := self.infix_binding_power(self.peek())
@@ -675,7 +679,7 @@ CstParser :: struct {
                 break
             }
             op_tok := self.bump()
-            lhs = self.parse_infix(op_tok, lhs, bp)
+            lhs = self.parse_infix(op_tok, lhs, bp, literals)
         }
 
         self.depth = self.depth - 1
@@ -788,7 +792,7 @@ CstParser :: struct {
         true
     }
 
-    parse_prefix :: fn(self &Self, min_bp u8) &CstNode {
+    parse_prefix :: fn(self &Self, min_bp u8, literals bool) &CstNode {
         self.skip_ws_and_nl()
         k := self.peek()
 
@@ -841,46 +845,15 @@ CstParser :: struct {
         if k == TokenKind.comment {
             node := cst_new(self.arena, CstKind.continued_expr, "")
             self.read_trivia(node, TokenKind.eof)
-            node.add_child(self.parse_prefix(min_bp))
+            node.add_child(self.parse_prefix(min_bp, literals))
             ret node
         }
         if k == TokenKind.o_brace {
             ret self.parse_block()
         }
         if k == TokenKind.dot {
-            next := self.peek_non_ws(1)
-            if next.kind == TokenKind.o_paren {
-                self.bump()
-                self.bump()
-                node := cst_new(self.arena, CstKind.paren_expr, ".(")
-                self.parse_arguments(node, TokenKind.c_paren)
-                ret node
-            }
-            if next.kind == TokenKind.o_brace {
-                self.bump()
-                self.bump()
-                init_node := cst_new(self.arena, CstKind.struct_init, Str.empty())
-                while not self.is_eof() {
-                    self.read_trivia(init_node, TokenKind.c_brace)
-                    if self.is_eof() or self.peek() == TokenKind.c_brace { break }
-                    field_name := self.bump()
-                    if field_name.kind != TokenKind.ident { self.failed = true }
-                    self.expect(TokenKind.colon)
-                    field := cst_new(self.arena, CstKind.struct_init_field, field_name.text)
-                    field.add_child(self.parse_type())
-                    init_node.add_child(field)
-                    self.list_separator(TokenKind.c_brace)
-                }
-                self.expect(TokenKind.c_brace)
-                ret init_node
-            }
-            if next.kind == TokenKind.o_bracket {
-                self.bump()
-                self.bump()
-                arr_node := cst_new(self.arena, CstKind.array_lit, Str.empty())
-                self.parse_arguments(arr_node, TokenKind.c_bracket)
-                ret arr_node
-            }
+            self.bump()
+            ret self.parse_dot(null())
         }
         if k == TokenKind.o_bracket {
             ret self.parse_array_type()
@@ -925,7 +898,7 @@ CstParser :: struct {
         if k == TokenKind.kw_cmpt {
             self.bump()
             bp := if min_bp > 11 { min_bp } else { 11 as u8 }
-            body := self.parse_expr(bp)
+            body := self.parse_operand(bp, literals)
             node := cst_new(self.arena, CstKind.cmpt_expr, Str.empty())
             node.add_child(body)
             ret node
@@ -933,7 +906,7 @@ CstParser :: struct {
         if k == TokenKind.hash {
             hash := self.bump()
             bp := if min_bp > 11 { min_bp } else { 11 as u8 }
-            expr := self.parse_expr(bp)
+            expr := self.parse_operand(bp, literals)
             node := cst_new(self.arena, CstKind.splice_expr, hash.text)
             node.add_child(expr)
             ret node
@@ -954,7 +927,7 @@ CstParser :: struct {
             k == TokenKind.amp or
             k == TokenKind.star {
             op_tok := self.bump()
-            operand := self.parse_expr(140 as u8)
+            operand := self.parse_operand(140, literals)
             ret cst_unary(self.arena, CstKind.unary_expr, op_tok.text, operand)
         }
         self.failed = true
@@ -971,17 +944,56 @@ CstParser :: struct {
         self.expect(end)
     }
 
-    parse_infix :: fn(self &Self, op Token, lhs &CstNode, bp u8) &CstNode {
-        if op.kind == TokenKind.dot {
-            k := self.peek()
-            if k != TokenKind.ident and k != TokenKind.lit_int and k != TokenKind.lit_float {
-                self.failed = true
-            }
-            member_tok := self.bump()
-            node := cst_new(self.arena, CstKind.member_expr, member_tok.text)
-            node.add_child(lhs)
+    parse_dot :: fn(self &Self, lhs &CstNode) &CstNode {
+        k := self.peek()
+        if k == TokenKind.ident or
+            (lhs != null() and (k == TokenKind.lit_int or k == TokenKind.lit_float)) {
+            node := cst_new(self.arena, CstKind.member_expr, self.bump().text)
+            if lhs != null() { node.add_child(lhs) }
             ret node
         }
+        lit := self.parse_literal()
+        if lhs == null() { ret lit }
+        cst_binary(self.arena, CstKind.typed_literal, "", lhs, lit)
+    }
+
+    parse_literal :: fn(self &Self) &CstNode {
+        k := self.peek()
+        if k == TokenKind.o_paren {
+            self.bump()
+            node := cst_new(self.arena, CstKind.paren_expr, ".(")
+            self.parse_arguments(node, TokenKind.c_paren)
+            ret node
+        }
+        if k == TokenKind.o_brace {
+            self.bump()
+            init_node := cst_new(self.arena, CstKind.struct_init, Str.empty())
+            while not self.is_eof() {
+                self.read_trivia(init_node, TokenKind.c_brace)
+                if self.is_eof() or self.peek() == TokenKind.c_brace { break }
+                field_name := self.bump()
+                if field_name.kind != TokenKind.ident { self.failed = true }
+                self.expect(TokenKind.colon)
+                field := cst_new(self.arena, CstKind.struct_init_field, field_name.text)
+                field.add_child(self.parse_type())
+                init_node.add_child(field)
+                self.list_separator(TokenKind.c_brace)
+            }
+            self.expect(TokenKind.c_brace)
+            ret init_node
+        }
+        if k == TokenKind.o_bracket {
+            self.bump()
+            arr_node := cst_new(self.arena, CstKind.array_lit, Str.empty())
+            self.parse_arguments(arr_node, TokenKind.c_bracket)
+            ret arr_node
+        }
+        self.failed = true
+        cst_leaf(self.arena, CstKind.ident, "")
+    }
+
+    parse_infix :: fn(self &Self, op Token, lhs &CstNode, bp u8, literals bool) &CstNode {
+        if op.kind == TokenKind.dot { ret self.parse_dot(lhs) }
         if op.kind == TokenKind.o_paren {
             call_node := cst_new(self.arena, CstKind.call_expr, Str.empty())
             call_node.add_child(lhs)
@@ -997,7 +1009,7 @@ CstParser :: struct {
             ret idx_node
         }
         if op.kind == TokenKind.kw_as {
-            rhs_ty := self.parse_expr(bp + 1 as u8)
+            rhs_ty := self.parse_operand(bp + 1 as u8, literals)
             node := cst_new(self.arena, CstKind.binary_expr, Str.of("as"))
             node.add_child(lhs)
             node.add_child(rhs_ty)
@@ -1014,7 +1026,7 @@ CstParser :: struct {
             op.kind == TokenKind.left_shift_eq or
             op.kind == TokenKind.right_shift_eq
 
-        rhs := self.parse_expr(bp + 1 as u8)
+        rhs := self.parse_operand(bp + 1 as u8, literals)
         k := if is_assign {
             CstKind.assign_expr
         } else {
