@@ -49,25 +49,30 @@ main :: fn() {
 
 ### Bare-metal, zero runtime
 
-Drop straight down to raw syscalls and executable memory. This 14-line x86-64 Linux JIT compiles `"*++*-"` into machine code (`mov rax, rdi`, `shl rax, 1`, `add rax, 2`, `sub rax, 2`, `ret`) and prints `46`:
+Drop straight down to raw syscalls and executable memory. This x86-64 Linux JIT compiles `"*++*-"` directly into machine code and prints `46`:
 
 ```zig
 mmap :: extern fn(a &u8, n u64, prot, flags, fd i32, off i64) &u8
 
 compile :: fn(ops Str) &fn(i64) i64 {
-    p := mmap(null(), 4096, 7, 34, -1, 0)
+    p    := mmap(null(), 4096, 7, 34, -1, 0)                   -- RWX, private anon
     base := p
-    *(p as &u32) = 0xf88948, p = p + 3
+
+    *(p as &u32) = 0xf88948, p = p + 3                         -- mov rax, rdi
+
     for op in ops {
-        if op == '*' { *(p as &u32) = 0xe0d148, p = p + 3 }
-        if op == '+' { *(p as &u32) = 0x02c08348, p = p + 4 }
-        if op == '-' { *(p as &u32) = 0x02e88348, p = p + 4 }
+        if op == '*' { *(p as &u32) = 0xe0d148,   p = p + 3 }  -- shl rax, 1
+        if op == '+' { *(p as &u32) = 0x02c08348, p = p + 4 }  -- add rax, 2
+        if op == '-' { *(p as &u32) = 0x02e88348, p = p + 4 }  -- sub rax, 2
     }
-    *p = 0xc3
+
+    *p = 0xc3                                                  -- ret
     *(&base as &&fn(i64) i64)
 }
 
-main :: fn() { print(compile("*++*-")(10)) }
+main :: fn() {
+    print(compile("*++*-")(10))                                -- 46
+}
 ```
 
 ---
