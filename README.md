@@ -2,59 +2,84 @@
   <img src=".github/assets/logo.svg" alt="Abyss" width="360" />
 </p>
 
-**Built for the deep.**
+**Built for the deep. Weightless on the surface.**
 
-Carry nothing to the bottom. Abyss is a self-hosted systems language that burns off abstraction at compile time—emitting native x86-64 ELF, C99, and WASI through **Keel** with zero runtime behind your binary.
+Abyss is a self-hosted systems language powered by **Keel**—a unified backend that lowers straight from HIR to AIR and emits native x86-64 ELF, JIT, ISO C99, WASI, and bytecode VM output. Pay zero runtime cost by default, or opt into high-level tooling like a span-based mark-sweep GC whenever a problem calls for it.
 
-- **Instant VM, native Keel** — Iterate on an integrated bytecode VM; ship SSA-optimized machine code or standalone C.
-- **Compile-time first** — First-class types, layout reflection, `cmpt`, and format checks resolve before execution.
-- **Deterministic to the bit** — Bit-identical multi-generation bootstrap with zero external dependencies and direct C ABI interop.
+- **One backbone, five targets** — Iterate instantly on the AIR interpreter or native JIT; ship x86-64 ELF objects, standalone C99, or isolated `abyssc.wasm`.
+- **Zero runtime by default, opt-in GC** — Empty binaries match C byte-for-byte with zero background machinery. When you want managed memory, `GC` and duck-typed allocators (`Arena`, `HeapAlloc`, `FixedBufferAlloc`) plug straight into `List`, `Map`, `Set`, `String(A)`, and `Fmt(A)`.
+- **Compile-time first** — First-class types, `cmpt`, layout reflection, macro splices, checked `printf`, and custom display/debug formatting resolve before execution.
+- **Deterministic to the bit** — Self-hosting reaches bit-identical multi-generation C and ELF fixed points across a sub-megabyte compiler binary (`abyssc`, `sonar`, `abyssfmt`, `abyssls`).
 
 ---
 
-## Code at a Glance
+## Two Sides of Abyss
 
-A stack-based bytecode virtual machine in Abyss:
+Neither example uses a single `@import`.
+
+### High-level, zero manual cleanup
+
+Opt into the conservative mark-sweep collector from `std/prelude`. Cyclic graphs are collected automatically with no `free` or `destroy` calls:
 
 ```zig
-Op :: enum {
-    halt
-    push
-    add
-    sub
-    mul
-    print
+gc := cmpt GC.new()
+
+Person :: struct {
+    name   Str
+    friend &Person
+}
+
+meet :: fn() {
+    alice := gc.create(Person)
+    bob   := gc.create(Person)
+
+    alice.name   = "Alice"
+    bob.name     = "Bob"
+    alice.friend = bob
+    bob.friend   = alice
 }
 
 main :: fn() {
-    program := .[
-        Op.push
-        Op.push
-        Op.add
-        Op.push
-        Op.mul
-        Op.print
-        Op.halt
-    ]
-
-    s := Vec(i32).new()
-
-    for inst in program {
-        match inst {
-            halt  { break }
-
-            push  { s.push(42) }
-            add   { s.push(s.pop() + s.pop()) }
-            sub   { s.push(s.pop() - s.pop()) }
-            mul   { s.push(s.pop() * s.pop()) }
-
-            print {
-                printf("result = {}\n", .(s.pop()))
-            }
-        }
+    for _ in 100000 {
+        meet()
     }
+    print("done — collected automatically")
 }
 ```
+
+### Bare-metal, zero runtime
+
+Drop straight down to raw syscalls and executable memory. This 14-line x86-64 Linux JIT compiles `"*++*-"` into machine code (`mov rax, rdi`, `shl rax, 1`, `add rax, 2`, `sub rax, 2`, `ret`) and prints `46`:
+
+```zig
+mmap :: extern fn(a &u8, n u64, prot, flags, fd i32, off i64) &u8
+
+compile :: fn(ops Str) &fn(i64) i64 {
+    p := mmap(null(), 4096, 7, 34, -1, 0)
+    base := p
+    *(p as &u32) = 0xf88948, p = p + 3
+    for op in ops {
+        if op == '*' { *(p as &u32) = 0xe0d148, p = p + 3 }
+        if op == '+' { *(p as &u32) = 0x02c08348, p = p + 4 }
+        if op == '-' { *(p as &u32) = 0x02e88348, p = p + 4 }
+    }
+    *p = 0xc3
+    *(&base as &&fn(i64) i64)
+}
+
+main :: fn() { print(compile("*++*-")(10)) }
+```
+
+---
+
+## Benchmarks
+
+Measured on `x86_64` Linux (`Intel i5-1035G1`, 100K-line equivalent workload, no `ccache`, median of 3–5 runs):
+
+- **Compile time (fastest cold build)**: `0.48s` (`ELF + gcc`) vs `Zig 1.11s`, `Clang -O0 1.12s`, `Go 1.94s`, `Rust 3.66s`
+- **Binary size (smallest stripped)**: `507 KB` (`C99 → GCC -Os -s`) matching `C/C++ 507 KB`, vs `Zig 608 KB`, `Rust 967 KB`, `Go 2.97 MB`
+- **Compiler size (core binary)**: `0.9 MB` (`abyssc`) vs `GCC 44 MB`, `Go 53 MB`, `Zig 173 MB`, `Rust 355 MB`
+- **Runtime speed (peak optimized)**: `405 ms` (`C99 → Clang -O3`) alongside `Rust 390 ms`, `Zig 399 ms`, `C/C++ 407 ms`, vs `Go 2.40 s`
 
 ---
 
