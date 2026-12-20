@@ -16,7 +16,7 @@ build_bridge() {
     local label="$2"
     local bridge_dir="${WORK_DIR}/${label}"
     mkdir -p "${bridge_dir}"
-    if ! git archive "${revision}" compiler pods scripts | tar -x -C "${bridge_dir}"; then
+    if ! git -C "${ROOT_DIR}" archive "${revision}" compiler pods scripts | tar -x -C "${bridge_dir}"; then
         printf 'This seed lacks %s support. Use a newer compiler or a checkout containing %s.\n' "${label}" "${revision}" >&2
         exit 1
     fi
@@ -31,6 +31,23 @@ build_bridge() {
 
 if ! "${COMPILER}" --version 2>/dev/null | grep -qx 'abyssc target-aware'; then
     build_bridge ec958cf93edcd0c877177f52286ee8cdace6f1d8 target
+fi
+STAGE="${WORK_DIR}/legacy"
+stage_sources() {
+    mkdir -p "${STAGE}/pods"
+    cp -R compiler "${STAGE}/compiler"
+    cp -R pods/core pods/std pods/keel "${STAGE}/pods/"
+    if [ -d pods/cli ]; then
+        cp -R pods/cli "${STAGE}/pods/"
+    fi
+    export ABYSS_DEV="${STAGE}"
+    cd "${STAGE}"
+}
+
+printf '%s\n' 'E :: enum { a }' 'main :: fn() i32 { match E.a { .a { 0 } } }' > "${WORK_DIR}/probe.a"
+if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    stage_sources
+    find compiler pods -name '*.a' -exec sed -E -i '/^[[:space:]]*\.[[:alnum:]_]+(,[[:space:]]*\.[[:alnum:]_]+)*[[:space:]]*\{/s/(^[[:space:]]*|,[[:space:]]*)\.([[:alnum:]_]+)/\1\2/g' {} +
 fi
 printf '%s\n' 'main :: fn() i32 { S :: struct { f :: fn(self &Self) i32 { 0 } }, if @has_method(S, "f") { 0 } else { 1 } }' > "${WORK_DIR}/probe_has_method.a"
 if ! "${COMPILER}" "${WORK_DIR}/probe_has_method.a" "${WORK_DIR}/probe_has_method.c" > "${WORK_DIR}/probe.log" 2>&1; then
@@ -51,7 +68,7 @@ if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/prob
             legacy_functions=false
             printf '%s\n' 'identity :: fn(value T: type) T { value }' 'main :: fn() i32 { identity(0) }' > "${WORK_DIR}/probe.a"
             if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
-                "${COMPILER}" "${ROOT_DIR}/compiler/main.a" "${OUTPUT}"
+                "${COMPILER}" "${ABYSS_DEV}/compiler/main.a" "${OUTPUT}"
                 exit
             fi
         fi
@@ -60,12 +77,8 @@ else
     legacy_imports=true
 fi
 
-STAGE="${WORK_DIR}/legacy"
-mkdir -p "${STAGE}/pods"
-cp -R compiler "${STAGE}/compiler"
-cp -R pods/core pods/std pods/keel "${STAGE}/pods/"
-if [ -d pods/cli ]; then
-    cp -R pods/cli "${STAGE}/pods/"
+if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then
+    stage_sources
 fi
 while IFS= read -r -d '' source; do
     if "${legacy_tuples}"; then
