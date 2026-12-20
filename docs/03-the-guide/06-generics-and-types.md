@@ -40,7 +40,7 @@ swap :: fn(T, U type, t (T, U)) (U, T) {
 }
 
 main :: fn() {
-    (a, b) := swap(i32, Str, .(1, "one"))
+    .(a, b) := swap(i32, Str, .(1, "one"))
     print(a)
     print(b)
 }
@@ -142,11 +142,11 @@ Pair :: fn(T, U type) type {
 }
 
 main :: fn() {
-    b := Box().new(42 as u32)
+    b: Box(u32) = .new(42)
     print(b.get())
 
     p: Pair(i32, Str) = .(7, "pair")
-    (first, second) := p
+    Pair(i32, Str).(first, second) := p
     print(first)
     print(second)
 }

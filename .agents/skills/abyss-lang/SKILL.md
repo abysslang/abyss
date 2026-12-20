@@ -70,7 +70,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 7. **Iterators, `for` Loops, and DOP Design:**
    - Prefer custom iterators combined with `for item in collection` loops over manual index-based `while` loops wherever applicable.
    - Use `for i in n` (or `for _ in x`) on any integer expression `n` to iterate half-open from `0` up to `n - 1` in `n`'s integer type (defaulting literal counts to `i32`, yielding 0 iterations when `n <= 0`), and `range(first, end)` for explicit bounds. Use `for index, value in count(), items` for zero-based `u64` indices, or `count_as(T)` for another integer type. Counters wrap and keep yielding; a finite partner or `break` ends the loop.
-   - Use `for (key, value) in entries` to destructure tuple items. Patterns support nesting, singletons such as `(value,)`, and `_` discards. In a lockstep loop, each top-level pattern consumes one source.
+   - Use `for .(key, value) in entries`, `for Row.{ name } in rows` or `for .[first, _] in pairs`. Nested patterns and `_` discards are valid. Each top-level pattern consumes one source.
    - `for` adapts sources through the prelude's `iter` or `iter_ref`. Use `for value in array` for values, `for ptr in &array` for element pointers, and `for i in n` (or `iter(&n)`) for integer counts `0..n-1`. For explicit adapters use `iter(&value)`, `iter_ref(&value)`, or `as_slice(&value)`; these borrow arrays or delegate to a nominal type's method. Use `array_len(array)` for its fixed length. Borrowed views must not outlive their storage.
    - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A literal return-type splice in a function with signature captures is evaluated when those captures are concrete.
    - Embrace Data-Oriented Programming (DOP) principles: keep data structures contiguous and flat, separate data from transformation, and prioritize speed, beauty, and conciseness.
@@ -150,13 +150,20 @@ Pair :: struct(i32, Str)
 
 main :: fn() {
     pair: Pair = .(12, "label")
-    ((number, _), label) := .(pair, "outer")
+    .(.(number, _), label) := .(pair, "outer")
     print(number)
     print(label)
 }
 ```
 
-Access positions with `.0`, `.1` and so on. A tuple pattern binds names locally, accepts nested tuple patterns and `_`, and evaluates its right-hand side once. Tuple arity must match at every level. Use `(T,)` for a single element structural type, `(name,)` for a single element pattern, and `()` for the empty tuple type (`.()` literal). `struct(T)` and `struct()` declare single-element and empty nominal tuples without needing a trailing comma, and type functions such as `fn(A, B type) type { struct(A, B) }` specialize generic nominal tuples cleanly. Reserve `.{ name: value }` for struct literals and `.[values]` for arrays.
+Access positions with `.0` and `.1`. Use `(T,)` for a one-element structural type and `()` for an empty type. Nominal equivalents are `struct(T)` and `struct()`. Use `.(item)` and `.()` for values and patterns.
+
+### Destructuring
+
+- Always dot the pattern. Use `.(a, b) := pair`, `.{ name } := person` or `.[x, y] := array`. A prefix such as `Pair.(a, b)`, `Person.{ name }`, `Box(T).{ item }` or `[2]i32.[x, y]` checks the source type and gives context to the initializer. Arrays have structural length and element types.
+- Use `:=` for fresh locals and `=` for existing writable places. In `.(a, b) = (b, a)` or `.[xs[1], xs[0]] = xs`, destination addresses are captured left to right, then the source is evaluated once, then stores occur in pattern order. Prefer `.(b, a)` as the ordinary tuple literal.
+- Match tuple arity and fixed array length exactly. Use `_` to discard positions. Select any subset of struct fields by name. Nest patterns as in `.{ point: .(x, y) }`. For renaming, write `label := person.name`. In a literal, `.{ name }` means `.{ name: name }`.
+- Each name must be unique across a pattern or lockstep loop. In `match .(a, b) in value` each explicit arm checks its own payload and binds fresh locals. A composite binder introduces no names in `else`. A single-name binder keeps the whole value there.
 
 ### Functions & Methods
 ```abyss

@@ -178,7 +178,7 @@ main :: fn() {
     print(p.x)
 
     pair := .(10, "ten")
-    (first, second) := pair
+    .(first, second) := pair
     print(first)
     print(second)
 }

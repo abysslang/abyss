@@ -162,14 +162,14 @@ min_max :: fn(a i32, b i32) IntPair {
 }
 
 main :: fn() {
-    (low, high) := min_max(7, 3)
+    .(low, high) := min_max(7, 3)
     print(low)
     print(high)
 
     pair: Pair = .(100, "text")
     print(pair.0)
 
-    ((number, _), label) := .(pair, "result")
+    .(.(number, _), label) := .(pair, "result")
     print(number)
     print(label)
 }
@@ -178,8 +178,56 @@ main :: fn() {
 - Use `.(values)` for tuple literals, `.[values]` for arrays, and `.{ name: value }` for structs.
 - Use `(T,)` for a one-element structural type (`(T)` is ordinary grouping), and `()` for the empty tuple type (literal `.()`). Nominal tuples use `struct(T)` and `struct()` directly without a trailing comma.
 - Access elements by zero-based position: `.0`, `.1`, and so on. Reflection reports both tuple forms as `TypeKind.tuple`, with element types in position order.
-- Destructuring declares local variables and evaluates the source once. Patterns can nest and use `_` to discard an element. Each pattern must have the same arity as the corresponding tuple, and names must be unique within the pattern. Use `(value,)` for a one-element pattern and `()` for the empty tuple.
 - A tuple literal can initialize a nominal tuple where the expected type is known. Once created, a nominal tuple value cannot be assigned to a structural tuple or a different nominal tuple with the same elements.
+
+### Destructuring
+
+Use the same dotted shapes on either side of a declaration. On the right they build a value. On the left they pick values out of it.
+
+```abyss
+Person :: struct { name Str, age i32 }
+Pair :: struct(i32, i32)
+
+main :: fn() {
+    person: Person = .{ name: "Ada", age: 36 }
+    .{ name } := person
+    Person.{ age } := person
+    copy: Person = .{ name, age }
+    print(copy.name)
+
+    pair := Pair.(2, 5)
+    Pair.(left, right) := pair
+    .(left, right) = (right, left)
+    print(left)
+
+    scores := [2]i32.[10, 20]
+    .[first, _] := scores
+    [2]i32.[left, right] = scores
+    print(first + right)
+}
+```
+
+`:=` introduces local names after evaluating the source. `=` writes to existing destinations. Both evaluate the source once. For assignment, Abyss first evaluates destination addresses from left to right, then evaluates the source, then writes in pattern order. This also handles swaps of array elements and fields. In `.(i, xs[i]) = .(1, 9)` the subscript uses the original `i`.
+
+| Shape | Inferred pattern | Qualified pattern | Rule |
+| --- | --- | --- | --- |
+| Tuple | `.(x, y)` | `Pair.(x, y)` | Match every position. |
+| Struct | `.{ name }` | `Person.{ name }` | Select any subset by field name. |
+| Fixed array | `.[a, b]` | `[2]i32.[a, b]` | Match the exact length. |
+
+A qualifier checks the source type and can supply the expected type of a literal or factory call. A named struct or tuple must have the same nominal identity. Array types compare by length and element type. A slice has a runtime length, so it cannot satisfy a fixed array pattern.
+
+Use `_` to discard a position. A single-element tuple pattern is `.(item)` and the empty one is `.()`. The dot on a pattern is required, including at each nested level. On the right of a destructuring operation, `(b, a)` is also accepted as a tuple value. Elsewhere, use `.(b, a)` for a value and `(T, U)` for a type.
+
+```abyss
+main :: fn() {
+    entry := .{ point: .(4, 7), rows: .[10, 20] }
+    .{ point: .(x, y), rows: .[_, last] } := entry
+    print(x + y + last)
+}
+```
+
+Each name may appear only once in a pattern. A struct field binds under its own name. To choose another name, use a projection such as `title := person.name`. A colon in a struct pattern introduces a nested pattern. In a literal, `.{ name, age }` is shorthand for `.{ name: name, age: age }`.
 
 ## 4. Enums
 
@@ -298,7 +346,7 @@ main :: fn() {
 | **Fields** | `x i32` | `x: i32;` |
 | **Struct literals** | `.{ x: 1, y: 2 }` | Named-argument constructors |
 | **Tuple types & literals** | `(i32, Str)`, `struct(i32, Str)`, `.(1, "a")` | Mixing positional fields into `.{...}` |
-| **Tuple destructuring** | `(a, (b, _)) := pair` | `a, b := pair` |
+| **Tuple destructuring** | `.(a, .(b, _)) := pair` | `(a, (b, _)) := pair` |
 | **Enclosing type** | `Self` | Repeating the struct name |
 | **Optional variants** | Tagged unions with `@is`/`match` | Untagged `void *` payloads |
 | **Type name** | `@type_name(T)` | Hand-written name strings |

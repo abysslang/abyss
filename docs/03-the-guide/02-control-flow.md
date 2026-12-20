@@ -252,14 +252,28 @@ The loop ends when any iterator is exhausted. It does not rely on `len()`; the i
 
 Use `count()` with another iterator for a zero-based `u64` index. Use `count_as(T)` to choose a different integer type. Counters do not exhaust and wrap at their type's limit, so pair them with a finite source or use `break`.
 
-When a source yields a tuple, bind its elements with a parenthesized pattern. Patterns can nest and use `_` to discard a value:
+A loop can use any [destructuring pattern](04-structs-and-types.md#destructuring). Each pattern consumes one iterator, regardless of how many names it introduces. The names are local to the loop body.
 
 ```abyss
 main :: fn() {
     entries := .[.("first", 42), .("second", 99)]
-    for index, (name, _) in count(), entries {
+    for index, .(name, _) in count(), entries {
         print(index)
         print(name)
+    }
+}
+```
+
+An explicit qualifier checks the item type. Here the first iterator yields records and the second yields arrays.
+
+```abyss
+Row :: struct { name Str }
+
+main :: fn() {
+    rows: [2]Row = .[.{ name: "a" }, .{ name: "b" }]
+    for Row.{ name }, .[left, right] in rows, .[.[1, 2], .[3, 4]] {
+        print(name)
+        print(left + right)
     }
 }
 ```
@@ -356,7 +370,25 @@ main :: fn() {
 }
 ```
 
-A union arm with a binding accepts one member type. In the `else` arm the name holds the original union.
+A union arm with a binding accepts one member type. In the `else` arm a single name holds the original union.
+
+You can also destructure the payload. Each explicit arm gets fresh names and checks the pattern against its own payload type. A composite pattern introduces no names in `else`. A dotted expression inside the arm list is still a value to compare.
+
+```abyss
+Pair :: struct(i32, i32)
+
+sum :: fn(value Pair | bool) i32 {
+    match .(a, b) in value {
+        Pair { a + b }
+        else { 0 }
+    }
+}
+
+main :: fn() {
+    print(sum(Pair.(4, 5)))
+    print(sum(false))
+}
+```
 
 ```abyss
 kind :: fn(value i32 | bool | Str) Str {

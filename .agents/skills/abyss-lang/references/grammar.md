@@ -74,7 +74,7 @@ For hosted native code, use `extern ["header.h"] "symbol" &fn(...) T` to use the
 - **Function pointers**: `&fn(A, B) C`; the parameter list contains types only. Omit the result for a function that returns no value. `fn(a A, b B) C { ... }` defines a value, using names and a body. The result starts on the same line as the closing parenthesis.
 - **Fixed Arrays**: `[N]T` (e.g. `[4]i32`, initialized with `.[1, 2, 3, 4]`)
 - **Slices**: `[]T` or `Slice(T)`
-- **Tuples**: `(T1, T2)` is structural and `struct(T1, T2)` declares a nominal tuple (works in bindings and type functions). Use `.(v1, v2)` or `.()` for values and `.0`, `.1` for projection. Local patterns use `(a, (_, c)) := value`. `(T,)` is a single element type; `(T)` is grouping; `struct(T)` needs no trailing comma.
+- **Tuples**: `(T1, T2)` is structural and `struct(T1, T2)` declares a nominal tuple (works in bindings and type functions). Use `.(v1, v2)` or `.()` for values and `.0`, `.1` for projection. Local patterns use `.(a, .(_, c)) := value`. `(T,)` is a single element type; `(T)` is grouping; `struct(T)` needs no trailing comma.
 - **Structs**: `struct { field1 T1, field2 T2 }` (NO colons in field definitions; grouped fields `x, y i32` supported; initialized with `.{ name: val }`)
 - **Enums**: `enum [ReprType] { A, B, C }`
 - **Tagged Unions (Sum Types)**: `T1 | T2` (checked via `@is(val, T)`, downcast via `val as T`, tag via `@tag(val)`)
@@ -121,6 +121,16 @@ Math :: struct {
 A leading `.name` uses the expected type as the receiver for ordinary static member lookup. Calls, generics, `cmpt` and splices follow the same type rules. Type-qualified literal forms include `Person.{ name: "John" }`, `Pair.(1, .empty())` and `[2]Mode.[.on, .off]`. Without a qualifier, the expected type supplies field and element types. Without either, literals infer structural types and member names need a qualifier. Keep a qualifier adjacent to its dot. A separated dot starts another expression, including a branch such as `if ready .(1, 2) else .(3, 4)`.
 
 A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b]` means `([2]&Mode).[&a, &b]`. The element type may include qualified names, calls, pointers, unions, function signatures or nested arrays. Delimited expressions inside that type can contain their own literals.
+
+### Binding and assignment patterns
+
+`pattern := value` introduces names and `pattern = value` assigns to existing places. Composite patterns use the same dot as constructors, with an optional type qualifier. Tuple and fixed array patterns cover every position. Struct patterns select fields by name. A subpattern can itself be qualified, as in `.(Pair.(a, b), .{ name }, .[x, _])`. A named field can lead into another composite pattern via `.{ point: .(x, y) }`. Field aliases are invalid. Single names cannot repeat. The discard `_` can repeat.
+
+Ordinary parentheses group expressions or construct tuple types. On the right of a destructuring operation a parenthesized tuple list can also supply values, so `.(a, b) = (b, a)` swaps the two. The left side always requires dotted composite patterns. Assignment evaluates target addresses left to right, evaluates the source once and writes in order.
+
+`for pattern in source` binds each item. `match pattern in subject` checks a composite binder separately in every explicit arm, after payload narrowing. Composite names stay out of `else`. A single identifier still binds the entire subject there.
+
+### Value matching
 
 The subject of `match` is evaluated once. Alternatives run left to right until the first success. Cover both boolean values to omit `else` for `bool`. Value patterns on other open domains require `else`. Strings compare by contents, pointers by address, and arrays and records by elements or fields.
 
