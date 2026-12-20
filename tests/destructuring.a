@@ -1,0 +1,197 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+Mode :: enum {
+    hot
+    cold
+}
+Person :: struct {
+    name Str
+    age  i32
+    mode Mode
+    new :: fn(name Str) Self { .{ name, age: 10, mode: .cold } }
+}
+Pair :: struct(i32, i32)
+Other :: struct(u8, u8)
+Two :: [2]i32
+Box :: fn(T type) type {
+    struct {
+        item T
+        mode Mode
+    }
+}
+Duo :: fn(T type) type { struct(T, T) }
+
+make :: fn(calls &i32) (Person, [2]Pair) {
+    *calls += 1
+    .(.new("Ada"), .[ .(1, 2), .(3, 4) ])
+}
+
+next :: fn(trace &i32, at i32) i32 {
+    *trace = *trace * 10 + at + 1
+    at
+}
+
+supply :: fn(trace &i32) Pair {
+    *trace = *trace * 10 + 3
+    .(80, 90)
+}
+
+reverse :: fn(T type, pair Duo(T)) Duo(T) {
+    Duo(T).(left, right) := pair
+    Duo(T).(left, right) = (right, left)
+    .(left, right)
+}
+
+read :: fn(box Box(T: type)) T {
+    Box(T).{ item } := box
+    item
+}
+
+split :: fn(T type, xs [2]T) T {
+    [2]T.[ _, last ] := xs
+    last
+}
+
+test_bindings :: fn() {
+    calls := 0
+    .(Person.{ name, mode }, .[ Pair.(one, _), .(_, four) ]) := make(&calls)
+    expect(calls == 1 and name.eq("Ada") and mode == .cold and one + four == 5)
+    age := 25
+    person := Person.{ age, mode, name }
+    .{ mode, age } := person
+    expect(age == 25 and mode == .cold)
+    .{ name } := .{ name: "rec", unused: true }
+    expect(name.eq("rec"))
+    .{ matrix: .[ .(x, _), .(_, y) ] } := .{ matrix: .[ .(1, 2), .(3, 4) ], label: "M" }
+    expect(x + y == 5)
+    Person.{ name, age } := .new("Lin")
+    expect(name.eq("Lin") and age == 10)
+    Pair.(left, right) := .(age, 8)
+    .(left, right) := .(right, left)
+    expect(left == 8 and right == 10)
+    .(single) := .(77)
+    .() := .()
+    .{} := person
+    expect(single == 77)
+    wide := .(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+    .(zero, _, _, _, _, _, _, _, _, _, ten, _, _, _, _, _, _, last) := wide
+    expect(zero == wide.0 and ten == wide.10 and last == wide.17)
+    typed: @field_type(@typeof(wide), 17) = last
+    expect(typed == 17)
+    .(_, _) := make(&calls)
+    expect(calls == 2)
+    Two.[ first, second ] := .[ 9, 6 ]
+    [2]i32.[ first, second ] := .[ second, first ]
+    expect(first == 6 and second == 9)
+    [2]&i32.[ a, b ] := .[ &first, &second ]
+    expect(*a == first and *b == second)
+    .[ .[ a0, _ ], .[ _, b1 ] ] := .[ .[ 1, 2 ], .[ 3, 4 ] ]
+    expect(a0 == 1 and b1 == 4)
+    expect(read(Box(i32).{ item: 42, mode: .hot }) == 42)
+    expect(read(Box(Str).{ item: "ok", mode: .cold }).eq("ok"))
+    expect(reverse(i32, .(20, 30)).0 == 30)
+    expect(reverse(Str, .("x", "y")).0.eq("y"))
+    expect(split(Mode, .[ .hot, .cold ]) == .cold)
+    expect(split(i32, .[ 12, 13 ]) == 13)
+}
+
+test_stores :: fn() {
+    a := 1
+    b := 2
+    c := 3
+    .(a, b) = (b, a)
+    expect(a == 2 and b == 1)
+    .(a, .(b, c)) = (b, (c, a))
+    expect(a == 1 and b == 3 and c == 2)
+    .[ a, b ] = .[ b, a ]
+    expect(a == 3 and b == 1)
+    [2]i32.[ a, b ] = .[ a + 1, b + 1 ]
+    expect(a == 4 and b == 2)
+    p := &b
+    Pair.(a, *p) = .(*p, a)
+    expect(a == 2 and b == 4)
+    xs := .[ 5, 6 ]
+    ys := .[ 7, 8 ]
+    .(xs, ys) = (ys, xs)
+    expect(xs[1] == 8 and ys[0] == 5)
+    .[ xs[1], xs[0] ] = xs
+    expect(xs[0] == 8 and xs[1] == 7)
+    index := 0
+    .(index, xs[index]) = .(1, 9)
+    expect(index == 1 and xs[0] == 9 and xs[1] == 7)
+    trace := 0
+    .(xs[next(&trace, 0)], xs[next(&trace, 1)]) = supply(&trace)
+    expect(trace == 123 and xs[0] == 80 and xs[1] == 90)
+    person := Person.new("first")
+    .(person.name, person.age) = .("second", 17)
+    name := "old"
+    age := 0
+    Person.{ age, name } = person
+    expect(name.eq("second") and age == 17)
+    .{ name, age } = .{ age: 12, extra: 99, name: .empty() }
+    expect(name.len == 0 and age == 12)
+    mode := Mode.hot
+    .(mode, name) = .(.cold, .empty())
+    expect(mode == .cold and name.len == 0)
+    .(mode, _) = if true { .(.hot, 2) } else { .(.cold, 1) }
+    expect(mode == .hot)
+    x: Mode | bool = false
+    y: Mode | bool = false
+    .[ x, y ] = .[ .hot, true ]
+    expect(@is(x, Mode) and (x as Mode) == .hot and (y as bool))
+    plain := .(Mode.cold, 1)
+    .(x, _) = plain
+    expect(@is(x, Mode) and (x as Mode) == .cold)
+    .(a, _) = cmpt .(40, 50)
+    expect(a == 40)
+}
+
+test_scopes :: fn() {
+    age := 0
+    people := .[ Person.new("a"), Person.new("b") ]
+    for i, Person.{ name, age }, .[ x, y ] in count(), people, .[ .[ 1, 2 ], .[ 3, 4 ] ] {
+        age += x + y
+        expect(age == 13 + 4 * (i as i32) and name.len == 1)
+    }
+    expect(age == 0 and people[0].age == 10)
+    result := for Pair.(a, b) in .[ Pair.(2, 5) ] { break a + b } else 0
+    expect(result == 7)
+    u: Pair | Other = Other.(1, 3)
+    v := match .(a, b) in u {
+        Pair { a + b }
+        Other { (b - a) as i32 }
+    }
+    expect(v == 2)
+    val: Person | bool = Person.new("Jess")
+    match .{ name, age } in val {
+        Person { expect(name.eq("Jess") and age == 10) }
+        else { @trap() }
+    }
+    val = false
+    match Person.{ age } in val {
+        Person { @trap() }
+        else { expect(age == 0) }
+    }
+    arr: Two | bool = Two.[ 8, 9 ]
+    match Two.[ x, y ] in arr {
+        Two { expect(x + y == 17) }
+        else { @trap() }
+    }
+    match .(a, b) in Pair.(1, 2) {
+        .(1, 2) { expect(a == 1 and b == 2) }
+        else { @trap() }
+    }
+}
+
+main :: fn() {
+    test_bindings()
+    test_stores()
+    test_scopes()
+    computed := cmpt {
+        .[ a, b ] := .[ 2, 5 ]
+        .(a, b) = (b, a)
+        a * 10 + b
+    }
+    expect(computed == 52)
+    print("ok")
+}
