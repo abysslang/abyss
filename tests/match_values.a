@@ -1,0 +1,161 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+Mode :: enum {
+    start
+    stop
+}
+Item :: struct {
+    mode    Mode
+    label   Str
+    numbers [2]i32
+}
+Packet :: struct {
+    header u8
+    data   i32 | bool
+}
+
+letter :: fn(c u8) i32 {
+    match c {
+        'A', 'a' { 1 }
+        'B' { 2 }
+        else { 0 }
+    }
+}
+
+probe :: fn(log &i32, x i32) i32 {
+    *log = *log * 10 + x
+    x
+}
+
+same :: fn(a, b T: type) bool {
+    match a {
+        b { true }
+        else { false }
+    }
+}
+
+read :: fn(v i32 | bool) i32 {
+    match x in v {
+        i32 { x }
+        else { if @is(x, bool) { 42 } else { -1 } }
+    }
+}
+
+convert :: fn(T type) bool {
+    match T {
+        i32 { true }
+        else { false }
+    }
+}
+variant :: fn(n i32) i32 | bool {
+    match n {
+        1 { true }
+        else { 42 }
+    }
+}
+flip :: fn(value T: type) T {
+    match value {
+        .start { .stop }
+        .stop { .start }
+    }
+}
+
+one :: fn() i32 { 1 }
+two :: fn() i32 { 2 }
+
+main :: fn() {
+    expect(letter('A') == 1 and letter('B') == 2 and letter('x') == 0)
+    expect(cmpt letter('a') == 1)
+    n := 0 as i32
+    result := match x in probe(&n, 2) {
+        probe(&n, 1), probe(&n, 2) { x + 40 }
+        probe(&n, 3) { -1 }
+        else { 0 }
+    }
+    expect(result == 42 and n == 212)
+    expect(
+        match false {
+            true { false }
+            false { true }
+        }
+    )
+    expect(
+        match -4 {
+            4 { false }
+            -4 { true }
+            else { false }
+        }
+    )
+    expect(
+        match 3.25 {
+            3.25 { true }
+            else { false }
+        }
+    )
+    expect(
+        match "yes" {
+            "no" { false }
+            "yes" { true }
+            else { false }
+        }
+    )
+    expect(
+        match Mode.start {
+            .stop { false }
+            .start { true }
+        }
+    )
+    expect(
+        match x in 7 {
+            8 { false }
+            else { x == 7 }
+        }
+    )
+    expect(same(42, 42) and not same(0, 3))
+    expect(same(&n, &n))
+    expect(same("hello".sub(0, 3), "hel"))
+    expect(not same("hello".sub(0, 3), "hej"))
+    expect(same("", ""))
+    expect(read(3) == 3 and read(true) == 42)
+    a := Item.{ mode: .start, label: "abc", numbers: .[ 1, 2 ] }
+    expect(
+        match a {
+            .{ mode: .start, label: "abc", numbers: .[ 1, 3 ] } { false }
+            .{ numbers: .[ 1, 2 ], mode: .start, label: "abc" } { true }
+            else { false }
+        }
+    )
+    expect(
+        match a.numbers {
+            .[ 1, 2 ] { true }
+            else { false }
+        }
+    )
+    expect(
+        match .(42, true) {
+            .(42, false) { false }
+            .(42, true) { true }
+            else { false }
+        }
+    )
+    pkt := Packet.{ header: 3, data: true }
+    expect(same(pkt, Packet.{ header: 3, data: true }))
+    expect(not same(pkt, Packet.{ header: 3, data: 1 }))
+    expect(convert(i32) and not convert(u8))
+    expect(@is(variant(1), bool) and (variant(2) as i32) == 42)
+    expect(flip(Mode.start) == .stop)
+    tag: Mode = cmpt match 2 {
+        2 { .stop }
+        else { .start }
+    }
+    expect(tag == .stop)
+    op := one
+    expect(
+        match op {
+            two { false }
+            one { true }
+            else { false }
+        }
+    )
+    print("ok")
+}
