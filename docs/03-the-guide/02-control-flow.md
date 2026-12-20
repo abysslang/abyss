@@ -280,7 +280,9 @@ main :: fn() {
 
 ## 4. `match`
 
-`match` evaluates its subject once. It tries alternatives in source order and runs only the first matching arm. Separate alternatives with commas or newlines. Write at most one `else` and put it last.
+`match` evaluates its subject once. It tries alternatives in source order and runs only the first matching arm. Separate alternatives with commas or newlines.
+
+Use braces to separate each pattern from its body. The final `else` accepts a single expression or a braced block, just like `if`. Write `else 0` for a single value or use a block for several statements. A `match` can have at most one `else`.
 
 ### Matching Enums
 
@@ -327,7 +329,7 @@ Color :: enum { red, green, blue }
 label :: fn(color Color) Str {
     match color {
         .red { "stop" }
-        else { "go" }
+        else "go"
     }
 }
 
@@ -380,7 +382,7 @@ Pair :: struct(i32, i32)
 sum :: fn(value Pair | bool) i32 {
     match .(a, b) in value {
         Pair { a + b }
-        else { 0 }
+        else 0
     }
 }
 
@@ -413,7 +415,7 @@ grade :: fn(c u8) Str {
     match c {
         'A', 'a' { "excellent" }
         'B' { "good" }
-        else { .empty() }
+        else .empty()
     }
 }
 
@@ -505,7 +507,7 @@ main :: fn() {
 | **Loop continuation** | `cont` | `continue` |
 | **Iteration** | `for item in collection` | Manual index loops |
 | **Matching** | `.variant`, union types, or values with exhaustive coverage | Bare enum variants or missing `else` on open domains |
-| **Catch-all arm** | `else { ... }` | `_` or `default` |
+| **Catch-all arm** | `else value` or `else { ... }` | `_` or `default` |
 
 ---
 

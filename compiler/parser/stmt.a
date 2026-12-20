@@ -239,11 +239,8 @@ parse_match :: fn(p &Parser) u32 {
         arm_sp_start := p.span()
 
         patterns := Vec(u32).new()
-        is_else := false
-        if p.peek() == t.kw_else {
-            p.bump()
-            is_else = true
-        } else {
+        is_else := p.consume(t.kw_else)
+        if not is_else {
             patterns.push(parse_expr(p, Precedence.logic_or as u8))
             while (p.peek() != t.o_brace) and (not p.is_eof()) {
                 p.separator(
@@ -255,6 +252,7 @@ parse_match :: fn(p &Parser) u32 {
                 }
                 patterns.push(parse_expr(p, Precedence.logic_or as u8))
             }
+            if p.peek() != t.o_brace { p.error("expected '{' after match pattern") }
         }
 
         patterns_id := parse_common.add_list(p, &patterns)
@@ -266,10 +264,7 @@ parse_match :: fn(p &Parser) u32 {
             binding = p.hir.push(k.match_binding, pattern, value, patterns_id)
             parse_common.set_span(p, binding, p.db.get_hir_span(binder))
         }
-        if p.peek() != t.o_brace {
-            p.error("expected '{' after match pattern")
-        }
-        body := parse_block(p)
+        body := parse_arm(p)
         p.env.reset(arm_env_mark)
 
         arm := p.hir.push(k.match_arm, patterns_id, body, binding)

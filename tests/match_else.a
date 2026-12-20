@@ -1,0 +1,110 @@
+expect :: fn(ok bool) { if not ok { @trap() } }
+
+Mode :: enum {
+    hot
+    cold
+}
+Point :: struct {
+    x i32
+    y i32
+}
+
+choose :: fn(n i32) i32 {
+    match x in n {
+        0, 1 { 10 }
+        else if x < 0 { -x } else match x {
+            2 { 20 }
+            else x + 1
+        }
+    }
+}
+
+early :: fn(n i32) i32 {
+    match n {
+        1 { 42 }
+        else ret n * 2
+    }
+}
+
+read :: fn(v i32 | bool) i32 {
+    match value in v {
+        i32 { value }
+        else if @is(value, bool) 3 else 4
+    }
+}
+
+pick :: fn(cond bool, a, b T: type) T {
+    match cond {
+        true { a }
+        else b
+    }
+}
+
+tick :: fn(count &i32) i32 {
+    *count += 1
+    *count
+}
+
+main :: fn() {
+    expect(choose(0) == 10 and choose(1) == 10)
+    expect(choose(-7) == 7 and choose(2) == 20 and choose(5) == 6)
+    expect(cmpt choose(5) == 6)
+    expect(early(1) == 42 and early(3) == 6)
+    expect(read(5) == 5 and read(false) == 3)
+    expect(pick(false, 10, 20) == 20)
+    expect(pick(true, Mode.hot, Mode.cold) == .hot)
+    mode: Mode = cmpt match 2 {
+        1 { .hot }
+        else .cold
+    }
+    expect(mode == .cold)
+    point: Point = match mode {
+        .hot { .{ x: 1, y: 2 } }
+        else .{ x: 3, y: 4 }
+    }
+    expect(point.x == 3 and point.y == 4)
+    text: Str = match mode {
+        .hot { "hot" }
+        else .empty()
+    }
+    expect(text.len == 0)
+    .(a, b) := match 2 {
+        1 { .(1, 2) }
+        else .(3, 4)
+    }
+    expect(a == 3 and b == 4)
+    count := 0 as i32
+    first := match tick(&count) {
+        1 { 42 }
+        else tick(&count)
+    }
+    expect(first == 42 and count == 1)
+    second := match x in tick(&count) {
+        1 { 0 }
+        else x * 10 + tick(&count)
+    }
+    expect(second == 23 and count == 3)
+    total := 0
+    for i in 6 {
+        match i {
+            0 { cont }
+            3 { break }
+            else total += i
+        }
+    }
+    expect(total == 3)
+    for i in 3 {
+        match i {
+            0 { total += 1 }
+            else break
+        }
+    }
+    expect(total == 4)
+    expect(
+        match 4 {
+            else 42
+        } ==
+            42
+    )
+    print("ok")
+}

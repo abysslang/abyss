@@ -132,12 +132,12 @@ Ordinary parentheses group expressions or construct tuple types. Tuple literals 
 
 ### Value matching
 
-The subject of `match` is evaluated once. Alternatives run left to right until the first success. Cover both boolean values to omit `else` for `bool`. Value patterns on other open domains require `else`. Strings compare by contents, pointers by address, and arrays and records by elements or fields.
+The subject of `match` is evaluated once. Alternatives run left to right until the first success. Braces separate each pattern list from its body. A single `else` may appear last with one expression or a braced block. Cover both boolean values to omit `else` for `bool`. Value patterns on other open domains require `else`. Strings compare by contents, pointers by address, and arrays and records by elements or fields.
 
 ```abyss
 match byte {
     'A', 'a' { handle_a() }
-    else { handle_other() }
+    else handle_other()
 }
 ```
 

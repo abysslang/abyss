@@ -189,7 +189,7 @@ Point :: struct {
 
 ### Control Flow
 
-`match` evaluates its subject once and selects the first matching arm. Write `.variant` or `Enum.variant` for enums. Bare variant names are invalid. Unions use member types and optionally bind the payload with `match x in value`. In a union fallback `x` keeps the union type. Cover every enum variant, union member or boolean value, or use a final `else`. For every other type, including numbers, strings and aggregates, `else` is mandatory. Patterns and arm results have independent contexts.
+`match` evaluates its subject once and selects the first matching arm. Write `.variant` or `Enum.variant` for enums. Bare variant names are invalid. Unions use member types and optionally bind the payload with `match x in value`. In a union fallback `x` keeps the union type. Cover every enum variant, union member or boolean value, or use a final `else`. For every other type, including numbers, strings and aggregates, `else` is mandatory. Patterns and arm results have independent contexts. Pattern arms require braces. The final `else` accepts a single expression or a braced block.
 
 `if`, `while`, and `for` accept a single expression or a braced block as the body or `else` branch. Use braces to separate a body that could continue the header (for example, unary minus after a condition), or to choose which expression a dangling `else` attaches to. Otherwise `else` attaches to the nearest open control expression.
 
@@ -221,7 +221,7 @@ match status {
 
 match byte {
     'A', 'a' { handle_a() }
-    else { fallback() }
+    else fallback()
 }
 
 match val in union_val {
