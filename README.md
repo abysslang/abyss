@@ -14,7 +14,7 @@ Neither example uses a single `@import`.
 
 ### High-level, zero manual cleanup
 
-Opt into the conservative mark-sweep collector from `std/prelude`. Cyclic graphs are collected automatically with no `free` or `destroy` calls:
+Opt into the mark-sweep collector implemented entirely in `std`—the compiler itself knows nothing about it. Cyclic graphs are collected automatically with no `free` or `destroy` calls:
 
 ```zig
 gc := cmpt GC.new()
