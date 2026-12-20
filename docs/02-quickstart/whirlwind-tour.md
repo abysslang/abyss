@@ -110,7 +110,7 @@ main :: fn() {
 }
 ```
 
-`match` works on enums and tagged unions, must be exhaustive unless it has an `else` arm, and uses no arrow:
+`match` accepts any value. Cover every enum variant, union member or boolean value, or finish with `else`. For other types `else` is required. A leading dot selects a variant of the matched enum.
 
 ```abyss
 Color :: enum { red, green, blue }
@@ -118,8 +118,8 @@ Color :: enum { red, green, blue }
 main :: fn() {
     c := Color.green
     match c {
-        red { print("warm") }
-        green, blue { print("cool") }
+        .red { print("warm") }
+        .green, .blue { print("cool") }
     }
 }
 ```

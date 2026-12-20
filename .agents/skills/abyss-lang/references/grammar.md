@@ -116,13 +116,23 @@ Math :: struct {
 
 ---
 
-## 5. Match Expressions (Enums & Tagged Unions Only)
+## 5. Contextual Dots and Match Expressions
 
-> [!IMPORTANT]
-> In Abyss, `match` is **strictly restricted to Enum and Tagged Union values** (`TyKind.enum_` and `TyKind.union_`). It is **not** a generic C-style `switch` and **cannot** match on integers (`u8`, `i32`, `u64`), floats, or strings. Matching on any other type produces a compiler error: `match requires an enum or union value`.
+A leading `.name` uses the expected type as the receiver for ordinary static member lookup. Calls, generics, `cmpt` and splices follow the same type rules. Type-qualified literal forms include `Person.{ name: "John" }`, `Pair.(1, .empty())` and `[2]Mode.[.on, .off]`. Without a qualifier, the expected type supplies field and element types. Without either, literals infer structural types and member names need a qualifier. Keep a qualifier adjacent to its dot. A separated dot starts another expression, including a branch such as `if ready .(1, 2) else .(3, 4)`.
+
+A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b]` means `([2]&Mode).[&a, &b]`. The element type may include qualified names, calls, pointers, unions, function signatures or nested arrays. Delimited expressions inside that type can contain their own literals.
+
+The subject of `match` is evaluated once. Alternatives run left to right until the first success. Cover both boolean values to omit `else` for `bool`. Value patterns on other open domains require `else`. Strings compare by contents, pointers by address, and arrays and records by elements or fields.
+
+```abyss
+match byte {
+    'A', 'a' { handle_a() }
+    else { handle_other() }
+}
+```
 
 ### 1. Enum Matching
-- Patterns are enum variant names.
+- Write `.red` or `Color.red`. A bare `red` cannot denote an enum variant.
 - Multiple variants can be grouped in a single arm with commas `,`.
 - Must be exhaustive (cover all variants or provide an `else` arm).
 
@@ -130,8 +140,8 @@ Math :: struct {
 Color :: enum { red, green, blue }
 
 match c {
-    red { 10 }
-    green, blue { 20 }
+    .red { 10 }
+    .green, .blue { 20 }
 }
 ```
 
@@ -139,7 +149,7 @@ match c {
 - Binds `x` to the inner payload value narrowed to the matched type within the arm:
 
 ```abyss
-match val in (u: i32 | bool) {
+match val in u {
     i32  { print_i32(val) }
     bool { print_bool(val) }
 }
@@ -159,4 +169,4 @@ match u {
 ### 4. Syntax Rules:
 - Arm bodies use `{ ... }` blocks (never `=>`).
 - Separated by newlines or commas (never semicolons `;`).
-- Exactly one `else` arm allowed.
+- At most one `else` arm is allowed and it must come last.

@@ -68,7 +68,35 @@ A struct contains exactly the fields you declare, in the order you declare them,
 
 ## 2. Constructing Structs
 
-Struct values use an anonymous literal `.{ field: value, ... }`. The type comes from the context: an explicit annotation, a parameter type, or a return type.
+Write the type directly before the dot or let the destination supply it. Both `p := Person.{ name: "John" }` and `p: Person = .{ name: "John" }` construct a `Person`. Keep the receiver adjacent to the dot. In `if ready .hot else .cold` the space starts the first branch.
+
+### Contextual Dots
+
+A leading dot selects a member of the expected type. It uses the same lookup as an explicit type qualifier. The compiler resolves the receiver before generating code. This also works for specialized types such as `Box(Mode)`.
+
+```abyss
+Mode :: enum { hot, cold }
+Person :: struct { name Str }
+Pair :: struct(Mode, Str)
+
+accept :: fn(mode Mode, name Str) Pair { .(mode, name) }
+
+main :: fn() {
+    p := Person.{ name: "John" }
+    pair := accept(.hot, .empty())
+    backup := Pair.(.cold, p.name)
+    modes := [2]Mode.[.hot, .cold]
+    refs := [2]&Mode.[&modes[0], &modes[1]]
+    pair = .(*refs[1], .empty())
+    print(backup.1)
+}
+```
+
+Annotations, assignments, arguments, returns, comparisons, aggregate elements and control-flow results can supply the expected type. A generic parameter can supply it once another argument or the result determines that parameter. In a union, qualify a name if more than one member provides it. Write `mode := Mode.hot` when the destination gives no type. A standalone `mode := .hot` is ambiguous. With a known `mode`, both `.hot == mode` and `mode == .hot` work. A call such as `.test()` needs a receiver type even when a global function named `test` exists.
+
+In `[2]&Mode.[&a, &b]`, the qualifier is the whole array type `[2]&Mode`. This is equivalent to `([2]&Mode).[&a, &b]`. You can still build a value inside a type expression, as in `[1]@typeof(Person.{ name: "John" }).[.{ name: "Ana" }]`.
+
+### Struct Fields
 
 ```abyss
 User :: struct {
@@ -183,9 +211,9 @@ Color :: enum {
 
     label :: fn(self &Self) Str {
         match *self {
-            red { "red" }
-            green { "green" }
-            blue { "blue" }
+            .red { "red" }
+            .green { "green" }
+            .blue { "blue" }
         }
     }
 }

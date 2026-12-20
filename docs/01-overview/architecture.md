@@ -30,7 +30,7 @@ Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for interpretat
 
 1. **Lex and parse.** Each resolved file is tokenized and parsed into HIR nodes. Modules are parsed on demand, so a program only pays for what it imports.
 2. **Resolve modules and symbols.** `@import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
-3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. Errors point at the offending source location.
+3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. A leading dot leaves the receiver open until the expected type is known. The checker propagates expected types into arguments, results and aggregate elements. It retries unresolved receivers at the end of each checked range. Each generic specialization resolves its own receivers. Match bindings are typed before their arm bodies during the same traversal. Errors point at the offending source location.
 4. **Execute or emit.** One lowering builds AIR basic blocks and SSA values. Keel interprets those blocks, emits C99, or encodes machine code for an object file or in-process execution.
 
 The runtime entry point is emitted by the compiler, not written by hand: hosted native builds route through `std/sys/process`, standalone WASI builds through `std/sys/start`, and both are ordinary Abyss source in `pods/std`.

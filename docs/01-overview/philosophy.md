@@ -36,7 +36,7 @@ Low level does not have to mean archaic:
 - First-class types that can be passed to and returned from functions.
 - Compile-time evaluation with `cmpt`, using the same AIR as native compilation.
 - Functions without boilerplate: no return type means no return value.
-- Exhaustive `match` over enums and tagged unions instead of unchecked fallthrough.
+- Exhaustive `match` for enums, tagged unions and booleans, with a required fallback for other values.
 
 ## 5. Portability Through C99
 

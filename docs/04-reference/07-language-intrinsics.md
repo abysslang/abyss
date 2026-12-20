@@ -66,7 +66,7 @@ main :: fn() {
 | `if`, `else` | Conditional expression. |
 | `while` | Loop. |
 | `for`, `in` | Iteration over an iterator or array. |
-| `match` | Pattern matching over an enum or tagged union. |
+| `match` | Select an arm by value or union member type. Enums, unions and booleans allow exhaustive coverage without `else`. |
 | `as` | Cast or union-member conversion. |
 | `ret` | Early return. |
 | `break`, `cont` | Loop control (`cont` is skip-to-next; there is no `continue`). |
@@ -175,6 +175,8 @@ multi-line`
 | `.{ name: val }` | struct | Contextual struct literal. |
 | `.(v1, v2)`, `.()` | tuple | Structural or contextual nominal tuple literal. |
 | `.[v1, v2]` | array | Contextual fixed-size array literal. |
+
+Prefix a literal with its type to construct it explicitly, as in `Point.{ x: 1, y: 2 }`, `Pair.(1, "one")` and `[2]u8.[1, 2]`. A leading `.member` uses the expected type for static member lookup. See [Contextual Dots](../03-the-guide/04-structs-and-types.md#contextual-dots).
 
 A null pointer has no literal. The generic prelude function `null()` uses the surrounding pointer type, as in `ptr: &u8 = null()`.
 

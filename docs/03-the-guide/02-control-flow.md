@@ -1,6 +1,6 @@
 # Control Flow: Branching, Loops, and Matching
 
-Abyss has three control-flow forms: `if`, `while`, and `for`, plus `match` for exhaustive decomposition of enums and tagged unions. All of them are expressions, so they can produce values where a value is expected.
+Abyss has three control-flow forms: `if`, `while`, and `for`, plus `match` for selecting an arm by value or union member. All of them are expressions, so they can produce values where a value is expected.
 
 ```abyss
 Color :: enum { red, green, blue }
@@ -17,8 +17,8 @@ main :: fn() {
     }
 
     match Color.green {
-        red { print("red") }
-        green, blue { print("cool") }
+        .red { print("red") }
+        .green, .blue { print("cool") }
     }
 }
 ```
@@ -266,15 +266,19 @@ main :: fn() {
 
 ## 4. `match`
 
-`match` is exhaustive pattern matching over **enums and tagged unions**. It is not a C-style switch: integers, floats, and strings cannot be matched.
+`match` evaluates its subject once. It tries alternatives in source order and runs only the first matching arm. Separate alternatives with commas or newlines. Write at most one `else` and put it last.
+
+### Matching Enums
+
+A leading dot uses the subject’s type. Write `.red` or `Color.red`. A bare `red` is an ordinary name and cannot stand for an enum variant, even when a local variable has that name.
 
 ```abyss
 Color :: enum { red, green, blue }
 
 describe :: fn(color Color) Str {
     match color {
-        red { "red" }
-        green, blue { "cool" }
+        .red { "red" }
+        .green, .blue { "cool" }
     }
 }
 
@@ -284,7 +288,7 @@ main :: fn() {
 }
 ```
 
-Patterns are variants and may be qualified:
+The same variants can be written with an explicit type.
 
 ```abyss
 Color :: enum { red, green, blue }
@@ -308,7 +312,7 @@ Color :: enum { red, green, blue }
 
 label :: fn(color Color) Str {
     match color {
-        red { "stop" }
+        .red { "stop" }
         else { "go" }
     }
 }
@@ -352,7 +356,7 @@ main :: fn() {
 }
 ```
 
-A binding arm may name only one pattern, because two patterns would have different payload types. Use `else` for a catch-all:
+A union arm with a binding accepts one member type. In the `else` arm the name holds the original union.
 
 ```abyss
 kind :: fn(value i32 | bool | Str) Str {
@@ -368,9 +372,39 @@ main :: fn() {
 }
 ```
 
+### Matching Other Values
+
+Both `true` and `false` cover a `bool`. All other value domains require `else`, even when the subject is a constant. Character literals take the integer type of the subject.
+
+```abyss
+grade :: fn(c u8) Str {
+    match c {
+        'A', 'a' { "excellent" }
+        'B' { "good" }
+        else { .empty() }
+    }
+}
+
+toggle :: fn(flag bool) bool {
+    match flag {
+        true { false }
+        false { true }
+    }
+}
+
+main :: fn() {
+    print(grade('A'))
+    print(toggle(false))
+}
+```
+
+An ordinary value pattern is an expression checked against the subject type. Expressions after a successful alternative are skipped. `match x in value` makes the evaluated subject available as `x` inside each arm. Only union patterns narrow the binding.
+
+`Str` compares bytes, including embedded zero bytes. Pointers compare addresses. Arrays compare elements in order. Records and tuples compare corresponding fields, ignoring padding. A nested union compares the tag and the active payload. A top-level union always matches by member type.
+
 ### Match Result Types
 
-All arms must produce compatible values when the match is used as an expression. An `else` arm is optional once the patterns cover every variant; omitting a variant without `else` is a compile error:
+The expected result type flows into each arm, independently of the subject type. Without an expected type the arms must infer a common result. For enums, unions and booleans, omitting a case without `else` yields this diagnostic.
 
 ```
 [type error] non-exhaustive match; add the missing cases or else
@@ -438,7 +472,7 @@ main :: fn() {
 | **Choice as value** | `val := if cond { a } else { b }` | Predeclaring and assigning in branches |
 | **Loop continuation** | `cont` | `continue` |
 | **Iteration** | `for item in collection` | Manual index loops |
-| **Matching** | `match` on enums and unions | `match` on integers or strings |
+| **Matching** | `.variant`, union types, or values with exhaustive coverage | Bare enum variants or missing `else` on open domains |
 | **Catch-all arm** | `else { ... }` | `_` or `default` |
 
 ---

@@ -135,6 +135,12 @@ PI :: 3.14159           -- Constant binding (evaluated at comptime)
 
 Use `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=` to update a writable target with the corresponding binary operator. Compound assignment evaluates the target once, reads its old value before evaluating the right-hand side, and returns the stored value. For example, `items[next_index()] += delta` calls `next_index()` once.
 
+### Contextual Dots
+
+Use `p := Person.{ name: "John" }` or `p: Person = .{ name: "John" }`. The same rule covers `Pair.(.hot, .empty())`, `[2]Mode.[.cold, .hot]` and specialized types such as `Box(Mode).{ item: .hot }`. Keep the receiver adjacent to the dot. A space before the dot starts a new expression, as in `if ready .hot else .cold`. An array literal attaches to the complete type, so `[2]&Mode.[&a, &b]` and `([2]&Mode).[&a, &b]` are equivalent.
+
+`s: Str = .empty()` resolves to `Str.empty()` at compile time. An annotation, assignment, parameter, return, field, element or comparison can supply the expected type. In a generic call supply enough information to determine the receiver. Qualify an ambiguous member or a member without context. Use `mode := Mode.hot` when inferring the variable's type. Both `.hot == mode` and `mode == .hot` work. A free `.test()` never falls back to a global function.
+
 ### Tuples
 
 Use `(i32, Str)` for a structural type, `Pair :: struct(i32, Str)` for a nominal declaration, and `.(12, "label")` for a literal. Nominal types retain binding identity. A literal can initialize a nominal tuple in context.
@@ -176,6 +182,8 @@ Point :: struct {
 
 ### Control Flow
 
+`match` evaluates its subject once and selects the first matching arm. Write `.variant` or `Enum.variant` for enums. Bare variant names are invalid. Unions use member types and optionally bind the payload with `match x in value`. In a union fallback `x` keeps the union type. Cover every enum variant, union member or boolean value, or use a final `else`. For every other type, including numbers, strings and aggregates, `else` is mandatory. Patterns and arm results have independent contexts.
+
 `if`, `while`, and `for` accept a single expression or a braced block as the body or `else` branch. Use braces to separate a body that could continue the header (for example, unary minus after a condition), or to choose which expression a dangling `else` attaches to. Otherwise `else` attaches to the nearest open control expression.
 
 `while` and `for` discard their body values. Natural completion evaluates the optional `else` and yields its value, or yields unit if absent. `break value` exits the inner loop with that value and skips `else`; bare `break` yields unit. Result types must agree. A literal `while true` can yield a value without an `else`. The loop is no longer active in its `else` branch, and `for` variables are local to its body.
@@ -198,21 +206,22 @@ for item in collection {
     process(item)
 }
 
--- Pattern matching (STRICTLY for Enums and Unions only! Cannot match on integers/strings)
--- 1. Matching Enum variants:
 match status {
-    Status.ok    { handle_ok() }
-    Status.error { handle_err() }
-    else         { fallback() }
+    .ok { handle_ok() }
+    .error { handle_err() }
+    else { fallback() }
 }
 
--- 2. Matching Union types with binding:
+match byte {
+    'A', 'a' { handle_a() }
+    else { fallback() }
+}
+
 match val in union_val {
     i32  { print_i32(val) }
     bool { print_bool(val) }
 }
 
--- 3. Matching Union types with grouped types (without binding):
 match union_val {
     i32, f32 { handle_numeric() }
     else     { fallback() }
