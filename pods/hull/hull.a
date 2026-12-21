@@ -84,6 +84,7 @@ Kernel :: {
         constants           AList((Str, Ty))
         tys                 AList(TypeNode)
         terms               AList(Node)
+        applications        AMap((Term, Term), Term)
         proofs              AList(Sequent)
         axioms, definitions AList(Thm)
         boolean, alpha      Ty
@@ -112,9 +113,18 @@ Kernel :: {
         }
         term :: fn(self &Self, k Kind, name Str, ty Ty, a, b Term) Term {
             if not owns(&self.tys, ty) { ret .invalid }
-            for i, n in count(), self.terms {
-                if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
-                    ret key(&self.terms, i) as Term
+            if k == .comb {
+                cached := self.applications.get(.(a, b))
+                if cached != null() {
+                    n := self.node(*cached)
+                    if n.kind == .comb and n.a == a and n.b == b and n.ty == ty { ret *cached }
+                }
+                self.applications.insert(.(a, b), key(&self.terms, self.terms.len) as Term)
+            } else {
+                for i, n in count(), self.terms {
+                    if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
+                        ret key(&self.terms, i) as Term
+                    }
                 }
             }
             self.terms.push(.{ kind: k, name: self.text(name), ty, a, b })
@@ -396,6 +406,7 @@ Kernel :: {
             s.constants = .new(&s.arena)
             s.tys = .new(&s.arena)
             s.terms = .new(&s.arena)
+            s.applications = .new(&s.arena)
             s.proofs = .new(&s.arena)
             s.axioms = .empty(&s.arena)
             s.definitions = .empty(&s.arena)
