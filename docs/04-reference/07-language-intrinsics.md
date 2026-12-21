@@ -180,10 +180,11 @@ Prefix a literal with its type to construct it explicitly, as in `Point.{ x: 1, 
 
 A null pointer has no literal. The generic prelude function `null()` uses the surrounding pointer type, as in `ptr: &u8 = null()`.
 
-Integer literals are limited to 32 bits at parse time, so a value like `10000000000` wraps before it is used. Build large constants from smaller pieces at compile time:
+Integer literals accept magnitudes through `18446744073709551615` in every supported base. Larger magnitudes produce a diagnostic even in a 128-bit context. Use an explicit cast for deliberate narrowing.
 
 ```abyss
-BILLION :: cmpt { (1000000 as u64) * (1000 as u64) }
+limit: u64 = 10_000_000_000
+mask: u64 = 0xffff_ffff_0000_0000
 ```
 
 String and character escapes cover `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, and `\'`. `\xNN` and `\u{...}` are accepted by the lexer; native builds decode them, and the VM decodes the common set above.

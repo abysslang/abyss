@@ -152,13 +152,12 @@ line two`
 
 Integer literals may be decimal, hexadecimal (`0x`/`0X`), binary (`0b`/`0B`), or octal (`0o`/`0O`), with `_` allowed between digits. Float literals accept fractional parts and exponents.
 
-> **Literal width limit.** Integer literals are parsed into 32 bits, so a literal such as `10000000000` wraps before it is used even when the target type is `u64`. Build large constants from smaller pieces:
->
-> ```abyss
-> BILLION :: cmpt { (1000000 as u64) * (1000 as u64) }
-> ```
->
-> Arithmetic on `u64`/`i64` values is full width; only the literal itself is limited.
+Integer literals accept magnitudes through `18446744073709551615` in every supported base. Larger magnitudes produce a diagnostic even in a 128-bit context. Use an explicit cast for deliberate narrowing.
+
+```abyss
+limit: u64 = 10_000_000_000
+mask: u64 = 0xffff_ffff_0000_0000
+```
 
 ## 5. Primitive Types
 
@@ -176,7 +175,7 @@ Integers and floats are fixed width:
 | `[]T` / `Slice(T)` | pointer plus length | Non-owning slice. |
 | `A | B` | tagged | Tagged union. |
 
-Integer and float literals start untyped and adopt a concrete type from context; when nothing constrains them, integers default to `i32` and floats to `f64`. `@type_name(@typeof(42))` reports the untyped kind `UtInt`, while `x: i32 = 42` fixes the type at `i32`.
+Integer and float literals start untyped and adopt a concrete type from context. An unconstrained integer literal defaults to the first of `i32`, `i64` and `u64` that fits its magnitude. Floats default to `f64`. `@type_name(@typeof(42))` reports the untyped kind `UtInt`, while `x: i32 = 42` fixes the type at `i32`.
 
 `u128` and `i128` occupy 16 bytes in AIR and native builds.
 
