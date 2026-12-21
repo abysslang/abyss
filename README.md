@@ -92,7 +92,7 @@ irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 |
 
 Visit the official website at [jhosein58.github.io/abyss](https://jhosein58.github.io/abyss), or read the [Into the Abyss](docs/README.md) book directly in this repository.
 
-[Proving with Hull](docs/04-reference/09-hull.md) covers reusable proofs, independent specifications and symbolic verification of byte functions in linked x86-64 executables.
+[Proving with Hull](docs/04-reference/09-hull.md) covers reusable proofs, independent specifications and verification of one- and two-byte functions in linked x86-64 executables.
 
 ---
 

@@ -4,7 +4,8 @@ description: >-
   Write, repair and verify .hull proofs in Abyss using Hull's HOL kernel.
   Use for reusable proof functions, Hull JSON diagnostics, check, goals,
   verify and binary verification of linked x86-64 byte functions against
-  independent .spec contracts.
+  independent .spec contracts, including byte arithmetic, conditional
+  branches, overflow and counterexamples for two inputs.
 ---
 
 # Proving goals with Hull
@@ -18,13 +19,16 @@ description: >-
 
 ## Verify an executable
 
-1. Keep the executable, independent `.spec` contract and checker fixed. The supported target is a Linux x86-64 non-PIE ELF executable with a global named function, one byte in `DIL` and one byte out in `AL`. For a development build, follow the [linked example](../../../pods/hull/README.md#linked-byte-functions). Keep the final linked file as the proof input.
-2. Read `byte flags = one zero x5 n4 x3 n2 x1 n0` as output bits 7 down to 0. `x5` copies input bit 5 and `n4` inverts input bit 4. Check the symbol and intended contract independently. Never derive the expected bits from the implementation being checked.
-3. Start with `prove result by normalize(machine)` in a proof file. Run `./hull binary ELF SPEC PROOF --json`. Hull binds `machine` to a symbolic term extracted from the ELF. The `goals` command expects a logical specification and cannot read a byte contract.
-4. For `H501` inspect the contract syntax. For `H502` check the symbol table, ELF type and executable mapping. For `H503` inspect the reported offset in the named function. This means verification is incomplete. For `H402` compare expected and actual output bits and check the disassembly. Preserve the contract and report genuine mismatches.
-5. Require exit status 0, `ok: true`, `mode: "binary"`, the intended symbol and exactly one proved `result` matching the contract. Report the artifact, symbol, address and coverage. Retain the returned bytes for comparison and rerun after relinking. The proof covers the low byte at return for all 256 inputs under the documented machine model. Keep claims about the caller, loader, compiler and complete program separate.
+1. Pin the checker, independent `.spec` and final linked ELF. Require a global symbol in a Linux x86-64 non-PIE executable with a static symbol table. Check the intended ABI independently. Hull assumes `DIL` for the first input, `SIL` for an optional second input and `AL` for the result. See the [build examples](../../../pods/hull/README.md#linked-byte-functions).
+2. Read `byte flags = one zero x5 n4 x3 n2 x1 n0` as output bits 7 down to 0. Read `pair sat_add = select(carry(x,y),full,add(x,y))` as unsigned saturation at 255. Keep expected results independent of the implementation. Use [pair expressions](../../../pods/hull/README.md#two-byte-inputs) for two operands. Check signedness carefully. Addition and subtraction wrap. Use `carry` and `borrow` for unsigned boundaries, `overflow` and `sub_overflow` for signed ones, `lt` for unsigned comparison and `slt` for signed comparison.
+3. Save `prove result by normalize(machine)` in a proof file. Run `./hull binary ELF SPEC PROOF --json`. Hull supplies `machine`. The `goals` command reads logical specifications only. To check several symbols, reuse the proof and run `binary` once per contract.
+4. For `H501` inspect the contract grammar. For `H502` inspect the symbol, ELF type and executable mapping. For `H503` inspect the reported offset in the named function. Unsupported instructions or branches leave verification incomplete. For `H504` reject the result and retain all three files and the checker version.
+5. For `H402` with `counterexample`, report `x`, `y`, `expected` and `actual`. The actual value comes from the decoded model. Reproduce the input in a trusted test build when possible. Check the ABI, signedness and instruction sequence. Preserve the requirement. If authorized to repair the implementation, change the code, relink and rerun. Without a witness, check the proof term first.
+6. Require exit status 0, `ok: true`, `mode: "binary"`, the intended `symbol` and `contract`, and exactly one proved `result`. Verify `inputs` equals 256 for `byte` or 65536 for `pair`. Reject any counterexample. Record the artifact, address, bytes and coverage. Recheck after relinking.
 
-Use `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_hull_binary.py) include a changed immediate, unsupported code, malformed ELF files and wrong proofs.
+A `byte` proof covers symbolic input bits. A `pair` check enumerates the full finite domain and proves equality of the encoded output diagrams and local gate rows. The kernel relies on extraction, decoding, circuit evaluation, coverage and translation. Report this [trust boundary](../../../pods/hull/README.md#trust-boundary) and limit claims to the low byte at return. The caller, loader, compiler and complete program remain outside the result.
+
+Run `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_hull_binary.py) include a single failing input at `(255,255)`, altered branches and immediates, malformed files, unsupported code and wrong proofs.
 
 ## Run the logical proof loop
 

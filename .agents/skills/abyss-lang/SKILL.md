@@ -271,7 +271,7 @@ arena.destroy()
 
 ## 3. Development & Verification Workflows
 
-For `.hull` proofs, byte contracts, linked x86-64 function verification and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Hull checks logical statements in a separate process. For a byte proof, export a named `extern fn(x u8) u8` with a body, link the final Linux executable without PIE and keep its symbol table.
+For `.hull` proofs, byte contracts, linked x86-64 function verification and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Hull checks logical statements in a separate process. For a `byte` or `pair` contract, export a named `extern fn(x u8) u8` or `extern fn(x, y u8) u8` with a body. Link the final Linux executable without PIE and keep its symbol table. The [two-input examples](../../../pods/hull/examples/pairs/) cover wrapping arithmetic, overflow, comparisons and forward branches. Keep proof scripts and contracts separate from the Abyss source.
 
 The repository provides the `./abyss` driver script:
 

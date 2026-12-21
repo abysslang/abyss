@@ -93,22 +93,58 @@ byte flags = one zero x5 n4 x3 n2 x1 n0
 
 `x0` is the least significant bit of the argument in `DIL`. Each `n` bit is its complement. `one` and `zero` are constants. This contract sets the top two bits to `10`, copies bits 5, 3 and 1, and inverts bits 4, 2 and 0. No script can change the contract or select a different symbol. Keep the executable, contract and checker under the verifier's control.
 
-The [same proof](examples/bytes/proof.hull) works for all three examples.
+The [same proof](examples/bytes/proof.hull) works for both `byte` and `pair` contracts.
 
 ```hull
 prove result by normalize(machine)
 ```
 
-1. [ELF extraction](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a unique global function in the static symbol table, 1–128 bytes long. The executable section and a single read-only executable load segment must map its address to the same file offset.
-2. [Instruction decoding](x86.a) tracks the low bytes of the input and scratch registers through selected encodings of `MOV`, `MOVZX`, `NOT`, immediate `AND`, `OR`, `XOR`, left shift and scaled `LEA`. Each accepted path ends in a final `RET`. Unknown instructions, uninitialized reads, branches, calls and explicit memory operands are rejected.
-3. [Goal construction](binary.a) binds `machine` to the eight symbolic output bits passed to a free eight-argument function. Each bit selects one of two arguments. Swapping them expresses negation. Equality for an arbitrary receiving function covers every bit projection. The claim ranges over all 256 input bytes.
-4. `normalize` derives a theorem with the original term on the left and its beta normal form on the right. Hull checks the conclusion against the independent contract. No new axiom or kernel rule is needed.
+For a `byte` contract, [Hull](binary.a) passes the eight symbolic output bits to an arbitrary eight-argument function. Each bit selects one of two arguments. Swapping the arguments expresses negation. Equality for every receiving function covers every bit projection. One symbolic proof covers all 256 input bytes.
 
-Require exit status zero, `mode: "binary"`, `ok: true` and the single proved goal `result`. Record the input paths and the returned `symbol`, virtual `address` and hexadecimal `bytes`. Verify again after relinking. The printed term uses `machine` and bit names as abbreviations.
+### Two byte inputs
 
-The claim covers `AL` at the return instruction given the input in `DIL` and the exact code bytes at entry. It assumes the stated calling convention and ordinary execution of those bytes. It does not cover loader behaviour, stack validity, callers, other functions, the rest of the program or compiler correctness. The ELF reader, decoder, bit encoding and contract translation are trusted alongside the kernel and checking executable. They have not been independently proved.
+The [arithmetic program](examples/pairs/arithmetic.a) exports 14 functions. The [saturating addition contract](examples/pairs/sat_add.spec) requires the mathematical sum up to 255 and returns 255 above that limit.
 
-The implementation follows the proof-producing conversions in HOL Light's [equal.ml](https://github.com/jrh13/hol-light/blob/master/equal.ml) and [compute.ml](https://github.com/jrh13/hol-light/blob/master/compute.ml). The bit model draws on `WORD_EQ_BITS_ALT`, `BIT_WORD_SHL` and the bitwise rules in [Library/words.ml](https://github.com/jrh13/hol-light/blob/master/Library/words.ml). Hull uses its own small selector encoding and x86-64 decoder.
+```text
+pair sat_add = select(carry(x, y), full, add(x, y))
+```
+
+```sh
+d=pods/hull/examples/pairs
+ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/arithmetic.a" tmp/arithmetic.o
+bash scripts/link_object.sh tmp/arithmetic.o -o tmp/arithmetic
+./hull binary tmp/arithmetic "$d/sat_add.spec" pods/hull/examples/bytes/proof.hull --json
+```
+
+Each contract names one exported symbol. Its expression has byte values throughout. Predicates produce 0 or 1. Signed operations interpret the same bits as two's complement.
+
+| Form | Meaning |
+| --- | --- |
+| `x`, `y` | Low bytes of `RDI` and `RSI` |
+| `zero`, `one`, `full` | 0, 1, 255 |
+| `add(a,b)`, `sub(a,b)` | Sum or difference modulo 256 |
+| `carry(a,b)`, `borrow(a,b)` | Unsigned sum above 255 or difference below zero |
+| `overflow(a,b)`, `sub_overflow(a,b)` | Signed sum or difference outside −128 through 127 |
+| `eq(a,b)`, `lt(a,b)`, `slt(a,b)` | Equality, unsigned less than, signed less than |
+| `and(a,b)`, `or(a,b)`, `xor(a,b)` | Bitwise operations |
+| `select(c,a,b)` | Choose `a` for nonzero `c` and `b` for zero |
+
+For example, `pair distance8 = select(lt(x,y),sub(y,x),sub(x,y))` specifies the absolute difference. Use `hull rules` for a compact list. Expressions allow up to 12 nesting levels including leaves.
+
+### How binary verification works
+
+1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a unique global function in the static symbol table, 1–128 bytes long. The executable section and a single read-only executable load segment must map its address to the same file offset.
+2. The [decoder](x86.a) tracks low bytes, known extensions and usable flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, backward jumps, calls and explicit memory operands fail verification. The limits are 96 instruction visits across all paths and 256 gates.
+3. For `pair`, the [checker](pair.a) evaluates the decoded circuit and the independent contract for all 65,536 ordered input pairs. It builds separate decision diagrams for their eight output bits, branching on `x7, y7, …, x0, y0`. Identical branches collapse and equal subtrees share a node. Each path still identifies the relevant inputs. The certificate also includes each distinct observed truth-table row for each gate.
+4. `normalize(machine)` derives equality with the beta normal form. It reuses kernel theorems for identical subterms within one conversion. Hull checks the result against the goal and rejects any disagreement with the exhaustive evaluation. The diagrams allow up to 1,024 distinct decision nodes in total. No new axiom or kernel rule is needed.
+
+Require exit status zero, `mode: "binary"`, `ok: true` and the single proved goal `result`. Record the input paths, `symbol`, `contract`, virtual `address`, hexadecimal `bytes` and `inputs`. For `pair` also inspect `gates`, `rows` and `nodes`. A mismatch can include `counterexample` with numeric `x`, `y`, `expected` and `actual`. For example, specifying wrapping addition for `sat_add` fails at `(1,255)` with expected 0 and actual 255. Recheck after relinking.
+
+### Trust boundary
+
+The claim covers `AL` at the return instruction given `DIL` and, for `pair`, `SIL` at entry. It assumes the stated calling convention and ordinary execution of the extracted bytes. The kernel checks the generated term equality. The ELF reader, decoder, circuit wiring, contract interpretation, enumeration and translation into terms remain trusted along with the kernel executable. Hull does not prove that these components model the processor correctly. Loader behaviour, stack validity, callers, other functions, the complete program and compiler correctness remain outside the claim.
+
+The implementation draws on HOL Light's proof-producing conversions in [equal.ml](https://github.com/jrh13/hol-light/blob/master/equal.ml) and [compute.ml](https://github.com/jrh13/hol-light/blob/master/compute.ml), bit recurrences `BIT_WORD_ADD_CLAUSES` and `BIT_WORD_SUB_CLAUSES` in [Library/words.ml](https://github.com/jrh13/hol-light/blob/master/Library/words.ml), and sharing by variable and children in [Library/bdd.ml](https://github.com/jrh13/hol-light/blob/master/Library/bdd.ml). Hull uses its own selector encoding, finite enumeration and decoder.
 
 ## Verification and diagnostics
 
@@ -117,7 +153,7 @@ The implementation follows the proof-producing conversions in HOL Light's [equal
 | `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
 | `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
 | `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
-| `binary ELF SPEC PROOF` | Linked executable, byte contract and proof script | The extracted output term meets the byte contract. |
+| `binary ELF SPEC PROOF` | Linked executable, `byte` or `pair` contract and proof script | The extracted function meets the contract under the documented model. |
 
 The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Hull has no imports or shared proof library.
 
@@ -136,9 +172,10 @@ Hull stops at the first error. Read `file` first because verification can fail w
 | `H401` | The first outstanding hypothesis appears in `actual`. Derive it independently or discharge it. |
 | `H402` | Compare the conclusion to the target, including the direction of equality and all free names. |
 | `H406` | Supply the missing proof named in `goal`. |
-| `H501` | Check the count, order and spelling of the output bits. |
+| `H501` | Check the output bits or the operands and operations in the byte expression. |
 | `H502` | Check ELF type, symbol visibility, symbol size and segment mapping. |
 | `H503` | Inspect the function at the reported byte offset. The model could not establish a result. |
+| `H504` | The certificate and exhaustive evaluation disagree. Reject the result and retain the inputs for investigation. |
 
 JSON diagnostics include a stable code, file, one-based line and byte column, zero-based byte offset, byte length, source line, goal, target, expected and actual values, hint and closure call trace. Human diagnostics go to standard error. JSON uses standard output. Exit status 1 reports a rejected input and 2 reports a command or file error.
 
@@ -146,6 +183,6 @@ JSON diagnostics include a stable code, file, one-based line and byte column, ze
 
 A declaration such as `run: Byte -> Byte` introduces a variable of function type. It specifies no byte width, machine instructions or memory behaviour. Proving `run(x) = run(x)` would establish reflexivity for an arbitrary function. A claim about a binary needs a formal machine model and a checked link between that model and the particular executable.
 
-Text files are limited to 64 KiB, identifiers to 64 bytes and syntax nesting to 64 levels. Evaluation also limits depth and charges a shared budget of 100,000 visits for expressions, terms and types. Use OS time and memory limits for hostile workloads. The kernel port, the binding between input and target, and the executable itself have not been formally verified.
+Text files are limited to 64 KiB, identifiers to 64 bytes and syntax nesting to 64 levels. Evaluation also limits depth and charges a shared budget of 100,000 visits for expressions, terms and types. Pair verification allows 1,200,000 visits to accommodate the indexed output terms. Use OS time and memory limits for hostile workloads. The kernel port, the binding between input and target, and the executable itself have not been formally verified.
 
 Run `./abyss test-pods` for kernel, language and CLI tests. On Linux x86-64 the [binary suite](../../scripts/test_hull_binary.py) links each fixture through the native and C backends, checks the same proof against both executables, compares every input with an independent reference, and exercises rejected inputs. See [the source attribution](LICENSE) for the HOL Light reference.

@@ -133,11 +133,48 @@ Check the process exit status, `mode: "binary"`, `ok: true` and `proved: true`. 
 
 The [other examples](../../pods/hull/examples/bytes/) reuse the same proof for a shift and a combination of bit masks. See the [binary reference](../../pods/hull/README.md#linked-byte-functions) for the supported instructions and trust assumptions.
 
+### Two inputs and a branch
+
+Save this program as `saturate.a`. The sum wraps to a byte. A result smaller than `x` signals a carry, so the function returns 255.
+
+```zig
+sat_add :: extern fn(x, y u8) u8 {
+    z := x + y
+    if z < x 255 else z
+}
+
+main :: fn() { print(sat_add(250, 20)) }
+```
+
+Write the requirement independently in `sat_add.spec`. The predicate `carry` uses the mathematical sum, `full` is 255 and `add` wraps modulo 256.
+
+```text
+pair sat_add = select(carry(x, y), full, add(x, y))
+```
+
+Reuse `proof.hull` from the previous example.
+
+```sh
+abyssc b --emit-obj --hosted -O2 saturate.a saturate.o
+gcc -no-pie saturate.o -o saturate -lm -pthread
+hull binary saturate sat_add.spec proof.hull --json
+```
+
+Check for `inputs: 65536` and a proved `result`. Hull evaluates the circuit decoded from the linked function and the contract on every ordered pair of bytes. It represents the two output tables as decision diagrams indexed by the input bits. The proof checks equality of the encoded outputs and validates the observed gate rows. The kernel relies on the checker to extract the right bytes, model the instructions and construct those tables faithfully.
+
+To see a diagnostic, save `pair sat_add = add(x,y)` in a separate `wrapping.spec` and check the same binary against it. Hull rejects the contract with `H402`. The `counterexample` field identifies the first input where wrapping and saturation differ.
+
+```json
+{"x":1,"y":255,"expected":0,"actual":255}
+```
+
+The [pair contract reference](../../pods/hull/README.md#two-byte-inputs) also covers signed comparison, overflow, subtraction and bitwise operations. The [example contracts](../../pods/hull/examples/pairs/) share one proof.
+
 ## What verification establishes
 
 Hull evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a byte contract to the selected function in a linked ELF file.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte` or `pair` contract to the selected function in a linked ELF file.
 
 See the [Hull reference](../../pods/hull/README.md#rules) for the full rule list, file limits and diagnostic fields.
 
