@@ -1,0 +1,305 @@
+h :: @import("./hull")
+syn :: @import("./syntax")
+fmt :: @import("std/fmt").fmt
+Ty :: h.Ty
+Term :: h.Term
+Thm :: h.Thm
+
+Value :: Term | Thm | Ty | Str | Closure
+Closure :: struct {
+    expr &syn.Expr
+    env  u64
+}
+Binding :: struct {
+    name  Str
+    value Value
+    prev  u64
+}
+
+rules :: .[
+    .("refl", "t")
+    .("assume", "t")
+    .("beta", "t")
+    .("typeof", "t")
+    .("lam", "vt")
+    .("trans", "ee")
+    .("comb", "ee")
+    .("abs", "ve")
+    .("mp", "ep")
+    .("deduct", "pp")
+    .("sym", "e")
+    .("inst", "pvt")
+    .("inst_type", "pyy")
+]
+
+signature :: fn(name Str) Str {
+    for .(rule, args) in rules { if rule.eq(name) { ret args } }
+    ""
+}
+
+Logic :: struct {
+    a      &Arena
+    k      h.Kernel
+    error  &syn.Error
+    budget u64
+
+    ty :: fn(self &Self, t Ty) Str {
+        if self.k.is_vartype(t) { ret self.k.dest_vartype(t) }
+        .(name, args) := self.k.dest_type(t)
+        if args.len == 0 { ret name }
+        fmt(self.a, "({} -> {})", .(self.ty(args.get(0)), self.ty(args.get(1)))).as_str()
+    }
+    text :: fn(self &Self, t Term) Str { self.render(t, false) }
+    render :: fn(self &Self, t Term, typed bool) Str {
+        k := self.k
+        if k.is_var(t) {
+            .(name, ty) := k.dest_var(t)
+            if typed { ret fmt(self.a, "{}:{}", .(name, self.ty(ty))).as_str() }
+            ret name
+        }
+        if k.is_const(t) { ret k.dest_const(t).0 }
+        if k.is_eq(t) {
+            .(x, y) := k.dest_eq(t)
+            ret fmt(self.a, "({} = {})", .(self.render(x, typed), self.render(y, typed))).as_str()
+        }
+        if k.is_abs(t) {
+            .(v, b) := k.dest_abs(t)
+            ret fmt(self.a, "lam({}, {})", .(self.render(v, typed), self.render(b, typed))).as_str()
+        }
+        .(f, x) := k.dest_comb(t)
+        fmt(self.a, "{}({})", .(self.render(f, typed), self.render(x, typed))).as_str()
+    }
+    describe :: fn(self &Self, v Value) Str {
+        match x in v {
+            Term {
+                fmt(self.a, "term {} : {}", .(self.text(x), self.ty(self.k.type_of(x)))).as_str()
+            }
+            Thm { fmt(self.a, "proof of {}", .(self.text(self.k.concl(x)))).as_str() }
+            Ty { fmt(self.a, "type {}", .(self.ty(x))).as_str() }
+            Str { fmt(self.a, "rule {}", .(x)).as_str() }
+            Closure { "function" }
+        }
+    }
+
+    charge :: fn(self &Self, depth u64) bool {
+        if self.budget == 0 or depth > 80 { ret false }
+        self.budget -= 1
+        true
+    }
+    type_fits :: fn(self &Self, t Ty, depth u64) bool {
+        if not self.charge(depth) { ret false }
+        if self.k.is_vartype(t) or t == self.k.bool_ty() { ret true }
+        for arg in self.k.dest_type(t).1 { if not self.type_fits(arg, depth + 1) { ret false } }
+        true
+    }
+    fits :: fn(self &Self, t Term, depth u64) bool {
+        if not self.charge(depth) { ret false }
+        k := self.k
+        if k.is_comb(t) { ret self.fits(k.rator(t), depth + 1) and self.fits(k.rand(t), depth + 1) }
+        if k.is_abs(t) {
+            .(v, b) := k.dest_abs(t)
+            ret self.fits(v, depth + 1) and self.fits(b, depth + 1)
+        }
+        self.type_fits(k.type_of(t), 0)
+    }
+    bounded :: fn(self &Self, v Value) bool {
+        if @is(v, Term) { ret self.fits(v as Term, 0) }
+        if @is(v, Ty) { ret self.type_fits(v as Ty, 0) }
+        if @is(v, Thm) {
+            th := v as Thm
+            if not self.fits(self.k.concl(th), 0) { ret false }
+            for t in self.k.hyp(th) { if not self.fits(t, 0) { ret false } }
+        }
+        true
+    }
+
+    reject :: fn(self &Self, at, msg, hint Str) Value {
+        self.error.fail(at, "H301", msg, hint)
+        ret Term.invalid
+    }
+    mismatch :: fn(self &Self, at, code, msg Str, x, y Term, hint Str) Value {
+        self.error.mismatch(at, code, msg, self.render(x, true), self.render(y, true), hint)
+        ret Term.invalid
+    }
+    typed :: fn(self &Self, at, msg Str, expected, actual Ty, hint Str) Value {
+        self.error.mismatch(at, "H202", msg, self.ty(expected), self.ty(actual), hint)
+        ret Term.invalid
+    }
+    require :: fn(self &Self, at Str, kind u8, v Value) bool {
+        k := self.k
+        ok := match kind {
+            't' { @is(v, Term) }
+            'v' { @is(v, Term) and k.is_var(v as Term) }
+            'p' { @is(v, Thm) }
+            'e' { @is(v, Thm) and k.is_eq(k.concl(v as Thm)) }
+            'y' { @is(v, Ty) }
+            else false
+        }
+        if ok { ret true }
+        expected := match kind {
+            't' { "term" }
+            'v' { "variable" }
+            'p' { "proof" }
+            'e' { "proof of an equality" }
+            else "type"
+        }
+        hint := match kind {
+            'v' { "Use a declared variable such as x in x: A." }
+            'y' { "Use bool, a type variable or typeof(term)." }
+            't' { "Use a term such as x or f(x). A proof is a separate value." }
+            else "Supply a proved theorem or a rule application such as refl(x)."
+        }
+        self.error.mismatch(at, "H201", "Wrong argument kind", expected, self.describe(v), hint)
+        false
+    }
+    equal :: fn(self &Self, at Str, l, r Term) Value {
+        eq := self.k.mk_eq(l, r)
+        if eq != .invalid { ret eq }
+        self.typed(
+            at
+            "Equality relates terms of the same type"
+            self.k.type_of(l)
+            self.k.type_of(r)
+            "Check the types on both sides of '='."
+        )
+    }
+    apply :: fn(self &Self, at Str, f, x Term) Value {
+        k := self.k
+        t := k.mk_comb(f, x)
+        if t != .invalid { ret t }
+        ty := k.type_of(f)
+        if ty == k.bool_ty() or k.is_vartype(ty) {
+            self.error.mismatch(
+                at
+                "H203"
+                "Term cannot be applied"
+                "function type"
+                self.ty(ty)
+                "Declare the function with an arrow type such as A -> B."
+            )
+            ret Term.invalid
+        }
+        self.typed(
+            at
+            "Function argument has the wrong type"
+            k.dest_type(ty).1.get(0)
+            k.type_of(x)
+            "Pass a term in the function domain."
+        )
+    }
+    beta :: fn(self &Self, at Str, t Term) Thm {
+        k := self.k
+        if not k.is_comb(t) or not k.is_abs(k.rator(t)) {
+            self.reject(at, "beta needs an applied abstraction", "Try beta(lam(x, x)(y)).")
+            ret .invalid
+        }
+        f := k.rator(t)
+        v := k.dest_abs(f).0
+        sub := .[ .(k.rand(t), v) ]
+        k.INST(as_slice(&sub), k.BETA(k.mk_comb(f, v)))
+    }
+    infer :: fn(self &Self, at, name Str, xs Slice(Value)) Value {
+        k := self.k
+        a := xs.get(0)
+        if name.eq("typeof") { ret k.type_of(a as Term) }
+        if name.eq("lam") { ret k.mk_abs(a as Term, xs.get(1) as Term) }
+        if name.eq("refl") { ret k.REFL(a as Term) }
+        if name.eq("beta") { ret self.beta(at, a as Term) }
+        if name.eq("assume") {
+            t := a as Term
+            if k.type_of(t) != k.bool_ty() {
+                ret self.typed(
+                    at
+                    "An assumption must be a proposition"
+                    k.bool_ty()
+                    k.type_of(t)
+                    "Use a boolean term or an equality."
+                )
+            }
+            ret k.ASSUME(t)
+        }
+        if name.eq("abs") {
+            v := a as Term
+            p := xs.get(1) as Thm
+            for t in k.hyp(p) {
+                if k.vfree_in(v, t) {
+                    ret self.reject(
+                        at
+                        fmt(
+                            self.a
+                            "{} is free in the assumption {}"
+                            .(self.text(v), self.text(t))
+                        ).as_str()
+                        "Discharge this assumption before abstracting."
+                    )
+                }
+            }
+            ret k.ABS(v, p)
+        }
+        p := a as Thm
+        if name.eq("inst") {
+            v := xs.get(1) as Term
+            x := xs.get(2) as Term
+            if k.type_of(v) != k.type_of(x) {
+                ret self.typed(
+                    at
+                    "Substitution changes the variable type"
+                    k.type_of(v)
+                    k.type_of(x)
+                    "Use inst_type first or change the replacement."
+                )
+            }
+            sub := .[ .(x, v) ]
+            ret k.INST(as_slice(&sub), p)
+        }
+        if name.eq("inst_type") {
+            ty := xs.get(1) as Ty
+            if not k.is_vartype(ty) {
+                ret self.reject(at, "Expected a type variable", "Use inst_type(proof, A, bool).")
+            }
+            sub := .[ .(xs.get(2) as Ty, ty) ]
+            ret k.INST_TYPE(as_slice(&sub), p)
+        }
+        eq := k.concl(p)
+        if name.eq("sym") {
+            head := k.REFL(k.rator(k.rator(eq)))
+            step := k.MK_COMB(k.MK_COMB(head, p), k.REFL(k.dest_eq(eq).0))
+            ret k.EQ_MP(step, k.REFL(k.dest_eq(eq).0))
+        }
+        q := xs.get(1) as Thm
+        if name.eq("deduct") { ret k.DEDUCT_ANTISYM_RULE(p, q) }
+        .(l, r) := k.dest_eq(eq)
+        if name.eq("mp") {
+            if not k.aconv(l, k.concl(q)) {
+                ret self.mismatch(
+                    at
+                    "H302"
+                    "mp needs a proof of the left side"
+                    l
+                    k.concl(q)
+                    "Prove the left side or reverse the equation with sym."
+                )
+            }
+            ret k.EQ_MP(p, q)
+        }
+        if name.eq("comb") {
+            if k.mk_comb(r, k.dest_eq(k.concl(q)).1) == .invalid {
+                ret self.apply(at, r, k.dest_eq(k.concl(q)).1)
+            }
+            ret k.MK_COMB(p, q)
+        }
+        if not name.eq("trans") { ret self.reject(at, "Unknown rule", "Run hull rules.") }
+        middle := k.dest_eq(k.concl(q)).0
+        if not k.aconv(r, middle) {
+            ret self.mismatch(
+                at
+                "H302"
+                "trans has different middle terms"
+                r
+                middle
+                "For trans(p, q), p must prove a = b and q must prove b = c. Try sym(q) to reverse q."
+            )
+        }
+        ret k.TRANS(p, q)
+    }
+}

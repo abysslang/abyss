@@ -1,0 +1,108 @@
+proof :: @import("../proof")
+syn :: @import("../syntax")
+
+run :: fn(spec, program, code Str) {
+    a := Arena.new(4096)
+    e := syn.Error.clear()
+    s := proof.Session.new(&a, &e)
+    ok := if spec.len == 0 s.run(.check, program) else s.run(.goals, spec) and s.run(.verify, program)
+    if ok != (code.len == 0) or not code.eq(e.code) or (not ok and e.hint.len == 0) {
+        print(program)
+        print(e)
+        #fall
+    }
+    s.destroy()
+    a.destroy()
+}
+
+main :: fn() {
+    run(
+        ""
+        `x: A
+y: A
+f: A -> B
+lift := fn(g) fn(p) comb(refl(g),p)
+id := lam(x,x)
+theorem first : id(y) = y by beta(id(y))
+theorem mapped : f(id(y)) = f(y) by lift(f)(first)
+theorem flip : y = id(y) by sym(first)
+theorem chain : y = y by trans(flip,first)
+theorem general : lam(x,x) = lam(y,y) by abs(x,refl(x))`
+        ""
+    )
+    run(
+        ""
+        `x: A
+b: bool
+p := assume(b)
+theorem closed : b = b by deduct(p,p)
+theorem specialize : b = b by inst(inst_type(refl(x), A, bool), instvar, b)`
+        "H101"
+    )
+    run(
+        ""
+        `x: A
+b: bool
+p := assume(b)
+theorem closed : b = b by deduct(p,p)
+theorem substitute : b = b by inst(refl(b),b,b)
+theorem typeChange : lam(b,b) = lam(b,b) by inst_type(refl(lam(x,x)), A, typeof(b))
+theorem useMp : b = b by mp(refl(b = b),closed)`
+        ""
+    )
+    run(
+        ""
+        `x: A
+y: A
+z: A
+const := fn(a) fn(b) a
+keep := const(refl(x))
+theorem lexical : x = x by (fn(x) keep(x))(y)
+theorem capture : lam(x,lam(y,x))(y) = lam(z,y) by beta(lam(x,lam(y,x))(y))`
+        ""
+    )
+    run("", "x: A theorem nope : x = x by assume(x = x)", "H401")
+    run("", "x: bool theorem nope : x by new_axiom(x)", "H403")
+    run("", "x: bool theorem nope : x by x", "H201")
+    run("", "x: A theorem nope : x = x by refll(x)", "H101")
+    run("", "x: A theorem nope : x = x by refl(x,y)", "H101")
+    run("", "x: A theorem nope : x = x by refl(x,x)", "H103")
+    run("", "x: A y: A theorem nope : x = y by refl(x)", "H402")
+    run("", "x: A y: A theorem nope : x = y by trans(refl(x),refl(y))", "H302")
+    run("", "x: A y: B theorem nope : x = y by refl(x)", "H202")
+    run("", "x: A theorem nope : x by refl(x)", "H202")
+    run("", "x: A theorem nope : x = x by beta(x)", "H301")
+    run("", "x: bool theorem nope : x = x by abs(x,assume(x=x))", "H301")
+    run("", "x: A theorem nope : x = x by refl(x", "H001")
+    run("", "x: A theorem nope : x = x by ?", "H400")
+    run("", "x: A theorem nope : x = x by refl(x) = refl(x)", "H201")
+    run("", "x: A theorem nope : x = x by inst_type(refl(x), A, bool)", "H402")
+    run("", "x: A theorem nope : x = x by inst_type(refl(x), bool, A)", "H301")
+    run("", "x: A theorem nope : x = x by inst(refl(x),x,lam(x,x))", "H202")
+    run("", "x: A theorem nope : x = x by comb(refl(x),refl(x))", "H203")
+    run("", "x: A theorem nope : x = x by trans(refl(x),refl(lam(x,x)))", "H302")
+    run("", "x: A theorem nope : x = x by sym(assume(x=x))", "H401")
+    run("", "x: A theorem nope : x = x by (fn(p) p)()", "H103")
+    run("", "x: A theorem nope : x = x by refl(x) garbage", "H005")
+    run("", "x: A theorem nope : x = x by refl(x) @", "H002")
+    run("", "x: A theorem nope : x = x by refl(x) theorem nope : x = x by refl(x)", "H102")
+    run("", "x: A theorem nope : x = x by nope", "H101")
+    run("", "x: A p := refl(x) theorem nope : x = x by p()", "H205")
+    run("", "x: A fnx := fn(x,x) x", "H102")
+    run("", "loop := fn(x) x(x) p := loop(loop)", "H010")
+    run("", "bad := fn(x) admit(x)", "H403")
+    run("", "x: A", "H405")
+    spec := "x: A goal one : x = x goal two : x = x"
+    run(spec, "prove one by refl(x) prove two by one", "")
+    run(spec, "prove one by refl(x)", "H406")
+    run(spec, "prove one by refl(x) prove one by refl(x)", "H102")
+    run(spec, "prove fake by refl(x)", "H404")
+    run(spec, "theorem one : x = x by refl(x)", "H403")
+    run(spec, "x: B prove one by refl(x)", "H102")
+    run(spec, "one := refl(x)", "H102")
+    run(spec, "prove one by assume(x=x)", "H401")
+    run("b: bool goal one : b", "prove one by refl(b)", "H402")
+    run("b: bool goal one : b", "", "H406")
+    run("b: bool goal one : refl(b)", "prove one by refl(b)", "H403")
+    print("Hull proof checks passed")
+}
