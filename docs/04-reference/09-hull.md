@@ -95,11 +95,49 @@ hull check symmetry.hull
 
 `flip(p, q)` proves `p = q` under the assumption `q = p`. The second call proves the converse. The rule `deduct` removes each conclusion from the opposite proof's assumptions. This leaves a theorem with no hypotheses. Using `assume(x = x)` alone in the first example would leave an open assumption and fail with `H401`.
 
+## Prove a linked function
+
+On Linux x86-64, save this program as `invert.a`. The `extern` declaration gives the function a stable symbol in the executable.
+
+```zig
+invert :: extern fn(x u8) u8 { ~x }
+
+main :: fn() {
+    for i in 256 { print(invert(i as u8)) }
+}
+```
+
+Write an independent contract in `invert.spec`. Read it from the most significant output bit to the least significant. `x0` denotes input bit 0, `n0` denotes its complement, and `one` and `zero` denote constants.
+
+```text
+byte invert = n7 n6 n5 n4 n3 n2 n1 n0
+```
+
+Save the following proof as `proof.hull`.
+
+```hull
+prove result by normalize(machine)
+```
+
+Compile the program and check the linked executable.
+
+```sh
+abyssc b --emit-obj --hosted -O2 invert.a invert.o
+gcc -no-pie invert.o -o invert -lm -pthread
+hull binary invert invert.spec proof.hull --json
+```
+
+Hull finds the exported symbol, decodes its instructions into a term called `machine` and builds the goal `result` from the contract. The rule `normalize` proves equality with the term's beta normal form. All eight input bits are symbolic, so one proof covers all 256 possible bytes.
+
+Check the process exit status, `mode: "binary"`, `ok: true` and `proved: true`. The report includes the entry address and function bytes. The claim covers the byte returned in `AL` from the input in `DIL`, assuming execution of the extracted bytes. The caller, linker, loader and other code remain outside this claim. An unsupported instruction stops verification with `H503`.
+
+The [other examples](../../pods/hull/examples/bytes/) reuse the same proof for a shift and a combination of bit masks. See the [binary reference](../../pods/hull/README.md#linked-byte-functions) for the supported instructions and trust assumptions.
+
 ## What verification establishes
 
 Hull evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Hull currently has no connection between a logical term and the instructions in an executable.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a byte contract to the selected function in a linked ELF file.
 
 See the [Hull reference](../../pods/hull/README.md#rules) for the full rule list, file limits and diagnostic fields.
 

@@ -44,7 +44,7 @@ Understand the design goals and how source becomes a running program.
 - [06 - System & Threading](04-reference/06-sys-and-threading.md) — Process control, environment, native threads, `Mutex`, and `sleep`.
 - [07 - Language Intrinsics](04-reference/07-language-intrinsics.md) — Every `@builtin`, operator, keyword, and literal form.
 - [08 - Pods & Testing](04-reference/08-pods-and-testing.md) — The `test`, `json`, and `simd` pods, manifests, and `sonar`.
-- [09 - Proving with Hull](04-reference/09-hull.md) — Typed equality, reusable proof functions, assumption discharge and independent verification.
+- [09 - Proving with Hull](04-reference/09-hull.md) — Typed equality, reusable proof functions, assumption discharge and verification of linked byte functions.
 
 ---
 

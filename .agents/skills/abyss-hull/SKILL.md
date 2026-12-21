@@ -2,9 +2,9 @@
 name: abyss-hull
 description: >-
   Write, repair and verify .hull proofs in Abyss using Hull's HOL kernel.
-  Use for proof obligations, reusable proof functions, hull check, goals or
-  verify, and Hull JSON diagnostics. For requests about source or binaries,
-  distinguish what a supplied formal specification actually establishes.
+  Use for reusable proof functions, Hull JSON diagnostics, check, goals,
+  verify and binary verification of linked x86-64 byte functions against
+  independent .spec contracts.
 ---
 
 # Proving goals with Hull
@@ -13,9 +13,20 @@ description: >-
 
 - **Independent verification.** Keep the supplied specification and trusted checker fixed. Edit the proof file only. If asked to design a specification too, state its assumptions and separate that work from proving it. A goal written by the proof author needs independent review before it can stand for an external requirement.
 - **Exploration.** For a self-contained theorem, use `theorem name : statement by proof` in a `.hull` file and run `./hull check FILE --json`. Report this as a check of the authored statement.
-- **Missing model.** Hull currently checks typed lambda terms and equality. A declaration such as `run: A -> B` gives an uninterpreted function. A successful `refl(run(x))` establishes only reflexivity. Identify missing semantics or missing links to actual bytes before making a program-level claim.
+- **Linked byte functions.** For a final x86-64 executable and byte contract, use the binary workflow below.
+- **Missing model.** A declaration such as `run: A -> B` gives an uninterpreted function. A successful `refl(run(x))` establishes only reflexivity. Identify missing semantics or missing links to actual bytes before making a program-level claim.
 
-## Run the proof loop
+## Verify an executable
+
+1. Keep the executable, independent `.spec` contract and checker fixed. The supported target is a Linux x86-64 non-PIE ELF executable with a global named function, one byte in `DIL` and one byte out in `AL`. For a development build, follow the [linked example](../../../pods/hull/README.md#linked-byte-functions). Keep the final linked file as the proof input.
+2. Read `byte flags = one zero x5 n4 x3 n2 x1 n0` as output bits 7 down to 0. `x5` copies input bit 5 and `n4` inverts input bit 4. Check the symbol and intended contract independently. Never derive the expected bits from the implementation being checked.
+3. Start with `prove result by normalize(machine)` in a proof file. Run `./hull binary ELF SPEC PROOF --json`. Hull binds `machine` to a symbolic term extracted from the ELF. The `goals` command expects a logical specification and cannot read a byte contract.
+4. For `H501` inspect the contract syntax. For `H502` check the symbol table, ELF type and executable mapping. For `H503` inspect the reported offset in the named function. This means verification is incomplete. For `H402` compare expected and actual output bits and check the disassembly. Preserve the contract and report genuine mismatches.
+5. Require exit status 0, `ok: true`, `mode: "binary"`, the intended symbol and exactly one proved `result` matching the contract. Report the artifact, symbol, address and coverage. Retain the returned bytes for comparison and rerun after relinking. The proof covers the low byte at return for all 256 inputs under the documented machine model. Keep claims about the caller, loader, compiler and complete program separate.
+
+Use `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_hull_binary.py) include a changed immediate, unsupported code, malformed ELF files and wrong proofs.
+
+## Run the logical proof loop
 
 Use the trusted executable specified by the user. For local work in an Abyss checkout, the commands below run from the root. Build a missing development binary with `./abyss b-hull`. Keep a supplied pinned checker unchanged.
 
@@ -37,6 +48,7 @@ Use the trusted executable specified by the user. For local work in an Abyss che
 | --- | --- |
 | The sides differ only in bound names | `refl(left)`. Free names and types must match. |
 | The left side applies a lambda | `beta(lam(x, body)(arg))` reduces one application. Reverse with `sym` for a redex on the right. |
+| Reduce nested applications or lambda bodies | `normalize(t)` proves `t` equal to its beta normal form. |
 | Both sides reduce to a common term | If `p` proves `l = m` and `q` proves `r = m`, use `trans(p, sym(q))`. |
 | Lift a proof through a function | `comb(refl(f), p)`. For two changing functions use `comb(functionProof, argumentProof)`. |
 | Equate lambda bodies under a binder | `abs(x, p)` requires `x` to be free in none of the remaining hypotheses. |

@@ -271,7 +271,7 @@ arena.destroy()
 
 ## 3. Development & Verification Workflows
 
-For `.hull` proofs, fixed goals and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Hull checks logical statements in a separate process. An Abyss compiler test and a Hull proof establish different claims.
+For `.hull` proofs, byte contracts, linked x86-64 function verification and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Hull checks logical statements in a separate process. For a byte proof, export a named `extern fn(x u8) u8` with a body, link the final Linux executable without PIE and keep its symbol table.
 
 The repository provides the `./abyss` driver script:
 
