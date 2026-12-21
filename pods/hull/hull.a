@@ -1,0 +1,638 @@
+string_from :: @import("std/string").string_from
+
+Ty :: enum u128 {
+    invalid
+}
+Term :: enum u128 {
+    invalid
+}
+Thm :: enum u128 {
+    invalid
+}
+Types :: Slice(Ty)
+Terms :: Slice(Term)
+TySub :: Slice((Ty, Ty))
+Sub :: Slice((Term, Term))
+Kernel :: {
+    Kind :: enum {
+        constant
+        variable
+        comb
+        abs
+    }
+    TypeNode :: struct {
+        variable bool
+        name     Str
+        args     Types
+    }
+    Node :: struct {
+        kind Kind
+        name Str
+        ty   Ty
+        a, b Term
+    }
+    Sequent :: struct {
+        hyps       Terms
+        conclusion Term
+    }
+    Env :: struct {
+        x, y Term
+        tail &Env
+    }
+
+    key :: fn(xs &AList(T: type), i u64) u128 { ((xs as u64) as u128 << 64) | (i as u128) }
+    owns :: fn(xs &AList(T: type), h H: type) bool {
+        i := (h as u128) as u64
+        i < xs.len and key(xs, i) == h as u128
+    }
+    read :: fn(xs &AList(T: type), h H: type) T {
+        if not owns(xs, h) { #fall }
+        xs.get((h as u128) as u64)
+    }
+    copy :: fn(a &Arena, xs Slice(T: type)) Slice(T) {
+        out := AList(T).empty(a)
+        out.extend(xs.ptr, xs.len)
+        out.as_slice()
+    }
+    lookup :: fn(xs Slice((Str, T: type)), name Str) Maybe(T) {
+        for .(n, v) in xs { if n.eq(name) { ret .some(v) } }
+        .none()
+    }
+    rev_assoc :: fn(xs Slice((T: type, T)), key T) T {
+        for .(v, k) in xs { if k == key { ret v } }
+        key
+    }
+    order :: fn(a, b Str) i32 {
+        for i in a.len {
+            if i >= b.len { ret 1 }
+            if a.ptr[i] != b.ptr[i] { ret if a.ptr[i] < b.ptr[i] { -1 } else 1 }
+        }
+        if a.len == b.len 0 else -1
+    }
+
+    single :: fn(a &Arena, v T: type) Slice(T) { copy(a, Slice(T).new(&v, 1)) }
+    union :: fn(a &Arena, left, right Slice(T: type)) Slice(T) {
+        out := AList(T).empty(a)
+        for x in left { if not right.contains(x) { out.push(x) } }
+        out.extend(right.ptr, right.len)
+        out.as_slice()
+    }
+
+    Store :: struct {
+        arena               Arena
+        types               AList((Str, i64))
+        constants           AList((Str, Ty))
+        tys                 AList(TypeNode)
+        terms               AList(Node)
+        proofs              AList(Sequent)
+        axioms, definitions AList(Thm)
+        boolean, alpha      Ty
+
+        text :: fn(self &Self, name Str) Str { string_from(&self.arena, name).as_str() }
+        ty :: fn(self &Self, t Ty) TypeNode { read(&self.tys, t) }
+        node :: fn(self &Self, t Term) Node { read(&self.terms, t) }
+        seq :: fn(self &Self, t Thm) Sequent {
+            if not owns(&self.proofs, t) { ret .{ hyps: .empty(), conclusion: .invalid } }
+            self.proofs.get((t as u128) as u64)
+        }
+
+        intern :: fn(self &Self, variable bool, name Str, args Types) Ty {
+            for t in args { if not owns(&self.tys, t) { ret .invalid } }
+            for i, t in count(), self.tys {
+                if variable == t.variable and name.eq(t.name) and args.equals(t.args) {
+                    ret key(&self.tys, i) as Ty
+                }
+            }
+            self.tys.push(.{ variable, name: self.text(name), args: copy(&self.arena, args) })
+            key(&self.tys, self.tys.len - 1) as Ty
+        }
+        arrow :: fn(self &Self, a, b Ty) Ty {
+            args := .[ a, b ]
+            self.intern(false, "fun", as_slice(&args))
+        }
+        term :: fn(self &Self, k Kind, name Str, ty Ty, a, b Term) Term {
+            if not owns(&self.tys, ty) { ret .invalid }
+            for i, n in count(), self.terms {
+                if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
+                    ret key(&self.terms, i) as Term
+                }
+            }
+            self.terms.push(.{ kind: k, name: self.text(name), ty, a, b })
+            key(&self.terms, self.terms.len - 1) as Term
+        }
+        atom :: fn(self &Self, k Kind, name Str, ty Ty) Term {
+            self.term(k, name, ty, .invalid, .invalid)
+        }
+        join :: fn(self &Self, k Kind, a, b Term) Term {
+            if not owns(&self.terms, a) or not owns(&self.terms, b) { ret .invalid }
+            x := self.node(a)
+            ty := self.node(b).ty
+            if k == .abs {
+                if x.kind != .variable { ret .invalid }
+                ret self.term(k, "", self.arrow(x.ty, ty), a, b)
+            }
+            f := self.ty(x.ty)
+            if f.variable or not f.name.eq("fun") or f.args.get(0) != ty { ret .invalid }
+            self.term(.comb, "", f.args.get(1), a, b)
+        }
+        eq :: fn(self &Self, l, r Term) Term {
+            if not owns(&self.terms, l) { ret .invalid }
+            t := self.node(l).ty
+            op := self.atom(.constant, "=", self.arrow(t, self.arrow(t, self.boolean)))
+            self.join(.comb, self.join(.comb, op, l), r)
+        }
+        equation :: fn(self &Self, t Term) (Term, Term) {
+            bad := .(Term.invalid, Term.invalid)
+            if not owns(&self.terms, t) { ret bad }
+            n := self.node(t)
+            if n.kind != .comb { ret bad }
+            f := self.node(n.a)
+            if f.kind != .comb { ret bad }
+            c := self.node(f.a)
+            if c.kind != .constant or not c.name.eq("=") { ret bad }
+            .(f.b, n.b)
+        }
+        dest_atom :: fn(self &Self, t Term, k Kind) (Str, Ty) {
+            n := self.node(t)
+            if n.kind != k { #fall }
+            .(self.text(n.name), n.ty)
+        }
+        dest_pair :: fn(self &Self, t Term, k Kind) (Term, Term) {
+            n := self.node(t)
+            if n.kind != k { #fall }
+            .(n.a, n.b)
+        }
+        type_subst :: fn(self &Self, theta TySub, ty Ty) Ty {
+            t := self.ty(ty)
+            if theta.len == 0 { ret ty }
+            if t.variable { ret rev_assoc(theta, ty) }
+            if t.args.len == 0 { ret ty }
+            args := AList(Ty).empty(&self.arena)
+            for x in t.args { args.push(self.type_subst(theta, x)) }
+            self.intern(false, t.name, args.as_slice())
+        }
+        tyvars :: fn(self &Self, t Ty) Types {
+            n := self.ty(t)
+            if n.variable { ret single(&self.arena, t) }
+            out := Types.empty()
+            for i in n.args.len { out = union(&self.arena, self.tyvars(n.args.get(n.args.len - 1 - i)), out) }
+            out
+        }
+        type_vars_in_term :: fn(self &Self, t Term) Types {
+            n := self.node(t)
+            if n.kind == .variable or n.kind == .constant { ret self.tyvars(n.ty) }
+            union(&self.arena, self.type_vars_in_term(n.a), self.type_vars_in_term(n.b))
+        }
+        frees :: fn(self &Self, t Term) Terms {
+            n := self.node(t)
+            match n.kind {
+                .variable { single(&self.arena, t) }
+                .constant { Terms.empty() }
+                .comb { union(&self.arena, self.frees(n.a), self.frees(n.b)) }
+                .abs {
+                    out := AList(Term).empty(&self.arena)
+                    for x in self.frees(n.b) { if x != n.a { out.push(x) } }
+                    out.as_slice()
+                }
+            }
+        }
+        free :: fn(self &Self, v, t Term) bool {
+            n := self.node(t)
+            match n.kind {
+                .abs { v != n.a and self.free(v, n.b) }
+                .comb { self.free(v, n.a) or self.free(v, n.b) }
+                else v == t
+            }
+        }
+        occurs :: fn(self &Self, v Term, ts Terms) bool {
+            for t in ts { if self.free(v, t) { ret true } }
+            false
+        }
+        variant :: fn(self &Self, avoid Terms, v Term) Term {
+            x := v
+            while self.occurs(x, avoid) {
+                n := self.node(x)
+                if n.kind != .variable { ret .invalid }
+                name := string_from(&self.arena, n.name)
+                name.push_char(39)
+                x = self.atom(.variable, name.as_str(), n.ty)
+            }
+            x
+        }
+        subst :: fn(self &Self, theta Sub, t Term) Term {
+            if theta.len == 0 { ret t }
+            n := self.node(t)
+            if n.kind == .variable { ret rev_assoc(theta, t) }
+            if n.kind == .constant { ret t }
+            if n.kind == .comb { ret self.join(.comb, self.subst(theta, n.a), self.subst(theta, n.b)) }
+            filtered := AList((Term, Term)).empty(&self.arena)
+            for p in theta { if p.1 != n.a { filtered.push(p) } }
+            body := self.subst(filtered.as_slice(), n.b)
+            if body == n.b { ret t }
+            for .(value, x) in filtered {
+                if self.free(n.a, value) and self.free(x, n.b) {
+                    v := self.variant(single(&self.arena, body), n.a)
+                    filtered.push(.(v, n.a))
+                    ret self.join(.abs, v, self.subst(filtered.as_slice(), n.b))
+                }
+            }
+            self.join(.abs, n.a, body)
+        }
+        instantiate :: fn(self &Self, theta TySub, t Term, env &Env, clash &Term) Term {
+            n := self.node(t)
+            if n.kind == .variable or n.kind == .constant {
+                v := self.atom(n.kind, n.name, self.type_subst(theta, n.ty))
+                if n.kind == .variable {
+                    e := env
+                    while e != null() {
+                        if v == e.y {
+                            if t != e.x { *clash = v, ret .invalid }
+                            break
+                        }
+                        e = e.tail
+                    }
+                }
+                ret v
+            }
+            if n.kind == .comb {
+                f := self.instantiate(theta, n.a, env, clash)
+                if f == .invalid { ret .invalid }
+                ret self.join(.comb, f, self.instantiate(theta, n.b, env, clash))
+            }
+            y := self.instantiate(theta, n.a, null(), clash)
+            frame := Env.{ x: n.a, y, tail: env }
+            body := self.instantiate(theta, n.b, &frame, clash)
+            if body != .invalid { ret self.join(.abs, y, body) }
+            if *clash != y { ret .invalid }
+            *clash = .invalid
+            avoid := self.frees(n.b)
+            for x in &avoid { *x = self.instantiate(theta, *x, null(), clash) }
+            fresh := self.variant(avoid, y)
+            z := self.atom(.variable, self.node(fresh).name, self.node(n.a).ty)
+            renamed := self.subst(single(&self.arena, .(z, n.a)), n.b)
+            self.instantiate(theta, self.join(.abs, z, renamed), env, clash)
+        }
+        inst :: fn(self &Self, theta TySub, t Term) Term {
+            if theta.len == 0 { ret t }
+            clash := Term.invalid
+            self.instantiate(theta, t, null(), &clash)
+        }
+
+        tyorder :: fn(self &Self, a, b Ty) i32 {
+            if a == b { ret 0 }
+            x := self.ty(a)
+            y := self.ty(b)
+            if x.variable != y.variable { ret if x.variable { -1 } else 1 }
+            c := order(x.name, y.name)
+            if c != 0 { ret c }
+            for i in x.args.len {
+                c = self.tyorder(x.args.get(i), y.args.get(i))
+                if c != 0 { ret c }
+            }
+            0
+        }
+        orda :: fn(self &Self, a, b Term, env &Env) i32 {
+            x := self.node(a)
+            y := self.node(b)
+            if a == b and env == null() { ret 0 }
+            if x.kind != y.kind { ret if (x.kind as i32) < y.kind as i32 { -1 } else 1 }
+            if x.kind == .abs {
+                c := self.tyorder(self.node(x.a).ty, self.node(y.a).ty)
+                frame := Env.{ x: x.a, y: y.a, tail: env }
+                ret if c != 0 c else self.orda(x.b, y.b, &frame)
+            }
+            if x.kind == .comb {
+                c := self.orda(x.a, y.a, env)
+                ret if c != 0 c else self.orda(x.b, y.b, env)
+            }
+            if x.kind == .variable {
+                e := env
+                while e != null() {
+                    if e.x == a { ret if e.y == b 0 else -1 }
+                    if e.y == b { ret 1 }
+                    e = e.tail
+                }
+            }
+            c := order(x.name, y.name)
+            if c != 0 c else self.tyorder(x.ty, y.ty)
+        }
+        issue :: fn(self &Self, hyps Terms, conclusion Term) Thm {
+            if not owns(&self.terms, conclusion) or self.node(conclusion).ty != self.boolean { ret .invalid }
+            self.proofs.push(.{ hyps, conclusion })
+            key(&self.proofs, self.proofs.len - 1) as Thm
+        }
+        merge :: fn(self &Self, left, right Terms) Terms {
+            if left.len == 0 { ret right }
+            if right.len == 0 { ret left }
+            out := AList(Term).empty(&self.arena)
+            i := 0 as u64
+            j := 0 as u64
+            while i < left.len and j < right.len {
+                x := left.get(i)
+                y := right.get(j)
+                c := self.orda(x, y, null())
+                out.push(if c <= 0 x else y)
+                if c <= 0 { i += 1 }
+                if c >= 0 { j += 1 }
+            }
+            out.extend(left.ptr + i, left.len - i)
+            out.extend(right.ptr + j, right.len - j)
+            out.as_slice()
+        }
+        remove :: fn(self &Self, t Term, xs Terms) Terms {
+            out := AList(Term).empty(&self.arena)
+            for x in xs { if self.orda(t, x, null()) != 0 { out.push(x) } }
+            out.as_slice()
+        }
+        image :: fn(self &Self, theta TySub | Sub, t Term) Term {
+            if @is(theta, TySub) { self.inst(theta as TySub, t) } else { self.subst(theta as Sub, t) }
+        }
+        apply :: fn(self &Self, theta TySub | Sub, th Thm) Thm {
+            p := self.seq(th)
+            if p.conclusion == .invalid { ret .invalid }
+            out := Terms.empty()
+            for i in p.hyps.len {
+                t := self.image(theta, p.hyps.get(p.hyps.len - 1 - i))
+                out = self.merge(single(&self.arena, t), out)
+            }
+            self.issue(out, self.image(theta, p.conclusion))
+        }
+        valid :: fn(self &Self, theta Sub) bool {
+            for .(v, x) in theta {
+                if not owns(&self.terms, x) or not owns(&self.terms, v) { ret false }
+                if self.node(x).kind != .variable or self.node(x).ty != self.node(v).ty { ret false }
+            }
+            true
+        }
+        valid_types :: fn(self &Self, theta TySub) bool {
+            for .(v, x) in theta { if not owns(&self.tys, x) or not owns(&self.tys, v) { ret false } }
+            true
+        }
+    }
+
+    snapshot :: fn(a &Arena, xs Slice(T: type)) Slice(T) {
+        out := AList(T).empty(a)
+        for i in xs.len { out.push(xs.get(xs.len - 1 - i)) }
+        out.as_slice()
+    }
+    names :: fn(a &Arena, xs Slice((Str, T: type))) Slice((Str, T)) {
+        out := snapshot(a, xs)
+        for entry in &out { entry.0 = string_from(a, entry.0).as_str() }
+        out
+    }
+    state :: fn(k K: type) &Store {
+        if k as u64 == 0 { #fall }
+        (k as u64) as &Store
+    }
+    Interface :: enum u64 {
+        invalid
+
+        new :: fn() Self {
+            arena := Arena.new(8192)
+            s := arena.alloc(@sizeof(Store)) as &Store
+            if s == null() { #fall }
+            s.arena = arena
+            s.types = .new(&s.arena)
+            s.constants = .new(&s.arena)
+            s.tys = .new(&s.arena)
+            s.terms = .new(&s.arena)
+            s.proofs = .new(&s.arena)
+            s.axioms = .empty(&s.arena)
+            s.definitions = .empty(&s.arena)
+            k := (s as u64) as Self
+            k.new_type("fun", 2)
+            k.new_type("bool", 0)
+            s.boolean = k.mk_type("bool", .empty())
+            s.alpha = k.mk_vartype("A")
+            k.new_constant("=", s.arrow(s.alpha, s.arrow(s.alpha, s.boolean)))
+            k
+        }
+        destroy :: fn(self &Self) {
+            arena := state(*self).arena
+            *self = .invalid
+            arena.destroy()
+        }
+        bool_ty :: fn(self Self) Ty { state(self).boolean }
+        aty :: fn(self Self) Ty { state(self).alpha }
+        bty :: fn(self Self) Ty { self.mk_vartype("B") }
+        get_type_arity :: fn(self Self, name Str) Maybe(i64) { lookup(state(self).types.as_slice(), name) }
+        new_type :: fn(self Self, name Str, arity i64) bool {
+            if self.get_type_arity(name).is_some() { ret false }
+            s := state(self)
+            s.types.push(.(s.text(name), arity))
+            true
+        }
+        mk_type :: fn(self Self, name Str, args Types) Ty {
+            arity := self.get_type_arity(name).unwrap_or(-1)
+            if arity < 0 or arity as u64 != args.len { ret .invalid }
+            state(self).intern(false, name, args)
+        }
+        mk_vartype :: fn(self Self, name Str) Ty { state(self).intern(true, name, .empty()) }
+        mk_fun_ty :: fn(self Self, a, b Ty) Ty { state(self).arrow(a, b) }
+        is_vartype :: fn(self Self, t Ty) bool { state(self).ty(t).variable }
+        is_type :: fn(self Self, t Ty) bool { not self.is_vartype(t) }
+        dest_type :: fn(self Self, t Ty) (Str, Types) {
+            s := state(self)
+            n := s.ty(t)
+            if n.variable { #fall }
+            .(s.text(n.name), copy(&s.arena, n.args))
+        }
+        dest_vartype :: fn(self Self, t Ty) Str {
+            s := state(self)
+            if not self.is_vartype(t) { #fall }
+            s.text(s.ty(t).name)
+        }
+        tyvars :: fn(self Self, t Ty) Types { state(self).tyvars(t) }
+        type_subst :: fn(self Self, theta TySub, t Ty) Ty {
+            if not owns(&state(self).tys, t) or not state(self).valid_types(theta) { ret .invalid }
+            state(self).type_subst(theta, t)
+        }
+        get_const_type :: fn(self Self, name Str) Ty {
+            lookup(state(self).constants.as_slice(), name).unwrap_or(.invalid)
+        }
+        new_constant :: fn(self Self, name Str, t Ty) bool {
+            s := state(self)
+            if not owns(&s.tys, t) or self.get_const_type(name) != .invalid { ret false }
+            s.constants.push(.(s.text(name), t))
+            true
+        }
+        is_var :: fn(self Self, t Term) bool { state(self).node(t).kind == .variable }
+        is_const :: fn(self Self, t Term) bool { state(self).node(t).kind == .constant }
+        is_comb :: fn(self Self, t Term) bool { state(self).node(t).kind == .comb }
+        is_abs :: fn(self Self, t Term) bool { state(self).node(t).kind == .abs }
+        type_of :: fn(self Self, t Term) Ty { state(self).node(t).ty }
+        mk_var :: fn(self Self, name Str, t Ty) Term { state(self).atom(.variable, name, t) }
+        mk_const :: fn(self Self, name Str, theta TySub) Term {
+            t := self.get_const_type(name)
+            if t == .invalid { ret .invalid }
+            state(self).atom(.constant, name, self.type_subst(theta, t))
+        }
+        mk_abs :: fn(self Self, v, b Term) Term { state(self).join(.abs, v, b) }
+        mk_comb :: fn(self Self, f, x Term) Term { state(self).join(.comb, f, x) }
+        mk_eq :: fn(self Self, l, r Term) Term { state(self).eq(l, r) }
+        is_eq :: fn(self Self, t Term) bool { state(self).equation(t).0 != .invalid }
+        dest_var :: fn(self Self, t Term) (Str, Ty) { state(self).dest_atom(t, .variable) }
+        dest_const :: fn(self Self, t Term) (Str, Ty) { state(self).dest_atom(t, .constant) }
+        dest_comb :: fn(self Self, t Term) (Term, Term) { state(self).dest_pair(t, .comb) }
+        dest_abs :: fn(self Self, t Term) (Term, Term) { state(self).dest_pair(t, .abs) }
+        rator :: fn(self Self, t Term) Term { self.dest_comb(t).0 }
+        rand :: fn(self Self, t Term) Term { self.dest_comb(t).1 }
+        dest_eq :: fn(self Self, t Term) (Term, Term) {
+            sides := state(self).equation(t)
+            if sides.0 == .invalid { #fall }
+            sides
+        }
+        frees :: fn(self Self, t Term) Terms { state(self).frees(t) }
+        freesl :: fn(self Self, ts Terms) Terms {
+            out := Terms.empty()
+            for i in ts.len { out = union(&state(self).arena, self.frees(ts.get(ts.len - 1 - i)), out) }
+            out
+        }
+        freesin :: fn(self Self, xs Terms, t Term) bool {
+            for x in self.frees(t) { if not xs.contains(x) { ret false } }
+            true
+        }
+        vfree_in :: fn(self Self, v, t Term) bool { state(self).free(v, t) }
+        type_vars_in_term :: fn(self Self, t Term) Types { state(self).type_vars_in_term(t) }
+        variant :: fn(self Self, avoid Terms, t Term) Term { state(self).variant(avoid, t) }
+        vsubst :: fn(self Self, theta Sub, t Term) Term {
+            if not owns(&state(self).terms, t) or not state(self).valid(theta) { ret .invalid }
+            state(self).subst(theta, t)
+        }
+        inst :: fn(self Self, theta TySub, t Term) Term {
+            if not owns(&state(self).terms, t) or not state(self).valid_types(theta) { ret .invalid }
+            state(self).inst(theta, t)
+        }
+        alphaorder :: fn(self Self, a, b Term) i32 { state(self).orda(a, b, null()) }
+        aconv :: fn(self Self, a, b Term) bool { self.alphaorder(a, b) == 0 }
+        types :: fn(self Self) Slice((Str, i64)) { names(&state(self).arena, state(self).types.as_slice()) }
+        constants :: fn(self Self) Slice((Str, Ty)) {
+            names(&state(self).arena, state(self).constants.as_slice())
+        }
+        axioms :: fn(self Self) Slice(Thm) { snapshot(&state(self).arena, state(self).axioms.as_slice()) }
+        definitions :: fn(self Self) Slice(Thm) {
+            snapshot(&state(self).arena, state(self).definitions.as_slice())
+        }
+
+        is_thm :: fn(self Self, th Thm) bool { owns(&state(self).proofs, th) }
+        concl :: fn(self Self, th Thm) Term { state(self).seq(th).conclusion }
+        hyp :: fn(self Self, th Thm) Terms { copy(&state(self).arena, state(self).seq(th).hyps) }
+        dest_thm :: fn(self Self, th Thm) (Terms, Term) { .(self.hyp(th), self.concl(th)) }
+        equals_thm :: fn(self Self, a, b Thm) bool {
+            x := state(self).seq(a)
+            y := state(self).seq(b)
+            x.conclusion != .invalid and x.conclusion == y.conclusion and x.hyps.equals(y.hyps)
+        }
+        REFL :: fn(self Self, t Term) Thm { state(self).issue(.empty(), self.mk_eq(t, t)) }
+        TRANS :: fn(self Self, a, b Thm) Thm {
+            s := state(self)
+            x := s.seq(a)
+            y := s.seq(b)
+            .(l, m) := s.equation(x.conclusion)
+            .(n, r) := s.equation(y.conclusion)
+            if m == .invalid or n == .invalid or not self.aconv(m, n) { ret .invalid }
+            s.issue(s.merge(x.hyps, y.hyps), s.eq(l, r))
+        }
+        MK_COMB :: fn(self Self, a, b Thm) Thm {
+            s := state(self)
+            x := s.seq(a)
+            y := s.seq(b)
+            .(f, g) := s.equation(x.conclusion)
+            .(l, r) := s.equation(y.conclusion)
+            if f == .invalid or l == .invalid { ret .invalid }
+            s.issue(s.merge(x.hyps, y.hyps), s.eq(self.mk_comb(f, l), self.mk_comb(g, r)))
+        }
+        ABS :: fn(self Self, v Term, th Thm) Thm {
+            s := state(self)
+            p := s.seq(th)
+            .(l, r) := s.equation(p.conclusion)
+            if l == .invalid or s.occurs(v, p.hyps) { ret .invalid }
+            s.issue(p.hyps, s.eq(self.mk_abs(v, l), self.mk_abs(v, r)))
+        }
+        BETA :: fn(self Self, t Term) Thm {
+            if not owns(&state(self).terms, t) or not self.is_comb(t) { ret .invalid }
+            .(f, x) := self.dest_comb(t)
+            n := state(self).node(f)
+            if n.kind != .abs or n.a != x { ret .invalid }
+            state(self).issue(.empty(), self.mk_eq(t, n.b))
+        }
+        ASSUME :: fn(self Self, t Term) Thm {
+            s := state(self)
+            s.issue(single(&s.arena, t), t)
+        }
+        EQ_MP :: fn(self Self, a, b Thm) Thm {
+            s := state(self)
+            x := s.seq(a)
+            y := s.seq(b)
+            .(l, r) := s.equation(x.conclusion)
+            if l == .invalid or y.conclusion == .invalid or not self.aconv(l, y.conclusion) { ret .invalid }
+            s.issue(s.merge(x.hyps, y.hyps), r)
+        }
+        DEDUCT_ANTISYM_RULE :: fn(self Self, a, b Thm) Thm {
+            s := state(self)
+            x := s.seq(a)
+            y := s.seq(b)
+            if x.conclusion == .invalid or y.conclusion == .invalid { ret .invalid }
+            l := s.remove(y.conclusion, x.hyps)
+            r := s.remove(x.conclusion, y.hyps)
+            s.issue(s.merge(l, r), s.eq(x.conclusion, y.conclusion))
+        }
+        INST :: fn(self Self, theta Sub, th Thm) Thm {
+            if not state(self).valid(theta) { ret .invalid }
+            state(self).apply(theta, th)
+        }
+        INST_TYPE :: fn(self Self, theta TySub, th Thm) Thm {
+            if not state(self).valid_types(theta) { ret .invalid }
+            state(self).apply(theta, th)
+        }
+        new_axiom :: fn(self Self, t Term) Thm {
+            s := state(self)
+            th := s.issue(.empty(), t)
+            if th != .invalid { s.axioms.push(th) }
+            th
+        }
+        new_basic_definition :: fn(self Self, t Term) Thm {
+            .(l, r) := state(self).equation(t)
+            if l == .invalid or not self.is_var(l) or not self.freesin(.empty(), r) { ret .invalid }
+            .(name, ty) := self.dest_var(l)
+            vars := self.tyvars(ty)
+            for v in self.type_vars_in_term(r) { if not vars.contains(v) { ret .invalid } }
+            if not self.new_constant(name, ty) { ret .invalid }
+            s := state(self)
+            th := s.issue(.empty(), s.eq(self.mk_const(name, .empty()), r))
+            s.definitions.push(th)
+            th
+        }
+        new_basic_type_definition :: fn(self Self, name, absname, repname Str, th Thm) (Thm, Thm) {
+            bad := .(Thm.invalid, Thm.invalid)
+            if absname.eq(repname) or self.get_const_type(absname) != .invalid or
+                self.get_const_type(repname) != .invalid { ret bad }
+            s := state(self)
+            p := s.seq(th)
+            if p.hyps.len != 0 or p.conclusion == .invalid or not self.is_comb(p.conclusion) { ret bad }
+            .(pred, x) := self.dest_comb(p.conclusion)
+            if not self.freesin(.empty(), pred) { ret bad }
+            vars := self.type_vars_in_term(pred)
+            for i in vars.len {
+                j := i
+                while j > 0 and s.tyorder(vars.get(j - 1), vars.get(j)) > 0 {
+                    .(vars.ptr[j - 1], vars.ptr[j]) = .(vars.ptr[j], vars.ptr[j - 1])
+                    j -= 1
+                }
+            }
+            if not self.new_type(name, vars.len as i64) { ret bad }
+            aty := self.mk_type(name, vars)
+            rty := self.type_of(x)
+            self.new_constant(absname, s.arrow(rty, aty))
+            self.new_constant(repname, s.arrow(aty, rty))
+            abs := self.mk_const(absname, .empty())
+            rep := self.mk_const(repname, .empty())
+            a := self.mk_var("a", aty)
+            r := self.mk_var("r", rty)
+            left := s.eq(self.mk_comb(abs, self.mk_comb(rep, a)), a)
+            right := s.eq(self.mk_comb(pred, r), s.eq(self.mk_comb(rep, self.mk_comb(abs, r)), r))
+            .(s.issue(.empty(), left), s.issue(.empty(), right))
+        }
+    }
+    Interface
+}
