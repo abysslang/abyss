@@ -20,6 +20,7 @@ rules :: .[
     .("refl", "t")
     .("assume", "t")
     .("beta", "t")
+    .("normalize", "t")
     .("typeof", "t")
     .("lam", "vt")
     .("trans", "ee")
@@ -198,6 +199,32 @@ Logic :: struct {
         sub := .[ .(k.rand(t), v) ]
         k.INST(as_slice(&sub), k.BETA(k.mk_comb(f, v)))
     }
+    normalize :: fn(self &Self, at Str, t Term, depth u64) Thm {
+        k := self.k
+        if not self.charge(depth) { ret .invalid }
+        if k.is_abs(t) {
+            .(v, body) := k.dest_abs(t)
+            p := self.normalize(at, body, depth + 1)
+            if p == .invalid { ret .invalid }
+            ret k.ABS(v, p)
+        }
+        if not k.is_comb(t) { ret k.REFL(t) }
+        .(f, x) := k.dest_comb(t)
+        p := self.normalize(at, f, depth + 1)
+        if p == .invalid { ret .invalid }
+        q := self.normalize(at, x, depth + 1)
+        if q == .invalid { ret .invalid }
+        both := k.MK_COMB(p, q)
+        app := k.dest_eq(k.concl(both)).1
+        if not k.is_abs(k.rator(app)) { ret both }
+        step := self.beta(at, app)
+        if step == .invalid { ret .invalid }
+        next := k.dest_eq(k.concl(step)).1
+        if not self.fits(next, depth) { ret .invalid }
+        rest := self.normalize(at, next, depth + 1)
+        if rest == .invalid { ret .invalid }
+        k.TRANS(both, k.TRANS(step, rest))
+    }
     infer :: fn(self &Self, at, name Str, xs Slice(Value)) Value {
         k := self.k
         a := xs.get(0)
@@ -205,6 +232,18 @@ Logic :: struct {
         if name.eq("lam") { ret k.mk_abs(a as Term, xs.get(1) as Term) }
         if name.eq("refl") { ret k.REFL(a as Term) }
         if name.eq("beta") { ret self.beta(at, a as Term) }
+        if name.eq("normalize") {
+            result := self.normalize(at, a as Term, 0)
+            if result == .invalid {
+                self.error.fail(
+                    at
+                    "H010"
+                    "Normalization limit exceeded"
+                    "Reduce a smaller subterm first."
+                )
+            }
+            ret result
+        }
         if name.eq("assume") {
             t := a as Term
             if k.type_of(t) != k.bool_ty() {
