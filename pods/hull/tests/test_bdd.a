@@ -1,0 +1,30 @@
+rules :: @import("../shannon")
+proof :: @import("../proof")
+syn :: @import("../syntax")
+
+check :: fn(ok bool) { if not ok { #fall } }
+
+main :: fn() {
+    a := Arena.new(8192)
+    err := syn.Error.clear()
+    s := proof.Session.new(&a, &err)
+    k := s.g.k
+    r := rules.Rules.new(&s.g)
+    check(not err.failed())
+    check(k.concl(r.left) == k.mk_eq(r.pick(r.yes, r.a, r.b), r.a))
+    check(k.concl(r.right) == k.mk_eq(r.pick(r.no, r.a, r.b), r.b))
+    check(k.concl(r.same) == k.mk_eq(r.pick(r.v, r.a, r.a), r.a))
+    check(k.concl(r.literal) == k.mk_eq(r.v, r.pick(r.v, r.yes, r.no)))
+    lhs := r.pick(r.pick(r.v, r.a, r.b), r.pick(r.v, r.d, r.e), r.pick(r.v, r.f, r.g))
+    rhs := r.pick(r.v, r.pick(r.a, r.d, r.f), r.pick(r.b, r.e, r.g))
+    check(k.concl(r.split) == k.mk_eq(lhs, rhs))
+    check(k.hyp(r.split).len == 3)
+    closed := r.close(r.split)
+    check(k.is_thm(closed) and k.hyp(closed).len == 0)
+    check(k.concl(closed) == r.goal(k.mk_eq(lhs, rhs)))
+    check(k.hyp(r.close(k.ASSUME(r.v))).len == 1)
+    check(k.axioms().len == 0)
+    s.destroy()
+    a.destroy()
+    print("BDD OK")
+}

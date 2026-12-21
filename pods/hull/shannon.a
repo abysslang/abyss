@@ -1,0 +1,121 @@
+h :: @import("./hull")
+logic :: @import("./logic")
+Term :: h.Term
+Thm :: h.Thm
+
+sym :: fn(k h.Kernel, p Thm) Thm {
+    if not k.is_thm(p) { ret .invalid }
+    eq := k.concl(p)
+    left := k.REFL(k.dest_eq(eq).0)
+    k.EQ_MP(k.MK_COMB(k.MK_COMB(k.REFL(k.rator(k.rator(eq))), p), left), left)
+}
+
+Rules :: struct {
+    k h.Kernel
+    yes, no, mux, both Term
+    premises [3]Term
+    v, a, b, d, e, f, g Term
+    intro, first, left, right, literal, same, split Thm
+
+    pick :: fn(self &Self, p, x, y Term) Term {
+        self.k.mk_comb(self.k.mk_comb(self.k.mk_comb(self.mux, p), x), y)
+    }
+    combine :: fn(self &Self, p, x, y Thm) Thm {
+        self.k.MK_COMB(self.k.MK_COMB(self.k.MK_COMB(self.k.REFL(self.mux), p), x), y)
+    }
+    apply :: fn(self &Self, proof Thm, x, y Term) Thm {
+        k := self.k
+        k.MK_COMB(k.MK_COMB(proof, k.REFL(x)), k.REFL(y))
+    }
+    reduce :: fn(self &Self, l &logic.Logic, th Thm) Thm {
+        k := self.k
+        .(a, b) := k.dest_eq(k.concl(th))
+        cache := AMap(Term, Thm).new(l.a)
+        left := l.normalize("", a, 0, &cache)
+        right := l.normalize("", b, 0, &cache)
+        k.TRANS(sym(k, left), k.TRANS(th, right))
+    }
+    expand :: fn(self &Self, l &logic.Logic, term Term) Thm {
+        k := self.k
+        self.reduce(l, self.apply(k.ASSUME(self.premises[2]), k.mk_abs(self.v, term), self.v))
+    }
+    base :: fn(self &Self, high bool, x, y Term) Thm {
+        sub := .[ .(x, self.a), .(y, self.b) ]
+        self.k.INST(as_slice(&sub), if high self.left else self.right)
+    }
+    new :: fn(l &logic.Logic) Self {
+        k := l.k
+        t := k.bool_ty()
+        unary := k.mk_fun_ty(t, t)
+        binary := k.mk_fun_ty(t, unary)
+        r: Self
+        r.k = k
+        r.yes = k.mk_var("high", t)
+        r.no = k.mk_var("low", t)
+        r.mux = k.mk_var("ite", k.mk_fun_ty(t, binary))
+        r.v = k.mk_var("v", t)
+        r.a = k.mk_var("a", t)
+        r.b = k.mk_var("b", t)
+        r.d = k.mk_var("d", t)
+        r.e = k.mk_var("e", t)
+        r.f = k.mk_var("f", t)
+        r.g = k.mk_var("g", t)
+        x := k.mk_var("x", t)
+        y := k.mk_var("y", t)
+        p := k.mk_var("p", unary)
+        first := k.mk_abs(x, k.mk_abs(y, x))
+        last := k.mk_abs(x, k.mk_abs(y, y))
+        r.premises = .[
+            k.mk_eq(k.mk_comb(r.mux, r.yes), first)
+            k.mk_eq(k.mk_comb(r.mux, r.no), last)
+            k.mk_eq(
+                k.mk_abs(p, k.mk_abs(x, k.mk_comb(p, x)))
+                k.mk_abs(p, k.mk_abs(x, r.pick(x, k.mk_comb(p, r.yes), k.mk_comb(p, r.no))))
+            )
+        ]
+        r.left = r.reduce(l, r.apply(k.ASSUME(r.premises[0]), r.a, r.b))
+        r.right = r.reduce(l, r.apply(k.ASSUME(r.premises[1]), r.a, r.b))
+        r.literal = r.expand(l, r.v)
+        r.same = sym(k, r.expand(l, r.a))
+        body := r.pick(r.pick(r.v, r.a, r.b), r.pick(r.v, r.d, r.e), r.pick(r.v, r.f, r.g))
+        high := r.combine(r.base(true, r.a, r.b), r.base(true, r.d, r.e), r.base(true, r.f, r.g))
+        low := r.combine(r.base(false, r.a, r.b), r.base(false, r.d, r.e), r.base(false, r.f, r.g))
+        r.split = k.TRANS(r.expand(l, body), r.combine(k.REFL(r.v), high, low))
+
+        op := k.mk_var("op", binary)
+        truth := k.REFL(k.mk_abs(x, x))
+        top := k.concl(truth)
+        pair := k.mk_abs(op, k.mk_comb(k.mk_comb(op, r.a), r.b))
+        unit_pair := k.mk_abs(op, k.mk_comb(k.mk_comb(op, top), top))
+        r.both = k.mk_abs(r.a, k.mk_abs(r.b, k.mk_eq(pair, unit_pair)))
+        ab := k.mk_comb(k.mk_comb(r.both, r.a), r.b)
+        cache := AMap(Term, Thm).new(l.a)
+        def := l.normalize("", ab, 0, &cache)
+        lhs := k.DEDUCT_ANTISYM_RULE(k.ASSUME(r.a), truth)
+        rhs := k.DEDUCT_ANTISYM_RULE(k.ASSUME(r.b), truth)
+        intro := k.ABS(op, k.MK_COMB(k.MK_COMB(k.REFL(op), lhs), rhs))
+        r.intro = k.EQ_MP(sym(k, def), intro)
+        projection := k.MK_COMB(k.EQ_MP(def, k.ASSUME(ab)), k.REFL(first))
+        r.first = k.EQ_MP(sym(k, r.reduce(l, projection)), truth)
+        r
+    }
+    goal :: fn(self &Self, claim Term) Term {
+        k := self.k
+        for p in self.premises {
+            claim = k.mk_eq(k.mk_comb(k.mk_comb(self.both, p), claim), p)
+        }
+        claim
+    }
+    close :: fn(self &Self, proof Thm) Thm {
+        k := self.k
+        for p in self.premises {
+            if not k.is_thm(proof) { ret .invalid }
+            sub := .[ .(p, self.a), .(k.concl(proof), self.b) ]
+            both := k.INST(as_slice(&sub), self.intro)
+            first := k.INST(as_slice(&sub), self.first)
+            joined := k.EQ_MP(k.DEDUCT_ANTISYM_RULE(proof, both), proof)
+            proof = k.DEDUCT_ANTISYM_RULE(joined, first)
+        }
+        proof
+    }
+}
