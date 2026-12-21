@@ -283,10 +283,113 @@ def exercise_words(work):
     print("PASS  Hull symbolic u16/u32/u64 proofs on both backends, 17 functions and wide counterexamples")
 
 
+def exercise_reads(work):
+    reads = examples.parent / "reads"
+    native, hosted = compile_both(work, reads / "reads.a")
+    expected = []
+    for value in range(256):
+        data = bytes((value + i) % 256 for i in range(16))
+        for x in range(16):
+            expected.append(data[x])
+            if x < 15:
+                expected.append(data[x + 1])
+            expected.append(data[x])
+            if x < 8:
+                expected.append(data[x * 2])
+            expected.append(data[x])
+
+    spec = work / "read_at.spec"
+    for image in (native, hosted):
+        assert list(map(int, run(image).splitlines())) == expected
+        for path in sorted(reads.glob("*.spec")):
+            reply = verify(image, path, word_proof)
+            assert reply["method"] == "bdd" and reply["input_bits"] == 72
+            assert reply["width"] == 64 and reply["inputs"] == 2**72
+            access = reply["read"]
+            assert access["length"] == 16 and access["size"] == 1
+            assert 0 <= access["pc"] < len(bytes.fromhex(reply["bytes"]))
+            if path.stem == "read_masked":
+                assert "admitted" not in reply
+            else:
+                assert reply["admitted"]["x"] == int(path.stem == "read_previous")
+
+        for size in (1, 15, 16, 17, 2**32 + 1):
+            spec.write_text(f"read read_at length {size} requires eq(x,{size - 1})")
+            assert verify(image, spec, word_proof)["admitted"] == {"x": size - 1}
+            spec.write_text(f"read read_at length {size} requires eq(x,{size})")
+            err = verify(image, spec, word_proof, "H402")
+            assert err["counterexample"] == {"x": size, "offset": size, "length": size}
+        for name, guard, index, offset in [
+            ("read_at", "lt(x,17)", 16, 16),
+            ("read_next", "lt(x,16)", 15, 16),
+            ("read_previous", "lt(x,17)", 0, maximum),
+            ("read_even", "lt(x,9)", 8, 16),
+            ("read_at", "eq(x,full)", maximum, maximum),
+        ]:
+            spec.write_text(f"read {name} length 16 requires {guard} ensures eq(result,result)")
+            err = verify(image, spec, word_proof, "H402")
+            assert err["counterexample"] == {"x": index, "offset": offset, "length": 16}, err
+            assert "Out-of-bounds" in err["message"]
+        spec.write_text("read read_at length 16 requires lt(x,16) ensures eq(result,0)")
+        err = verify(image, spec, word_proof, "H402")
+        assert err["counterexample"] == {"x": 0, "offset": 0, "length": 16, "byte": 1, "result": 1}
+        spec.write_text("read read_at length 16 requires lt(x,16) ensures eq(offset,add(x,1))")
+        assert verify(image, spec, word_proof, "H402")["counterexample"]["offset"] == 0
+
+    for text, code in [
+        ("read read_at length 0", "H501"),
+        ("read read_at length x", "H501"),
+        ("read read_at length full", "H501"),
+        ("read read_at length 18446744073709551616", "H501"),
+        ("read read_at length 16 requires eq(byte,0)", "H501"),
+        ("read read_at length 16 requires lt(offset,16)", "H501"),
+        ("read read_at length 16 requires eq(x,y)", "H501"),
+        ("read read_at length 16 requires lt(x,0)", "H505"),
+        ("read read_at length 16 ensures eq(result,y)", "H501"),
+        ("pair u64 read_at ensures eq(result,byte)", "H501"),
+        ("pair u64 read_at = x", "H503"),
+        ("read add64 length 16", "H503"),
+    ]:
+        spec.write_text(text)
+        verify(work / "words" if "add64" in text else native, spec, word_proof, code)
+
+    spec = reads / "read_at.spec"
+    original = native.read_bytes()
+    code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
+    assert original.count(code) == 1
+    mutant = work / "changed-read"
+    for before, after in [
+        ("4c 8b d7", "44 8b d7"),
+        ("47 0f b6 14 02", "47 0f b6 14 0a"),
+        ("47 0f b6 14 02", "47 0f b6 14 00"),
+        ("47 0f b6 14 02", "47 0f b7 14 02"),
+        ("47 0f b6 14 02", "47 88 14 02 90"),
+    ]:
+        assert code.count(bytes.fromhex(before)) == 1
+        changed = code.replace(bytes.fromhex(before), bytes.fromhex(after))
+        mutant.write_bytes(original.replace(code, changed))
+        verify(mutant, spec, word_proof, "H503")
+    twice = bytes.fromhex("4c 8b d7 4c 8b c6 47 0f b6 0c 02 47 0f b6 04 02 8b c0 c3")
+    assert len(twice) == len(code)
+    mutant.write_bytes(original.replace(code, twice))
+    verify(mutant, spec, word_proof, "H503")
+    scaled = code.replace(bytes.fromhex("47 0f b6 14 02"), bytes.fromhex("47 0f b6 14 42"))
+    mutant.write_bytes(original.replace(code, scaled))
+    result = verify(mutant, spec, word_proof, "H402")
+    assert result["counterexample"] == {"x": 8, "offset": 16, "length": 16}, result
+    displaced = bytes.fromhex("0f b6 84 37 ff ff ff ff 48 89 c0 48 89 c0 8b c0 8b c0 c3")
+    assert len(displaced) == len(code)
+    mutant.write_bytes(original.replace(code, displaced))
+    result = verify(mutant, spec, word_proof, "H402")
+    assert result["counterexample"] == {"x": 0, "offset": maximum, "length": 16}, result
+    print("PASS  Hull bounds and returned bytes for five linked reads on both backends")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_pairs(work)
     exercise_words(work)
+    exercise_reads(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")

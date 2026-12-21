@@ -24,6 +24,7 @@ Separate    goal name : proposition     prove name by proof
 Binary      byte symbol = x7 x6 x5 x4 x3 x2 x1 x0     prove result by normalize(machine)
 Pair        pair u64 name = select(carry(x,y),full,add(x,y))    prove result by bdd(machine)
 Contract    pair u64 add64 requires eq(carry(x,y),zero) ensures eq(result,add(x,y))
+Read        read read_at length 16 requires lt(x,16) ensures and(eq(offset,x),eq(result,byte))
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -69,6 +70,8 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         field(&out, "mode", mode)
         field(&out, "file", path)
     }
+    memory := image.length != 0
+    input_bits := if memory { 72 as u32 } else 2 * image.width
     if image.symbol.len != 0 {
         if json {
             field(&out, "symbol", image.symbol)
@@ -78,7 +81,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
-                    match image.width {
+                    if memory "4722366482869645213696" else match image.width {
                         8 { "65536" }
                         16 { "4294967296" }
                         32 { "18446744073709551616" }
@@ -88,22 +91,39 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                 format(
                     &out
                     `,"width":{},"input_bits":{},"gates":{},"steps":{},"nodes":{}`
-                    .(image.width, 2 * image.width, image.gates, image.steps, image.nodes)
+                    .(image.width, input_bits, image.gates, image.steps, image.nodes)
                 )
+                if memory {
+                    out.push_str(`,"read":{`)
+                    format(&out, `"length":{},"size":1,"pc":{}`, .(image.length, image.access))
+                    out.push_str("}")
+                }
                 if image.sample.found {
                     out.push_str(`,"admitted":{`)
-                    format(&out, `"x":{},"y":{}`, .(image.sample.x, image.sample.y))
+                    format(&out, `"x":{}`, .(image.sample.x))
+                    if not memory { format(&out, `,"y":{}`, .(image.sample.y)) }
                     out.push_str("}")
                 }
                 w := image.example
                 if w.found {
                     out.push_str(`,"counterexample":{`)
-                    format(
-                        &out
-                        `"x":{},"y":{},"expected":{},"actual":{}`
-                        .(w.x, w.y, w.expected, w.actual)
-                    )
-                    if image.post { format(&out, `,"result":{}`, .(image.returned)) }
+                    if memory {
+                        format(
+                            &out
+                            `"x":{},"offset":{},"length":{}`
+                            .(w.x, image.offset, image.length)
+                        )
+                        if image.offset < image.length {
+                            format(&out, `,"byte":{},"result":{}`, .(w.y, image.returned))
+                        }
+                    } else {
+                        format(
+                            &out
+                            `"x":{},"y":{},"expected":{},"actual":{}`
+                            .(w.x, w.y, w.expected, w.actual)
+                        )
+                        if image.post { format(&out, `,"result":{}`, .(image.returned)) }
+                    }
                     out.push_str("}")
                 }
             }
@@ -119,7 +139,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         format(
             &out
             "{} (2^{} inputs, {} gates, {} symbolic steps, {} decision nodes)\n"
-            .(image.contract, 2 * image.width, image.gates, image.steps, image.nodes)
+            .(image.contract, input_bits, image.gates, image.steps, image.nodes)
         )
     }
     if image.example.found and e.code.eq("H402") {
@@ -132,7 +152,26 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         e.expected = formatting.fmt(s.a, "{}", .(w.expected)).as_str()
         e.actual = formatting.fmt(s.a, "{}", .(w.actual)).as_str()
         e.hint = "Reproduce this input on the linked function. Keep the independent contract fixed."
-        if image.post {
+        if memory {
+            if image.offset >= image.length {
+                e.message = formatting.fmt(
+                    s.a
+                    "Out-of-bounds byte read at +{} for index {}"
+                    .(image.access, w.x)
+                ).as_str()
+                e.expected = formatting.fmt(s.a, "offset < {}", .(image.length)).as_str()
+                e.actual = formatting.fmt(s.a, "offset {}", .(image.offset)).as_str()
+                e.hint = "Check the index, scale and displacement. Do not execute this input on the buffer."
+            } else {
+                e.message = formatting.fmt(
+                    s.a
+                    "Read postcondition failed for index {}, offset {}, byte {}, result {}"
+                    .(w.x, image.offset, w.y, image.returned)
+                ).as_str()
+                e.expected = "true"
+                e.actual = "false"
+            }
+        } else if image.post {
             e.message = formatting.fmt(
                 s.a
                 "Postcondition failed for {}({}, {}) returning {}"

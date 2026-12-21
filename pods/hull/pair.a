@@ -2,10 +2,18 @@ syn :: @import("./syntax")
 c :: @import("./circuit")
 Word :: c.Word
 
+Scope :: enum {
+    inputs
+    post
+    index
+    load
+}
 Op :: enum {
     x
     y
     result
+    offset
+    byte_
     literal
     add
     sub
@@ -27,7 +35,7 @@ Expr :: struct {
     value   u64
     a, b, d &Expr
 
-    parse :: fn(p &syn.Parser, depth, width u32, post bool) &Self {
+    parse :: fn(p &syn.Parser, depth, width u32, scope Scope) &Self {
         if p.error.failed() { ret null() }
         at := p.tok
         if depth >= 12 {
@@ -67,19 +75,9 @@ Expr :: struct {
         op := match name {
             "x" { Op.x }
             "y" { Op.y }
-            "result" {
-                if not post {
-                    p.error.fail(
-                        at
-                        "H501"
-                        "Result is unavailable here"
-                        "Use result only in ensures."
-                    )
-                    ret null()
-                }
-                node.op = .result
-                ret node
-            }
+            "offset" { Op.offset }
+            "byte" { Op.byte_ }
+            "result" { Op.result }
             "zero" { ret node }
             "one" { node.value = 1, ret node }
             "full" { node.value = mask, ret node }
@@ -107,21 +105,32 @@ Expr :: struct {
             }
         }
         node.op = op
-        if op != .x and op != .y {
+        if (op == .result and scope != .post and scope != .load) or
+            ((op == .offset or op == .byte_) and scope != .load) or
+            (op == .y and (scope == .index or scope == .load)) {
+            p.error.fail(
+                at
+                "H501"
+                "Operand unavailable here"
+                "Use x for the read index. Only ensures can use result or observe a read via offset and byte."
+            )
+            ret null()
+        }
+        if op != .x and op != .y and op != .result and op != .offset and op != .byte_ {
             p.need("(")
-            node.a = Self.parse(p, depth + 1, width, post)
+            node.a = Self.parse(p, depth + 1, width, scope)
             p.need(",")
-            node.b = Self.parse(p, depth + 1, width, post)
+            node.b = Self.parse(p, depth + 1, width, scope)
             if op == .select {
                 p.need(",")
-                node.d = Self.parse(p, depth + 1, width, post)
+                node.d = Self.parse(p, depth + 1, width, scope)
             }
             p.need(")")
         }
         node
     }
     observes :: fn(self &Self) bool {
-        self.op == .result or (self.a != null() and self.a.observes()) or
+        self.op == .result or self.op == .offset or (self.a != null() and self.a.observes()) or
             (self.b != null() and self.b.observes()) or
             (self.d != null() and self.d.observes())
     }
@@ -134,9 +143,9 @@ Expr :: struct {
             else { false }
         }
     }
-    condition :: fn(p &syn.Parser, width u32, post bool) &Self {
+    condition :: fn(p &syn.Parser, width u32, scope Scope) &Self {
         at := p.tok
-        e := Self.parse(p, 0, width, post)
+        e := Self.parse(p, 0, width, scope)
         if not p.error.failed() and not e.predicate() {
             p.error.fail(
                 at
@@ -147,22 +156,24 @@ Expr :: struct {
         }
         e
     }
-    build :: fn(self &Self, g &c.Circuit, output &Word) Word {
+    build :: fn(self &Self, g &c.Circuit, output, offset &Word) Word {
         n := g.width
         match self.op {
             .result { ret *output }
+            .offset { ret *offset }
+            .byte_ { ret c.extend(c.input(66, 8), 8, false) }
             .x { ret c.input(2, n) }
             .y { ret c.input(66, n) }
             .literal { ret c.constant(self.value) }
             else {}
         }
-        a := self.a.build(g, output)
-        b := self.b.build(g, output)
+        a := self.a.build(g, output, offset)
+        b := self.b.build(g, output, offset)
         out := c.constant(0)
         flag: u32 = 0
         if self.op == .select {
             for i in n { flag = g.mux(a[i], 1, flag) }
-            ret g.choose(flag, b, self.d.build(g, output), n)
+            ret g.choose(flag, b, self.d.build(g, output, offset), n)
         }
         sub := self.op == .sub or self.op == .borrow or self.op == .sub_overflow
         for i in n {
@@ -200,16 +211,18 @@ Expr :: struct {
         }
     }
 
-    eval :: fn(self &Self, x, y, mask, output u64) u64 {
+    eval :: fn(self &Self, x, y, mask, output, offset u64) u64 {
         match self.op {
             .result { ret output }
+            .offset { ret offset }
+            .byte_ { ret y & 255 }
             .x { ret x }
             .y { ret y }
             .literal { ret self.value }
             else {}
         }
-        l := self.a.eval(x, y, mask, output)
-        r := self.b.eval(x, y, mask, output)
+        l := self.a.eval(x, y, mask, output, offset)
+        r := self.b.eval(x, y, mask, output, offset)
         sign := (mask >> 1) + 1
         match self.op {
             .add { (l + r) & mask }
@@ -227,7 +240,7 @@ Expr :: struct {
             .and_ { l & r }
             .or_ { l | r }
             .xor_ { l ^ r }
-            .select { if l != 0 r else self.d.eval(x, y, mask, output) }
+            .select { if l != 0 r else self.d.eval(x, y, mask, output, offset) }
             else { #fall, ret 0 }
         }
     }
@@ -235,32 +248,63 @@ Expr :: struct {
 
 Contract :: struct {
     pre, body &Expr
+    length    u64
     post      bool
 
-    parse :: fn(p &syn.Parser, width u32) Self {
-        pre: &Expr = null()
-        if p.eat("requires") { pre = Expr.condition(p, width, false) }
-        post := p.eat("ensures")
-        if not post { p.need("=") }
-        body := if post Expr.condition(p, width, true) else Expr.parse(p, 0, width, false)
-        if post and not p.error.failed() and not body.observes() {
-            p.error.fail(
-                p.tok
-                "H501"
-                "Postcondition ignores the function"
-                "Mention result in ensures."
-            )
+    parse :: fn(p &syn.Parser, width u32, memory bool) Self {
+        length: u64 = 0
+        if memory {
+            p.need("length")
+            at := p.tok
+            size := Expr.parse(p, 0, width, .index)
+            if size == null() or size.op != .literal or size.value == 0 or syn.named(at) {
+                p.error.fail(
+                    at
+                    "H501"
+                    "Invalid readable length"
+                    "Give a positive decimal byte count after length."
+                )
+            } else { length = size.value }
         }
-        .{ pre, body, post }
+        pre: &Expr = null()
+        if p.eat("requires") { pre = Expr.condition(p, width, if memory .index else .inputs) }
+        post := p.eat("ensures")
+        body: &Expr = null()
+        if post {
+            at := p.tok
+            body = Expr.condition(p, width, if memory .load else .post)
+            if not p.error.failed() and not body.observes() {
+                p.error.fail(
+                    at
+                    "H501"
+                    "Postcondition ignores the function"
+                    "Mention result or the read offset in ensures."
+                )
+            }
+        } else if not memory {
+            p.need("=")
+            body = Expr.parse(p, 0, width, .inputs)
+        }
+        .{ pre, body, length, post }
     }
-    claim :: fn(self &Self, g &c.Circuit, output Word) c.Claim {
+    claim :: fn(self &Self, g &c.Circuit, output, offset Word) c.Claim {
         guard: u32 = 1
-        if self.pre != null() { guard = self.pre.build(g, &output)[0] }
-        expected := self.body.build(g, &output)
-        if self.post {
-            flag := c.constant(0)
-            flag[0] = g.mux(guard, expected[0], 1)
-            ret .{ guard, left: flag, right: c.constant(1), lanes: 1 }
+        if self.pre != null() { guard = self.pre.build(g, &output, &offset)[0] }
+        expected := c.constant(0)
+        if self.body != null() { expected = self.body.build(g, &output, &offset) }
+        if self.length != 0 or self.post {
+            flags := c.constant(0)
+            lanes: u32 = 0
+            if self.length != 0 {
+                safe := g.below(offset, self.length)
+                flags[0] = g.mux(guard, safe, 1)
+                lanes = 1
+            }
+            if self.post {
+                flags[lanes] = g.mux(guard, expected[0], 1)
+                lanes += 1
+            }
+            ret .{ guard, left: flags, right: c.constant(~(0 as u64)), lanes }
         }
         if self.pre != null() {
             output = g.choose(guard, output, c.constant(0), g.width)
@@ -269,6 +313,6 @@ Contract :: struct {
         .{ guard, left: output, right: expected, lanes: g.width }
     }
     admits :: fn(self &Self, x, y, mask u64) bool {
-        self.pre == null() or self.pre.eval(x, y, mask, 0) == 1
+        self.pre == null() or self.pre.eval(x, y, mask, 0, 0) == 1
     }
 }
