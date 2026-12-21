@@ -1,0 +1,135 @@
+h :: @import("./hull")
+Term :: h.Term
+Word :: [8]Term
+
+Bits :: struct {
+    k                     h.Kernel
+    t, f, zero, one, byte Term
+    input, inverse        Word
+
+    new :: fn(k h.Kernel) Self {
+        b: Self
+        b.k = k
+        ty := k.bool_ty()
+        b.t = k.mk_var("t", ty)
+        b.f = k.mk_var("f", ty)
+        b.one = b.bind(b.t)
+        b.zero = b.bind(b.f)
+        bit := k.type_of(b.one)
+        names := .[ "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7" ]
+        for i in 8 {
+            v := k.mk_var(names[i], bit)
+            b.input[i] = b.bind(b.pick(v, b.t, b.f))
+            b.inverse[i] = b.bind(b.pick(v, b.f, b.t))
+            ty = k.mk_fun_ty(bit, ty)
+        }
+        b.byte = k.mk_var("byte", ty)
+        b
+    }
+
+    bind :: fn(self &Self, body Term) Term {
+        self.k.mk_abs(self.t, self.k.mk_abs(self.f, body))
+    }
+    pick :: fn(self &Self, p, a, b Term) Term {
+        self.k.mk_comb(self.k.mk_comb(p, a), b)
+    }
+    pack :: fn(self &Self, xs Word) Term {
+        v := self.byte
+        for i in 8 { v = self.k.mk_comb(v, xs[7 - i]) }
+        v
+    }
+
+    logic :: fn(self &Self, xs &Word, op, imm u8) bool {
+        if op != 4 and op != 1 and op != 6 { ret false }
+        for i in 8 {
+            x := (*xs)[i]
+            c := if (imm & 1) != 0 self.one else self.zero
+            val := self.pick(x, self.t, self.f)
+            body := match op {
+                4 { self.pick(c, val, self.f) }
+                1 { self.pick(c, self.t, val) }
+                else { self.pick(x, self.pick(c, self.f, self.t), self.pick(c, self.t, self.f)) }
+            }
+            (*xs)[i] = self.bind(body)
+            imm = imm >> 1
+        }
+        true
+    }
+
+    shift :: fn(self &Self, xs &Word, n u8) {
+        for j in 8 {
+            i := 7 - j
+            inside := i >= n as i32
+            source := if inside i - n as i32 else 0
+            value := self.pick((*xs)[source], self.t, self.f)
+            (*xs)[i] = self.bind(self.pick(if inside self.one else self.zero, value, self.f))
+        }
+    }
+
+    lift :: fn(self &Self, code Str, fault &u64) Term {
+        ax := self.input
+        r10 := self.input
+        has_ax := false
+        has_r10 := false
+        pc: u64 = 0
+        while pc < code.len {
+            *fault = pc
+            s := code.sub(pc, code.len - pc)
+            p := s.ptr
+            if s.eq("\xc3") and has_ax { ret self.pack(ax) }
+            if s.starts_with("\x4c\x8b\xd7") {
+                r10 = self.input
+                has_r10 = true
+                pc += 3
+            } else if s.starts_with("\x89\xf8") or s.starts_with("\x40\x0f\xb6\xc7") {
+                ax = self.input
+                has_ax = true
+                pc += if p[0] == 0x89 2 else 4
+            } else if has_r10 and s.starts_with("\x49\x8b\xc2") {
+                ax = r10
+                has_ax = true
+                pc += 3
+            } else if has_ax and s.starts_with("\x4c\x8b\xd0") {
+                r10 = ax
+                has_r10 = true
+                pc += 3
+            } else if has_r10 and s.starts_with("\x45\x0f\xb6\xd2") {
+                pc += 4
+            } else if has_ax and s.starts_with("\x0f\xb6\xc0") {
+                pc += 3
+            } else if has_ax and (s.starts_with("\xf7\xd0") or s.starts_with("\x48\xf7\xd0")) {
+                self.logic(&ax, 6, 255)
+                pc += if p[0] == 0x48 3 else 2
+            } else if has_r10 and s.len >= 4 and s.starts_with("\x49\xc1\xe2") {
+                self.shift(&r10, p[3] & 63)
+                pc += 4
+            } else if s.starts_with("\x8d\x04\xfd\x00\x00\x00\x00") {
+                ax = self.input
+                self.shift(&ax, 3)
+                has_ax = true
+                pc += 7
+            } else {
+                wide := p[0] == 0x49
+                off := if wide { 1 as u64 } else 0
+                if s.len < off + 3 { ret .invalid }
+                opcode := p[off]
+                modrm := p[off + 1]
+                width := if opcode == 0x81 { 4 as u64 } else 1
+                if (opcode != 0x81 and opcode != 0x83) or s.len < off + 2 + width { ret .invalid }
+                op := (modrm >> 3) & 7
+                if wide {
+                    if not has_r10 or (modrm & 0xc7) != 0xc2 or
+                        not self.logic(&r10, op, p[off + 2]) {
+                        ret .invalid
+                    }
+                } else if not has_ax or (modrm & 0xc7) != 0xc0 or
+                    not self.logic(&ax, op, p[off + 2]) {
+                    ret .invalid
+                }
+                pc += off + 2 + width
+            }
+        }
+        *fault = pc
+        .invalid
+    }
+}

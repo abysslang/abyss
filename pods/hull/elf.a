@@ -1,0 +1,83 @@
+Function :: struct {
+    address u64
+    code    Str
+}
+
+word :: fn(p &u8, n u64) u64 {
+    x: u64 = 0
+    for i in n { x = (x << 8) | p[n - 1 - i] as u64 }
+    x
+}
+
+span :: fn(file Str, start, size u64) Str {
+    if start > file.len or size > file.len - start { ret "" }
+    file.sub(start, size)
+}
+
+function :: fn(file, name Str) Maybe(Function) {
+    h := file.ptr
+    if file.len < 64 or word(h, 4) != 0x464c457f or word(h + 4, 3) != 0x010102 or
+        word(h + 16, 4) != 0x003e0002 or
+        word(h + 20, 4) != 1 or
+        word(h + 52, 2) != 64 or
+        word(h + 54, 2) != 56 or
+        word(h + 58, 2) != 64 { ret .none() }
+    segments := word(h + 56, 2)
+    sections := word(h + 60, 2)
+    ph := span(file, word(h + 32, 8), segments * 56)
+    sh := span(file, word(h + 40, 8), sections * 64)
+    if ph.len == 0 or sh.len == 0 { ret .none() }
+    table := Str.empty()
+    strings := Str.empty()
+    for i in sections {
+        section := sh.ptr + i * 64
+        if word(section + 4, 4) != 2 { cont }
+        link := word(section + 40, 4)
+        if table.len != 0 or link >= sections or word(section + 56, 8) != 24 { ret .none() }
+        strtab := sh.ptr + link * 64
+        if word(strtab + 4, 4) != 3 { ret .none() }
+        table = span(file, word(section + 24, 8), word(section + 32, 8))
+        strings = span(file, word(strtab + 24, 8), word(strtab + 32, 8))
+        if table.len == 0 or table.len % 24 != 0 or strings.len == 0 { ret .none() }
+    }
+    address: u64 = 0
+    size: u64 = 0
+    offset: u64 = 0
+    for i in (table.len / 24) {
+        sym := table.ptr + i * 24
+        at := word(sym, 4)
+        if at >= strings.len or name.len >= strings.len - at or strings.ptr[at + name.len] != 0 or
+            not strings.sub(at, name.len).eq(name) { cont }
+        idx := word(sym + 6, 2)
+        if size != 0 or sym[4] != 0x12 or idx == 0 or idx >= sections { ret .none() }
+        text := sh.ptr + idx * 64
+        base := word(text + 16, 8)
+        address = word(sym + 8, 8)
+        size = word(sym + 16, 8)
+        if address < base or size == 0 or size > 128 or address + size < address or
+            word(text + 4, 4) != 1 or
+            (word(text + 8, 8) & 7) != 6 { ret .none() }
+        bytes := span(file, word(text + 24, 8), word(text + 32, 8))
+        if span(bytes, address - base, size).len == 0 { ret .none() }
+        offset = word(text + 24, 8) + (address - base)
+    }
+    if size == 0 { ret .none() }
+    found := false
+    for i in segments {
+        seg := ph.ptr + i * 56
+        if word(seg, 4) != 1 { cont }
+        base := word(seg + 16, 8)
+        end := base + word(seg + 40, 8)
+        if end < base { ret .none() }
+        if end <= address or base >= address + size { cont }
+        if found or word(seg + 4, 4) != 5 or base > address or end < address + size { ret .none() }
+        bytes := span(file, word(seg + 8, 8), word(seg + 32, 8))
+        if span(bytes, address - base, size).len == 0 or
+            word(seg + 8, 8) + (address - base) != offset {
+            ret .none()
+        }
+        found = true
+    }
+    if not found { ret .none() }
+    .some(.{ address, code: file.sub(offset, size) })
+}

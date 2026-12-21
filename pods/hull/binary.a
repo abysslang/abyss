@@ -1,0 +1,95 @@
+elf :: @import("./elf")
+proof :: @import("./proof")
+syn :: @import("./syntax")
+x86 :: @import("./x86")
+Term :: @import("./hull").Term
+fmt :: @import("std/fmt").fmt
+
+Image :: struct {
+    symbol  Str
+    address u64
+    bytes   Str
+}
+
+prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
+    s.p = syn.Parser.new(s.a, s.e, contract)
+    p := &s.p
+    p.need("byte")
+    name := p.name()
+    p.need("=")
+    if s.e.failed() { ret false }
+    bits := x86.Bits.new(s.g.k)
+    labels := AList((Term, Str)).new(s.a)
+    labels.push(.(bits.one, "one"))
+    labels.push(.(bits.zero, "zero"))
+    for i in 8 {
+        labels.push(.(bits.input[i], fmt(s.a, "x{}", .(i)).as_str()))
+        labels.push(.(bits.inverse[i], fmt(s.a, "n{}", .(i)).as_str()))
+    }
+    expected: x86.Word
+    for i in 8 {
+        tok := p.take()
+        value := Term.invalid
+        for .(term, label) in labels { if tok.eq(label) { value = term } }
+        if value == .invalid {
+            s.e.fail(
+                tok
+                "H501"
+                "Expected an output bit"
+                "Give eight bits from high to low using x0..x7, n0..n7, zero or one."
+            )
+            ret false
+        }
+        expected[7 - i] = value
+    }
+    if p.tok.len != 0 {
+        s.e.fail(
+            p.tok
+            "H501"
+            "Unexpected input after byte contract"
+            "Use one symbol and eight output bits per file."
+        )
+        ret false
+    }
+    fncode := elf.function(file, name)
+    if fncode.is_none() {
+        s.e.fail(
+            name
+            "H502"
+            "Cannot locate a unique executable function"
+            "Use an unstripped x86-64 ELF executable with a global function in a read-only executable load segment."
+        )
+        ret false
+    }
+    f := fncode.unwrap()
+    fault: u64 = 0
+    machine := bits.lift(f.code, &fault)
+    if machine == .invalid {
+        s.e.fail(
+            name
+            "H503"
+            fmt(s.a, "Cannot model {} at byte +{}", .(name, fault)).as_str()
+            "Check the opcode, initialized registers and final RET. Only straight-line byte operations are supported."
+        )
+        ret false
+    }
+    if not s.g.fits(machine, 0) {
+        s.e.fail(name, "H010", "Lifted term exceeds the limit", "Use a shorter function.")
+        ret false
+    }
+    target := bits.pack(expected)
+    if machine != target { labels.push(.(machine, "machine")) }
+    labels.push(.(bits.byte, "byte"))
+    s.g.aliases = labels.as_slice()
+    s.env = s.bind(s.env, "machine", machine)
+    s.goals.push(.{ name: "result", target: s.g.k.mk_eq(machine, target), proved: false })
+    bytes := AString.new(s.a)
+    hex := "0123456789abcdef"
+    for i in f.code.len {
+        v := f.code.ptr[i]
+        bytes.push_char(hex.ptr[v >> 4])
+        bytes.push_char(hex.ptr[v & 15])
+    }
+    *image = .{ symbol: name, address: f.address, bytes: bytes.as_str() }
+    true
+}

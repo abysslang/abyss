@@ -1,3 +1,4 @@
+binary :: @import("./binary")
 proof :: @import("./proof")
 syn :: @import("./syntax")
 sys :: @import("std/sys")
@@ -9,6 +10,7 @@ quote :: @import("../json").write_string
 usage :: `hull check FILE [--json]
 hull goals SPEC [--json]
 hull verify SPEC PROOF [--json]
+hull binary ELF SPEC PROOF [--json]
 hull rules`
 rules :: `Terms       x: A   f: A -> B   f(x)   lam(x, body)   x = y   typeof(x)
 Functions   lift := fn(f) fn(p) comb(refl(f), p)
@@ -17,7 +19,8 @@ Reduction   beta(lam(x, body)(arg))   normalize(term)
 Logic       assume(proposition)   mp(equality, proof)   deduct(p, q)
 Instances   inst(p, x, replacement)   inst_type(p, A, type)
 Local       theorem name : proposition by proof
-Separate    goal name : proposition     prove name by proof`
+Separate    goal name : proposition     prove name by proof
+Binary      byte symbol = x7 x6 x5 x4 x3 x2 x1 x0     prove result by normalize(machine)`
 
 Location :: struct {
     line, column, offset u64
@@ -52,13 +55,26 @@ field :: fn(out &AString, key, value Str) {
 position :: fn(out &AString, pos Location) {
     format(out, `,"line":{},"column":{},"offset":{}`, .(pos.line, pos.column, pos.offset))
 }
-report :: fn(s &proof.Session, path, mode Str, json bool) {
+report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     out := AString.new(s.a)
     e := s.e
     if json {
         out.push_str(if e.failed() `{"ok":false` else `{"ok":true`)
         field(&out, "mode", mode)
         field(&out, "file", path)
+    }
+    if image.symbol.len != 0 {
+        if json {
+            field(&out, "symbol", image.symbol)
+            field(&out, "bytes", image.bytes)
+            format(&out, `,"address":{}`, .(image.address))
+        } else {
+            format(
+                &out
+                "{} at {} ({} bytes)\n"
+                .(image.symbol, image.address, image.bytes.len / 2)
+            )
+        }
     }
     if e.failed() {
         loc := locate(s.a, s.p.src, e.at)
@@ -120,30 +136,40 @@ report :: fn(s &proof.Session, path, mode Str, json bool) {
     }
 }
 
-load :: fn(s &proof.Session, path Str, mode proof.Mode) bool {
+read_input :: fn(s &proof.Session, path Str, limit u64) Str {
     s.p = syn.Parser.new(s.a, s.e, "")
     s.focus = ""
     s.target = ""
     opened := File.open_read(path)
     if opened.is_none() {
         s.e.fail("", "H011", "Cannot open file", "Check the path and read permissions.")
-        ret false
+        ret ""
     }
     f := opened.unwrap()
     size := f.size()
-    if size > syn.max_bytes {
+    if size > limit {
         f.close()
-        s.e.fail("", "H010", "File exceeds 64 KiB", "Split the proof into smaller files.")
-        ret false
+        s.e.fail(
+            ""
+            "H010"
+            "File exceeds size limit"
+            "Use an ELF up to 64 MiB or a text file up to 64 KiB."
+        )
+        ret ""
     }
     buf := s.a.alloc(size + 1)
     n := sys.read_handle(f.handle, buf, size + 1)
     f.close()
     if n < 0 or n as u64 != size {
         s.e.fail("", "H011", "Incomplete input", "Use a regular file and retry after writing it.")
-        ret false
+        ret ""
     }
-    s.run(mode, Str.new(buf, size))
+    Str.new(buf, size)
+}
+
+load :: fn(s &proof.Session, path Str, mode proof.Mode) bool {
+    input := read_input(s, path, syn.max_bytes)
+    not s.e.failed() and s.run(mode, input)
 }
 
 main :: fn() i32 {
@@ -164,6 +190,7 @@ main :: fn() i32 {
     e := syn.Error.clear()
     s := proof.Session.new(&a, &e)
     path := "hull"
+    image := binary.Image.{ symbol: "", address: 0, bytes: "" }
     if args.len == 2 and (cmd.eq("check") or cmd.eq("goals")) {
         path = args.get(1)
         mode := if cmd.eq("check") proof.Mode.check else proof.Mode.goals
@@ -174,10 +201,25 @@ main :: fn() i32 {
             path = args.get(2)
             load(&s, path, .verify)
         }
+    } else if args.len == 4 and cmd.eq("binary") {
+        path = args.get(1)
+        file := read_input(&s, path, 64 * 1024 * 1024)
+        if not e.failed() {
+            path = args.get(2)
+            contract := read_input(&s, path, syn.max_bytes)
+            if not e.failed() and binary.prepare(&s, file, contract, &image) {
+                path = args.get(3)
+                load(&s, path, .verify)
+                if e.code.eq("H400") { e.hint = "Try prove result by normalize(machine)." }
+                if e.code.eq("H402") {
+                    e.hint = "Compare output bits from high to low. Check the symbol, immediates and proof against the fixed contract."
+                }
+            }
+        }
     } else {
         e.fail("", "H000", "Invalid command", usage)
     }
-    report(&s, path, cmd, json)
+    report(&s, path, cmd, json, image)
     status := if e.code.eq("H000") or e.code.eq("H011") { 2 } else if e.failed() 1 else 0
     s.destroy()
     a.destroy()
