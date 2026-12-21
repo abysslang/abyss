@@ -201,20 +201,27 @@ Logic :: struct {
         sub := .[ .(k.rand(t), v) ]
         k.INST(as_slice(&sub), k.BETA(k.mk_comb(f, v)))
     }
-    normalize :: fn(self &Self, at Str, t Term, depth u64) Thm {
+    normalize :: fn(self &Self, at Str, t Term, depth u64, cache &AMap(Term, Thm)) Thm {
+        cached := cache.get(t)
+        if cached != null() { ret *cached }
+        result := self.convert(at, t, depth, cache)
+        if result != .invalid { cache.insert(t, result) }
+        result
+    }
+    convert :: fn(self &Self, at Str, t Term, depth u64, cache &AMap(Term, Thm)) Thm {
         k := self.k
         if not self.charge(depth) { ret .invalid }
         if k.is_abs(t) {
             .(v, body) := k.dest_abs(t)
-            p := self.normalize(at, body, depth + 1)
+            p := self.normalize(at, body, depth + 1, cache)
             if p == .invalid { ret .invalid }
             ret k.ABS(v, p)
         }
         if not k.is_comb(t) { ret k.REFL(t) }
         .(f, x) := k.dest_comb(t)
-        p := self.normalize(at, f, depth + 1)
+        p := self.normalize(at, f, depth + 1, cache)
         if p == .invalid { ret .invalid }
-        q := self.normalize(at, x, depth + 1)
+        q := self.normalize(at, x, depth + 1, cache)
         if q == .invalid { ret .invalid }
         both := k.MK_COMB(p, q)
         app := k.dest_eq(k.concl(both)).1
@@ -223,7 +230,7 @@ Logic :: struct {
         if step == .invalid { ret .invalid }
         next := k.dest_eq(k.concl(step)).1
         if not self.fits(next, depth) { ret .invalid }
-        rest := self.normalize(at, next, depth + 1)
+        rest := self.normalize(at, next, depth + 1, cache)
         if rest == .invalid { ret .invalid }
         k.TRANS(both, k.TRANS(step, rest))
     }
@@ -235,7 +242,8 @@ Logic :: struct {
         if name.eq("refl") { ret k.REFL(a as Term) }
         if name.eq("beta") { ret self.beta(at, a as Term) }
         if name.eq("normalize") {
-            result := self.normalize(at, a as Term, 0)
+            cache := AMap(Term, Thm).new(self.a)
+            result := self.normalize(at, a as Term, 0, &cache)
             if result == .invalid {
                 self.error.fail(
                     at
