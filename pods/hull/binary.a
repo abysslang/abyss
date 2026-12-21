@@ -1,24 +1,43 @@
+pair :: @import("./pair")
 elf :: @import("./elf")
 proof :: @import("./proof")
 syn :: @import("./syntax")
 x86 :: @import("./x86")
 Term :: @import("./hull").Term
+b :: @import("./bits")
+c :: @import("./circuit")
 fmt :: @import("std/fmt").fmt
 
 Image :: struct {
-    symbol  Str
-    address u64
-    bytes   Str
+    symbol                     Str
+    address                    u64
+    bytes, contract            Str
+    inputs, gates, rows, nodes u32
+    example                    pair.Witness
+    empty :: fn() Self {
+        .{
+            symbol: ""
+            address: 0
+            bytes: ""
+            contract: ""
+            inputs: 256
+            gates: 0
+            rows: 0
+            nodes: 0
+            example: .{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
+        }
+    }
 }
 
 prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     s.p = syn.Parser.new(s.a, s.e, contract)
     p := &s.p
-    p.need("byte")
+    two := p.eat("pair")
+    if not two { p.need("byte") }
     name := p.name()
     p.need("=")
     if s.e.failed() { ret false }
-    bits := x86.Bits.new(s.g.k)
+    bits := b.Bits.new(s.g.k)
     labels := AList((Term, Str)).new(s.a)
     labels.push(.(bits.one, "one"))
     labels.push(.(bits.zero, "zero"))
@@ -26,28 +45,36 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(.(bits.input[i], fmt(s.a, "x{}", .(i)).as_str()))
         labels.push(.(bits.inverse[i], fmt(s.a, "n{}", .(i)).as_str()))
     }
-    expected: x86.Word
-    for i in 8 {
-        tok := p.take()
-        value := Term.invalid
-        for .(term, label) in labels { if tok.eq(label) { value = term } }
-        if value == .invalid {
-            s.e.fail(
-                tok
-                "H501"
-                "Expected an output bit"
-                "Give eight bits from high to low using x0..x7, n0..n7, zero or one."
-            )
-            ret false
+    expr: &pair.Expr = null()
+    target := Term.invalid
+    if two {
+        expr = pair.Expr.parse(p, 0)
+        if s.e.failed() { ret false }
+    } else {
+        expected: b.Word
+        for i in 8 {
+            tok := p.take()
+            value := Term.invalid
+            for .(term, label) in labels { if tok.eq(label) { value = term } }
+            if value == .invalid {
+                s.e.fail(
+                    tok
+                    "H501"
+                    "Expected an output bit"
+                    "Give eight bits from high to low using x0..x7, n0..n7, zero or one."
+                )
+                ret false
+            }
+            expected[7 - i] = value
         }
-        expected[7 - i] = value
+        target = bits.pack(expected)
     }
     if p.tok.len != 0 {
         s.e.fail(
             p.tok
             "H501"
-            "Unexpected input after byte contract"
-            "Use one symbol and eight output bits per file."
+            "Unexpected input after contract"
+            "Use one complete byte or pair contract per file."
         )
         ret false
     }
@@ -62,22 +89,51 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         ret false
     }
     f := fncode.unwrap()
-    fault: u64 = 0
-    machine := bits.lift(f.code, &fault)
-    if machine == .invalid {
+    circuit := c.Circuit.{ gates: .new(s.a) }
+    decoder := x86.Decoder.new(f.code, &circuit)
+    result := decoder.decode(two)
+    if result.is_none() {
         s.e.fail(
             name
             "H503"
-            fmt(s.a, "Cannot model {} at byte +{}", .(name, fault)).as_str()
-            "Check the opcode, initialized registers and final RET. Only straight-line byte operations are supported."
+            fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
+            "Check the opcode, initialized registers and final RET. Use supported register operations and bounded forward branches."
         )
         ret false
     }
-    if not s.g.fits(machine, 0) {
+    if circuit.gates.len > 256 {
+        s.e.fail(name, "H010", "Circuit exceeds 256 gates", "Use a smaller function.")
+        ret false
+    }
+    machine := Term.invalid
+    if two {
+        cert := pair.check(s.a, &bits, &circuit, result.unwrap(), expr)
+        if cert.machine == .invalid or cert.target == .invalid {
+            s.e.fail(
+                name
+                "H010"
+                "Output decision diagram exceeds 1024 nodes"
+                "Use a simpler byte function or contract."
+            )
+            ret false
+        }
+        machine = cert.machine
+        target = cert.target
+        image.inputs = 65536
+        image.rows = cert.rows
+        image.nodes = cert.nodes
+        s.g.budget = 1200000
+        image.example = cert.example
+        image.gates = circuit.gates.len as u32
+        labels.push(.(target, fmt(s.a, "table({})", .(name)).as_str()))
+    } else {
+        machine = bits.lift(s.a, &circuit, result.unwrap())
+    }
+    if machine == .invalid or target == .invalid or not s.g.fits(machine, 0) or
+        not s.g.fits(target, 0) {
         s.e.fail(name, "H010", "Lifted term exceeds the limit", "Use a shorter function.")
         ret false
     }
-    target := bits.pack(expected)
     if machine != target { labels.push(.(machine, "machine")) }
     labels.push(.(bits.byte, "byte"))
     s.g.aliases = labels.as_slice()
@@ -90,6 +146,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         bytes.push_char(hex.ptr[v >> 4])
         bytes.push_char(hex.ptr[v & 15])
     }
-    *image = .{ symbol: name, address: f.address, bytes: bytes.as_str() }
+    image.symbol = name
+    end := contract.len
+    while end != 0 and contract.ptr[end - 1] <= 32 { end -= 1 }
+    image.contract = contract.sub(0, end)
+    image.address = f.address
+    image.bytes = bytes.as_str()
     true
 }

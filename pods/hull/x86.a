@@ -1,135 +1,223 @@
-h :: @import("./hull")
-Term :: h.Term
-Word :: [8]Term
-
-Bits :: struct {
-    k                     h.Kernel
-    t, f, zero, one, byte Term
-    input, inverse        Word
-
-    new :: fn(k h.Kernel) Self {
-        b: Self
-        b.k = k
-        ty := k.bool_ty()
-        b.t = k.mk_var("t", ty)
-        b.f = k.mk_var("f", ty)
-        b.one = b.bind(b.t)
-        b.zero = b.bind(b.f)
-        bit := k.type_of(b.one)
-        names := .[ "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7" ]
-        for i in 8 {
-            v := k.mk_var(names[i], bit)
-            b.input[i] = b.bind(b.pick(v, b.t, b.f))
-            b.inverse[i] = b.bind(b.pick(v, b.f, b.t))
-            ty = k.mk_fun_ty(bit, ty)
+c :: @import("./circuit")
+Word :: c.Word
+Extension :: enum {
+    unknown
+    low
+    unsigned
+    signed
+}
+Register :: struct {
+    bits Word
+    ext  Extension
+}
+State :: struct {
+    regs      [12]Register
+    flags     c.Flags
+    has_flags bool
+    alu :: fn(self &Self, g &c.Circuit, dest, op u8, a, b Register, byte bool) bool {
+        if a.ext == .unknown or b.ext == .unknown { ret false }
+        self.has_flags = false
+        if op == 1 or op == 4 or op == 6 {
+            self.regs[dest] = .{ bits: g.logic(op, a.bits, b.bits), ext: .low }
+            ret true
         }
-        b.byte = k.mk_var("byte", ty)
-        b
-    }
-
-    bind :: fn(self &Self, body Term) Term {
-        self.k.mk_abs(self.t, self.k.mk_abs(self.f, body))
-    }
-    pick :: fn(self &Self, p, a, b Term) Term {
-        self.k.mk_comb(self.k.mk_comb(p, a), b)
-    }
-    pack :: fn(self &Self, xs Word) Term {
-        v := self.byte
-        for i in 8 { v = self.k.mk_comb(v, xs[7 - i]) }
-        v
-    }
-
-    logic :: fn(self &Self, xs &Word, op, imm u8) bool {
-        if op != 4 and op != 1 and op != 6 { ret false }
-        for i in 8 {
-            x := (*xs)[i]
-            c := if (imm & 1) != 0 self.one else self.zero
-            val := self.pick(x, self.t, self.f)
-            body := match op {
-                4 { self.pick(c, val, self.f) }
-                1 { self.pick(c, self.t, val) }
-                else { self.pick(x, self.pick(c, self.f, self.t), self.pick(c, self.t, self.f)) }
-            }
-            (*xs)[i] = self.bind(body)
-            imm = imm >> 1
+        if op != 0 and op != 5 and op != 7 { ret false }
+        v := g.arithmetic(a.bits, b.bits, op != 0, &self.flags)
+        if op != 7 { self.regs[dest] = .{ bits: v, ext: .low } }
+        self.has_flags = byte
+        if not byte and op == 7 and a.ext == b.ext and a.ext != .low {
+            self.has_flags = true
+            if a.ext == .unsigned { self.flags.less = self.flags.carry }
+            self.flags.sign = self.flags.less
+            self.flags.overflow = 0
         }
         true
     }
+}
 
-    shift :: fn(self &Self, xs &Word, n u8) {
-        for j in 8 {
-            i := 7 - j
-            inside := i >= n as i32
-            source := if inside i - n as i32 else 0
-            value := self.pick((*xs)[source], self.t, self.f)
-            (*xs)[i] = self.bind(self.pick(if inside self.one else self.zero, value, self.f))
+allowed :: fn(r u8) bool { r < 3 or (r >= 6 and r < 12) }
+
+Decoder :: struct {
+    code        Str
+    g           &c.Circuit
+    fault, fuel u64
+    owner       [128]u8
+
+    new :: fn(code Str, g &c.Circuit) Self {
+        d: Self
+        d.code = code
+        d.g = g
+        d.fault = 0
+        d.fuel = 96
+        for i in 128 { d.owner[i] = 0 }
+        d
+    }
+    mark :: fn(self &Self, pc, n u64) bool {
+        if n > self.code.len - pc { ret false }
+        for i in range(pc, pc + n) {
+            if self.owner[i] != 0 and self.owner[i] != (pc + 1) as u8 { ret false }
+            self.owner[i] = (pc + 1) as u8
         }
+        true
+    }
+    decode :: fn(self &Self, pair bool) Maybe(Word) {
+        if self.code.len > 128 { ret .none() }
+        s: State
+        s.has_flags = false
+        s.flags = .{ carry: 0, zero: 0, sign: 0, overflow: 0, less: 0 }
+        for i in 12 { s.regs[i] = .{ bits: c.constant(0), ext: .unknown } }
+        s.regs[7] = .{ bits: c.input(2), ext: .low }
+        if pair { s.regs[6] = .{ bits: c.input(10), ext: .low } }
+        out := self.path(0, s)
+        if out.is_none() { ret out }
+        for i in self.code.len {
+            if self.owner[i] == 0 { self.fault = i, ret .none() }
+        }
+        out
     }
 
-    lift :: fn(self &Self, code Str, fault &u64) Term {
-        ax := self.input
-        r10 := self.input
-        has_ax := false
-        has_r10 := false
-        pc: u64 = 0
-        while pc < code.len {
-            *fault = pc
-            s := code.sub(pc, code.len - pc)
-            p := s.ptr
-            if s.eq("\xc3") and has_ax { ret self.pack(ax) }
-            if s.starts_with("\x4c\x8b\xd7") {
-                r10 = self.input
-                has_r10 = true
-                pc += 3
-            } else if s.starts_with("\x89\xf8") or s.starts_with("\x40\x0f\xb6\xc7") {
-                ax = self.input
-                has_ax = true
-                pc += if p[0] == 0x89 2 else 4
-            } else if has_r10 and s.starts_with("\x49\x8b\xc2") {
-                ax = r10
-                has_ax = true
-                pc += 3
-            } else if has_ax and s.starts_with("\x4c\x8b\xd0") {
-                r10 = ax
-                has_r10 = true
-                pc += 3
-            } else if has_r10 and s.starts_with("\x45\x0f\xb6\xd2") {
-                pc += 4
-            } else if has_ax and s.starts_with("\x0f\xb6\xc0") {
-                pc += 3
-            } else if has_ax and (s.starts_with("\xf7\xd0") or s.starts_with("\x48\xf7\xd0")) {
-                self.logic(&ax, 6, 255)
-                pc += if p[0] == 0x48 3 else 2
-            } else if has_r10 and s.len >= 4 and s.starts_with("\x49\xc1\xe2") {
-                self.shift(&r10, p[3] & 63)
-                pc += 4
-            } else if s.starts_with("\x8d\x04\xfd\x00\x00\x00\x00") {
-                ax = self.input
-                self.shift(&ax, 3)
-                has_ax = true
-                pc += 7
-            } else {
-                wide := p[0] == 0x49
-                off := if wide { 1 as u64 } else 0
-                if s.len < off + 3 { ret .invalid }
-                opcode := p[off]
-                modrm := p[off + 1]
-                width := if opcode == 0x81 { 4 as u64 } else 1
-                if (opcode != 0x81 and opcode != 0x83) or s.len < off + 2 + width { ret .invalid }
-                op := (modrm >> 3) & 7
-                if wide {
-                    if not has_r10 or (modrm & 0xc7) != 0xc2 or
-                        not self.logic(&r10, op, p[off + 2]) {
-                        ret .invalid
-                    }
-                } else if not has_ax or (modrm & 0xc7) != 0xc0 or
-                    not self.logic(&ax, op, p[off + 2]) {
-                    ret .invalid
-                }
-                pc += off + 2 + width
+    path :: fn(self &Self, pc u64, s State) Maybe(Word) {
+        g := self.g
+        while pc < self.code.len and self.fuel > 0 {
+            self.fuel -= 1
+            self.fault = pc
+            tail := self.code.sub(pc, self.code.len - pc)
+            p := tail.ptr
+            if p[0] == 0xc3 {
+                if not self.mark(pc, 1) or s.regs[0].ext == .unknown { ret .none() }
+                ret .some(s.regs[0].bits)
             }
+            if tail.starts_with("\x8d\x04\x37") or
+                tail.starts_with("\x8d\x04\xfd\x00\x00\x00\x00") {
+                if s.regs[7].ext == .unknown { ret .none() }
+                add := p[2] == 0x37
+                width := if add { 3 as u64 } else 7
+                if not self.mark(pc, width) { ret .none() }
+                data := s.regs[7].bits
+                if add {
+                    if s.regs[6].ext == .unknown { ret .none() }
+                    ignored: c.Flags
+                    data = g.arithmetic(data, s.regs[6].bits, false, &ignored)
+                } else { data = c.shift(data, 3) }
+                s.regs[0] = .{ bits: data, ext: .low }
+                pc += width
+                cont
+            }
+            if (p[0] == 0x0f and tail.len >= 6 and (p[1] & 0xf0) == 0x80) or (p[0] & 0xf0) == 0x70 {
+                size := if p[0] == 0x0f { 6 as u64 } else 2
+                if not self.mark(pc, size) or not s.has_flags { ret .none() }
+                cc := p[if size == 6 1 else 0] & 15
+                if cc >> 1 == 5 or p[size - 1] >= 128 { ret .none() }
+                if size == 6 and (p[3] != 0 or p[4] != 0 or p[5] != 0) { ret .none() }
+                target := pc + size + p[if size == 6 2 else 1] as u64
+                if target >= self.code.len { ret .none() }
+                cond := g.condition(cc, s.flags)
+                yes := self.path(target, s)
+                if yes.is_none() { ret .none() }
+                no := self.path(pc + size, s)
+                if no.is_none() { ret .none() }
+                ret .some(g.choose(cond, yes.unwrap(), no.unwrap()))
+            }
+            size := self.step(tail, &s)
+            if size == 0 or not self.mark(pc, size) { ret .none() }
+            pc += size
         }
-        *fault = pc
-        .invalid
+        self.fault = pc
+        .none()
+    }
+    step :: fn(self &Self, tail Str, s &State) u64 {
+        p := tail.ptr
+        g := self.g
+        rex := if (p[0] & 0xf0) == 0x40 p[0] else 0
+        i := if rex != 0 { 1 as u64 } else 0
+        if tail.len < i + 2 { ret 0 }
+        ext := p[i] == 0x0f
+        if ext { i += 1 }
+        if tail.len < i + 2 { ret 0 }
+        op := p[i]
+        m := p[i + 1]
+        n := i + 2
+        if not ext and (op & 0xf8) == 0xb8 and (rex & 8) == 0 {
+            r := (op & 7) | ((rex & 1) << 3)
+            if not allowed(r) or tail.len < i + 5 { ret 0 }
+            s.regs[r] = .{
+                bits: c.constant(m)
+                ext: if (p[i + 2] == 0 and p[i + 3] == 0 and p[i + 4] == 0) .unsigned else .low
+            }
+            ret i + 5
+        }
+        if (m & 0xc0) != 0xc0 { ret 0 }
+        rm := (m & 7) | ((rex & 1) << 3)
+        group := (m >> 3) & 7
+        reg := group | ((rex & 4) << 1)
+        if not allowed(rm) { ret 0 }
+        a := s.regs[rm]
+        if ext and ((op & 0xf0) == 0x90 or (op & 0xf0) == 0x40) {
+            if not s.has_flags or ((op >> 1) & 7) == 5 { ret 0 }
+            cond := g.condition(op & 15, s.flags)
+            if (op & 0xf0) == 0x90 {
+                if rex == 0 and rm >= 4 { ret 0 }
+                b := c.constant(0)
+                b[0] = cond
+                s.regs[rm] = .{ bits: b, ext: .low }
+            } else {
+                if not allowed(reg) or a.ext == .unknown or s.regs[reg].ext == .unknown {
+                    ret 0
+                }
+                s.regs[reg] = .{ bits: g.choose(cond, a.bits, s.regs[reg].bits), ext: .low }
+            }
+        } else if ext and (op == 0xb6 or op == 0xbe) {
+            if not allowed(reg) or a.ext == .unknown or (rex == 0 and rm >= 4) { ret 0 }
+            if op == 0xbe and (rex & 8) == 0 { ret 0 }
+            s.regs[reg] = .{ bits: a.bits, ext: if op == 0xb6 .unsigned else .signed }
+        } else if ext { ret 0 } else if op == 0x89 or op == 0x8b {
+            if not allowed(reg) { ret 0 }
+            src := if op == 0x89 reg else rm
+            dst := if op == 0x89 rm else reg
+            v := s.regs[src]
+            if v.ext == .unknown { ret 0 }
+            if v.ext == .signed and (rex & 8) == 0 { v.ext = .low }
+            s.regs[dst] = v
+        } else if op == 0xf7 and group == 2 and a.ext != .unknown {
+            s.regs[rm] = .{ bits: g.logic(6, a.bits, c.constant(255)), ext: .low }
+        } else if (op == 0xc1 and group == 4) or (op == 0xc0 and group == 5) {
+            if tail.len <= n or a.ext == .unknown or (op == 0xc0 and rex == 0 and rm >= 4) {
+                ret 0
+            }
+            mask := if (rex & 8) != 0 and op == 0xc1 63 else 31
+            amount := (p[n] & mask) as i32
+            s.regs[rm] = .{
+                bits: c.shift(a.bits, if group == 4 amount else -amount)
+                ext: .low
+            }
+            s.has_flags = false
+            n += 1
+        } else {
+            immediate := op == 0x81 or op == 0x83
+            dest := rm
+            rhs: Register
+            if immediate {
+                n += if op == 0x81 4 else 1
+                if n > tail.len { ret 0 }
+                b := p[i + 2]
+                small := if op == 0x83 b < 128 else (
+                    p[i + 3] == 0 and p[i + 4] == 0 and p[i + 5] == 0
+                )
+                rhs = .{ bits: c.constant(b), ext: if small .unsigned else .low }
+            } else {
+                if not allowed(reg) or (op & 0xc4) != 0 or (op & 3) == 2 { ret 0 }
+                if (op & 1) == 0 and rex == 0 and (rm >= 4 or reg >= 4) { ret 0 }
+                if (op & 2) != 0 { dest = reg, rhs = a, a = s.regs[reg] } else {
+                    rhs = s.regs[reg]
+                }
+            }
+            alu := if immediate group else (op >> 3) & 7
+            byte := not immediate and (op & 1) == 0
+            if not immediate and alu == 6 and rm == reg and not byte {
+                s.regs[dest] = .{ bits: c.constant(0), ext: .unsigned }
+                s.has_flags = false
+            } else if not s.alu(g, dest, alu, a, rhs, byte) { ret 0 }
+        }
+        n
     }
 }

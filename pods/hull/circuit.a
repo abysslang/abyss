@@ -1,0 +1,90 @@
+Word :: [8]u32
+Gate :: struct {
+    test, yes, no u32
+}
+
+input :: fn(first u32) Word {
+    out: Word
+    for i in 8 { out[i] = first + i as u32 }
+    out
+}
+
+constant :: fn(x u8) Word {
+    out: Word
+    for i in 8 {
+        out[i] = (x & 1) as u32
+        x = x >> 1
+    }
+    out
+}
+
+shift :: fn(x Word, n i32) Word {
+    out := constant(0)
+    for i in 8 {
+        j := i - n
+        if j >= 0 and j < 8 { out[i] = x[j] }
+    }
+    out
+}
+
+Flags :: struct {
+    carry, zero, sign, overflow, less u32
+}
+
+Circuit :: struct {
+    gates AList(Gate)
+
+    mux :: fn(self &Self, test, yes, no u32) u32 {
+        self.gates.push(.{ test, yes, no })
+        17 + self.gates.len as u32
+    }
+    inv :: fn(self &Self, a u32) u32 { self.mux(a, 0, 1) }
+    xor_bit :: fn(self &Self, a, b u32) u32 { self.mux(a, self.inv(b), b) }
+    choose :: fn(self &Self, cond u32, yes, no Word) Word {
+        out: Word
+        for i in 8 { out[i] = self.mux(cond, yes[i], no[i]) }
+        out
+    }
+    logic :: fn(self &Self, op u8, a, b Word) Word {
+        out: Word
+        for i in 8 {
+            out[i] = match op {
+                1 { self.mux(b[i], 1, a[i]) }
+                4 { self.mux(b[i], a[i], 0) }
+                else { self.xor_bit(b[i], a[i]) }
+            }
+        }
+        out
+    }
+    arithmetic :: fn(self &Self, a, b Word, sub bool, flags &Flags) Word {
+        out: Word
+        carry := if sub { 1 as u32 } else 0
+        zero: u32 = 1
+        for i in 8 {
+            rhs := if sub self.inv(b[i]) else b[i]
+            toggle := self.xor_bit(a[i], rhs)
+            out[i] = self.xor_bit(toggle, carry)
+            next := self.mux(toggle, carry, a[i])
+            if i == 7 { flags.overflow = self.xor_bit(carry, next) }
+            carry = next
+            zero = self.mux(out[i], 0, zero)
+        }
+        flags.carry = if sub self.inv(carry) else carry
+        flags.zero = zero
+        flags.sign = out[7]
+        flags.less = self.xor_bit(flags.sign, flags.overflow)
+        out
+    }
+    condition :: fn(self &Self, cc u8, f Flags) u32 {
+        p := match cc >> 1 {
+            0 { f.overflow }
+            1 { f.carry }
+            2 { f.zero }
+            3 { self.mux(f.carry, 1, f.zero) }
+            4 { f.sign }
+            6 { f.less }
+            else { self.mux(f.less, 1, f.zero) }
+        }
+        if (cc & 1) == 0 p else self.inv(p)
+    }
+}
