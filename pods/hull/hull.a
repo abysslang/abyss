@@ -40,12 +40,12 @@ Kernel :: {
         tail &Env
     }
 
-    key :: fn(xs &AList(T: type), i u64) u128 { ((xs as u64) as u128 << 64) | (i as u128) }
-    owns :: fn(xs &AList(T: type), h H: type) bool {
+    key :: fn(xs &Vec(T: type), i u64) u128 { ((xs as u64) as u128 << 64) | (i as u128) }
+    owns :: fn(xs &Vec(T: type), h H: type) bool {
         i := (h as u128) as u64
         i < xs.len and key(xs, i) == h as u128
     }
-    read :: fn(xs &AList(T: type), h H: type) T {
+    read :: fn(xs &Vec(T: type), h H: type) T {
         if not owns(xs, h) { #fall }
         xs.get((h as u128) as u64)
     }
@@ -82,10 +82,10 @@ Kernel :: {
         arena               Arena
         types               AList((Str, i64))
         constants           AList((Str, Ty))
-        tys                 AList(TypeNode)
-        terms               AList(Node)
-        applications        AMap((Term, Term), Term)
-        proofs              AList(Sequent)
+        tys                 Vec(TypeNode)
+        terms               Vec(Node)
+        applications        HashMap((u64, u64), u64)
+        proofs              Vec(Sequent)
         axioms, definitions AList(Thm)
         boolean, alpha      Ty
 
@@ -114,12 +114,14 @@ Kernel :: {
         term :: fn(self &Self, k Kind, name Str, ty Ty, a, b Term) Term {
             if not owns(&self.tys, ty) { ret .invalid }
             if k == .comb {
-                cached := self.applications.get(.(a, b))
+                pair := .((a as u128) as u64, (b as u128) as u64)
+                cached := self.applications.get(pair)
                 if cached != null() {
-                    n := self.node(*cached)
-                    if n.kind == .comb and n.a == a and n.b == b and n.ty == ty { ret *cached }
+                    t := key(&self.terms, *cached) as Term
+                    n := self.node(t)
+                    if n.kind == .comb and n.a == a and n.b == b and n.ty == ty { ret t }
                 }
-                self.applications.insert(.(a, b), key(&self.terms, self.terms.len) as Term)
+                self.applications.insert(pair, self.terms.len)
             } else {
                 for i, n in count(), self.terms {
                     if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
@@ -234,16 +236,28 @@ Kernel :: {
             n := self.node(t)
             if n.kind == .variable { ret rev_assoc(theta, t) }
             if n.kind == .constant { ret t }
-            if n.kind == .comb { ret self.join(.comb, self.subst(theta, n.a), self.subst(theta, n.b)) }
-            filtered := AList((Term, Term)).empty(&self.arena)
-            for p in theta { if p.1 != n.a { filtered.push(p) } }
-            body := self.subst(filtered.as_slice(), n.b)
+            if n.kind == .comb {
+                a := self.subst(theta, n.a)
+                b := self.subst(theta, n.b)
+                if a == n.a and b == n.b { ret t }
+                ret self.join(.comb, a, b)
+            }
+            for p in theta {
+                if p.1 != n.a { cont }
+                filtered := AList((Term, Term)).empty(&self.arena)
+                for q in theta { if q.1 != n.a { filtered.push(q) } }
+                theta = filtered.as_slice()
+                break
+            }
+            body := self.subst(theta, n.b)
             if body == n.b { ret t }
-            for .(value, x) in filtered {
-                if self.free(n.a, value) and self.free(x, n.b) {
+            for .(value, x) in theta {
+                if self.free(x, n.b) and self.free(n.a, value) {
                     v := self.variant(single(&self.arena, body), n.a)
-                    filtered.push(.(v, n.a))
-                    ret self.join(.abs, v, self.subst(filtered.as_slice(), n.b))
+                    renamed := AList((Term, Term)).new(&self.arena)
+                    renamed.push(.(v, n.a))
+                    renamed.extend(theta.ptr, theta.len)
+                    ret self.join(.abs, v, self.subst(renamed.as_slice(), n.b))
                 }
             }
             self.join(.abs, n.a, body)
@@ -333,7 +347,7 @@ Kernel :: {
         }
         merge :: fn(self &Self, left, right Terms) Terms {
             if left.len == 0 { ret right }
-            if right.len == 0 { ret left }
+            if right.len == 0 or left.equals(right) { ret left }
             out := AList(Term).empty(&self.arena)
             i := 0 as u64
             j := 0 as u64
@@ -360,10 +374,16 @@ Kernel :: {
         apply :: fn(self &Self, theta TySub | Sub, th Thm) Thm {
             p := self.seq(th)
             if p.conclusion == .invalid { ret .invalid }
-            out := Terms.empty()
+            out := p.hyps
             for i in p.hyps.len {
-                t := self.image(theta, p.hyps.get(p.hyps.len - 1 - i))
-                out = self.merge(single(&self.arena, t), out)
+                t := self.image(theta, p.hyps.get(i))
+                if t == p.hyps.get(i) { cont }
+                out = Terms.empty()
+                for j in p.hyps.len {
+                    v := self.image(theta, p.hyps.get(p.hyps.len - 1 - j))
+                    out = self.merge(single(&self.arena, v), out)
+                }
+                break
             }
             self.issue(out, self.image(theta, p.conclusion))
         }
@@ -404,10 +424,10 @@ Kernel :: {
             s.arena = arena
             s.types = .new(&s.arena)
             s.constants = .new(&s.arena)
-            s.tys = .new(&s.arena)
-            s.terms = .new(&s.arena)
-            s.applications = .new(&s.arena)
-            s.proofs = .new(&s.arena)
+            s.tys = .new()
+            s.terms = .new()
+            s.applications = .new()
+            s.proofs = .new()
             s.axioms = .empty(&s.arena)
             s.definitions = .empty(&s.arena)
             k := (s as u64) as Self
@@ -419,7 +439,12 @@ Kernel :: {
             k
         }
         destroy :: fn(self &Self) {
-            arena := state(*self).arena
+            s := state(*self)
+            s.tys.destroy()
+            s.terms.destroy()
+            s.proofs.destroy()
+            s.applications.destroy()
+            arena := s.arena
             *self = .invalid
             arena.destroy()
         }
