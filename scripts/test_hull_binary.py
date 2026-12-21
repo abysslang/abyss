@@ -136,9 +136,116 @@ def exercise_pairs(work):
     print("PASS  Hull pair proofs on both backends, 14 functions, all 65536 pairs per function")
 
 
+words = examples.parent / "words"
+word_proof = words / "proof.hull"
+maximum = 2**64 - 1
+values = (
+    0, 1, 2, 2**15 - 1, 2**15, 2**16 - 1, 2**16, 2**31 - 1, 2**31, 2**32 - 1, 2**32,
+    0x5555555555555555, 0xAAAAAAAAAAAAAAAA, 2**63 - 1, 2**63, maximum - 1, maximum,
+)
+word_ops = {
+    "add16": lambda x, y: x + y,
+    "sub16": lambda x, y: x - y,
+    "min16": min,
+    "sat16": lambda x, y: min(65535, x + y),
+    "add32": lambda x, y: x + y,
+    "sub32": lambda x, y: x - y,
+    "blend32": lambda x, y: (x & y) ^ (x - y),
+    "max32": max,
+    "add64": lambda x, y: x + y,
+    "sub64": lambda x, y: x - y,
+    "min64": min,
+    "sat64": lambda x, y: min(maximum, x + y),
+    "distance64": lambda x, y: abs(x - y),
+    "high64": lambda x, y: x >> 63,
+    "carry64": lambda x, y: x + y > maximum,
+    "signed64": lambda x, y: (x ^ 2**63) < (y ^ 2**63),
+    "wide64": lambda x, y: 2**32,
+}
+
+
+def exercise_words(work):
+    assert set(word_ops) == {spec.stem for spec in words.glob("*.spec")}
+    expected = []
+    for x in values:
+        for y in values:
+            for name, op in word_ops.items():
+                mask = 2**int(name[-2:]) - 1
+                expected.append(op(x & mask, y & mask) & mask)
+
+    native, hosted = compile_both(work, words / "words.a")
+    for image in (native, hosted):
+        assert list(map(int, run(image).splitlines())) == expected, image
+        for name in word_ops:
+            report = verify(image, words / f"{name}.spec", word_proof)
+            width = int(name[-2:])
+            assert report["method"] == "bdd" and report["width"] == width
+            assert report["input_bits"] == 2 * width and report["inputs"] == 2**(2 * width)
+            assert 0 <= report["steps"] <= 32768 and report["nodes"] >= width * 2
+            assert "counterexample" not in report
+
+    spec = work / "wrong.spec"
+    for text, witness in [
+        ("pair u64 high64 = 0", (2**63, 0, 0, 1)),
+        ("pair u64 wide64 = 18446744073709551615", (0, 0, maximum, 2**32)),
+        ("pair u64 sat64 = add(x,y)", (1, maximum, 0, maximum)),
+        ("pair u64 add64 = select(eq(and(x,y),full),zero,add(x,y))", (maximum, maximum, 0, maximum - 1)),
+    ]:
+        spec.write_text(text)
+        error = verify(native, spec, word_proof, error="H402")
+        assert error["counterexample"] == dict(zip(("x", "y", "expected", "actual"), witness)), error
+
+    for text, code in [
+        ("pair u128 add64 = add(x,y)", "H501"),
+        ("pair u16 high64 = zero", "H503"),
+        ("pair u16 add16 = 65536", "H501"),
+        ("pair u64 add64 = 18446744073709551616", "H501"),
+        ("pair u64 add64 = 12 34", "H501"),
+        ("pair u64 add64 = " + "add(" * 11 + "x" + ",y)" * 11, "H010"),
+    ]:
+        spec.write_text(text)
+        verify(native, spec, word_proof, error=code)
+
+    spec = words / "add64.spec"
+    script = work / "conversion.hull"
+    script.write_text("solve := fn(circuit) bdd(circuit) prove result by solve(machine)")
+    result = verify(native, spec, script)
+    for text, code in [
+        ("prove result by machine", "H201"),
+        ("prove result by bdd(bdd(machine))", "H201"),
+        ("prove result by bdd(machine) prove result by bdd(machine)", "H102"),
+        ("prove result by ?", "H400"),
+        ("prove result by new_axiom(machine)", "H403"),
+        ("prove result by bdd(machine) goal fake : machine", "H403"),
+    ]:
+        script.write_text(text)
+        verify(native, spec, script, error=code)
+
+    original = native.read_bytes()
+    code = bytes.fromhex(result["bytes"])
+    opcode = bytes.fromhex("4d 03 d0")
+    assert original.count(code) == 1 and code.count(opcode) == 1
+    mutant = work / "truncated"
+    mutant.write_bytes(original.replace(code, code.replace(opcode, bytes.fromhex("45 03 d0"))))
+    failure = verify(mutant, spec, word_proof, error="H402")
+    example = failure["counterexample"]
+    assert example["expected"] == (example["x"] + example["y"]) & maximum
+    assert example["actual"] == example["expected"] & 0xFFFFFFFF
+    assert example["expected"] > 0xFFFFFFFF
+    spec = words / "wide64.spec"
+    code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
+    wide = (2**32).to_bytes(8, "little")
+    assert code.count(wide) == 1 and original.count(code) == 1
+    mutant.write_bytes(original.replace(code, code.replace(wide, bytes(8))))
+    failure = verify(mutant, spec, word_proof, error="H402")
+    assert failure["counterexample"] == {"x": 0, "y": 0, "expected": 2**32, "actual": 0}
+    print("PASS  Hull symbolic u16/u32/u64 proofs on both backends, 17 functions and wide counterexamples")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_pairs(work)
+    exercise_words(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")
