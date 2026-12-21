@@ -22,10 +22,11 @@ synth_lit_int :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     unify_ptr := &(*db).unify
     types_ptr := &(*db).types
 
-    slot := (unify_ptr).new_slot(id)
-    (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_untyped_int())
+    slot := unify_ptr.new_slot(id)
+    value := tbl.int_value(id)
+    unify_ptr.bind_type(types_ptr, slot, type_defs.literal_type(value))
     db.set_is_const(id, true)
-    db.set_const_val(id, tbl.lhs(id) as u64)
+    db.set_const_val(id, value)
 }
 
 synth_lit_float :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
@@ -499,8 +500,8 @@ synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
         hir.hir_none()
         hir.hir_none()
     )
-    line := tbl.push(hir.hir_kind.lit_int, pos.line, hir.hir_none(), hir.hir_none())
-    column := tbl.push(hir.hir_kind.lit_int, pos.col, hir.hir_none(), hir.hir_none())
+    line := tbl.push_int(pos.line as u64)
+    column := tbl.push_int(pos.col as u64)
     synth_lit_str(eng, file)
     u32_ty := db.types.alloc_uint(32)
     db.bind_type(db.ensure_slot(line), u32_ty)
@@ -804,6 +805,10 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     len_val := eval_const(db, len_node)
     if len_val == 0 {
         db.type_error(len_node, "array length must be a constant integer > 0")
+        ret type_defs.ty_id_error()
+    }
+    if len_val >> 32 != 0 {
+        db.type_error(len_node, "array length exceeds 32 bits")
         ret type_defs.ty_id_error()
     }
     arr_ty := types_ptr.alloc_array(elem_ty, len_val as u32)

@@ -1,5 +1,5 @@
 SymbolId :: @import("compiler/nexus/id").SymbolId
-parse_u32 :: @import("std/string").parse_u32
+parse_integer :: @import("std/io/parse").parse_integer
 
 hir :: @import("compiler/hir")
 span_merge :: @import("compiler/nexus/nexus").span_merge
@@ -757,8 +757,12 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     sp_rhs := parse_common.span_of_hir(p, rhs)
 
     if p.hir.kind(rhs) == k.lit_int {
-        idx := p.hir.lhs(rhs)
-        f_name_id := p.db.tuple_field_name(idx)
+        idx := p.hir.int_value(rhs)
+        if idx >> 32 != 0 {
+            p.error_at("tuple index exceeds 32 bits", sp_rhs)
+            ret hir.hir_none()
+        }
+        f_name_id := p.db.tuple_field_name(idx as u32)
         rhs = p.hir.push(k.ident, f_name_id, hir.hir_none(), hir.hir_none())
         parse_common.set_span(p, rhs, sp_rhs)
     } else if p.hir.kind(rhs) == k.lit_float {
@@ -774,14 +778,14 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         }
         part1 := text.sub(0, dot_pos)
         part2 := text.sub(dot_pos + 1, text.len - dot_pos - 1)
-        p1 := parse_u32(part1)
-        p2 := parse_u32(part2)
-        if p1.is_none() or p2.is_none() {
+        p1 := parse_integer(u32, u64, part1)
+        p2 := parse_integer(u32, u64, part2)
+        if p1.is_error() or p2.is_error() {
             p.error_at("member name must be an identifier", sp_rhs)
             ret hir.hir_none()
         }
-        idx1 := p1.unwrap()
-        idx2 := p2.unwrap()
+        idx1 := p1.unwrap_or(0)
+        idx2 := p2.unwrap_or(0)
         f1_id := p.db.tuple_field_name(idx1)
         f1 := p.hir.push(k.ident, f1_id, hir.hir_none(), hir.hir_none())
         parse_common.set_span(p, f1, sp_rhs)

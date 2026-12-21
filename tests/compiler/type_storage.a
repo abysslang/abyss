@@ -23,7 +23,11 @@ expect_name :: fn(types &TypeStorage, id u32, expected Str) {
 
 main :: fn() {
     types := TypeStorage.new()
-    expect(types.len() == 8)
+    expect(types.len() == @import("compiler/types").ty_builtin_count())
+    literal_type :: @import("compiler/types").literal_type
+    expect(types.default_int(literal_type(2147483647)) == types.alloc_int(32))
+    expect(types.default_int(literal_type(2147483648)) == types.alloc_int(64))
+    expect(types.default_int(literal_type(0x8000000000000000)) == types.alloc_uint(64))
     expect(types.kind(ty_id_none()) == TyKind.unknown)
     expect(types.kind(ty_id_type()) == TyKind.type_)
     int := types.alloc_int(32)
@@ -83,7 +87,7 @@ main :: fn() {
     expect(types.get_nominal_struct_node(origin) == 71)
     expect(types.get_nominal_struct_node(5) == ty_id_none())
 
-    variants: [4]u32 = .[ 30, 0, 40, 7 ]
+    variants: [4]u32 = .[ 30, types.alloc_const_arg(0), 40, types.alloc_const_arg(7) ]
     enumeration := types.alloc_enum(uint, "Color", 50, Slice(u32).new(&variants[0], 4))
     expect(types.alloc_enum(uint, "Color", 50, Slice(u32).empty()) == enumeration)
     expect(types.enum_has_variant(enumeration, 30))

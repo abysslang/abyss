@@ -29,7 +29,7 @@ eval_const_impl :: fn(db &Nexus, id u32) u64 {
     }
     k := db.hir.kind(id)
     if k == hir.hir_kind.lit_int {
-        val := db.hir.lhs(id) as u64
+        val := db.hir.int_value(id)
         db.set_const_val(id, val)
         ret val
     }
@@ -165,7 +165,7 @@ fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
     kind := table.kind(node)
     left := table.lhs(node)
     right := table.rhs(node)
-    if kind == k.lit_int { ret Maybe(u64).some(left as u64) }
+    if kind == k.lit_int { ret Maybe(u64).some(table.int_value(node)) }
     if kind == k.lit_char { ret Maybe(u64).some(decode_char_lit(db.interner.get(left)) as u64) }
     if kind == k.lit_bool_true { ret Maybe(u64).some(1) }
     if kind == k.lit_bool_false { ret Maybe(u64).some(0) }
@@ -181,15 +181,7 @@ fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
         if db.get_node_type(left) == types.ty_id_type() {
             enum_ty := db.get_const_type(left)
             if enum_ty != types.ty_id_none() and db.types.kind(enum_ty) == types.TyKind.enum_ {
-                variant_name := table.lhs(right)
-                variants := db.types.enum_variants(enum_ty)
-                i: u64 = 0
-                while i < variants.len / 2 {
-                    if variants.ptr[i * 2] == variant_name {
-                        ret Maybe(u64).some(variants.ptr[i * 2 + 1] as u64)
-                    }
-                    i = i + 1
-                }
+                ret db.types.variant_value(enum_ty, table.lhs(right))
             }
         }
     }
@@ -202,7 +194,7 @@ fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
         op := if kind == k.cast { Op.cast } else if kind == k.unary_neg { Op.neg } else {
             Op.invert
         }
-        input := if kind == k.cast and source == types.ty_id_untyped_int() and
+        input := if kind == k.cast and db.types.kind(source) == types.TyKind.untyped_int and
             (table.kind(left) == k.lit_int or table.kind(left) == k.lit_char) {
             Ty.u64_
         } else { storage.scalar(db, source, left) }

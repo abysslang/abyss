@@ -64,8 +64,15 @@ ty_id_never :: fn() u32 {
 ty_id_error :: fn() u32 {
     7
 }
+ty_untyped_i64 :: 8 as u32
+ty_untyped_u64 :: 9 as u32
 ty_builtin_count :: fn() u32 {
-    8
+    10
+}
+
+literal_type :: fn(value u64) u32 {
+    if value <= 2147483647 { ret ty_id_untyped_int() }
+    if value >> 63 == 0 { ty_untyped_i64 } else { ty_untyped_u64 }
 }
 
 TY_HAS_INFER :: 1 as u8
@@ -97,7 +104,14 @@ TypeStorage :: struct {
             result.push_flagged(builtins[i], builtin_flags[i], 0)
             i = i + 1
         }
+        result.push_flagged(TyKind.untyped_int, TY_HAS_UNTYPED, 64)
+        result.push_flagged(TyKind.untyped_int, TY_HAS_UNTYPED, 64)
         result
+    }
+
+    default_int :: fn(self &Self, ty u32) u32 {
+        if ty == ty_untyped_u64 { ret self.alloc_uint(64) }
+        self.alloc_int(if ty == ty_untyped_i64 { 64 } else { 32 })
     }
 
     destroy :: fn(self &Self) {
@@ -441,23 +455,24 @@ TypeStorage :: struct {
         self.items(id, 4, self.enum_variant_count(id) as u64 * 2)
     }
 
-    variant_value :: fn(self &Self, id, name u32) &u32 {
+    variant_value :: fn(self &Self, id, name u32) Maybe(u64) {
         variants := self.enum_variants(id)
         i: u64 = 0
         while i < variants.len {
-            if variants.ptr[i] == name { ret &variants.ptr[i + 1] }
+            if variants.ptr[i] == name {
+                ret Maybe(u64).some(self.const_arg_value(variants.ptr[i + 1]))
+            }
             i += 2
         }
-        null()
+        Maybe(u64).none()
     }
 
     enum_has_variant :: fn(self &Self, id, name u32) bool {
-        self.variant_value(id, name) != null()
+        self.variant_value(id, name).is_some()
     }
 
-    enum_variant_val :: fn(self &Self, id, name u32) u32 {
-        value := self.variant_value(id, name)
-        if value == null() { 0 as u32 } else { *value }
+    enum_variant_val :: fn(self &Self, id, name u32) u64 {
+        self.variant_value(id, name).unwrap_or(0)
     }
 
     field_type :: fn(self &Self, id, name u32) u32 {

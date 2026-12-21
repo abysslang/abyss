@@ -892,7 +892,7 @@ emit_binary :: fn(ctx &Context, node, left u32, op Op, lhs, rhs Val) Val {
     rhs_ty := ctx.out.value_type(rhs)
     if ty != rhs_ty and
         (
-            db.get_node_type(left) == types.ty_id_untyped_int() or
+            db.types.kind(db.get_node_type(left)) == Kind.untyped_int or
                 db.get_node_type(left) == types.ty_id_untyped_float()
         ) {
         lhs = ctx.out.cast(rhs_ty, lhs)
@@ -1467,7 +1467,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.constant(Ty.i1, (kind == k.lit_bool_true) as u64)
         }
         .lit_int, .lit_char {
-            value := if kind == k.lit_int { left as u64 } else { db.get_const_val(node) }
+            value := if kind == k.lit_int { table.int_value(node) } else { db.get_const_val(node) }
             target := storage.scalar(db, ty, node)
             if target == Ty.f32_ or target == Ty.f64_ { ret number(ctx, target, value as f64) }
             ret ctx.out.constant(target, value)
@@ -1580,12 +1580,12 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.read(ty, node, address, dest)
         }
         .cast {
-            if table.kind(left) == k.lit_int and table.lhs(left) > 2147483647 {
+            if table.kind(left) == k.lit_int and table.int_value(left) > 2147483647 {
                 target := storage.scalar(db, ty, node)
                 if target == Ty.f32_ or target == Ty.f64_ {
-                    ret number(ctx, target, table.lhs(left) as f64)
+                    ret number(ctx, target, table.int_value(left) as f64)
                 }
-                ret ctx.out.constant(target, table.lhs(left) as u64)
+                ret ctx.out.constant(target, table.int_value(left))
             }
             source := db.get_node_type(left)
             if db.types.kind(source) == Kind.union_ and source != ty {
