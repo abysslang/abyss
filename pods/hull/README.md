@@ -2,6 +2,8 @@
 
 Hull checks proofs in a small higher-order logic. The language can express typed lambda terms, equality, functions that construct proofs and named theorems. All derivations go through the [HOL Light kernel port](hull.a). This stage has no machine model, binary decoder or Abyss program verifier.
 
+Start with [Proving with Hull](../../docs/04-reference/09-hull.md) for a worked derivation. The [`$abyss-hull` skill](../../.agents/skills/abyss-hull/SKILL.md) gives agents a rule selection and repair workflow.
+
 ## Quick start
 
 From the repository root, run
@@ -71,13 +73,37 @@ Whitespace separates declarations. Names start with an ASCII letter or underscor
 | `inst(p, x, t)` | Replace a variable with a term of the same type. |
 | `inst_type(p, A, T)` | Replace a type variable. `typeof(t)` gives a term's type. |
 
-## Agent workflow
+## Verification and diagnostics
 
-1. Read the obligations with `hull goals SPEC --json`. This command only lists goals.
+| Command | Input | Meaning of success |
+| --- | --- | --- |
+| `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
+| `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
+| `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
+
+The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Hull has no imports or shared proof library.
+
+### Agent workflow
+
+1. Read the obligations with `hull goals SPEC --json`. Record the names and targets. Keep the original file fixed. The rendered targets include type annotations for display.
 2. Run `hull verify SPEC PROOF --json` and repair the first diagnostic. A `?` placeholder always fails with `H400` and displays the goal. The checker may suggest a matching earlier theorem, reflexivity or beta reduction.
-3. Accept only a successful `verify` process on the intended specification. Check exit status zero, `mode == "verify"` and `ok == true`. Treat missing output, timeouts and crashes as failures.
+3. Accept only a successful `verify` process on the intended specification. Check exit status zero, `mode == "verify"` and `ok == true`. Match the returned goals against the original list and require `proved == true` for every entry. Treat missing output, timeouts and crashes as failures.
+
+Hull stops at the first error. Read `file` first because verification can fail while reading either input. For failures inside proof functions, follow `trace` from the innermost call outwards.
+
+| Code | What to inspect |
+| --- | --- |
+| `H302` | Compare `expected` and `actual` at the failing rule. For `trans`, align the two middle terms. |
+| `H400` | Use `target` and `hint` to replace the hole and rerun the checker. |
+| `H401` | The first outstanding hypothesis appears in `actual`. Derive it independently or discharge it. |
+| `H402` | Compare the conclusion to the target, including the direction of equality and all free names. |
+| `H406` | Supply the missing proof named in `goal`. |
 
 JSON diagnostics include a stable code, file, one-based line and byte column, zero-based byte offset, byte length, source line, goal, target, expected and actual values, hint and closure call trace. Human diagnostics go to standard error. JSON uses standard output. Exit status 1 reports a rejected input and 2 reports a command or file error.
+
+## Limits and scope
+
+A declaration such as `run: Byte -> Byte` introduces a variable of function type. It specifies no byte width, machine instructions or memory behaviour. Proving `run(x) = run(x)` would establish reflexivity for an arbitrary function. A claim about a binary needs a formal machine model and a checked link between that model and the particular executable.
 
 Files are limited to 64 KiB, identifiers to 64 bytes and syntax nesting to 64 levels. Evaluation also limits depth and charges a shared budget of 100,000 visits for expressions, terms and types. Use OS time and memory limits for hostile workloads. The kernel port, the binding between input and target, and the executable itself have not been formally verified.
 

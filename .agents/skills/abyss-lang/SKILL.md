@@ -271,6 +271,8 @@ arena.destroy()
 
 ## 3. Development & Verification Workflows
 
+For `.hull` proofs, fixed goals and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Hull checks logical statements in a separate process. An Abyss compiler test and a Hull proof establish different claims.
+
 The repository provides the `./abyss` driver script:
 
 Command | Purpose

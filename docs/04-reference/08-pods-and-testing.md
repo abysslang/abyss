@@ -259,4 +259,4 @@ main :: fn() {
 
 ---
 
-[Previous: Language Intrinsics](07-language-intrinsics.md) | [Back to Table of Contents →](../README.md)
+[Previous: Language Intrinsics](07-language-intrinsics.md) | [Next: Proving with Hull →](09-hull.md)
