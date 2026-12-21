@@ -181,7 +181,13 @@ def exercise_words(work):
             width = int(name[-2:])
             assert report["method"] == "bdd" and report["width"] == width
             assert report["input_bits"] == 2 * width and report["inputs"] == 2**(2 * width)
-            assert 0 <= report["steps"] <= 32768 and report["nodes"] >= width * 2
+            assert 0 <= report["steps"] <= 32768
+            if name == "wide64":
+                assert report["nodes"] == 0, report
+            elif name == "high64":
+                assert 0 < report["nodes"] < width * 2, report
+            else:
+                assert report["nodes"] >= width * 2, report
             assert "counterexample" not in report
 
     spec = work / "wrong.spec"

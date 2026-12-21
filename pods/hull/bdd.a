@@ -206,8 +206,9 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
     k := r.k
     n := g.width
     d := Diagram.new(a, r, n)
-    raw := AList(Term).new(a)
-    results := AList(Result).new(a)
+    count_gates := g.gates.len + c.first_gate as u64
+    raw := AList(Term).with_cap(a, count_gates)
+    results := AList(Result).with_cap(a, count_gates)
     used := a.alloc(g.gates.len + c.first_gate as u64)
     for i in (g.gates.len + c.first_gate as u64) { used[i] = 0 }
     for i in n {
@@ -228,7 +229,7 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
     results.push(.{ root: 1, proof: k.REFL(r.yes) })
     for operand in 2 {
         for i in 64 {
-            if i as u32 >= n {
+            if i as u32 >= n or used[2 + 64 * operand + i] == 0 {
                 raw.push(.invalid)
                 results.push(failed)
                 cont
@@ -244,8 +245,12 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
         t := gate.test as u64
         l := gate.yes as u64
         b := gate.no as u64
+        if used[i + c.first_gate as u64] == 0 {
+            raw.push(.invalid)
+            results.push(failed)
+            cont
+        }
         raw.push(r.pick(raw.get(t), raw.get(l), raw.get(b)))
-        if used[i + c.first_gate as u64] == 0 { results.push(failed), cont }
         v := results.get(t)
         x := results.get(l)
         y := results.get(b)
