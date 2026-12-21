@@ -164,6 +164,40 @@ word_ops = {
 }
 
 
+def exercise_contracts(work, *images):
+    specs = examples.parent / "contracts"
+    spec = work / "add64.spec"
+    for image in images:
+        for path in sorted(specs.glob("*.spec")):
+            reply = verify(image, path, word_proof)
+            sample = reply["admitted"]
+            x, y = sample["x"], sample["y"]
+            assert (y < x if path.stem == "sub16" else x + y <= maximum)
+        spec.write_text("pair u64 add64 requires and(eq(x,full),eq(y,one)) ensures eq(result,zero)")
+        assert verify(image, spec, word_proof)["admitted"] == {"x": maximum, "y": 1}
+        spec.write_text("pair u64 add64 requires eq(x,full) ensures eq(result,x)")
+        witness = verify(image, spec, word_proof, "H402")["counterexample"]
+        assert witness == {"x": maximum, "y": 1, "expected": 1, "actual": 0, "result": 0}
+        spec.write_text("pair u64 add64 requires eq(x,full) = x")
+        witness = verify(image, spec, word_proof, "H402")["counterexample"]
+        assert witness == {"x": maximum, "y": 1, "expected": maximum, "actual": 0}
+
+    for clause, code in [
+        ("requires lt(x,x) = x", "H505"),
+        ("requires and(lt(x,y),lt(y,x)) ensures eq(result,x)", "H505"),
+        ("requires zero ensures eq(result,zero)", "H505"),
+        ("requires x = x", "H501"),
+        ("requires eq(result,x) = x", "H501"),
+        ("ensures add(result,x)", "H501"),
+        ("ensures eq(x,x)", "H501"),
+        ("= result", "H501"),
+        ("ensures eq(result,x) requires zero", "H501"),
+    ]:
+        spec.write_text("pair u64 add64 " + clause)
+        verify(images[0], spec, word_proof, code)
+    print("PASS  Hull guarded word contracts, nonempty domains and replayed failures")
+
+
 def exercise_words(work):
     assert set(word_ops) == {spec.stem for spec in words.glob("*.spec")}
     expected = []
@@ -190,6 +224,7 @@ def exercise_words(work):
                 assert report["nodes"] >= width * 2, report
             assert "counterexample" not in report
 
+    exercise_contracts(work, native, hosted)
     spec = work / "wrong.spec"
     for text, witness in [
         ("pair u64 high64 = 0", (2**63, 0, 0, 1)),

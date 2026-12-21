@@ -16,7 +16,9 @@ Image :: struct {
     address                    u64
     bytes, contract            Str
     width, gates, steps, nodes u32
-    example                    bdd.Witness
+    example, sample            bdd.Witness
+    returned                   u64
+    post                       bool
     empty :: fn() Self {
         .{
             symbol: ""
@@ -28,6 +30,9 @@ Image :: struct {
             steps: 0
             nodes: 0
             example: bdd.empty
+            sample: bdd.empty
+            returned: 0
+            post: false
         }
     }
 }
@@ -39,7 +44,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     if not two { p.need("byte") }
     name := p.name()
     width: u32 = 8
-    if two and not p.tok.eq("=") {
+    if two and not p.tok.eq("=") and not p.tok.eq("requires") and not p.tok.eq("ensures") {
         width = match name {
             "u8" { 8 as u32 }
             "u16" { 16 as u32 }
@@ -57,7 +62,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         }
         name = p.name()
     }
-    p.need("=")
+    if not two { p.need("=") }
     if s.e.failed() { ret false }
     bits := b.Bits.new(s.g.k)
     labels := AList((Term, Str)).new(s.a)
@@ -67,10 +72,10 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(.(bits.input[i], fmt(s.a, "x{}", .(i)).as_str()))
         labels.push(.(bits.inverse[i], fmt(s.a, "n{}", .(i)).as_str()))
     }
-    expr: &pair.Expr = null()
+    spec: pair.Contract
     target := Term.invalid
     if two {
-        expr = pair.Expr.parse(p, 0, width)
+        spec = pair.Contract.parse(p, width)
         if s.e.failed() { ret false }
     } else {
         expected: b.Word
@@ -114,8 +119,8 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     circuit := c.Circuit.{ gates: .new(s.a), width }
     decoder := x86.Decoder.new(f.code, &circuit)
     result := decoder.decode(two)
-    expected := c.constant(0)
-    if two { expected = expr.build(&circuit) }
+    claim: c.Claim
+    if two and result.is_some() { claim = spec.claim(&circuit, result.unwrap()) }
     if circuit.gates.len > c.limit {
         s.e.fail(name, "H010", "Circuit exceeds 8192 gates", "Use a smaller function or contract.")
         ret false
@@ -131,7 +136,16 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     }
     if two {
         r := rules.new(&s.g)
-        cert := bdd.verify(s.a, r, &circuit, result.unwrap(), expected)
+        cert := bdd.verify(s.a, r, &circuit, claim)
+        if cert.vacuous {
+            s.e.fail(
+                name
+                "H505"
+                "Unsatisfiable precondition"
+                "Check requires. No input meets all its constraints."
+            )
+            ret false
+        }
         if cert.goal == .invalid {
             s.e.fail(
                 name
@@ -145,9 +159,15 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         image.steps = cert.steps
         image.nodes = cert.nodes
         image.example = cert.example
+        image.sample = cert.sample
+        image.sample.found = spec.pre != null()
+        image.post = spec.post
         image.gates = circuit.gates.len as u32
         if not cert.example.found and
-            (not s.g.k.is_thm(cert.theorem) or s.g.k.concl(cert.theorem) != cert.goal) {
+            (
+                not s.g.k.is_thm(cert.theorem) or s.g.k.concl(cert.theorem) != cert.goal or
+                    s.g.k.hyp(cert.theorem).len != 0
+            ) {
             s.e.fail(
                 name
                 "H504"
@@ -159,15 +179,24 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         s.env = s.bind(s.env, "machine", logic.Conversion.{ theorem: cert.theorem, applied: false })
         s.env = s.bind(s.env, "bdd", "normalize")
         w := cert.example
-        if w.found and
-            (
-                w.actual == w.expected or
-                    w.expected != expr.eval(w.x, w.y, ~(0 as u64) >> (64 - width) as u64)
-            ) {
+        mask := ~(0 as u64) >> (64 - width) as u64
+        valid := spec.admits(cert.sample.x, cert.sample.y, mask)
+        if w.found {
+            values := bdd.trace(s.a, &circuit, w.x, w.y)
+            image.returned = bdd.value(values, result.unwrap(), width)
+            body := spec.body.eval(w.x, w.y, mask, image.returned)
+            valid = valid and spec.admits(w.x, w.y, mask) and w.actual != w.expected
+            if spec.post {
+                valid = valid and w.actual == body and w.expected == 1
+            } else {
+                valid = valid and w.expected == body and w.actual == image.returned
+            }
+        }
+        if not valid {
             s.e.fail(
                 name
                 "H504"
-                "Counterexample replay failed"
+                "Contract witness replay failed"
                 "Reject this result and report the binary and contract."
             )
             ret false
@@ -175,7 +204,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(
             .(
                 cert.goal
-                fmt(s.a, "selector laws => machine = {}(x,y) [u{}]", .(name, width)).as_str()
+                fmt(s.a, "selector laws => {} satisfies contract [u{}]", .(name, width)).as_str()
             )
         )
         s.goals.push(.{ name: "result", target: cert.goal, proved: false })

@@ -5,6 +5,7 @@ Word :: c.Word
 Op :: enum {
     x
     y
+    result
     literal
     add
     sub
@@ -26,7 +27,7 @@ Expr :: struct {
     value   u64
     a, b, d &Expr
 
-    parse :: fn(p &syn.Parser, depth, width u32) &Self {
+    parse :: fn(p &syn.Parser, depth, width u32, post bool) &Self {
         if p.error.failed() { ret null() }
         at := p.tok
         if depth >= 12 {
@@ -66,6 +67,19 @@ Expr :: struct {
         op := match name {
             "x" { Op.x }
             "y" { Op.y }
+            "result" {
+                if not post {
+                    p.error.fail(
+                        at
+                        "H501"
+                        "Result is unavailable here"
+                        "Use result only in ensures."
+                    )
+                    ret null()
+                }
+                node.op = .result
+                ret node
+            }
             "zero" { ret node }
             "one" { node.value = 1, ret node }
             "full" { node.value = mask, ret node }
@@ -95,32 +109,60 @@ Expr :: struct {
         node.op = op
         if op != .x and op != .y {
             p.need("(")
-            node.a = Self.parse(p, depth + 1, width)
+            node.a = Self.parse(p, depth + 1, width, post)
             p.need(",")
-            node.b = Self.parse(p, depth + 1, width)
+            node.b = Self.parse(p, depth + 1, width, post)
             if op == .select {
                 p.need(",")
-                node.d = Self.parse(p, depth + 1, width)
+                node.d = Self.parse(p, depth + 1, width, post)
             }
             p.need(")")
         }
         node
     }
-    build :: fn(self &Self, g &c.Circuit) Word {
+    observes :: fn(self &Self) bool {
+        self.op == .result or (self.a != null() and self.a.observes()) or
+            (self.b != null() and self.b.observes()) or
+            (self.d != null() and self.d.observes())
+    }
+    predicate :: fn(self &Self) bool {
+        match self.op {
+            .carry, .borrow, .overflow, .sub_overflow, .eq, .lt, .slt { true }
+            .and_, .or_, .xor_ { self.a.predicate() and self.b.predicate() }
+            .select { self.b.predicate() and self.d.predicate() }
+            .literal { self.value <= 1 }
+            else { false }
+        }
+    }
+    condition :: fn(p &syn.Parser, width u32, post bool) &Self {
+        at := p.tok
+        e := Self.parse(p, 0, width, post)
+        if not p.error.failed() and not e.predicate() {
+            p.error.fail(
+                at
+                "H501"
+                "Expected a predicate"
+                "Use eq, lt, slt, a flag or a combination of predicates."
+            )
+        }
+        e
+    }
+    build :: fn(self &Self, g &c.Circuit, output &Word) Word {
         n := g.width
         match self.op {
+            .result { ret *output }
             .x { ret c.input(2, n) }
             .y { ret c.input(66, n) }
             .literal { ret c.constant(self.value) }
             else {}
         }
-        a := self.a.build(g)
-        b := self.b.build(g)
+        a := self.a.build(g, output)
+        b := self.b.build(g, output)
         out := c.constant(0)
         flag: u32 = 0
         if self.op == .select {
             for i in n { flag = g.mux(a[i], 1, flag) }
-            ret g.choose(flag, b, self.d.build(g), n)
+            ret g.choose(flag, b, self.d.build(g, output), n)
         }
         sub := self.op == .sub or self.op == .borrow or self.op == .sub_overflow
         for i in n {
@@ -158,15 +200,16 @@ Expr :: struct {
         }
     }
 
-    eval :: fn(self &Self, x, y, mask u64) u64 {
+    eval :: fn(self &Self, x, y, mask, output u64) u64 {
         match self.op {
+            .result { ret output }
             .x { ret x }
             .y { ret y }
             .literal { ret self.value }
             else {}
         }
-        l := self.a.eval(x, y, mask)
-        r := self.b.eval(x, y, mask)
+        l := self.a.eval(x, y, mask, output)
+        r := self.b.eval(x, y, mask, output)
         sign := (mask >> 1) + 1
         match self.op {
             .add { (l + r) & mask }
@@ -184,8 +227,48 @@ Expr :: struct {
             .and_ { l & r }
             .or_ { l | r }
             .xor_ { l ^ r }
-            .select { if l != 0 r else self.d.eval(x, y, mask) }
+            .select { if l != 0 r else self.d.eval(x, y, mask, output) }
             else { #fall, ret 0 }
         }
+    }
+}
+
+Contract :: struct {
+    pre, body &Expr
+    post      bool
+
+    parse :: fn(p &syn.Parser, width u32) Self {
+        pre: &Expr = null()
+        if p.eat("requires") { pre = Expr.condition(p, width, false) }
+        post := p.eat("ensures")
+        if not post { p.need("=") }
+        body := if post Expr.condition(p, width, true) else Expr.parse(p, 0, width, false)
+        if post and not p.error.failed() and not body.observes() {
+            p.error.fail(
+                p.tok
+                "H501"
+                "Postcondition ignores the function"
+                "Mention result in ensures."
+            )
+        }
+        .{ pre, body, post }
+    }
+    claim :: fn(self &Self, g &c.Circuit, output Word) c.Claim {
+        guard: u32 = 1
+        if self.pre != null() { guard = self.pre.build(g, &output)[0] }
+        expected := self.body.build(g, &output)
+        if self.post {
+            flag := c.constant(0)
+            flag[0] = g.mux(guard, expected[0], 1)
+            ret .{ guard, left: flag, right: c.constant(1), lanes: 1 }
+        }
+        if self.pre != null() {
+            output = g.choose(guard, output, c.constant(0), g.width)
+            expected = g.choose(guard, expected, c.constant(0), g.width)
+        }
+        .{ guard, left: output, right: expected, lanes: g.width }
+    }
+    admits :: fn(self &Self, x, y, mask u64) bool {
+        self.pre == null() or self.pre.eval(x, y, mask, 0) == 1
     }
 }

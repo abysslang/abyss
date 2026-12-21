@@ -169,10 +169,11 @@ Witness :: struct {
 }
 empty :: Witness.{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
 Certificate :: struct {
-    goal         Term
-    theorem      Thm
-    example      Witness
-    nodes, steps u32
+    goal            Term
+    theorem         Thm
+    example, sample Witness
+    vacuous         bool
+    nodes, steps    u32
 }
 
 value :: fn(bits &u8, out c.Word, n u32) u64 {
@@ -181,7 +182,7 @@ value :: fn(bits &u8, out c.Word, n u32) u64 {
     v
 }
 
-evaluate :: fn(a &Arena, g &c.Circuit, left, right c.Word, x, y u64) Witness {
+trace :: fn(a &Arena, g &c.Circuit, x, y u64) &u8 {
     values := a.alloc(g.gates.len + c.first_gate as u64)
     values[0] = 0
     values[1] = 1
@@ -193,16 +194,12 @@ evaluate :: fn(a &Arena, g &c.Circuit, left, right c.Word, x, y u64) Witness {
         values[c.first_gate as u64 + i] = if values[gate.test] !=
             0 values[gate.yes] else values[gate.no]
     }
-    .{
-        found: true
-        x
-        y
-        actual: value(values, left, g.width)
-        expected: value(values, right, g.width)
-    }
+    values
 }
 
-verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate {
+verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
+    left := claim.left
+    right := claim.right
     k := r.k
     n := g.width
     d := Diagram.new(a, r, n)
@@ -211,7 +208,8 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
     results := AList(Result).with_cap(a, count_gates)
     used := a.alloc(g.gates.len + c.first_gate as u64)
     for i in (g.gates.len + c.first_gate as u64) { used[i] = 0 }
-    for i in n {
+    used[claim.guard] = 1
+    for i in claim.lanes {
         used[left[i]] = 1
         used[right[i]] = 1
     }
@@ -240,7 +238,15 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
             results.push(d.input(level))
         }
     }
-    cert := Certificate.{ goal: .invalid, theorem: .invalid, example: empty, nodes: 0, steps: 0 }
+    cert := Certificate.{
+        goal: .invalid
+        theorem: .invalid
+        example: empty
+        sample: empty
+        vacuous: false
+        nodes: 0
+        steps: 0
+    }
     for i, gate in count(), g.gates {
         t := gate.test as u64
         l := gate.yes as u64
@@ -260,6 +266,13 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
         if not k.is_thm(p) { ret cert }
         results.push(.{ root: reduced.root, proof: p })
     }
+    if claim.guard != 1 {
+        root := results.get(claim.guard as u64).root
+        if root == 0 { cert.vacuous = true, ret cert }
+        .(x, y) := d.witness(root, 0, n)
+        if trace(a, g, x, y)[claim.guard] != 1 { ret cert }
+        cert.sample = .{ found: true, x, y, expected: 1, actual: 1 }
+    }
     cert.nodes = d.nodes.len as u32 - 2
     cert.steps = d.computed.len as u32
     ty := k.bool_ty()
@@ -267,7 +280,7 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
     l := k.mk_var("end", ty)
     b := l
     proof := k.REFL(l)
-    for i in n {
+    for i in claim.lanes {
         x := left[i] as u64
         y := right[i] as u64
         l = k.mk_comb(k.mk_comb(cons, raw.get(x)), l)
@@ -277,7 +290,15 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate
         if u.root != v.root {
             if not cert.example.found {
                 .(wx, wy) := d.witness(u.root, v.root, n)
-                cert.example = evaluate(a, g, left, right, wx, wy)
+                values := trace(a, g, wx, wy)
+                if values[claim.guard] != 1 { ret cert }
+                cert.example = .{
+                    found: true
+                    x: wx
+                    y: wy
+                    actual: value(values, left, claim.lanes)
+                    expected: value(values, right, claim.lanes)
+                }
             }
         } else {
             bit := k.TRANS(u.proof, sh.sym(k, v.proof))

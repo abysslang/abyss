@@ -23,6 +23,7 @@ Local       theorem name : proposition by proof
 Separate    goal name : proposition     prove name by proof
 Binary      byte symbol = x7 x6 x5 x4 x3 x2 x1 x0     prove result by normalize(machine)
 Pair        pair u64 name = select(carry(x,y),full,add(x,y))    prove result by bdd(machine)
+Contract    pair u64 add64 requires eq(carry(x,y),zero) ensures eq(result,add(x,y))
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -89,6 +90,11 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                     `,"width":{},"input_bits":{},"gates":{},"steps":{},"nodes":{}`
                     .(image.width, 2 * image.width, image.gates, image.steps, image.nodes)
                 )
+                if image.sample.found {
+                    out.push_str(`,"admitted":{`)
+                    format(&out, `"x":{},"y":{}`, .(image.sample.x, image.sample.y))
+                    out.push_str("}")
+                }
                 w := image.example
                 if w.found {
                     out.push_str(`,"counterexample":{`)
@@ -97,6 +103,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                         `"x":{},"y":{},"expected":{},"actual":{}`
                         .(w.x, w.y, w.expected, w.actual)
                     )
+                    if image.post { format(&out, `,"result":{}`, .(image.returned)) }
                     out.push_str("}")
                 }
             }
@@ -125,6 +132,13 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         e.expected = formatting.fmt(s.a, "{}", .(w.expected)).as_str()
         e.actual = formatting.fmt(s.a, "{}", .(w.actual)).as_str()
         e.hint = "Reproduce this input on the linked function. Keep the independent contract fixed."
+        if image.post {
+            e.message = formatting.fmt(
+                s.a
+                "Postcondition failed for {}({}, {}) returning {}"
+                .(image.symbol, w.x, w.y, image.returned)
+            ).as_str()
+        }
     }
     if e.failed() {
         loc := locate(s.a, s.p.src, e.at)
