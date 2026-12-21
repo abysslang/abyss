@@ -272,7 +272,7 @@ arena.destroy()
 
 ## 3. Development & Verification Workflows
 
-For `.hull` proofs, linked x86-64 function verification and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Export a named `extern fn` with a body. Link the final Linux executable without PIE and retain its symbol table. Use `byte` for a single `u8` or `pair u64 add64 = add(x, y)` for a two-argument `u64` sum. Pair contracts support matching input and output widths of 8, 16, 32 or 64 bits. Keep the [contracts and symbolic proof](../../../pods/hull/examples/words/) outside the Abyss source. Verify high bits with an independent reference, especially when constructing values above 2^32 − 1.
+For `.hull` proofs, linked x86-64 function verification and Hull diagnostics, use [`$abyss-hull`](../abyss-hull/SKILL.md). Export a named `extern fn` with a body. Link the final Linux executable without PIE and retain its symbol table. Use `byte` for a single `u8` or `pair u64 add64 = add(x, y)` for a two-argument `u64` sum. Pair contracts support matching input and output widths of 8, 16, 32 or 64 bits. Keep the [contracts and symbolic proof](../../../pods/hull/examples/words/) outside the Abyss source. Use `requires` and `ensures` for guarded properties and `read` for [one indexed byte read](../../../pods/hull/examples/reads/). Keep the caller’s region and lifetime assumptions explicit. Verify high bits with an independent reference.
 
 The repository provides the `./abyss` driver script:
 

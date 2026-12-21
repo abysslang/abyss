@@ -199,11 +199,60 @@ Here `add` wraps modulo 2^64. Check `width: 64`, `input_bits: 128` and `method: 
 
 The [word examples](../../pods/hull/examples/words/) cover `u16`, `u32` and `u64`. Decimal constants must fit the selected width. The kernel proves equality under three explicit [selector laws](../../pods/hull/README.md#trust-boundary). Extraction, decoding, ABI selection and translation into logic still need independent validation.
 
+### Restrict a claim to valid inputs
+
+For the same `sum` executable, save a second specification as `monotone.spec`.
+
+```text
+pair u64 add64
+requires eq(carry(x, y), zero)
+ensures eq(lt(result, x), zero)
+```
+
+```sh
+hull binary sum monotone.spec sum.hull --json
+```
+
+This proves that the result is at least `x` whenever the sum fits. The `admitted` field gives a checked example satisfying `requires`. Contradictory inputs such as `lt(x,x)` fail with `H505`. To specify a precise output, use `requires` followed by `= expression` instead of `ensures`.
+
+### Prove a byte read stays in bounds
+
+Save this program as `reads.a`.
+
+```abyss
+read_next :: extern fn(p &u8, index u64) u8 { p[index + 1] }
+
+main :: fn() {
+    bytes: [2]u8 = .[41, 42]
+    print(read_next(&bytes[0], 0))
+}
+```
+
+Save the following independent contract as `read_next.spec`. The caller supplies two initialized readable bytes at `p` in a valid region that does not wrap around the address space.
+
+```text
+read read_next length 2
+requires lt(x, 1)
+ensures and(eq(offset, add(x, 1)), eq(result, byte))
+```
+
+Reuse `sum.hull` from the previous example.
+
+```sh
+abyssc b --emit-obj --hosted -O2 reads.a reads.o
+gcc -no-pie reads.o -o reads -lm -pthread
+hull binary reads read_next.spec sum.hull --json
+```
+
+`x` is the index. Hull tracks the pointer and reconstructs the load address from the linked instructions. Every `read` contract requires the unsigned offset to be below the declared length. The postcondition also checks that the function reads the next byte and returns its value for every possible byte.
+
+Try `lt(x, 2)` in a separate test contract. The failing case has `x = 1` and `offset = 2`. Inspect the reported instruction at `address + read.pc`. Never execute an out-of-bounds example. The [five read examples](../../pods/hull/examples/reads/) include a masked index that is safe for every `u64` input. See the [read model](../../pods/hull/README.md#bounds-for-one-byte-read) for the limits of this result.
+
 ## What verification establishes
 
 Hull evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte` or `pair` contract to the selected function in a linked ELF file.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair` or `read` contract to the selected function in a linked ELF file.
 
 See the [Hull reference](../../pods/hull/README.md#rules) for the full rule list, file limits and diagnostic fields.
 

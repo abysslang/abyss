@@ -5,7 +5,8 @@ description: >-
   Use for reusable proof functions, Hull JSON diagnostics, check, goals,
   verify and symbolic BDD verification of linked x86-64 functions against
   independent .spec contracts, including u8/u16/u32/u64 arithmetic,
-  conditional branches, overflow and counterexamples for two inputs.
+  branches, overflow, preconditions, postconditions, counterexamples and
+  memory safety for one indexed byte read from a caller-supplied buffer.
 ---
 
 # Proving goals with Hull
@@ -21,14 +22,37 @@ description: >-
 
 1. Pin the checker, independent `.spec` and final linked ELF. Require a global symbol in a Linux x86-64 non-PIE executable with a static symbol table. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
 2. Choose the [contract](../../../pods/hull/README.md#symbolic-word-contracts) independently. `byte flags = one zero x5 n4 x3 n2 x1 n0` lists bits 7 down to 0. `pair u64 sat64 = select(carry(x,y),full,add(x,y))` specifies 64-bit saturation. Widths are `u8` (default), `u16`, `u32` and `u64`. Decimal constants must fit. Use `carry` and `borrow` for unsigned boundaries, `overflow` and `sub_overflow` for signed ones, `lt` for unsigned comparisons and `slt` for signed comparisons. A predicate returns a full-width 0 or 1. Check upper bits when the implementation returns a boolean.
-3. For `pair` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./hull binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
+3. For `pair` and `read` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./hull binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
 4. For `H501` inspect the contract grammar and numeric range. For `H502` inspect the symbol, ELF type and executable mapping. For `H503` inspect the reported offset for unsupported operations and reads of undefined bits. `H010` means reduction is incomplete. Do not lower the width or weaken the contract to force a pass. For `H504` reject the result and retain all three files and the checker version.
-5. For `H402` with `counterexample`, preserve `x`, `y`, `expected` and `actual` using lossless integer parsing. The actual value comes from the decoded model. Reproduce the input in a trusted test build. Check the ABI, signedness, literal encoding and instruction widths. Keep the requirement fixed. When authorized to repair the implementation, change the code, relink and rerun. Without a witness, check the script first.
+5. For a `pair` failure `H402` with `counterexample`, preserve `x`, `y`, `expected` and `actual` using lossless integer parsing. The actual value comes from the decoded model. Reproduce the input in a trusted test build. Check the ABI, signedness, literal encoding and instruction widths. Keep the requirement fixed. When authorized to repair the implementation, change the code, relink and rerun. Without a witness, check the script first.
 6. Require exit status 0, `ok: true`, `mode: "binary"`, the intended `symbol` and `contract`, and exactly one proved `result`. Reject any counterexample. For `byte` expect `inputs: 256`. For `pair` check `method: "bdd"`, `width: w`, `input_bits: 2w` and `inputs` equal to 2^(2w). Report the artifact, address, bytes and scope. The domain size counts possible inputs. Use `steps` and `nodes` for symbolic work. Recheck after relinking.
 
-The kernel checks the original circuit equality conditional on three [selector laws](../../../pods/hull/README.md#trust-boundary). It checks the BDD transformations using kernel theorems. Extraction, register semantics, translation of the independent contract and construction of the raw goal remain trusted. Restrict conclusions to the selected return bits under the ABI. The caller, loader, compiler and complete program remain outside the result.
+The kernel checks the original circuit equality conditional on three [selector laws](../../../pods/hull/README.md#trust-boundary). It checks the BDD transformations using kernel theorems. Extraction, register semantics, translation of the independent contract and construction of the raw goal remain trusted. Restrict conclusions to the selected return bits and any explicit bounds obligation under the ABI. The caller, loader, compiler and complete program remain outside the result.
 
 Run `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_hull_binary.py) include a contract differing at only one of 2^128 input pairs, a truncated 64-bit instruction, altered branches, malformed files and wrong proofs.
+
+### Guard a property
+
+```text
+pair u64 add64
+requires eq(carry(x, y), zero)
+ensures eq(lt(result, x), zero)
+```
+
+Keep the input domain independently justified. Use an optional `requires` followed by `= expression` for an exact result or `ensures predicate` for a relation. Check [the examples](../../../pods/hull/examples/contracts/). Predicates are comparisons, flags, 0, 1 or combinations of predicates. Inspect `admitted` for one satisfying assignment. The report counts the full input domain before restriction. `H505` means the precondition admits no inputs. Check the word width and intended bounds. A reference to `result` alone cannot guarantee a meaningful property. Review the relation too. A failing postcondition reports the computed word as `counterexample.result` and the predicate as `actual`.
+
+### Verify one indexed byte read
+
+```text
+read read_next length 16
+requires lt(x, 15)
+ensures and(eq(offset, add(x, 1)), eq(result, byte))
+```
+
+1. Inspect [the read model](../../../pods/hull/README.md#bounds-for-one-byte-read) and [fixtures](../../../pods/hull/examples/reads/). Confirm the ABI `fn(p &u8, index u64) u8`. The caller must guarantee a live, initialized, contiguous and readable region starting at `RDI` for the full decimal length without address wrap. This obligation stays with the caller.
+2. Use `x` for `RSI`. Only `ensures` can observe the effective 64-bit `offset` relative to the original base, the arbitrary loaded `byte` and the returned `result` in `AL`. Require the intended address and returned value when functional correctness matters. A `read` always proves `offset < length`, including when `ensures` is absent.
+3. Check `method: "bdd"`, `width: 64`, `input_bits: 72`, `read.length`, `read.size: 1` and the load at `address + read.pc`. One straight-line indexed `MOVZX` byte load is supported. Writes, branches in a read function, untracked pointers and other accesses fail closed.
+4. For `H402` inspect `counterexample.x`, `offset` and `length`. Never execute an out-of-bounds witness. In bounds, compare `byte` and `result`. Report the exact region assumption and the selected instruction. This establishes no guarantee about caller lifetime, stack accesses, races or the complete program.
 
 ## Run the logical proof loop
 

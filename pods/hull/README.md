@@ -151,21 +151,58 @@ bash scripts/link_object.sh tmp/words.o -o tmp/words
 
 For example, `pair distance8 = select(lt(x,y),sub(y,x),sub(x,y))` specifies the absolute difference. Use `hull rules` for a compact list. Expressions allow up to 12 nesting levels including leaves.
 
+### Preconditions and postconditions
+
+```text
+pair u64 add64
+requires eq(carry(x, y), zero)
+ensures eq(lt(result, x), zero)
+```
+
+Under the no-carry precondition the sum cannot be smaller than `x`. An optional `requires` restricts the inputs. Follow it with either `= expression` for an exact value or `ensures predicate` for a relation. Only the latter can refer to `result`. See the [contract examples](examples/contracts/) for both forms.
+
+Predicates include comparisons, flags, 0, 1, bitwise operations on predicates and `select` with predicate branches. A postcondition must mention an observation. Review it for relevance. A tautology such as `eq(result,result)` states no useful functional property.
+
+Hull compares guarded outputs for equality and proves each implication by comparing `ite(guard, predicate, 1)` to 1. It also finds a satisfying assignment for the guard and checks it against both the circuit and numeric contract. `admitted` gives one such input. `H505` rejects an empty input domain. The `inputs` field always counts the unrestricted symbolic domain.
+
+### Bounds for one byte read
+
+```text
+read read_next length 16
+requires lt(x, 15)
+ensures and(eq(offset, add(x, 1)), eq(result, byte))
+```
+
+```sh
+d=pods/hull/examples/reads
+ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/reads.a" tmp/reads.o
+bash scripts/link_object.sh tmp/reads.o -o tmp/reads
+./hull binary tmp/reads "$d/read_next.spec" pods/hull/examples/words/proof.hull --json
+```
+
+Use `read` for an exported `fn(p &u8, index u64) u8`. The caller must supply a live, initialized, readable, contiguous region of the stated positive decimal length starting at `RDI`. Its addresses must be valid without wrapping. `x` is the unsigned 64-bit index in `RSI`. No absolute address enters the proof. Only a full-width register copy preserves the original pointer. The decoder accepts one indexed `MOVZX` byte load with scale 1, 2, 4 or 8 and an optional signed displacement. It rejects branches in this mode, other explicit accesses, untracked bases and unknown offset bits.
+
+The checker always proves `offset < length` for every admitted index. `offset` is the effective displacement from the original base after 64-bit machine arithmetic. That property concerns the final address. Intermediate additions can wrap. The optional `ensures` clause can also compare `offset`, the arbitrary loaded `byte` and `result` (the low byte of `RAX`), all represented as zero-extended words. Use `eq(result,byte)` to require that the function returns the loaded value. Neither `byte` nor `offset` can restrict the precondition. Omitting `ensures` leaves the bounds obligation intact.
+
+The report gives `read.length`, `read.size` and `read.pc`, the instruction offset from the function entry. `input_bits: 72` counts the index and the eight unconstrained bits of the loaded byte. `H402` with `counterexample.offset >= counterexample.length` identifies an out-of-bounds read. Never run this witness on the buffer. A failed in-bounds postcondition additionally reports `byte` and `result`. Hull does not execute the binary.
+
+This proof depends on the pointer and region assumptions, extraction of the effective address and the machine model. It excludes caller validation, allocation lifetime, the implicit stack access at `RET`, concurrent modification and whole-program memory safety.
+
 ### How binary verification works
 
 1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a unique global function in the static symbol table, 1–128 bytes long. The executable section and a single read-only executable load segment must map its address to the same file offset.
-2. The [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, backward jumps, calls and explicit memory operands fail verification. The limits are 96 instruction visits across all paths and 8,192 gates for the function and contract together.
-3. For `pair`, the [contract](pair.a) builds its own circuit for arithmetic and comparison. For example, the decoder subtracts using complemented addition and the contract tracks borrow directly. Hull constructs the HOL goal from the two raw circuits and the chosen output lanes.
-4. The [BDD conversion](bdd.a) reduces each reachable selector using the variable order `x(w−1), y(w−1), …, x0, y0`. It shares equal branches and caches each distinct selector application together with its theorem. It stops after 32,768 distinct operations. Some circuits require exponentially many nodes. Reaching the limit leaves the result unproved.
+2. The [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, backward jumps and calls fail verification. Only `read` permits an explicit memory operand. The limits are 96 instruction visits across all paths and 8,192 gates for the function and contract together.
+3. For `pair` and `read`, the [contract](pair.a) builds its own circuit for arithmetic and comparison. For example, the decoder subtracts using complemented addition and the contract tracks borrow directly. Hull constructs the HOL goal from the two raw circuits and the chosen output lanes.
+4. The [BDD conversion](bdd.a) reduces each reachable selector using the variable order `x(w−1), y(w−1), …, x0, y0`. It constructs proofs only for reachable wires, shares equal branches and caches each distinct selector application together with its theorem. The kernel reuses unchanged terms and hypotheses. Its growing tables release obsolete storage while handles retain their owner and index. It stops after 32,768 distinct operations. Some circuits require exponentially many nodes. Reaching the limit leaves the result unproved.
 5. The [Shannon lemmas](shannon.a) justify splitting, merging and eliminating branches. The kernel chains the two conversions per output bit, combines the bit equalities, and checks the closed conclusion against the original goal. A matching pair of BDD handles alone cannot close a goal.
 
-Require exit status zero, `mode: "binary"`, `ok: true` and the single proved goal `result`. Record the input paths, `symbol`, `contract`, virtual `address` and hexadecimal `bytes`. Recheck after relinking. For `pair` require `method: "bdd"` and the intended `width`. The field `inputs` gives the size of the domain, 2 raised to `input_bits`. A 64-bit pair has 128 symbolic bits. No exhaustive input loop runs. `gates` counts circuit gates, `steps` counts distinct selector reductions and `nodes` counts allocated nonterminal decision nodes. Use an arbitrary-precision JSON reader for wide values.
+Require exit status zero, `mode: "binary"`, `ok: true` and the single proved goal `result`. Record the input paths, `symbol`, `contract`, virtual `address` and hexadecimal `bytes`. Recheck after relinking. For `pair` and `read` require `method: "bdd"` and the intended `width`. The field `inputs` gives the size of the domain, 2 raised to `input_bits`. A 64-bit pair has 128 symbolic bits. No exhaustive input loop runs. `gates` counts circuit gates, `steps` counts distinct selector reductions and `nodes` counts allocated nonterminal decision nodes. Use an arbitrary-precision JSON reader for wide values.
 
-On disagreement Hull follows a differing branch to a witness and replays that input through the circuit and a separate numeric interpretation of the contract. Read `counterexample.x`, `y`, `expected` and `actual`. The witness need not be the smallest possible pair. Specifying wrapping addition for `sat_add` fails at `(1,255)` with expected 0 and actual 255.
+On disagreement Hull follows a differing branch to a witness and replays that input through the circuit and a separate numeric interpretation of the contract. For a pair, read `counterexample.x`, `y`, `expected` and `actual`. With `ensures`, the last two are predicate values and `result` gives the returned word. The witness need not be the smallest possible pair. Specifying wrapping addition for `sat_add` fails at `(1,255)` with expected 0 and actual 255.
 
 ### Trust boundary
 
-The claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
+For `byte` and `pair` the claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair` and `read` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
 
 ```text
 m T = (λa b. a)
@@ -186,7 +223,7 @@ The implementation draws on HOL Light's proof-producing conversions in [equal.ml
 | `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
 | `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
 | `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
-| `binary ELF SPEC PROOF` | Linked executable, `byte` or `pair` contract and proof script | The extracted function meets the contract under the documented model. |
+| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair` or `read` contract and proof script | The extracted function meets the contract under the documented model. |
 
 The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Hull has no imports or shared proof library.
 
@@ -209,6 +246,7 @@ Hull stops at the first error. Read `file` first because verification can fail w
 | `H502` | Check ELF type, symbol visibility, symbol size and segment mapping. |
 | `H503` | Inspect the function at the reported byte offset. The model could not establish a result. |
 | `H504` | Certificate validation or witness replay failed. Reject the result and retain the inputs for investigation. |
+| `H505` | No input satisfies `requires`. Review the intended domain and word width. |
 
 JSON diagnostics include a stable code, file, one-based line and byte column, zero-based byte offset, byte length, source line, goal, target, expected and actual values, hint and closure call trace. Human diagnostics go to standard error. JSON uses standard output. Exit status 1 reports a rejected input and 2 reports a command or file error.
 
