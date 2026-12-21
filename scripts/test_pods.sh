@@ -35,6 +35,9 @@ run_pod_test() {
 source "${ROOT_DIR}/scripts/build_host_tool.sh"
 build_host_tool "${COMPILER}" "${ROOT_DIR}/pods/hull/main.a" "${BUILD_DIR}/hull" -O2
 python3 "${ROOT_DIR}/scripts/test_hull.py" "${BUILD_DIR}/hull"
+if [[ "${ABYSS_TEST_OBJECT}" == true ]]; then
+    python3 "${ROOT_DIR}/scripts/test_hull_binary.py" "${COMPILER}" "${BUILD_DIR}/hull"
+fi
 
 PODS=(core std test json simd fmt cli hull)
 for POD_NAME in "${PODS[@]}"; do
