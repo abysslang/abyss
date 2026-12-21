@@ -21,24 +21,31 @@ Diagram :: struct {
     unique     AMap(Triple, u32)
     computed   AMap(Triple, Result)
     vars       AList(Term)
+    order      AList(u32)
     distribute [8]Thm
     fuel       u32
 
-    new :: fn(a &Arena, r sh.Rules, width u32) Self {
+    new :: fn(a &Arena, r sh.Rules, width, cells u32) Self {
         d: Self
         d.rules = r
         d.nodes = .new(a)
         d.unique = .new(a)
         d.computed = .new(a)
         d.vars = .new(a)
+        d.order = .new(a)
         d.fuel = 32768
-        d.nodes.push(.{ level: 128, hi: 0, lo: 0, term: r.no })
-        d.nodes.push(.{ level: 128, hi: 1, lo: 1, term: r.yes })
+        d.nodes.push(.{ level: c.unknown, hi: 0, lo: 0, term: r.no })
+        d.nodes.push(.{ level: c.unknown, hi: 1, lo: 1, term: r.yes })
         k := r.k
         for i in width {
             j := width - 1 - i as u32
-            d.vars.push(k.mk_var(fmt(a, "x{}", .(j)).as_str(), k.bool_ty()))
-            d.vars.push(k.mk_var(fmt(a, "y{}", .(j)).as_str(), k.bool_ty()))
+            d.order.push(2 + j)
+            d.order.push(66 + j)
+            if cells != 0 { d.order.push(c.probe + j) }
+        }
+        for i in (cells * 8) { d.order.push(c.first_cell + i as u32) }
+        for wire in d.order {
+            d.vars.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
         }
         for i in 8 {
             xs := .[ r.a, r.d, r.f ]
@@ -146,28 +153,25 @@ Diagram :: struct {
         if result.proof != .invalid { self.computed.insert(key, result) }
         result
     }
-    witness :: fn(self &Self, a, b, width u32) (u64, u64) {
-        x: u64 = 0
-        y: u64 = 0
+    witness :: fn(self &Self, a, b u32, values &u8) {
+        for i in c.first_gate { values[i] = 0 }
+        values[1] = 1
         while a != b {
             v := self.top(a, b)
-            if v == 128 { break }
+            if v == c.unknown { break }
             high := self.step(a, v, false) == self.step(b, v, false)
-            if high {
-                bit := (1 as u64) << (width - 1 - v / 2) as u64
-                if (v & 1) == 0 { x = x | bit } else { y = y | bit }
-            }
+            values[self.order.get(v as u64)] = high as u8
             a = self.step(a, v, high)
             b = self.step(b, v, high)
         }
-        .(x, y)
     }
 }
 Witness :: struct {
     found                  bool
     x, y, expected, actual u64
+    values                 &u8
 }
-empty :: Witness.{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
+empty :: Witness.{ found: false, x: 0, y: 0, expected: 0, actual: 0, values: null() }
 Certificate :: struct {
     goal            Term
     theorem         Thm
@@ -182,62 +186,22 @@ value :: fn(bits &u8, out c.Word, n u32) u64 {
     v
 }
 
-trace :: fn(a &Arena, g &c.Circuit, x, y u64) &u8 {
+replay :: fn(a &Arena, d &Diagram, g &c.Circuit, l, r u32) Witness {
     values := a.alloc(g.gates.len + c.first_gate as u64)
-    values[0] = 0
-    values[1] = 1
-    for i in g.width {
-        values[2 + i] = ((x >> i as u64) & 1) as u8
-        values[66 + i] = ((y >> i as u64) & 1) as u8
-    }
+    d.witness(l, r, values)
     for i, gate in count(), g.gates {
         values[c.first_gate as u64 + i] = if values[gate.test] !=
             0 values[gate.yes] else values[gate.no]
     }
-    values
+    w := empty
+    w.found = true
+    w.x = value(values, c.input(2, 64), g.width)
+    w.y = value(values, c.input(66, 64), g.width)
+    w.values = values
+    w
 }
 
 verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
-    left := claim.left
-    right := claim.right
-    k := r.k
-    n := g.width
-    d := Diagram.new(a, r, n)
-    count_gates := g.gates.len + c.first_gate as u64
-    raw := AList(Term).with_cap(a, count_gates)
-    results := AList(Result).with_cap(a, count_gates)
-    used := a.alloc(g.gates.len + c.first_gate as u64)
-    for i in (g.gates.len + c.first_gate as u64) { used[i] = 0 }
-    used[claim.guard] = 1
-    for i in claim.lanes {
-        used[left[i]] = 1
-        used[right[i]] = 1
-    }
-    for j in g.gates.len {
-        i := g.gates.len - 1 - j
-        if used[i + c.first_gate as u64] == 0 { cont }
-        gate := g.gates.get(i)
-        used[gate.test] = 1
-        used[gate.yes] = 1
-        used[gate.no] = 1
-    }
-    raw.push(r.no)
-    raw.push(r.yes)
-    results.push(.{ root: 0, proof: k.REFL(r.no) })
-    results.push(.{ root: 1, proof: k.REFL(r.yes) })
-    for operand in 2 {
-        for i in 64 {
-            if i as u32 >= n or used[2 + 64 * operand + i] == 0 {
-                raw.push(.invalid)
-                results.push(failed)
-                cont
-            }
-            level := 2 * (n - 1 - i as u32) + operand as u32
-            name := fmt(a, "{}{}", .(if operand == 0 "x" else "y", i)).as_str()
-            raw.push(k.mk_var(name, k.bool_ty()))
-            results.push(d.input(level))
-        }
-    }
     cert := Certificate.{
         goal: .invalid
         theorem: .invalid
@@ -246,6 +210,50 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
         vacuous: false
         nodes: 0
         steps: 0
+    }
+    if g.cells > c.max_cells or claim.lanes == 0 or claim.lanes > 64 { ret cert }
+    left := claim.left
+    right := claim.right
+    k := r.k
+    d := Diagram.new(a, r, g.width, g.cells)
+    count_gates := g.gates.len + c.first_gate as u64
+    raw := AList(Term).with_cap(a, count_gates)
+    results := AList(Result).with_cap(a, count_gates)
+    used := a.alloc(count_gates)
+    for i in count_gates { used[i] = 0 }
+    if claim.guard as u64 >= count_gates { ret cert }
+    used[claim.guard] = 1
+    for i in claim.lanes {
+        if left[i] as u64 >= count_gates or right[i] as u64 >= count_gates { ret cert }
+        used[left[i]] = 1
+        used[right[i]] = 1
+    }
+    for j in g.gates.len {
+        i := g.gates.len - 1 - j
+        gate := g.gates.get(i)
+        end := i + c.first_gate as u64
+        if gate.test as u64 >= end or gate.yes as u64 >= end or gate.no as u64 >= end { ret cert }
+        if used[end] == 0 { cont }
+        used[gate.test] = 1
+        used[gate.yes] = 1
+        used[gate.no] = 1
+    }
+    raw.push(r.no)
+    raw.push(r.yes)
+    results.push(.{ root: 0, proof: k.REFL(r.no) })
+    results.push(.{ root: 1, proof: k.REFL(r.yes) })
+    levels: [c.first_gate]u32
+    for i in c.first_gate { levels[i] = c.unknown }
+    for i, wire in count(), d.order { levels[wire] = i as u32 }
+    for wire in range(2, c.first_gate as u64) {
+        if used[wire] == 0 {
+            raw.push(.invalid)
+            results.push(failed)
+            cont
+        }
+        if levels[wire] == c.unknown { ret cert }
+        raw.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
+        results.push(d.input(levels[wire]))
     }
     for i, gate in count(), g.gates {
         t := gate.test as u64
@@ -269,9 +277,8 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
     if claim.guard != 1 {
         root := results.get(claim.guard as u64).root
         if root == 0 { cert.vacuous = true, ret cert }
-        .(x, y) := d.witness(root, 0, n)
-        if trace(a, g, x, y)[claim.guard] != 1 { ret cert }
-        cert.sample = .{ found: true, x, y, expected: 1, actual: 1 }
+        cert.sample = replay(a, &d, g, root, 0)
+        if cert.sample.values[claim.guard] != 1 { ret cert }
     }
     cert.nodes = d.nodes.len as u32 - 2
     cert.steps = d.computed.len as u32
@@ -289,16 +296,11 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
         v := results.get(y)
         if u.root != v.root {
             if not cert.example.found {
-                .(wx, wy) := d.witness(u.root, v.root, n)
-                values := trace(a, g, wx, wy)
-                if values[claim.guard] != 1 { ret cert }
-                cert.example = .{
-                    found: true
-                    x: wx
-                    y: wy
-                    actual: value(values, left, claim.lanes)
-                    expected: value(values, right, claim.lanes)
-                }
+                w := replay(a, &d, g, u.root, v.root)
+                if w.values[claim.guard] != 1 { ret cert }
+                w.actual = value(w.values, left, claim.lanes)
+                w.expected = value(w.values, right, claim.lanes)
+                cert.example = w
             }
         } else {
             bit := k.TRANS(u.proof, sh.sym(k, v.proof))

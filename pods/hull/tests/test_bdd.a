@@ -1,4 +1,5 @@
 bdd :: @import("../bdd")
+c :: @import("../circuit")
 rules :: @import("../shannon")
 proof :: @import("../proof")
 syn :: @import("../syntax")
@@ -25,7 +26,7 @@ main :: fn() {
     check(k.concl(closed) == r.goal(k.mk_eq(lhs, rhs)))
     check(k.hyp(r.close(k.ASSUME(r.v))).len == 1)
     check(k.axioms().len == 0)
-    d := bdd.Diagram.new(&a, r, 64)
+    d := bdd.Diagram.new(&a, r, 64, 0)
     x := d.input(0)
     y := d.input(1)
     first := d.ite(x.root, y.root, 0)
@@ -35,10 +36,26 @@ main :: fn() {
         k.concl(first.proof) ==
             k.mk_eq(r.pick(d.term(x.root), d.term(y.root), r.no), d.term(first.root))
     )
-    .(xx, yy) := d.witness(first.root, 0, 64)
-    check(xx == (1 as u64) << 63 and yy == xx)
+    values := a.alloc(c.first_gate as u64)
+    d.witness(first.root, 0, values)
+    check(values[65] == 1 and values[129] == 1)
+    memory := bdd.Diagram.new(&a, r, 64, c.max_cells)
+    probe := memory.input(2)
+    last := memory.input(memory.order.len as u32 - 1)
+    memory.witness(memory.ite(probe.root, last.root, 0).root, 0, values)
+    check(values[c.probe + 63] == 1 and values[c.first_gate - 1] == 1)
+    check(values[65] == 0 and values[129] == 0)
     check(d.ite(y.root, x.root, x.root).root == x.root)
     check(d.ite(x.root, y.root, 0).proof == first.proof)
+    g := c.Circuit.{ gates: .new(&a), width: 64, cells: 0 }
+    claim := c.Claim.{ guard: 1, lanes: 1, left: c.input(c.probe, 64), right: c.constant(0) }
+    check(bdd.verify(&a, r, &g, claim).goal == .invalid)
+    g.cells = 1
+    claim.left = c.input(c.first_cell, 8)
+    claim.lanes = 8
+    cert := bdd.verify(&a, r, &g, claim)
+    check(cert.example.found and cert.example.actual == 1 and cert.example.expected == 0)
+    check(cert.example.values[c.first_cell] == 1)
     bad := k.TRANS(first.proof, rules.sym(k, x.proof))
     check(not k.is_thm(bad))
     d.fuel = 0
