@@ -30,25 +30,121 @@ def verify(image, spec, script=proof, error=None):
         assert reply["code"] == error and reply["hint"], reply
     else:
         assert reply["symbol"] == spec.stem and reply["address"] > 0, reply
+        assert reply["contract"] == spec.read_text().strip()
         goal, = reply["goals"]
         assert goal["name"] == "result" and goal["proved"], reply
         assert bytes.fromhex(reply["bytes"]) in image.read_bytes(), reply
     return reply
 
 
+def compile_both(work, src):
+    name = src.stem
+    obj, c = work / "out.o", work / "out.c"
+    native, hosted = work / name, work / f"{name}-gcc"
+    run(compiler, "b", "-O2", "--emit-obj", "--hosted", src, obj)
+    run("bash", root / "scripts/link_object.sh", obj, "-o", native)
+    run(compiler, "b", "-O2", src, c)
+    run("gcc", "-O2", "-fcf-protection=none", "-no-pie", c, "-o", hosted)
+    return native, hosted
+
+
+pairs = examples.parent / "pairs"
+
+
+def signed(x):
+    return x if x < 128 else x - 256
+
+
+def fits(x):
+    return -128 <= x <= 127
+
+
+operations = {
+    "add8": lambda x, y: (x + y) % 256,
+    "sub8": lambda x, y: (x - y) % 256,
+    "less8": lambda x, y: x < y,
+    "equal8": lambda x, y: x == y,
+    "min8": min,
+    "max8": max,
+    "sat_add": lambda x, y: min(255, x + y),
+    "sat_sub": lambda x, y: max(0, x - y),
+    "distance8": lambda x, y: abs(x - y),
+    "carry8": lambda x, y: x + y > 255,
+    "signed_lt": lambda x, y: signed(x) < signed(y),
+    "overflow8": lambda x, y: not fits(signed(x) + signed(y)),
+    "sub_overflow8": lambda x, y: not fits(signed(x) - signed(y)),
+    "blend8": lambda x, y: (x & y) ^ ((x - y) % 256),
+}
+
+
+def exercise_pairs(work):
+    assert set(operations) == {spec.stem for spec in pairs.glob("*.spec")}
+    expected = bytes(op(x, y) for x in range(256) for y in range(256) for op in operations.values())
+    native, hosted = compile_both(work, pairs / "arithmetic.a")
+    for image in (native, hosted):
+        assert run(image) == expected, image
+        for name in operations:
+            result = verify(image, pairs / f"{name}.spec")
+            assert result["inputs"] == 65536 and 0 < result["nodes"] <= 1024
+            assert result["gates"] <= result["rows"] <= 8 * result["gates"]
+            assert "counterexample" not in result, result
+
+    spec = work / "wrong.spec"
+    for text, code in [
+        ("pair add8 = add(x)", "H001"),
+        ("pair add8 = add(x, z)", "H501"),
+        ("pair add8 = add(x, y) extra", "H501"),
+        ("pair add8 = " + "add(x," * 12 + "y" + ")" * 12, "H010"),
+        ("byte add8 = x7 x6 x5 x4 x3 x2 x1 x0", "H503"),
+    ]:
+        spec.write_text(text)
+        verify(native, spec, error=code)
+    spec.write_text("pair sat_add = add(x, y)")
+    for image in (native, hosted):
+        err = verify(image, spec, error="H402")
+        assert err["counterexample"] == {"x": 1, "y": 255, "expected": 0, "actual": 255}, err
+
+    for text, witness in [
+        ("pair min8 = select(eq(and(x,y),full),zero,select(lt(x,y),x,y))", (255, 255, 0, 255)),
+        ("pair sub8 = sub(y,x)", (0, 1, 1, 255)),
+        ("pair less8 = slt(x,y)", (0, 128, 0, 1)),
+    ]:
+        spec.write_text(text)
+        err = verify(native, spec, error="H402")
+        assert err["counterexample"] == dict(zip(("x", "y", "expected", "actual"), witness)), err
+    equivalent = work / "add8.spec"
+    equivalent.write_text("pair add8 = select(or(x,y),add(x,y),sub(one,one))")
+    verify(native, equivalent)
+
+    bad_proof = work / "incomplete.hull"
+    bad_proof.write_text("prove result by refl(machine)")
+    err = verify(native, pairs / "min8.spec", bad_proof, error="H402")
+    assert "counterexample" not in err
+    original = native.read_bytes()
+    spec = pairs / "min8.spec"
+    code = bytes.fromhex(verify(native, spec)["bytes"])
+    pos = code.index(bytes.fromhex("0f 83"))
+    assert original.count(code) == 1
+    mutant = work / "mutated-branch"
+    for jump in ("0f 82", "0f 83 ff ff ff ff", "0f 83 01 00 00 00", "0f 83 7f 00 00 00", "0f 8a"):
+        edit = bytes.fromhex(jump)
+        changed = code[:pos] + edit + code[pos + len(edit):]
+        mutant.write_bytes(original.replace(code, changed))
+        err = verify(mutant, spec, error="H402" if jump == "0f 82" else "H503")
+        if jump == "0f 82":
+            assert err["counterexample"] == {"x": 0, "y": 1, "expected": 0, "actual": 1}, err
+    print("PASS  Hull pair proofs on both backends, 14 functions, all 65536 pairs per function")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
+    exercise_pairs(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")
-        obj, c = work / "out.o", work / "out.c"
-        native, hosted = work / name, work / f"{name}-gcc"
-        run(compiler, "b", "-O2", "--emit-obj", "--hosted", src, obj)
-        run("bash", root / "scripts/link_object.sh", obj, "-o", native)
-        run(compiler, "b", "-O2", src, c)
-        run("gcc", "-O2", "-fcf-protection=none", "-no-pie", c, "-o", hosted)
+        native, hosted = compile_both(work, src)
         for image in (native, hosted):
-            verify(image, spec)
+            assert verify(image, spec)["inputs"] == 256
             observed = list(map(int, run(image).splitlines()))
             assert observed == [reference(x) for x in range(256)], image
 

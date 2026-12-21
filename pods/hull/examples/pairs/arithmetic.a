@@ -1,0 +1,53 @@
+sys :: @import("std/sys")
+
+add8 :: extern fn(x, y u8) u8 { x + y }
+sub8 :: extern fn(x, y u8) u8 { x - y }
+less8 :: extern fn(x, y u8) bool { x < y }
+equal8 :: extern fn(x, y u8) bool { x == y }
+min8 :: extern fn(x, y u8) u8 { if x < y x else y }
+max8 :: extern fn(x, y u8) u8 { if x > y x else y }
+sat_add :: extern fn(x, y u8) u8 {
+    z := x + y
+    if z < x 255 else z
+}
+sat_sub :: extern fn(x, y u8) u8 { if x < y 0 else x - y }
+distance8 :: extern fn(x, y u8) u8 { if x < y y - x else x - y }
+carry8 :: extern fn(x, y u8) bool { x + y < x }
+signed_lt :: extern fn(x, y i8) bool { x < y }
+overflow8 :: extern fn(x, y u8) bool {
+    z := x + y
+    ((x ^ z) & (y ^ z) & 128) != 0
+}
+sub_overflow8 :: extern fn(x, y u8) bool {
+    z := x - y
+    ((x ^ y) & (x ^ z) & 128) != 0
+}
+blend8 :: extern fn(x, y u8) u8 { (x & y) ^ (x - y) }
+
+main :: fn() {
+    for i in 256 {
+        buf: [3584]u8
+        for j in 256 {
+            x := i as u8
+            y := j as u8
+            row := .[
+                add8(x, y)
+                sub8(x, y)
+                less8(x, y) as u8
+                equal8(x, y) as u8
+                min8(x, y)
+                max8(x, y)
+                sat_add(x, y)
+                sat_sub(x, y)
+                distance8(x, y)
+                carry8(x, y) as u8
+                signed_lt(x as i8, y as i8) as u8
+                overflow8(x, y) as u8
+                sub_overflow8(x, y) as u8
+                blend8(x, y)
+            ]
+            for k, value in count(), row { buf[j as u64 * 14 + k] = value }
+        }
+        sys.write_all(sys.STDOUT, &buf[0], 3584)
+    }
+}
