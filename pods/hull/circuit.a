@@ -1,28 +1,36 @@
-Word :: [8]u32
+Word :: [64]u32
+unknown :: 0xffffffff as u32
+first_gate :: 130 as u32
+limit :: 8192
 Gate :: struct {
     test, yes, no u32
 }
 
-input :: fn(first u32) Word {
+input :: fn(first, width u32) Word {
     out: Word
-    for i in 8 { out[i] = first + i as u32 }
+    for i in 64 { out[i] = if i as u32 < width first + i as u32 else unknown }
     out
 }
 
-constant :: fn(x u8) Word {
+constant :: fn(x u64) Word {
     out: Word
-    for i in 8 {
+    for i in 64 {
         out[i] = (x & 1) as u32
         x = x >> 1
     }
     out
 }
 
-shift :: fn(x Word, n i32) Word {
+extend :: fn(x Word, width u32, sign bool) Word {
+    fill := if sign x[width - 1] else 0
+    for i in range(width as u64, 64) { x[i] = fill }
+    x
+}
+shift :: fn(x Word, width u32, n i32) Word {
     out := constant(0)
-    for i in 8 {
-        j := i - n
-        if j >= 0 and j < 8 { out[i] = x[j] }
+    for i in width {
+        j := i as i32 - n
+        if j >= 0 and j < width as i32 { out[i] = x[j] }
     }
     out
 }
@@ -33,45 +41,49 @@ Flags :: struct {
 
 Circuit :: struct {
     gates AList(Gate)
+    width u32
 
     mux :: fn(self &Self, test, yes, no u32) u32 {
+        if test == unknown or yes == unknown or no == unknown or self.gates.len > limit {
+            ret unknown
+        }
         self.gates.push(.{ test, yes, no })
-        17 + self.gates.len as u32
+        first_gate - 1 + self.gates.len as u32
     }
     inv :: fn(self &Self, a u32) u32 { self.mux(a, 0, 1) }
     xor_bit :: fn(self &Self, a, b u32) u32 { self.mux(a, self.inv(b), b) }
-    choose :: fn(self &Self, cond u32, yes, no Word) Word {
-        out: Word
-        for i in 8 { out[i] = self.mux(cond, yes[i], no[i]) }
+    choose :: fn(self &Self, cond u32, yes, no Word, width u32) Word {
+        out := constant(0)
+        for i in width { out[i] = self.mux(cond, yes[i], no[i]) }
         out
     }
-    logic :: fn(self &Self, op u8, a, b Word) Word {
-        out: Word
-        for i in 8 {
+    logic :: fn(self &Self, op u8, a, b Word, width u32) Word {
+        out := constant(0)
+        for i in width {
             out[i] = match op {
                 1 { self.mux(b[i], 1, a[i]) }
-                4 { self.mux(b[i], a[i], 0) }
+                4 { if b[i] == 0 { 0 as u32 } else self.mux(b[i], a[i], 0) }
                 else { self.xor_bit(b[i], a[i]) }
             }
         }
         out
     }
-    arithmetic :: fn(self &Self, a, b Word, sub bool, flags &Flags) Word {
-        out: Word
+    arithmetic :: fn(self &Self, a, b Word, sub bool, flags &Flags, width u32) Word {
+        out := constant(0)
         carry := if sub { 1 as u32 } else 0
         zero: u32 = 1
-        for i in 8 {
+        for i in width {
             rhs := if sub self.inv(b[i]) else b[i]
             toggle := self.xor_bit(a[i], rhs)
             out[i] = self.xor_bit(toggle, carry)
             next := self.mux(toggle, carry, a[i])
-            if i == 7 { flags.overflow = self.xor_bit(carry, next) }
+            if i as u32 + 1 == width { flags.overflow = self.xor_bit(carry, next) }
             carry = next
             zero = self.mux(out[i], 0, zero)
         }
         flags.carry = if sub self.inv(carry) else carry
         flags.zero = zero
-        flags.sign = out[7]
+        flags.sign = out[width - 1]
         flags.less = self.xor_bit(flags.sign, flags.overflow)
         out
     }

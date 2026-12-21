@@ -85,8 +85,8 @@ def exercise_pairs(work):
         assert run(image) == expected, image
         for name in operations:
             result = verify(image, pairs / f"{name}.spec")
-            assert result["inputs"] == 65536 and 0 < result["nodes"] <= 1024
-            assert result["gates"] <= result["rows"] <= 8 * result["gates"]
+            assert result["inputs"] == 65536 and result["input_bits"] == 16 and result["width"] == 8
+            assert result["method"] == "bdd" and result["steps"] > 0 and result["nodes"] > 0
             assert "counterexample" not in result, result
 
     spec = work / "wrong.spec"
@@ -118,7 +118,7 @@ def exercise_pairs(work):
 
     bad_proof = work / "incomplete.hull"
     bad_proof.write_text("prove result by refl(machine)")
-    err = verify(native, pairs / "min8.spec", bad_proof, error="H402")
+    err = verify(native, pairs / "min8.spec", bad_proof, error="H201")
     assert "counterexample" not in err
     original = native.read_bytes()
     spec = pairs / "min8.spec"

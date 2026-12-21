@@ -1,0 +1,285 @@
+h :: @import("./hull")
+sh :: @import("./shannon")
+c :: @import("./circuit")
+fmt :: @import("std/fmt").fmt
+Term :: h.Term
+Thm :: h.Thm
+Triple :: (u32, u32, u32)
+Node :: struct {
+    level, hi, lo u32
+    term          Term
+}
+Result :: struct {
+    root  u32
+    proof Thm
+}
+failed :: Result.{ root: 0, proof: .invalid }
+
+Diagram :: struct {
+    rules      sh.Rules
+    nodes      AList(Node)
+    unique     AMap(Triple, u32)
+    computed   AMap(Triple, Result)
+    vars       AList(Term)
+    distribute [8]Thm
+    fuel       u32
+
+    new :: fn(a &Arena, r sh.Rules, width u32) Self {
+        d: Self
+        d.rules = r
+        d.nodes = .new(a)
+        d.unique = .new(a)
+        d.computed = .new(a)
+        d.vars = .new(a)
+        d.fuel = 32768
+        d.nodes.push(.{ level: 128, hi: 0, lo: 0, term: r.no })
+        d.nodes.push(.{ level: 128, hi: 1, lo: 1, term: r.yes })
+        k := r.k
+        for i in width {
+            j := width - 1 - i as u32
+            d.vars.push(k.mk_var(fmt(a, "x{}", .(j)).as_str(), k.bool_ty()))
+            d.vars.push(k.mk_var(fmt(a, "y{}", .(j)).as_str(), k.bool_ty()))
+        }
+        for i in 8 {
+            xs := .[ r.a, r.d, r.f ]
+            ys := .[ r.b, r.e, r.g ]
+            proofs: [3]Thm
+            for j in 3 {
+                if (i & (1 << j)) != 0 {
+                    proofs[j] = k.REFL(r.pick(r.v, xs[j], ys[j]))
+                } else {
+                    ys[j] = xs[j]
+                    sub := .[ .(xs[j], r.a) ]
+                    proofs[j] = sh.sym(k, k.INST(as_slice(&sub), r.same))
+                }
+            }
+            sub := .[ .(ys[0], r.b), .(ys[1], r.e), .(ys[2], r.g) ]
+            d.distribute[i] = k.TRANS(
+                r.combine(proofs[0], proofs[1], proofs[2])
+                k.INST(as_slice(&sub), r.split)
+            )
+        }
+        d
+    }
+    node :: fn(self &Self, id u32) Node { self.nodes.get(id as u64) }
+    term :: fn(self &Self, id u32) Term { self.node(id).term }
+    intern :: fn(self &Self, v, hi, lo u32) u32 {
+        if hi == lo { ret hi }
+        key := .(v, hi, lo)
+        prev := self.unique.get(key)
+        if prev != null() { ret *prev }
+        id := self.nodes.len as u32
+        t := self.rules.pick(self.vars.get(v as u64), self.term(hi), self.term(lo))
+        self.nodes.push(.{ level: v, hi, lo, term: t })
+        self.unique.insert(key, id)
+        id
+    }
+    input :: fn(self &Self, level u32) Result {
+        r := &self.rules
+        sub := .[ .(self.vars.get(level as u64), r.v) ]
+        .{ root: self.intern(level, 1, 0), proof: r.k.INST(as_slice(&sub), r.literal) }
+    }
+    step :: fn(self &Self, id, level u32, high bool) u32 {
+        n := self.node(id)
+        if n.level != level { ret id }
+        if high n.hi else n.lo
+    }
+    top :: fn(self &Self, x, y u32) u32 {
+        a := self.node(x).level
+        b := self.node(y).level
+        if a < b a else b
+    }
+    ite :: fn(self &Self, t, a, b u32) Result {
+        key := .(t, a, b)
+        prev := self.computed.get(key)
+        if prev != null() { ret *prev }
+        if self.fuel == 0 { ret failed }
+        self.fuel -= 1
+        r := &self.rules
+        k := r.k
+        result: Result
+        if t < 2 {
+            result = .{
+                root: if t == 1 a else b
+                proof: r.base(t == 1, self.term(a), self.term(b))
+            }
+        } else if a == b {
+            sub := .[ .(self.term(t), r.v), .(self.term(a), r.a) ]
+            result = .{ root: a, proof: k.INST(as_slice(&sub), r.same) }
+        } else if a == 1 and b == 0 {
+            sub := .[ .(self.term(t), r.v) ]
+            result = .{ root: t, proof: sh.sym(k, k.INST(as_slice(&sub), r.literal)) }
+        } else {
+            v := self.top(t, a)
+            if self.node(b).level < v { v = self.node(b).level }
+            varbit := self.vars.get(v as u64)
+            ids := .[ t, a, b ]
+            hi: [3]u32
+            lo: [3]u32
+            mask: u32 = 0
+            for i in 3 {
+                hi[i] = self.step(ids[i], v, true)
+                lo[i] = self.step(ids[i], v, false)
+                if hi[i] != lo[i] { mask = mask | (1 << i as u32) }
+            }
+            l := self.ite(hi[0], hi[1], hi[2])
+            if l.proof == .invalid { ret failed }
+            m := self.ite(lo[0], lo[1], lo[2])
+            if m.proof == .invalid { ret failed }
+            sub := .[
+                .(varbit, r.v)
+                .(self.term(hi[0]), r.a)
+                .(self.term(lo[0]), r.b)
+                .(self.term(hi[1]), r.d)
+                .(self.term(lo[1]), r.e)
+                .(self.term(hi[2]), r.f)
+                .(self.term(lo[2]), r.g)
+            ]
+            split := k.INST(as_slice(&sub), self.distribute[mask])
+            p := k.TRANS(split, r.combine(k.REFL(varbit), l.proof, m.proof))
+            if l.root == m.root {
+                drop := .[ .(varbit, r.v), .(self.term(l.root), r.a) ]
+                p = k.TRANS(p, k.INST(as_slice(&drop), r.same))
+            }
+            result = .{ root: self.intern(v, l.root, m.root), proof: p }
+        }
+        if result.proof != .invalid { self.computed.insert(key, result) }
+        result
+    }
+    witness :: fn(self &Self, a, b, width u32) (u64, u64) {
+        x: u64 = 0
+        y: u64 = 0
+        while a != b {
+            v := self.top(a, b)
+            if v == 128 { break }
+            high := self.step(a, v, false) == self.step(b, v, false)
+            if high {
+                bit := (1 as u64) << (width - 1 - v / 2) as u64
+                if (v & 1) == 0 { x = x | bit } else { y = y | bit }
+            }
+            a = self.step(a, v, high)
+            b = self.step(b, v, high)
+        }
+        .(x, y)
+    }
+}
+Witness :: struct {
+    found                  bool
+    x, y, expected, actual u64
+}
+empty :: Witness.{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
+Certificate :: struct {
+    goal         Term
+    theorem      Thm
+    example      Witness
+    nodes, steps u32
+}
+
+value :: fn(bits &u8, out c.Word, n u32) u64 {
+    v: u64 = 0
+    for i in n { v = v | ((bits[out[i]] as u64) << i as u64) }
+    v
+}
+
+evaluate :: fn(a &Arena, g &c.Circuit, left, right c.Word, x, y u64) Witness {
+    values := a.alloc(g.gates.len + c.first_gate as u64)
+    values[0] = 0
+    values[1] = 1
+    for i in g.width {
+        values[2 + i] = ((x >> i as u64) & 1) as u8
+        values[66 + i] = ((y >> i as u64) & 1) as u8
+    }
+    for i, gate in count(), g.gates {
+        values[c.first_gate as u64 + i] = if values[gate.test] !=
+            0 values[gate.yes] else values[gate.no]
+    }
+    .{
+        found: true
+        x
+        y
+        actual: value(values, left, g.width)
+        expected: value(values, right, g.width)
+    }
+}
+
+verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, left, right c.Word) Certificate {
+    k := r.k
+    n := g.width
+    d := Diagram.new(a, r, n)
+    raw := AList(Term).new(a)
+    results := AList(Result).new(a)
+    used := a.alloc(g.gates.len + c.first_gate as u64)
+    for i in (g.gates.len + c.first_gate as u64) { used[i] = 0 }
+    for i in n {
+        used[left[i]] = 1
+        used[right[i]] = 1
+    }
+    for j in g.gates.len {
+        i := g.gates.len - 1 - j
+        if used[i + c.first_gate as u64] == 0 { cont }
+        gate := g.gates.get(i)
+        used[gate.test] = 1
+        used[gate.yes] = 1
+        used[gate.no] = 1
+    }
+    raw.push(r.no)
+    raw.push(r.yes)
+    results.push(.{ root: 0, proof: k.REFL(r.no) })
+    results.push(.{ root: 1, proof: k.REFL(r.yes) })
+    for operand in 2 {
+        for i in 64 {
+            if i as u32 >= n {
+                raw.push(.invalid)
+                results.push(failed)
+                cont
+            }
+            level := 2 * (n - 1 - i as u32) + operand as u32
+            name := fmt(a, "{}{}", .(if operand == 0 "x" else "y", i)).as_str()
+            raw.push(k.mk_var(name, k.bool_ty()))
+            results.push(d.input(level))
+        }
+    }
+    cert := Certificate.{ goal: .invalid, theorem: .invalid, example: empty, nodes: 0, steps: 0 }
+    for i, gate in count(), g.gates {
+        t := gate.test as u64
+        l := gate.yes as u64
+        b := gate.no as u64
+        raw.push(r.pick(raw.get(t), raw.get(l), raw.get(b)))
+        if used[i + c.first_gate as u64] == 0 { results.push(failed), cont }
+        v := results.get(t)
+        x := results.get(l)
+        y := results.get(b)
+        reduced := d.ite(v.root, x.root, y.root)
+        if reduced.proof == .invalid { ret cert }
+        p := k.TRANS(r.combine(v.proof, x.proof, y.proof), reduced.proof)
+        if not k.is_thm(p) { ret cert }
+        results.push(.{ root: reduced.root, proof: p })
+    }
+    cert.nodes = d.nodes.len as u32 - 2
+    cert.steps = d.computed.len as u32
+    ty := k.bool_ty()
+    cons := k.mk_var("word", k.mk_fun_ty(ty, k.mk_fun_ty(ty, ty)))
+    l := k.mk_var("end", ty)
+    b := l
+    proof := k.REFL(l)
+    for i in n {
+        x := left[i] as u64
+        y := right[i] as u64
+        l = k.mk_comb(k.mk_comb(cons, raw.get(x)), l)
+        b = k.mk_comb(k.mk_comb(cons, raw.get(y)), b)
+        u := results.get(x)
+        v := results.get(y)
+        if u.root != v.root {
+            if not cert.example.found {
+                .(wx, wy) := d.witness(u.root, v.root, n)
+                cert.example = evaluate(a, g, left, right, wx, wy)
+            }
+        } else {
+            bit := k.TRANS(u.proof, sh.sym(k, v.proof))
+            proof = k.MK_COMB(k.MK_COMB(k.REFL(cons), bit), proof)
+        }
+    }
+    cert.goal = r.goal(k.mk_eq(l, b))
+    if not cert.example.found { cert.theorem = r.close(proof) }
+    cert
+}

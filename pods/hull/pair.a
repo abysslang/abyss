@@ -1,14 +1,11 @@
 syn :: @import("./syntax")
 c :: @import("./circuit")
-Bits :: @import("./bits").Bits
-Term :: @import("./hull").Term
+Word :: c.Word
 
 Op :: enum {
     x
     y
-    zero
-    one
-    full
+    literal
     add
     sub
     carry
@@ -26,9 +23,10 @@ Op :: enum {
 
 Expr :: struct {
     op      Op
+    value   u64
     a, b, d &Expr
 
-    parse :: fn(p &syn.Parser, depth u32) &Self {
+    parse :: fn(p &syn.Parser, depth, width u32) &Self {
         if p.error.failed() { ret null() }
         at := p.tok
         if depth >= 12 {
@@ -36,17 +34,41 @@ Expr :: struct {
                 at
                 "H010"
                 "Contract nesting limit exceeded"
-                "Use at most 12 levels of byte expressions."
+                "Use at most 12 levels of word expressions."
             )
             ret null()
+        }
+        mask := ~(0 as u64) >> (64 - width) as u64
+        node := syn.allocate(
+            p.arena
+            Self.{ op: .literal, value: 0, a: null(), b: null(), d: null() }
+        )
+        if at.len != 0 and at.ptr[0] >= '0' and at.ptr[0] <= '9' {
+            end := at.ptr
+            while p.tok.len != 0 and p.tok.ptr == end and end[0] >= '0' and end[0] <= '9' {
+                digit := (end[0] - '0') as u64
+                if node.value > (mask - digit) / 10 {
+                    p.error.fail(
+                        at
+                        "H501"
+                        "Constant exceeds word width"
+                        "Use an unsigned decimal constant that fits the contract."
+                    )
+                    ret null()
+                }
+                node.value = node.value * 10 + digit
+                p.take()
+                end = end + 1
+            }
+            ret node
         }
         name := p.name()
         op := match name {
             "x" { Op.x }
             "y" { Op.y }
-            "zero" { Op.zero }
-            "one" { Op.one }
-            "full" { Op.full }
+            "zero" { ret node }
+            "one" { node.value = 1, ret node }
+            "full" { node.value = mask, ret node }
             "add" { Op.add }
             "sub" { Op.sub }
             "carry" { Op.carry }
@@ -64,175 +86,106 @@ Expr :: struct {
                 p.error.fail(
                     at
                     "H501"
-                    "Unknown byte expression"
-                    "Use x, y, zero, one, full or a byte operation from hull rules."
+                    "Unknown word expression"
+                    "Use x, y, zero, one, full or a word operation from hull rules."
                 )
                 ret null()
             }
         }
-        node := syn.allocate(p.arena, Self.{ op, a: null(), b: null(), d: null() })
-        if op != .x and op != .y and op != .zero and op != .one and op != .full {
+        node.op = op
+        if op != .x and op != .y {
             p.need("(")
-            node.a = Self.parse(p, depth + 1)
+            node.a = Self.parse(p, depth + 1, width)
             p.need(",")
-            node.b = Self.parse(p, depth + 1)
+            node.b = Self.parse(p, depth + 1, width)
             if op == .select {
                 p.need(",")
-                node.d = Self.parse(p, depth + 1)
+                node.d = Self.parse(p, depth + 1, width)
             }
             p.need(")")
         }
         node
     }
-    eval :: fn(self &Self, x, y u8) u8 {
-        if self.op == .x { ret x }
-        if self.op == .y { ret y }
-        if self.op == .zero { ret 0 }
-        if self.op == .one { ret 1 }
-        if self.op == .full { ret 255 }
-        l := self.a.eval(x, y)
-        r := self.b.eval(x, y)
+    build :: fn(self &Self, g &c.Circuit) Word {
+        n := g.width
         match self.op {
-            .add { l + r }
-            .sub { l - r }
-            .carry { (l as u32 + r as u32 > 255) as u8 }
-            .borrow, .lt { (l < r) as u8 }
-            .eq { (l == r) as u8 }
-            .slt { (l as i8 < r as i8) as u8 }
+            .x { ret c.input(2, n) }
+            .y { ret c.input(66, n) }
+            .literal { ret c.constant(self.value) }
+            else {}
+        }
+        a := self.a.build(g)
+        b := self.b.build(g)
+        out := c.constant(0)
+        flag: u32 = 0
+        if self.op == .select {
+            for i in n { flag = g.mux(a[i], 1, flag) }
+            ret g.choose(flag, b, self.d.build(g), n)
+        }
+        sub := self.op == .sub or self.op == .borrow or self.op == .sub_overflow
+        for i in n {
+            x := a[i]
+            y := b[i]
+            match self.op {
+                .and_ { out[i] = g.mux(x, y, 0) }
+                .or_ { out[i] = g.mux(x, 1, y) }
+                .xor_ { out[i] = g.xor_bit(x, y) }
+                .eq { flag = g.mux(g.xor_bit(x, y), 1, flag) }
+                .lt, .slt {
+                    if self.op == .slt and i as u32 + 1 == n { .(x, y) = .(y, x) }
+                    flag = g.mux(g.xor_bit(x, y), y, flag)
+                }
+                else {
+                    out[i] = g.xor_bit(flag, g.xor_bit(y, x))
+                    if sub { x = g.inv(x) }
+                    flag = g.mux(x, g.mux(y, 1, flag), g.mux(y, flag, 0))
+                }
+            }
+        }
+        if self.op == .eq { flag = g.inv(flag) }
+        if self.op == .overflow or self.op == .sub_overflow {
+            i := n - 1
+            diff := g.xor_bit(a[i], b[i])
+            flag = g.mux(if sub diff else g.inv(diff), g.xor_bit(out[i], a[i]), 0)
+        }
+        match self.op {
+            .and_, .or_, .xor_, .add, .sub { out }
+            else {
+                result := c.constant(0)
+                result[0] = flag
+                result
+            }
+        }
+    }
+
+    eval :: fn(self &Self, x, y, mask u64) u64 {
+        match self.op {
+            .x { ret x }
+            .y { ret y }
+            .literal { ret self.value }
+            else {}
+        }
+        l := self.a.eval(x, y, mask)
+        r := self.b.eval(x, y, mask)
+        sign := (mask >> 1) + 1
+        match self.op {
+            .add { (l + r) & mask }
+            .sub { (l - r) & mask }
+            .carry { (l > mask - r) as u64 }
+            .borrow, .lt { (l < r) as u64 }
+            .eq { (l == r) as u64 }
+            .slt { ((l ^ sign) < (r ^ sign)) as u64 }
             .overflow, .sub_overflow {
-                a := (l as i8) as i32
-                b := (r as i8) as i32
+                a := (l ^ sign) as i128 - sign as i128
+                b := (r ^ sign) as i128 - sign as i128
                 v := if self.op == .overflow a + b else a - b
-                (v < -128 or v > 127) as u8
+                (v < -(sign as i128) or v >= sign as i128) as u64
             }
             .and_ { l & r }
             .or_ { l | r }
             .xor_ { l ^ r }
-            .select { if l != 0 r else self.d.eval(x, y) }
+            .select { if l != 0 r else self.d.eval(x, y, mask) }
             else { #fall, ret 0 }
         }
-    }
-}
-
-Witness :: struct {
-    found                  bool
-    x, y, expected, actual u8
-}
-Diagram :: struct {
-    bits  &Bits
-    index [16]Term
-    nodes AMap((Term, Term, Term), Term)
-
-    branch :: fn(self &Self, values &u8, bit u8, key, depth u32, yes, no Term) Term {
-        if depth == 16 {
-            ret if (values[key] & (1 << bit)) != 0 yes else no
-        }
-        mask := (32768 as u32) >> ((depth >> 1) + (depth & 1) * 8)
-        hi := self.branch(values, bit, key | mask, depth + 1, yes, no)
-        lo := self.branch(values, bit, key, depth + 1, yes, no)
-        if hi == .invalid or lo == .invalid { ret .invalid }
-        if hi == lo { ret hi }
-        x := self.index[depth]
-        id := .(x, hi, lo)
-        prev := self.nodes.get(id)
-        if prev != null() { ret *prev }
-        if self.nodes.len >= 1024 { ret .invalid }
-        result := self.bits.pick(x, hi, lo)
-        self.nodes.insert(id, result)
-        result
-    }
-}
-Certificate :: struct {
-    machine, target Term
-    example         Witness
-    rows, nodes     u32
-}
-
-check :: fn(a &Arena, bits &Bits, circuit &c.Circuit, out c.Word, spec &Expr) Certificate {
-    values := a.alloc(circuit.gates.len + 18)
-    values[0] = 0
-    values[1] = 1
-    n := circuit.gates.len
-    used := a.alloc(n * @sizeof(u32)) as &u32
-    for i in n { used[i] = 0 }
-    example := Witness.{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
-    observed := a.alloc(65536)
-    expected := a.alloc(65536)
-    for key in 65536 {
-        x := (key >> 8) as u8
-        y := key as u8
-        for i in 8 {
-            values[2 + i] = (x >> i as u8) & 1
-            values[10 + i] = (y >> i as u8) & 1
-        }
-        for i, g in count(), circuit.gates {
-            cond := values[g.test]
-            left := values[g.yes]
-            right := values[g.no]
-            chosen := if cond != 0 left else right
-            values[i + 18] = chosen
-            row := (cond << 3) | (left << 2) | (right << 1) | chosen
-            used[i] = used[i] | ((1 as u32) << row as u32)
-        }
-        expect := spec.eval(x, y)
-        actual: u8 = 0
-        for i in 8 {
-            actual = actual | (values[out[i]] << i as u8)
-        }
-        observed[key] = actual
-        expected[key] = expect
-        if not example.found and expect != actual {
-            example = .{ found: true, x, y, expected: expect, actual }
-        }
-    }
-    k := bits.k
-    ty := k.bool_ty()
-    cons := k.mk_var("row", k.mk_fun_ty(ty, k.mk_fun_ty(ty, ty)))
-    end := k.mk_var("end", ty)
-    rows: u32 = 0
-    terms := AList((Term, Term)).new(a)
-    xs := .[ "x7", "x6", "x5", "x4", "x3", "x2", "x1", "x0" ]
-    ys := .[ "y7", "y6", "y5", "y4", "y3", "y2", "y1", "y0" ]
-    vars: [16]Term
-    for i in 8 {
-        vars[2 * i] = k.mk_var(xs[i], k.type_of(cons))
-        vars[2 * i + 1] = k.mk_var(ys[i], k.type_of(cons))
-    }
-    diagram := Diagram.{ bits, index: vars, nodes: .new(a) }
-    one := bits.pick(bits.one, bits.t, bits.f)
-    zero := bits.pick(bits.zero, bits.t, bits.f)
-    for bit in 8 {
-        l := diagram.branch(observed, bit as u8, 0, 0, one, zero)
-        r := diagram.branch(expected, bit as u8, 0, 0, bits.t, bits.f)
-        terms.push(.(l, r))
-    }
-    for gate in n {
-        left := end
-        right := end
-        for i in 16 {
-            if (used[gate] & ((1 as u32) << i as u32)) == 0 { cont }
-            selector := if (i & 8) != 0 bits.one else bits.zero
-            yes := if (i & 4) != 0 bits.t else bits.f
-            no := if (i & 2) != 0 bits.t else bits.f
-            wanted := if (i & 1) != 0 bits.t else bits.f
-            left = bits.pick(cons, bits.pick(selector, yes, no), left)
-            right = bits.pick(cons, wanted, right)
-            rows += 1
-        }
-        terms.push(.(left, right))
-    }
-    i: u64 = 0
-    while i + 1 < terms.len {
-        .(l, r) := terms.get(i)
-        .(m, t) := terms.get(i + 1)
-        terms.push(.(bits.pick(cons, l, m), bits.pick(cons, r, t)))
-        i += 2
-    }
-    .{
-        machine: terms.get(i).0
-        target: terms.get(i).1
-        example
-        rows
-        nodes: diagram.nodes.len as u32
     }
 }

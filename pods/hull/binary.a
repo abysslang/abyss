@@ -1,9 +1,12 @@
 pair :: @import("./pair")
+bdd :: @import("./bdd")
+rules :: @import("./shannon").Rules
+logic :: @import("./logic")
 elf :: @import("./elf")
 proof :: @import("./proof")
 syn :: @import("./syntax")
 x86 :: @import("./x86")
-Term :: @import("./hull").Term
+Term :: logic.Term
 b :: @import("./bits")
 c :: @import("./circuit")
 fmt :: @import("std/fmt").fmt
@@ -12,19 +15,19 @@ Image :: struct {
     symbol                     Str
     address                    u64
     bytes, contract            Str
-    inputs, gates, rows, nodes u32
-    example                    pair.Witness
+    width, gates, steps, nodes u32
+    example                    bdd.Witness
     empty :: fn() Self {
         .{
             symbol: ""
             address: 0
             bytes: ""
             contract: ""
-            inputs: 256
+            width: 0
             gates: 0
-            rows: 0
+            steps: 0
             nodes: 0
-            example: .{ found: false, x: 0, y: 0, expected: 0, actual: 0 }
+            example: bdd.empty
         }
     }
 }
@@ -35,6 +38,25 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     two := p.eat("pair")
     if not two { p.need("byte") }
     name := p.name()
+    width: u32 = 8
+    if two and not p.tok.eq("=") {
+        width = match name {
+            "u8" { 8 as u32 }
+            "u16" { 16 as u32 }
+            "u32" { 32 as u32 }
+            "u64" { 64 as u32 }
+            else {
+                s.e.fail(
+                    name
+                    "H501"
+                    "Unsupported word width"
+                    "Use pair u8, u16, u32 or u64 followed by the symbol."
+                )
+                ret false
+            }
+        }
+        name = p.name()
+    }
     p.need("=")
     if s.e.failed() { ret false }
     bits := b.Bits.new(s.g.k)
@@ -48,7 +70,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     expr: &pair.Expr = null()
     target := Term.invalid
     if two {
-        expr = pair.Expr.parse(p, 0)
+        expr = pair.Expr.parse(p, 0, width)
         if s.e.failed() { ret false }
     } else {
         expected: b.Word
@@ -89,56 +111,86 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         ret false
     }
     f := fncode.unwrap()
-    circuit := c.Circuit.{ gates: .new(s.a) }
+    circuit := c.Circuit.{ gates: .new(s.a), width }
     decoder := x86.Decoder.new(f.code, &circuit)
     result := decoder.decode(two)
+    expected := c.constant(0)
+    if two { expected = expr.build(&circuit) }
+    if circuit.gates.len > c.limit {
+        s.e.fail(name, "H010", "Circuit exceeds 8192 gates", "Use a smaller function or contract.")
+        ret false
+    }
     if result.is_none() {
         s.e.fail(
             name
             "H503"
             fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
-            "Check the opcode, initialized registers and final RET. Use supported register operations and bounded forward branches."
+            "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
         )
         ret false
     }
-    if circuit.gates.len > 256 {
-        s.e.fail(name, "H010", "Circuit exceeds 256 gates", "Use a smaller function.")
-        ret false
-    }
-    machine := Term.invalid
     if two {
-        cert := pair.check(s.a, &bits, &circuit, result.unwrap(), expr)
-        if cert.machine == .invalid or cert.target == .invalid {
+        r := rules.new(&s.g)
+        cert := bdd.verify(s.a, r, &circuit, result.unwrap(), expected)
+        if cert.goal == .invalid {
             s.e.fail(
                 name
                 "H010"
-                "Output decision diagram exceeds 1024 nodes"
-                "Use a simpler byte function or contract."
+                "Symbolic reduction incomplete"
+                "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
         }
-        machine = cert.machine
-        target = cert.target
-        image.inputs = 65536
-        image.rows = cert.rows
+        image.width = width
+        image.steps = cert.steps
         image.nodes = cert.nodes
-        s.g.budget = 1200000
         image.example = cert.example
         image.gates = circuit.gates.len as u32
-        labels.push(.(target, fmt(s.a, "table({})", .(name)).as_str()))
+        if not cert.example.found and
+            (not s.g.k.is_thm(cert.theorem) or s.g.k.concl(cert.theorem) != cert.goal) {
+            s.e.fail(
+                name
+                "H504"
+                "Symbolic certificate failed kernel validation"
+                "Retain the binary and contract for inspection."
+            )
+            ret false
+        }
+        s.env = s.bind(s.env, "machine", logic.Conversion.{ theorem: cert.theorem, applied: false })
+        s.env = s.bind(s.env, "bdd", "normalize")
+        w := cert.example
+        if w.found and
+            (
+                w.actual == w.expected or
+                    w.expected != expr.eval(w.x, w.y, ~(0 as u64) >> (64 - width) as u64)
+            ) {
+            s.e.fail(
+                name
+                "H504"
+                "Counterexample replay failed"
+                "Reject this result and report the binary and contract."
+            )
+            ret false
+        }
+        labels.push(
+            .(
+                cert.goal
+                fmt(s.a, "selector laws => machine = {}(x,y) [u{}]", .(name, width)).as_str()
+            )
+        )
+        s.goals.push(.{ name: "result", target: cert.goal, proved: false })
     } else {
-        machine = bits.lift(s.a, &circuit, result.unwrap())
+        machine := bits.lift(s.a, &circuit, result.unwrap())
+        if machine == .invalid or not s.g.fits(machine, 0) {
+            s.e.fail(name, "H010", "Lifted term exceeds the limit", "Use a shorter function.")
+            ret false
+        }
+        if machine != target { labels.push(.(machine, "machine")) }
+        labels.push(.(bits.byte, "byte"))
+        s.env = s.bind(s.env, "machine", machine)
+        s.goals.push(.{ name: "result", target: s.g.k.mk_eq(machine, target), proved: false })
     }
-    if machine == .invalid or target == .invalid or not s.g.fits(machine, 0) or
-        not s.g.fits(target, 0) {
-        s.e.fail(name, "H010", "Lifted term exceeds the limit", "Use a shorter function.")
-        ret false
-    }
-    if machine != target { labels.push(.(machine, "machine")) }
-    labels.push(.(bits.byte, "byte"))
     s.g.aliases = labels.as_slice()
-    s.env = s.bind(s.env, "machine", machine)
-    s.goals.push(.{ name: "result", target: s.g.k.mk_eq(machine, target), proved: false })
     bytes := AString.new(s.a)
     hex := "0123456789abcdef"
     for i in f.code.len {

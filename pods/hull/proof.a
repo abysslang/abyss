@@ -218,6 +218,13 @@ Session :: struct {
             }
             sig := logic.signature(name)
             if sig.len != xs.len { self.arity(x.at, sig.len, xs.len), ret h.Term.invalid }
+            if name.eq("normalize") and @is(xs.get(0), logic.Conversion) {
+                conversion := xs.get(0) as logic.Conversion
+                if not conversion.applied {
+                    conversion.applied = true
+                    ret conversion
+                }
+            }
             arg := x.right
             for i in xs.len {
                 if not self.g.require(arg.at, sig.ptr[i], xs.get(i)) { ret h.Term.invalid }
@@ -334,8 +341,17 @@ Session :: struct {
             if at.eq("?") and self.e.code.eq("H400") { self.guide(goal.target) }
             ret
         }
-        if not self.g.require(at, 'p', result) { ret }
-        th := result as h.Thm
+        th: h.Thm
+        if @is(result, logic.Conversion) and (result as logic.Conversion).applied {
+            th = (result as logic.Conversion).theorem
+            if th == .invalid {
+                self.e.fail(at, "H402", "Symbolic outputs differ", "Replay the reported inputs.")
+                ret
+            }
+        } else {
+            if not self.g.require(at, 'p', result) { ret }
+            th = result as h.Thm
+        }
         if not k.is_thm(th) or k.axioms().len != 0 {
             self.e.fail(
                 at
@@ -369,7 +385,7 @@ Session :: struct {
             ret
         }
         goal.proved = true
-        self.env = self.bind(self.env, goal.name, th)
+        self.env = self.bind(self.env, goal.name, result)
     }
     statement :: fn(self &Self, mode Mode) {
         p := &self.p

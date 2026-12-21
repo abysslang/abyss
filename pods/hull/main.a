@@ -22,8 +22,9 @@ Instances   inst(p, x, replacement)   inst_type(p, A, type)
 Local       theorem name : proposition by proof
 Separate    goal name : proposition     prove name by proof
 Binary      byte symbol = x7 x6 x5 x4 x3 x2 x1 x0     prove result by normalize(machine)
-Pair        pair name = select(carry(x,y),full,add(x,y))
-Operands    x y zero one full
+Pair        pair u64 name = select(carry(x,y),full,add(x,y))    prove result by bdd(machine)
+Widths      u8 (default) u16 u32 u64
+Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
 
 Location :: struct {
@@ -72,12 +73,21 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             field(&out, "symbol", image.symbol)
             field(&out, "contract", image.contract)
             field(&out, "bytes", image.bytes)
-            format(&out, `,"address":{},"inputs":{}`, .(image.address, image.inputs))
-            if image.inputs == 65536 {
+            format(&out, `,"address":{}`, .(image.address))
+            if image.width == 0 { out.push_str(`,"inputs":256`) } else {
+                out.push_str(`,"method":"bdd","inputs":`)
+                out.push_str(
+                    match image.width {
+                        8 { "65536" }
+                        16 { "4294967296" }
+                        32 { "18446744073709551616" }
+                        else { "340282366920938463463374607431768211456" }
+                    }
+                )
                 format(
                     &out
-                    `,"gates":{},"rows":{},"nodes":{}`
-                    .(image.gates, image.rows, image.nodes)
+                    `,"width":{},"input_bits":{},"gates":{},"steps":{},"nodes":{}`
+                    .(image.width, 2 * image.width, image.gates, image.steps, image.nodes)
                 )
                 w := image.example
                 if w.found {
@@ -98,11 +108,11 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             )
         }
     }
-    if not json and image.inputs == 65536 {
+    if not json and image.width != 0 {
         format(
             &out
-            "{} (65536 inputs, {} gates, {} rows, {} decision nodes)\n"
-            .(image.contract, image.gates, image.rows, image.nodes)
+            "{} (2^{} inputs, {} gates, {} symbolic steps, {} decision nodes)\n"
+            .(image.contract, 2 * image.width, image.gates, image.steps, image.nodes)
         )
     }
     if image.example.found and e.code.eq("H402") {
@@ -257,8 +267,11 @@ main :: fn() i32 {
                         "Reject this result and report the binary, contract and counterexample."
                     )
                 }
-                if e.code.eq("H400") { e.hint = "Try prove result by normalize(machine)." }
-                if e.code.eq("H402") {
+                if e.code.eq("H400") {
+                    e.hint = if image.width ==
+                        0 "Try prove result by normalize(machine)." else "Try prove result by bdd(machine)."
+                }
+                if image.width == 0 and e.code.eq("H402") {
                     e.hint = "Compare output bits from high to low. Check the symbol, immediates and proof against the fixed contract."
                 }
             }

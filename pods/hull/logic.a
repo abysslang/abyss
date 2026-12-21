@@ -5,7 +5,11 @@ Ty :: h.Ty
 Term :: h.Term
 Thm :: h.Thm
 
-Value :: Term | Thm | Ty | Str | Closure
+Value :: Term | Thm | Ty | Str | Closure | Conversion
+Conversion :: struct {
+    theorem Thm
+    applied bool
+}
 Closure :: struct {
     expr &syn.Expr
     env  u64
@@ -32,6 +36,13 @@ rules :: .[
     .("inst", "pvt")
     .("inst_type", "pyy")
 ]
+
+sym :: fn(k h.Kernel, p Thm) Thm {
+    if not k.is_thm(p) { ret .invalid }
+    eq := k.concl(p)
+    left := k.REFL(k.dest_eq(eq).0)
+    k.EQ_MP(k.MK_COMB(k.MK_COMB(k.REFL(k.rator(k.rator(eq))), p), left), left)
+}
 
 signature :: fn(name Str) Str {
     for .(rule, args) in rules { if rule.eq(name) { ret args } }
@@ -81,6 +92,7 @@ Logic :: struct {
             Ty { fmt(self.a, "type {}", .(self.ty(x))).as_str() }
             Str { fmt(self.a, "rule {}", .(x)).as_str() }
             Closure { "function" }
+            Conversion { if x.applied "converted proof" else "symbolic circuit" }
         }
     }
 
@@ -310,11 +322,7 @@ Logic :: struct {
             ret k.INST_TYPE(as_slice(&sub), p)
         }
         eq := k.concl(p)
-        if name.eq("sym") {
-            head := k.REFL(k.rator(k.rator(eq)))
-            step := k.MK_COMB(k.MK_COMB(head, p), k.REFL(k.dest_eq(eq).0))
-            ret k.EQ_MP(step, k.REFL(k.dest_eq(eq).0))
-        }
+        if name.eq("sym") { ret sym(k, p) }
         q := xs.get(1) as Thm
         if name.eq("deduct") { ret k.DEDUCT_ANTISYM_RULE(p, q) }
         .(l, r) := k.dest_eq(eq)
