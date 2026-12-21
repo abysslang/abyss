@@ -160,15 +160,44 @@ gcc -no-pie saturate.o -o saturate -lm -pthread
 hull binary saturate sat_add.spec proof.hull --json
 ```
 
-Check for `inputs: 65536` and a proved `result`. Hull evaluates the circuit decoded from the linked function and the contract on every ordered pair of bytes. It represents the two output tables as decision diagrams indexed by the input bits. The proof checks equality of the encoded outputs and validates the observed gate rows. The kernel relies on the checker to extract the right bytes, model the instructions and construct those tables faithfully.
+Check for `method: "bdd"`, `input_bits: 16` and a proved `result`. The 65,536 input pairs are represented symbolically. Hull constructs an ordered binary decision diagram (BDD) and produces kernel theorems for the reductions. The existing `normalize(machine)` proof works for `pair` contracts.
 
-To see a diagnostic, save `pair sat_add = add(x,y)` in a separate `wrapping.spec` and check the same binary against it. Hull rejects the contract with `H402`. The `counterexample` field identifies the first input where wrapping and saturation differ.
+To see a diagnostic, save `pair sat_add = add(x,y)` in a separate `wrapping.spec` and check the same binary against it. Hull rejects the contract with `H402`. The `counterexample` field identifies an input where wrapping and saturation differ.
 
 ```json
 {"x":1,"y":255,"expected":0,"actual":255}
 ```
 
 The [pair contract reference](../../pods/hull/README.md#two-byte-inputs) also covers signed comparison, overflow, subtraction and bitwise operations. The [example contracts](../../pods/hull/examples/pairs/) share one proof.
+
+### Prove a 64-bit result
+
+Save this program as `sum.a`.
+
+```zig
+add64 :: extern fn(x, y u64) u64 { x + y }
+main :: fn() { print(add64(40, 2)) }
+```
+
+Write `add64.spec` and `sum.hull` as separate files.
+
+```text
+pair u64 add64 = add(x, y)
+```
+
+```hull
+prove result by bdd(machine)
+```
+
+```sh
+abyssc b --emit-obj --hosted -O2 sum.a sum.o
+gcc -no-pie sum.o -o sum -lm -pthread
+hull binary sum add64.spec sum.hull --json
+```
+
+Here `add` wraps modulo 2^64. Check `width: 64`, `input_bits: 128` and `method: "bdd"`. The `inputs` field describes the whole domain. The `steps` field measures distinct symbolic operations. The checker only needs one concrete input to replay a counterexample.
+
+The [word examples](../../pods/hull/examples/words/) cover `u16`, `u32` and `u64`. Decimal constants must fit the selected width. The kernel proves equality under three explicit [selector laws](../../pods/hull/README.md#trust-boundary). Extraction, decoding, ABI selection and translation into logic still need independent validation.
 
 ## What verification establishes
 
