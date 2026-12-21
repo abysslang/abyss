@@ -46,6 +46,7 @@ chmod +x "${BIN_DIR}/abyssc" 2>/dev/null || true
 chmod +x "${BIN_DIR}/sonar" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyssfmt" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyssls" 2>/dev/null || true
+chmod +x "${BIN_DIR}/hull" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyss-fmt" 2>/dev/null || true
 
 add_to_profile() {
@@ -65,5 +66,6 @@ add_to_profile "${HOME}/.profile"
 echo ""
 echo "✔ Abyss, Sonar & Abyssfmt installed successfully to ${INSTALL_DIR}!"
 if [ -x "${BIN_DIR}/abyssls" ]; then echo "Abyss language server installed: ${BIN_DIR}/abyssls"; fi
+if [ -x "${BIN_DIR}/hull" ]; then echo "Hull proof checker installed: ${BIN_DIR}/hull"; fi
 echo "Binaries available in: ${BIN_DIR}"
 echo "Restart your terminal or run: export PATH=\"${BIN_DIR}:\$PATH\""

@@ -59,5 +59,8 @@ Write-Host "✔ Abyss, Sonar & Abyssfmt installed successfully to $InstallDir!"
 if (Test-Path (Join-Path $BinDir "abyssls.exe")) {
     Write-Host "Abyss language server installed: $BinDir\abyssls.exe"
 }
+if (Test-Path (Join-Path $BinDir "hull.exe")) {
+    Write-Host "Hull proof checker installed: $BinDir\hull.exe"
+}
 Write-Host "Binaries available in: $BinDir"
 Write-Host "Please restart your PowerShell session to apply PATH changes."
