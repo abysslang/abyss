@@ -32,7 +32,11 @@ run_pod_test() {
     fi
 }
 
-PODS=(core std test json simd fmt cli)
+source "${ROOT_DIR}/scripts/build_host_tool.sh"
+build_host_tool "${COMPILER}" "${ROOT_DIR}/pods/hull/main.a" "${BUILD_DIR}/hull" -O2
+python3 "${ROOT_DIR}/scripts/test_hull.py" "${BUILD_DIR}/hull"
+
+PODS=(core std test json simd fmt cli hull)
 for POD_NAME in "${PODS[@]}"; do
     run_pod_test "${POD_NAME}"
 done
@@ -79,7 +83,7 @@ if [[ "${ABYSS_TEST_JIT}" == true ]]; then
     done
 fi
 
-for POD_NAME in fmt cli; do
+for POD_NAME in fmt cli hull; do
     LOG_FILE="${ROOT_DIR}/tmp/test_pod_${POD_NAME}_vm.log"
     : > "${LOG_FILE}"
     for SUITE in "${ROOT_DIR}/pods/${POD_NAME}/tests/"test_*.a; do

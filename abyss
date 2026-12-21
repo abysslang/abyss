@@ -455,6 +455,22 @@ EOF
         mv "${ROOT_DIR}/tmp/abyssfmt" "${ROOT_DIR}/abyssfmt"
         echo "Built ${ROOT_DIR}/abyssfmt"
         ;;
+    hull|b-hull)
+        prepare_compiler
+        HULL_BIN="${ROOT_DIR}/hull"
+        if [ "${CMD}" == b-hull ] || [ ! -x "${HULL_BIN}" ] || [ "${COMPILER_BIN}" -nt "${HULL_BIN}" ]; then
+            HULL_BUILD=$(mktemp -d "${ROOT_DIR}/tmp/hull_build.XXXXXX")
+            trap 'rm -rf -- "${HULL_BUILD}"' EXIT
+            build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/hull/main.a" "${HULL_BUILD}/hull" -O2
+            mv "${HULL_BUILD}/hull" "${HULL_BIN}"
+        fi
+        if [ "${CMD}" == b-hull ]; then
+            echo "Built ${HULL_BIN}"
+        else
+            cd "${ORIG_PWD}"
+            "${HULL_BIN}" "$@"
+        fi
+        ;;
     b-abyssls)
         prepare_compiler
         build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/abyssls/main.a" "${ROOT_DIR}/tmp/abyssls" -O2
@@ -502,6 +518,8 @@ EOF
         echo "  install           Install the local toolchain and VS Code client"
         echo "  fmt [--width N] [path]...  Format Abyss files or directories"
         echo "  b-fmt             Build standalone native abyssfmt binary"
+        echo "  b-hull            Build the standalone Hull proof checker"
+        echo "  hull <command>    Check a theorem or verify proofs against a goal file"
         echo "  b-abyssls         Build the Abyss language server in tmp/"
         echo "  test-abyssls      Test the language server protocol"
         echo "  sonar             Run Sonar package manager (init, vendor, build, run)"
