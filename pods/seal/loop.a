@@ -1,0 +1,406 @@
+c :: @import("./circuit")
+x :: @import("./x86")
+bdd :: @import("./bdd")
+syn :: @import("./syntax")
+pair :: @import("./pair")
+proof :: @import("./proof")
+logic :: @import("./logic")
+sym :: @import("./symbol")
+word :: @import("./elf").word
+Word :: c.Word
+
+value_byte :: fn() Word { c.extend(c.input(c.first_cell, 8), 8, false) }
+old_byte :: fn() Word { c.extend(c.input(c.first_cell + 8, 8), 8, false) }
+names :: .[ "rax", "rcx", "rdx", "", "", "", "rsi", "rdi", "r8", "r9", "r10", "r11" ]
+
+Invariant :: struct {
+    name, constraint Str
+    reg              u8
+    parse :: fn(p &syn.Parser) Self {
+        name := p.name()
+        p.need("(")
+        counter := p.name()
+        reg: u8 = 12
+        for i in 12 { if counter.eq(names[i]) { reg = i as u8 } }
+        if not x.allowed(reg) {
+            p.error.fail(
+                counter
+                "S501"
+                "Invalid loop counter"
+                "Use a caller-saved 64-bit register such as r11 or rax."
+            )
+        }
+        p.need(")")
+        constraint := if p.eat("where") p.name() else ""
+        .{ name, constraint, reg }
+    }
+}
+Spec :: struct {
+    forward, backward   Invariant
+    copy, move, returns bool
+    byte                Word
+    parse :: fn(p &syn.Parser) Self {
+        p.need("invariant")
+        forward := Invariant.parse(p)
+        two := p.eat(",")
+        backward := if two Invariant.parse(p) else forward
+        p.need("ensures")
+        move := p.eat("move")
+        copy := move or p.eat("copy")
+        byte := value_byte()
+        if not copy {
+            p.need("fill")
+            p.need("(")
+            if not p.eat("value") {
+                at := p.tok
+                lit := pair.Expr.parse(p, 0, 8, .inputs)
+                if lit == null() or lit.op != .literal {
+                    p.error.fail(at, "S501", "Expected fill byte", "Use value or a byte constant.")
+                } else { byte = c.constant(lit.value) }
+            }
+            p.need(")")
+        }
+        if two != move {
+            p.error.fail(
+                forward.name
+                "S501"
+                "Wrong number of loop invariants"
+                "Use two invariants for move and one for copy or fill."
+            )
+        }
+        returns := p.eat("returns")
+        if returns { p.need("dest") }
+        .{ forward, backward, copy, move, returns, byte }
+    }
+}
+
+stable :: fn(a, b &x.State, except u8) bool {
+    unknown := c.input(0, 0)
+    for i in 12 {
+        if i == except as i32 { cont }
+        if a.base[i] == null() and as_slice(&a.regs[i]).equals(as_slice(&unknown)) { cont }
+        if a.base[i] != b.base[i] or not as_slice(&a.regs[i]).equals(as_slice(&b.regs[i])) {
+            ret false
+        }
+    }
+    true
+}
+
+at_base :: fn(s &x.State, r u8, source bool) bool {
+    if not x.allowed(r) or s.base[r] == null() or (s.base[r].region == .source) != source {
+        ret false
+    }
+    zero := c.constant(0)
+    as_slice(&s.base[r].offset).equals(as_slice(&zero))
+}
+
+scan :: fn(d &x.Decoder, s &x.State, pc u64, body bool) u64 {
+    while pc < d.code.len {
+        d.fault = pc
+        tail := d.code.sub(pc, d.code.len - pc)
+        p := tail.ptr
+        if p[0] == 0xe9 or p[0] == 0xeb {
+            if body { ret pc }
+            bytes := if p[0] == 0xe9 { 4 as u64 } else 1
+            next := d.direct(pc, bytes + 1, bytes)
+            if next <= pc { ret d.code.len }
+            pc = next
+            cont
+        }
+        off := if p[0] >> 4 == 4 { 1 as u64 } else 0
+        if not body and tail.len >= off + 2 {
+            op := p[off]
+            if op == 0x39 or op == 0x85 or (op == 0x83 and (p[off + 1] & 56) == 56) { ret pc }
+        }
+        size := d.step(tail, s)
+        if size == 0 or not d.mark(pc, size) { ret d.code.len }
+        pc += size
+    }
+    d.code.len
+}
+
+dispatch :: fn(d &x.Decoder, s &x.State, pc u64) Maybe((u64, u64)) {
+    pc = scan(d, s, pc, false)
+    if d.code.len - pc < 5 or d.mem.events.len != 0 { ret .none() }
+    p := d.code.ptr + pc
+    if (p[0] & 0xf8) != 0x48 or p[1] != 0x39 or p[2] >> 6 != 3 or not d.mark(pc, 3) { ret .none() }
+    lhs := (p[2] & 7) | ((p[0] & 1) << 3)
+    rhs := ((p[2] >> 3) & 7) | ((p[0] & 4) << 1)
+    swapped := at_base(s, lhs, true) and at_base(s, rhs, false)
+    if not swapped and not (at_base(s, lhs, false) and at_base(s, rhs, true)) { ret .none() }
+    jump := d.jump(pc + 3)
+    if jump.is_none() { ret .none() }
+    j := jump.value
+    if j.test != 2 and j.test != 3 and j.test != 6 and j.test != 7 { ret .none() }
+    if ((j.test & 1) == 0) != swapped { ret .some(.(j.take, j.skip)) }
+    .some(.(j.skip, j.take))
+}
+
+Step :: struct {
+    head, back, store, load u64
+    counter Str
+    inv Invariant
+    reverse, copy, move, returns bool
+    start, index, next, offset, data, fill, read, loaded Word
+    initial, before, expected Word
+    test, active, entered, maintained u32
+    other &Step
+
+    decode :: fn(d &x.Decoder, spec Spec) &Self {
+        if d.code.len < 12 or d.code.len > 192 { ret null() }
+        framed := word(d.code.ptr, 8) == 0x10ec8348e5894855
+        pc := if framed { 8 as u64 } else 0
+        if framed and not d.mark(0, pc) { ret null() }
+        d.abi = .buffer
+        d.g.cells = if spec.copy 3 else 2
+        s := x.State.empty()
+        d.pointer(&s, 7, .destination, c.constant(0))
+        if spec.copy { d.pointer(&s, 6, .source, c.constant(0)) } else {
+            s.regs[6] = c.input(c.first_cell, 8)
+        }
+        s.regs[2] = c.input(2, 64)
+        rev: u64 = 0
+        if spec.move {
+            paths := dispatch(d, &s, pc)
+            if paths.is_none() { ret null() }
+            .(pc, rev) = paths.value
+        }
+        out := Self.arm(d, spec, s, pc, framed, false)
+        if out == null() { ret null() }
+        if spec.move {
+            d.mem = .new(d.g)
+            out.other = Self.arm(d, spec, s, rev, framed, true)
+            if out.other == null() or out.head == out.other.head { ret null() }
+        }
+        for i in d.code.len { if d.owner[i] == 0 { d.fault = i, ret null() } }
+        out
+    }
+
+    arm :: fn(d &x.Decoder, spec Spec, s x.State, pc u64, framed, reverse bool) &Self {
+        code := d.code
+        p := code.ptr
+        head := scan(d, &s, pc, false)
+        if head >= code.len { ret null() }
+        inv := if reverse spec.backward else spec.forward
+        r := inv.reg
+        start := s.regs[r]
+        for bit in start { if bit == c.unknown { ret null() } }
+        if framed and spec.copy {
+            s.write(2, c.input(0, 0), 64)
+            s.write(6, c.input(0, 0), 64)
+        }
+        index := c.input(66, 64)
+        if reverse { for i in 64 { index[i] = d.g.inv(index[i]) } }
+        s.write(r, index, 64)
+        s.has_flags = false
+        prior := s
+        cmp := d.step(code.sub(head, code.len - head), &s)
+        if cmp == 0 or not d.mark(head, cmp) or not stable(&prior, &s, 12) or
+            d.mem.events.len != 0 { ret null() }
+        d.fault = head + cmp
+        jump := d.branch(d.fault, &s)
+        if jump.is_none() { ret null() }
+        j := jump.value
+        body := j.skip
+        test := j.test
+        if framed {
+            if spec.returns or not d.mark(j.skip, 2) or word(p + j.skip, 2) != 0xc3c9 { ret null() }
+            body = j.take
+        } else {
+            if spec.returns {
+                if not at_base(&s, 7, false) or not d.mark(j.take, 4) or
+                    word(p + j.take, 4) != 0xc3f88948 { ret null() }
+            } else if not d.mark(j.take, 1) or p[j.take] != 0xc3 { ret null() }
+            test = d.g.inv(test)
+        }
+        back := scan(d, &s, body, true)
+        if back >= code.len or not stable(&prior, &s, r) { ret null() }
+        bytes := if p[back] == 0xe9 { 4 as u64 } else 1
+        if head == 0 or d.direct(back, bytes + 1, bytes) != head { ret null() }
+        if d.mem.events.len != (if spec.copy 2 else 1) { ret null() }
+        first := d.mem.events.get(0)
+        if spec.copy and (first.store or first.region != .source) { ret null() }
+        event := d.mem.events.get(d.mem.events.len - 1)
+        if not event.store or event.region != .destination { ret null() }
+        next := s.regs[r]
+        for bit in next { if bit == c.unknown { ret null() } }
+        zero := c.constant(0)
+        syn.allocate(
+            d.g.gates.alloc
+            Self.{
+                head
+                back
+                store: event.pc
+                load: first.pc
+                counter: names[r]
+                inv
+                reverse
+                copy: spec.copy
+                move: spec.move
+                returns: spec.returns
+                start
+                index
+                next
+                offset: event.offset
+                data: event.data
+                fill: spec.byte
+                read: first.offset
+                loaded: first.data
+                test
+                other: null()
+                initial: zero
+                before: zero
+                expected: zero
+                active: 0
+                entered: 0
+                maintained: 0
+            }
+        )
+    }
+    invoke :: fn(self &Self, session &proof.Session, g &c.Circuit, i Word, predicate bool) Word {
+        zero := c.constant(0)
+        if session.e.failed() { ret zero }
+        name := if predicate self.inv.constraint else self.inv.name
+        if name.len == 0 { ret c.constant(1) }
+        id := session.find(session.env, name)
+        if id == 0 {
+            session.e.fail(
+                name
+                "S001"
+                "Unknown loop invariant"
+                "Define a Seal function before prove or import its module."
+            )
+            ret zero
+        }
+        f := session.bindings.get(id - 1).value
+        if not @is(f, logic.Closure) {
+            session.e.fail(
+                name
+                "S506"
+                "Expected a Seal function"
+                "Use fn(i,n,q,old,value) for bytes or fn(i,n) for a constraint."
+            )
+            ret zero
+        }
+        args := AList(logic.Value).new(session.a)
+        args.push(sym.Word.new(g, 64, i))
+        args.push(sym.Word.new(g, 64, c.input(2, 64)))
+        if not predicate {
+            args.push(sym.Word.new(g, 64, c.input(c.probe, 64)))
+            args.push(sym.Word.new(g, 8, old_byte()))
+            args.push(sym.Word.new(g, 8, self.fill))
+        }
+        expr := (f as logic.Closure).expr
+        out := session.call(expr, f, args.as_slice(), 0, false)
+        if session.e.failed() { ret zero }
+        if not @is(out, &sym.Word) or (out as &sym.Word).width != (if predicate 1 else 8) {
+            session.e.fail(
+                expr.at
+                "S506"
+                "Wrong invariant result"
+                "Return a symbolic byte for memory and a predicate after where."
+            )
+            ret zero
+        }
+        (out as &sym.Word).bits
+    }
+    build :: fn(self &Self, session &proof.Session, d &x.Decoder, goal &c.Claim) {
+        g := d.g
+        n := c.input(2, 64)
+        i := self.index
+        at := c.input(c.probe, 64)
+        old := old_byte()
+        zero := c.constant(0)
+        if self.copy { self.fill = g.choose(g.equal(at, self.read), self.loaded, value_byte(), 8) }
+        self.entered = self.invoke(session, g, self.start, true)[0]
+        self.active = self.invoke(session, g, i, true)[0]
+        self.maintained = self.invoke(session, g, self.next, true)[0]
+        self.initial = self.invoke(session, g, self.start, false)
+        self.before = self.invoke(session, g, i, false)
+        self.expected = self.invoke(session, g, self.next, false)
+        if session.e.failed() { ret }
+        valid := g.inv(g.less(n, i))
+        if self.active != 1 { valid = g.mux(valid, self.active, 0) }
+        run := g.mux(valid, self.test, 0)
+        done := g.mux(valid, g.inv(self.test), 0)
+        after := d.mem.update(1, at, self.offset, self.data, self.before)
+        post := g.choose(g.less(at, n), self.fill, old, 8)
+        base := goal.lanes as i32
+        goal.lanes += 32
+        goal.left[base] = g.equal(self.start, if self.reverse n else zero)
+        goal.left[base + 1] = g.mux(run, g.less(self.offset, n), 1)
+        goal.left[base + 2] = g.mux(run, g.inv(g.less(n, self.next)), 1)
+        progress := if self.reverse g.less(self.next, i) else g.less(i, self.next)
+        goal.left[base + 3] = g.mux(run, progress, 1)
+        goal.left[base + 4] = g.mux(done, g.equal(i, if self.reverse zero else n), 1)
+        goal.left[base + 5] = self.entered
+        goal.left[base + 6] = g.mux(run, self.maintained, 1)
+        goal.left[base + 7] = if self.copy g.mux(run, g.less(self.read, n), 1) else 1
+        alias: u32 = 0
+        if self.move {
+            apart := if self.reverse g.less(self.read, at) else g.less(at, self.read)
+            alias = g.mux(apart, 0, run)
+        }
+        for bit in 8 {
+            goal.right[base + bit] = 1
+            goal.left[base + 8 + bit] = self.initial[bit]
+            goal.right[base + 8 + bit] = old[bit]
+            goal.left[base + 16 + bit] = g.mux(
+                valid
+                g.mux(self.test, after[bit], self.before[bit])
+                0
+            )
+            goal.right[base + 16 + bit] = g.mux(
+                valid
+                g.mux(self.test, self.expected[bit], post[bit])
+                0
+            )
+            if self.move {
+                goal.left[base + 24 + bit] = g.mux(alias, self.before[bit], 0)
+                goal.right[base + 24 + bit] = g.mux(alias, old[bit], 0)
+            }
+        }
+    }
+    claim :: fn(self &Self, session &proof.Session, d &x.Decoder) c.Claim {
+        goal := c.Claim.{ guard: 1, lanes: 0, left: c.constant(0), right: c.constant(0) }
+        self.build(session, d, &goal)
+        if self.other != null() { self.other.build(session, d, &goal) }
+        goal
+    }
+    failing :: fn(self &Self, w bdd.Witness) &Self {
+        if self.other != null() and (w.actual as u32) == (w.expected as u32) { ret self.other }
+        self
+    }
+    replay :: fn(self &Self, w bdd.Witness) Str {
+        bits := w.values
+        n := w.x
+        i := bdd.value(bits, self.index, 64)
+        at := bdd.value(bits, c.input(c.probe, 64), 64)
+        old := bdd.value(bits, old_byte(), 8)
+        if bdd.value(bits, self.start, 64) != (if self.reverse n else 0) or
+            bits[self.entered] == 0 or
+            bdd.value(bits, self.initial, 8) != old { ret "entry" }
+        if i > n or bits[self.active] == 0 { ret "" }
+        before := bdd.value(bits, self.before, 8)
+        fill := bdd.value(bits, self.fill, 8)
+        if bits[self.test] == 0 {
+            if i != (if self.reverse 0 else n) or before != (if at < n fill else old) { ret "exit" }
+            ret ""
+        }
+        index := bdd.value(bits, self.offset, 64)
+        if index >= n { ret "bounds" }
+        next := bdd.value(bits, self.next, 64)
+        if (if self.reverse next >= i else next <= i) { ret "progress" }
+        if next > n { ret "limit" }
+        if bits[self.maintained] == 0 { ret "invariant" }
+        if self.copy {
+            read := bdd.value(bits, self.read, 64)
+            if read >= n { ret "read" }
+            if self.move and (if self.reverse at <= read else at >= read) and before != old {
+                ret "overlap"
+            }
+        }
+        after := if at == index bdd.value(bits, self.data, 8) else before
+        if after != bdd.value(bits, self.expected, 8) "preservation" else ""
+    }
+}

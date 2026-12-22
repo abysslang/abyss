@@ -1,0 +1,165 @@
+h :: @import("./seal")
+sh :: @import("./shannon")
+logic :: @import("./logic")
+c :: @import("./circuit")
+fmt :: @import("std/fmt").fmt
+Term :: h.Term
+Thm :: h.Thm
+
+Order :: struct {
+    r sh.Rules
+    truth, split Thm
+    top, predicate, left, right, closure, all Term
+    bit, prior, block [64]Term
+    width u32
+
+    universal :: fn(self &Self, x, p Term) Term {
+        k := self.r.k
+        k.mk_eq(k.mk_abs(x, p), k.mk_abs(x, self.top))
+    }
+    abstract :: fn(self &Self, t Term) Term {
+        for i in self.width { t = self.r.k.mk_abs(self.bit[i], t) }
+        t
+    }
+    apply :: fn(self &Self, f Term) Term {
+        for i in self.width { f = self.r.k.mk_comb(f, self.bit[self.width - 1 - i]) }
+        f
+    }
+    rule :: fn(self &Self, l, r Term) Term {
+        k := self.r.k
+        p := k.mk_eq(self.apply(l), self.apply(r))
+        for i in self.width { p = k.mk_comb(k.mk_comb(self.r.both, p), self.prior[i]) }
+        k.mk_eq(self.abstract(self.r.imply(p, self.block[0])), self.abstract(self.top))
+    }
+    new :: fn(g &logic.Logic, r sh.Rules, width u32, result h.Ty) Self {
+        o: Self
+        o.r = r
+        o.width = width
+        k := r.k
+        ty := k.bool_ty()
+        o.truth = k.REFL(k.mk_abs(r.v, r.v))
+        o.top = k.concl(o.truth)
+        f := k.mk_var("case", k.mk_fun_ty(ty, ty))
+        o.split = r.expand(g, k.mk_comb(f, r.v))
+        o.predicate = f
+        wt := ty
+        for i in width {
+            o.bit[i] = k.mk_var(fmt(g.a, "bit{}", .(66 + i)).as_str(), ty)
+            wt = k.mk_fun_ty(ty, wt)
+            result = k.mk_fun_ty(ty, result)
+        }
+        o.left = k.mk_var("actual", result)
+        o.right = k.mk_var("required", result)
+        all := o.apply(k.mk_var("W", wt))
+        for i in width {
+            x := o.bit[i]
+            o.block[i] = all
+            sub := .[ .(r.yes, x) ]
+            higher := k.vsubst(as_slice(&sub), all)
+            o.prior[i] = k.mk_eq(r.pick(x, o.top, higher), o.top)
+            all = o.universal(x, all)
+        }
+        o.all = all
+        o.closure = o.rule(o.left, o.right)
+        o
+    }
+    under :: fn(self &Self, th Thm, x Term) Thm {
+        k := self.r.k
+        app := k.MK_COMB(th, k.REFL(x))
+        .(l, r) := k.dest_eq(k.concl(app))
+        k.TRANS(sh.sym(k, k.BETA(l)), k.TRANS(app, k.BETA(r)))
+    }
+    join :: fn(self &Self, p, q Thm) Thm {
+        r := &self.r
+        k := r.k
+        sub := .[ .(k.concl(p), r.a), .(k.concl(q), r.b) ]
+        r.cut(q, r.cut(p, k.INST(as_slice(&sub), r.intro)))
+    }
+    leaf :: fn(self &Self) Thm {
+        r := &self.r
+        k := r.k
+        local := k.ASSUME(k.mk_eq(self.left, self.right))
+        rule := k.ASSUME(self.closure)
+        for i in self.width {
+            x := self.bit[self.width - 1 - i]
+            local = k.MK_COMB(local, k.REFL(x))
+            rule = self.under(rule, x)
+        }
+        for i in self.width { local = self.join(local, k.ASSUME(self.prior[i])) }
+        pair := k.EQ_MP(sh.sym(k, k.EQ_MP(sh.sym(k, rule), self.truth)), local)
+        sub := .[ .(k.concl(local), r.a), .(self.block[0], r.b) ]
+        r.cut(pair, k.INST(as_slice(&sub), r.second))
+    }
+    advance :: fn(self &Self, i u32, th Thm) Thm {
+        r := &self.r
+        k := r.k
+        x := self.bit[i]
+        high := .[ .(r.yes, x) ]
+        low := .[ .(r.no, x) ]
+        p := self.block[i]
+        upper := k.vsubst(as_slice(&high), p)
+        hi := r.cut(r.base(true, self.top, upper), k.INST(as_slice(&high), th))
+        htruth := k.DEDUCT_ANTISYM_RULE(hi, self.truth)
+        previous := k.TRANS(r.base(false, self.top, upper), htruth)
+        lo := r.cut(previous, k.INST(as_slice(&low), th))
+        ltruth := k.DEDUCT_ANTISYM_RULE(lo, self.truth)
+        f := k.mk_abs(x, p)
+        beta := k.BETA(k.mk_comb(f, x))
+        a := k.TRANS(k.INST(as_slice(&high), beta), htruth)
+        b := k.TRANS(k.INST(as_slice(&low), beta), ltruth)
+        sub := .[ .(f, self.predicate), .(x, r.v) ]
+        split := k.TRANS(sh.sym(k, beta), k.INST(as_slice(&sub), self.split))
+        drop := .[ .(x, r.v), .(self.top, r.a) ]
+        both := k.TRANS(r.combine(k.REFL(x), a, b), k.INST(as_slice(&drop), r.same))
+        k.ABS(x, k.TRANS(split, both))
+    }
+    induction :: fn(self &Self) Thm {
+        k := self.r.k
+        step := self.leaf()
+        for i in self.width {
+            if not k.is_thm(step) { ret .invalid }
+            step = self.advance(i, step)
+        }
+        self.r.discharge(self.closure, step)
+    }
+    goal :: fn(self &Self, l, r Term) Term {
+        self.r.goal(self.r.imply(self.rule(self.abstract(l), self.abstract(r)), self.all))
+    }
+    prove :: fn(self &Self, lemma, evidence Thm) Thm {
+        k := self.r.k
+        if not k.is_thm(evidence) { ret .invalid }
+        for i in self.width { evidence = k.ABS(self.bit[i], evidence) }
+        if not k.is_thm(evidence) { ret .invalid }
+        .(l, r) := k.dest_eq(k.concl(evidence))
+        sub := .[ .(l, self.left), .(r, self.right) ]
+        self.r.close(self.r.cut(evidence, k.INST(as_slice(&sub), lemma)))
+    }
+}
+
+Obligation :: struct {
+    order      Order
+    parameters AList(Term)
+    target     Term
+    lemma      Thm
+
+    new :: fn(g &logic.Logic, r sh.Rules, raw Term, lanes, cells u32) Self {
+        k := r.k
+        params := AList(Term).new(g.a)
+        for i in lanes { params.push(r.lane(g.a, i)) }
+        params.push(k.mk_var("end", k.bool_ty()))
+        for i in range(c.probe as u64, (c.first_cell + 8 * cells) as u64) {
+            params.push(k.mk_var(fmt(g.a, "bit{}", .(i)).as_str(), k.bool_ty()))
+        }
+        .(l, b) := k.dest_eq(raw)
+        for x in params {
+            l = k.mk_abs(x, l)
+            b = k.mk_abs(x, b)
+        }
+        o := Order.new(g, r, 64, k.type_of(l))
+        .{ order: o, parameters: params, target: o.goal(l, b), lemma: o.induction() }
+    }
+    prove :: fn(self &Self, equation Thm) Thm {
+        for x in self.parameters { equation = self.order.r.k.ABS(x, equation) }
+        self.order.prove(self.lemma, equation)
+    }
+}

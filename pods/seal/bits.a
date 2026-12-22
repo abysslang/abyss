@@ -1,0 +1,58 @@
+c :: @import("./circuit")
+h :: @import("./seal")
+Term :: h.Term
+Word :: [8]Term
+
+Bits :: struct {
+    k                     h.Kernel
+    t, f, zero, one, byte Term
+    input, inverse        Word
+
+    new :: fn(k h.Kernel) Self {
+        b: Self
+        b.k = k
+        ty := k.bool_ty()
+        b.t = k.mk_var("t", ty)
+        b.f = k.mk_var("f", ty)
+        b.one = b.bind(b.t)
+        b.zero = b.bind(b.f)
+        bit := k.type_of(b.one)
+        names := .[ "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7" ]
+        for i in 8 {
+            v := k.mk_var(names[i], bit)
+            b.input[i] = b.bind(b.pick(v, b.t, b.f))
+            b.inverse[i] = b.bind(b.pick(v, b.f, b.t))
+            ty = k.mk_fun_ty(bit, ty)
+        }
+        b.byte = k.mk_var("byte", ty)
+        b
+    }
+
+    bind :: fn(self &Self, body Term) Term {
+        self.k.mk_abs(self.t, self.k.mk_abs(self.f, body))
+    }
+    pick :: fn(self &Self, p, a, b Term) Term {
+        self.k.mk_comb(self.k.mk_comb(p, a), b)
+    }
+    pack :: fn(self &Self, xs Word) Term {
+        v := self.byte
+        for i in 8 { v = self.k.mk_comb(v, xs[7 - i]) }
+        v
+    }
+
+    lift :: fn(self &Self, a &Arena, circuit &c.Circuit, out c.Word) Term {
+        values := AList(Term).new(a)
+        values.push(self.zero)
+        values.push(self.one)
+        for v in self.input { values.push(v) }
+        while values.len < c.first_gate as u64 { values.push(Term.invalid) }
+        for g in circuit.gates {
+            yes := self.pick(values.get(g.yes as u64), self.t, self.f)
+            no := self.pick(values.get(g.no as u64), self.t, self.f)
+            values.push(self.bind(self.pick(values.get(g.test as u64), yes, no)))
+        }
+        xs: Word
+        for i in 8 { xs[i] = values.get(out[i] as u64) }
+        self.pack(xs)
+    }
+}

@@ -4,7 +4,7 @@
 
 Abyss is a statically typed, expression-oriented systems language. Programs can run directly on the compiler's AIR interpreter or compile natively through C99 or ELF. Types, compile-time evaluation, reflection, and modules are ordinary language features rather than bolt-on tooling.
 
-Every chapter is code-first. Most examples are complete programs. The Hull chapter uses standalone `.hull` proof files. Short fragments are marked by context.
+Every chapter is code-first. Most examples are complete programs. The Seal chapter uses standalone `.seal` proof files. Short fragments are marked by context.
 
 ---
 
@@ -44,7 +44,7 @@ Understand the design goals and how source becomes a running program.
 - [06 - System & Threading](04-reference/06-sys-and-threading.md) — Process control, environment, native threads, `Mutex`, and `sleep`.
 - [07 - Language Intrinsics](04-reference/07-language-intrinsics.md) — Every `@builtin`, operator, keyword, and literal form.
 - [08 - Pods & Testing](04-reference/08-pods-and-testing.md) — The `test`, `json`, and `simd` pods, manifests, and `sonar`.
-- [09 - Proving with Hull](04-reference/09-hull.md) — Typed equality, reusable proof functions, assumption discharge and symbolic verification of linked arithmetic, guarded memory updates and scalar fill loops.
+- [09 - Proving with Seal](04-reference/09-seal.md) — Typed equality, reusable proof functions, assumption discharge and symbolic verification of linked arithmetic, guarded memory updates and scalar fill loops.
 
 ---
 

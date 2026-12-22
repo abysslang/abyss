@@ -259,4 +259,4 @@ main :: fn() {
 
 ---
 
-[Previous: Language Intrinsics](07-language-intrinsics.md) | [Next: Proving with Hull →](09-hull.md)
+[Previous: Language Intrinsics](07-language-intrinsics.md) | [Next: Proving with Seal →](09-seal.md)

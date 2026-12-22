@@ -33,13 +33,13 @@ run_pod_test() {
 }
 
 source "${ROOT_DIR}/scripts/build_host_tool.sh"
-build_host_tool "${COMPILER}" "${ROOT_DIR}/pods/hull/main.a" "${BUILD_DIR}/hull" -O2
-python3 "${ROOT_DIR}/scripts/test_hull.py" "${BUILD_DIR}/hull"
+build_host_tool "${COMPILER}" "${ROOT_DIR}/pods/seal/main.a" "${BUILD_DIR}/seal" -O2
+python3 "${ROOT_DIR}/scripts/test_seal.py" "${BUILD_DIR}/seal"
 if [[ "${ABYSS_TEST_OBJECT}" == true ]]; then
-    python3 "${ROOT_DIR}/scripts/test_hull_binary.py" "${COMPILER}" "${BUILD_DIR}/hull"
+    python3 "${ROOT_DIR}/scripts/test_seal_binary.py" "${COMPILER}" "${BUILD_DIR}/seal"
 fi
 
-PODS=(core std test json simd fmt cli hull)
+PODS=(core std test json simd fmt cli seal)
 for POD_NAME in "${PODS[@]}"; do
     run_pod_test "${POD_NAME}"
 done
@@ -86,7 +86,7 @@ if [[ "${ABYSS_TEST_JIT}" == true ]]; then
     done
 fi
 
-for POD_NAME in fmt cli hull; do
+for POD_NAME in fmt cli seal; do
     LOG_FILE="${ROOT_DIR}/tmp/test_pod_${POD_NAME}_vm.log"
     : > "${LOG_FILE}"
     for SUITE in "${ROOT_DIR}/pods/${POD_NAME}/tests/"test_*.a; do

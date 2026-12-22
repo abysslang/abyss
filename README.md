@@ -88,11 +88,17 @@ irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 |
 
 ---
 
+## Seal
+
+[Seal](docs/04-reference/09-seal.md) is an early-stage binary verifier in active development—not ready for production yet.
+
+**Vision:** prove critical functions directly from the linked binary using a tiny HOL kernel, with zero source changes and no trust in the compiler.
+
+---
+
 ## Dive Deeper
 
 Visit the official website at [jhosein58.github.io/abyss](https://jhosein58.github.io/abyss), or read the [Into the Abyss](docs/README.md) book directly in this repository.
-
-[Proving with Hull](docs/04-reference/09-hull.md) covers reusable proofs, independent specifications and symbolic verification of linked x86-64 functions, including 64-bit arithmetic, preconditions, postconditions and bounds for indexed byte reads.
 
 ---
 

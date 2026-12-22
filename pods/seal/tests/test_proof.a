@@ -1,0 +1,122 @@
+proof :: @import("../proof")
+syn :: @import("../syntax")
+
+run :: fn(spec, program, code Str) {
+    a := Arena.new(4096)
+    e := syn.Error.clear()
+    s := proof.Session.new(&a, &e)
+    ok := if spec.len == 0 s.run(.check, program) else s.run(.goals, spec) and
+        s.run(.verify, program)
+    if ok != (code.len == 0) or not code.eq(e.code) or (not ok and e.hint.len == 0) {
+        print(program)
+        print(e)
+        #fall
+    }
+    s.destroy()
+    a.destroy()
+}
+
+main :: fn() {
+    run(
+        ""
+        `x: A
+y: A
+f: A -> A
+twice := lam(f,lam(x,f(f(x))))
+theorem compose : twice(lam(x,x))(y) = y by normalize(twice(lam(x,x))(y))
+theorem capture : lam(x,lam(y,x))(y) = lam(x,y) by normalize(lam(x,lam(y,x))(y))
+theorem body : lam(x,lam(y,y)(x)) = lam(x,x) by normalize(lam(x,lam(y,y)(x)))`
+        ""
+    )
+    run("", "x: A y: A theorem t : lam(x,x)(x) = y by normalize(lam(x,x)(x))", "S402")
+    run("", "x: A theorem t : x = x by normalize(refl(x))", "S201")
+    run(
+        ""
+        `x: A
+y: A
+f: A -> B
+lift := fn(g) fn(p) comb(refl(g),p)
+id := lam(x,x)
+theorem first : id(y) = y by beta(id(y))
+theorem mapped : f(id(y)) = f(y) by lift(f)(first)
+theorem flip : y = id(y) by sym(first)
+theorem chain : y = y by trans(flip,first)
+theorem general : lam(x,x) = lam(y,y) by abs(x,refl(x))`
+        ""
+    )
+    run(
+        ""
+        `x: A
+b: bool
+p := assume(b)
+theorem closed : b = b by deduct(p,p)
+theorem specialize : b = b by inst(inst_type(refl(x), A, bool), instvar, b)`
+        "S101"
+    )
+    run(
+        ""
+        `x: A
+b: bool
+p := assume(b)
+theorem closed : b = b by deduct(p,p)
+theorem substitute : b = b by inst(refl(b),b,b)
+theorem typeChange : lam(b,b) = lam(b,b) by inst_type(refl(lam(x,x)), A, typeof(b))
+theorem useMp : b = b by mp(refl(b = b),closed)`
+        ""
+    )
+    run(
+        ""
+        `x: A
+y: A
+z: A
+const := fn(a) fn(b) a
+keep := const(refl(x))
+theorem lexical : x = x by (fn(x) keep(x))(y)
+theorem capture : lam(x,lam(y,x))(y) = lam(z,y) by beta(lam(x,lam(y,x))(y))`
+        ""
+    )
+    run("", "x: A theorem nope : x = x by assume(x = x)", "S401")
+    run("", "x: bool theorem nope : x by new_axiom(x)", "S403")
+    run("", "x: bool theorem nope : x by x", "S201")
+    run("", "x: A theorem nope : x = x by refll(x)", "S101")
+    run("", "x: A theorem nope : x = x by refl(x,y)", "S101")
+    run("", "x: A theorem nope : x = x by refl(x,x)", "S103")
+    run("", "x: A y: A theorem nope : x = y by refl(x)", "S402")
+    run("", "x: A y: A theorem nope : x = y by trans(refl(x),refl(y))", "S302")
+    run("", "x: A y: B theorem nope : x = y by refl(x)", "S202")
+    run("", "x: A theorem nope : x by refl(x)", "S202")
+    run("", "x: A theorem nope : x = x by beta(x)", "S301")
+    run("", "x: bool theorem nope : x = x by abs(x,assume(x=x))", "S301")
+    run("", "x: A theorem nope : x = x by refl(x", "S001")
+    run("", "x: A theorem nope : x = x by ?", "S400")
+    run("", "x: A theorem nope : x = x by refl(x) = refl(x)", "S201")
+    run("", "x: A theorem nope : x = x by inst_type(refl(x), A, bool)", "S402")
+    run("", "x: A theorem nope : x = x by inst_type(refl(x), bool, A)", "S301")
+    run("", "x: A theorem nope : x = x by inst(refl(x),x,lam(x,x))", "S202")
+    run("", "x: A theorem nope : x = x by comb(refl(x),refl(x))", "S203")
+    run("", "x: A theorem nope : x = x by trans(refl(x),refl(lam(x,x)))", "S302")
+    run("", "x: A theorem nope : x = x by sym(assume(x=x))", "S401")
+    run("", "x: A theorem nope : x = x by (fn(p) p)()", "S103")
+    run("", "x: A theorem nope : x = x by refl(x) garbage", "S005")
+    run("", "x: A theorem nope : x = x by refl(x) @", "S002")
+    run("", "x: A theorem nope : x = x by refl(x) theorem nope : x = x by refl(x)", "S102")
+    run("", "x: A theorem nope : x = x by nope", "S101")
+    run("", "x: A p := refl(x) theorem nope : x = x by p()", "S205")
+    run("", "x: A fnx := fn(x,x) x", "S102")
+    run("", "loop := fn(x) x(x) p := loop(loop)", "S010")
+    run("", "bad := fn(x) admit(x)", "S403")
+    run("", "x: A", "S405")
+    spec := "x: A goal one : x = x goal two : x = x"
+    run(spec, "prove one by refl(x) prove two by one", "")
+    run(spec, "prove one by refl(x)", "S406")
+    run(spec, "prove one by refl(x) prove one by refl(x)", "S102")
+    run(spec, "prove fake by refl(x)", "S404")
+    run(spec, "theorem one : x = x by refl(x)", "S403")
+    run(spec, "x: B prove one by refl(x)", "S102")
+    run(spec, "one := refl(x)", "S102")
+    run(spec, "prove one by assume(x=x)", "S401")
+    run("b: bool goal one : b", "prove one by refl(b)", "S402")
+    run("b: bool goal one : b", "", "S406")
+    run("b: bool goal one : refl(b)", "prove one by refl(b)", "S403")
+    print("Seal proof checks passed")
+}
