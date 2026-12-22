@@ -31,7 +31,7 @@ def verify(image, spec, script=proof, error=None, *, module=None):
     if error:
         assert reply["code"] == error and reply["hint"], reply
     else:
-        assert reply["symbol"] == spec.stem and reply["address"] > 0, reply
+        assert reply["symbol"] == spec.name.removesuffix(".spec.seal") and reply["address"] > 0, reply
         assert reply["contract"] == spec.read_text().strip()
         goal, = reply["goals"]
         assert goal["name"] == "result" and goal["proved"], reply
@@ -80,18 +80,18 @@ operations = {
 
 
 def exercise_pairs(work):
-    assert set(operations) == {spec.stem for spec in pairs.glob("*.spec")}
+    assert set(operations) == {spec.name.removesuffix(".spec.seal") for spec in pairs.glob("*.spec.seal")}
     expected = bytes(op(x, y) for x in range(256) for y in range(256) for op in operations.values())
     native, hosted = compile_both(work, pairs / "arithmetic.a")
     for image in (native, hosted):
         assert run(image) == expected, image
         for name in operations:
-            result = verify(image, pairs / f"{name}.spec")
+            result = verify(image, pairs / f"{name}.spec.seal")
             assert result["inputs"] == 65536 and result["input_bits"] == 16 and result["width"] == 8
             assert result["method"] == "bdd" and result["steps"] > 0 and result["nodes"] > 0
             assert "counterexample" not in result, result
 
-    spec = work / "wrong.spec"
+    spec = work / "wrong.spec.seal"
     for text, code in [
         ("pair add8 = add(x)", "S001"),
         ("pair add8 = add(x, z)", "S501"),
@@ -114,16 +114,16 @@ def exercise_pairs(work):
         spec.write_text(text)
         err = verify(native, spec, error="S402")
         assert err["counterexample"] == dict(zip(("x", "y", "expected", "actual"), witness)), err
-    equivalent = work / "add8.spec"
+    equivalent = work / "add8.spec.seal"
     equivalent.write_text("pair add8 = select(or(x,y),add(x,y),sub(one,one))")
     verify(native, equivalent)
 
     bad_proof = work / "incomplete.seal"
     bad_proof.write_text("prove result by refl(machine)")
-    err = verify(native, pairs / "min8.spec", bad_proof, error="S201")
+    err = verify(native, pairs / "min8.spec.seal", bad_proof, error="S201")
     assert "counterexample" not in err
     original = native.read_bytes()
-    spec = pairs / "min8.spec"
+    spec = pairs / "min8.spec.seal"
     code = bytes.fromhex(verify(native, spec)["bytes"])
     pos = code.index(bytes.fromhex("0f 83"))
     assert original.count(code) == 1
@@ -168,13 +168,13 @@ word_ops = {
 
 def exercise_contracts(work, *images):
     specs = examples.parent / "contracts"
-    spec = work / "add64.spec"
+    spec = work / "add64.spec.seal"
     for image in images:
-        for path in sorted(specs.glob("*.spec")):
+        for path in sorted(specs.glob("*.spec.seal")):
             reply = verify(image, path, word_proof)
             sample = reply["admitted"]
             x, y = sample["x"], sample["y"]
-            assert (y < x if path.stem == "sub16" else x + y <= maximum)
+            assert (y < x if path.name.removesuffix(".spec.seal") == "sub16" else x + y <= maximum)
         spec.write_text("pair u64 add64 requires and(eq(x,full),eq(y,one)) ensures eq(result,zero)")
         assert verify(image, spec, word_proof)["admitted"] == {"x": maximum, "y": 1}
         spec.write_text("pair u64 add64 requires eq(x,full) ensures eq(result,x)")
@@ -201,7 +201,7 @@ def exercise_contracts(work, *images):
 
 
 def exercise_words(work):
-    assert set(word_ops) == {spec.stem for spec in words.glob("*.spec")}
+    assert set(word_ops) == {spec.name.removesuffix(".spec.seal") for spec in words.glob("*.spec.seal")}
     expected = []
     for x in values:
         for y in values:
@@ -213,7 +213,7 @@ def exercise_words(work):
     for image in (native, hosted):
         assert list(map(int, run(image).splitlines())) == expected, image
         for name in word_ops:
-            report = verify(image, words / f"{name}.spec", word_proof)
+            report = verify(image, words / f"{name}.spec.seal", word_proof)
             width = int(name[-2:])
             assert report["method"] == "bdd" and report["width"] == width
             assert report["input_bits"] == 2 * width and report["inputs"] == 2**(2 * width)
@@ -227,7 +227,7 @@ def exercise_words(work):
             assert "counterexample" not in report
 
     exercise_contracts(work, native, hosted)
-    spec = work / "wrong.spec"
+    spec = work / "wrong.spec.seal"
     for text, witness in [
         ("pair u64 high64 = 0", (2**63, 0, 0, 1)),
         ("pair u64 wide64 = 18446744073709551615", (0, 0, maximum, 2**32)),
@@ -249,7 +249,7 @@ def exercise_words(work):
         spec.write_text(text)
         verify(native, spec, word_proof, error=code)
 
-    spec = words / "add64.spec"
+    spec = words / "add64.spec.seal"
     script = work / "conversion.seal"
     script.write_text("solve := fn(circuit) bdd(circuit) prove result by solve(machine)")
     result = verify(native, spec, script)
@@ -275,7 +275,7 @@ def exercise_words(work):
     assert example["expected"] == (example["x"] + example["y"]) & maximum
     assert example["actual"] == example["expected"] & 0xFFFFFFFF
     assert example["expected"] > 0xFFFFFFFF
-    spec = words / "wide64.spec"
+    spec = words / "wide64.spec.seal"
     code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
     wide = (2**32).to_bytes(8, "little")
     assert code.count(wide) == 1 and original.count(code) == 1
@@ -300,20 +300,20 @@ def exercise_reads(work):
                 expected.append(data[x * 2])
             expected.append(data[x])
 
-    spec = work / "read_at.spec"
+    spec = work / "read_at.spec.seal"
     for image in (native, hosted):
         assert list(map(int, run(image).splitlines())) == expected
-        for path in sorted(reads.glob("*.spec")):
+        for path in sorted(reads.glob("*.spec.seal")):
             reply = verify(image, path, word_proof)
             assert reply["method"] == "bdd" and reply["input_bits"] == 72
             assert reply["width"] == 64 and reply["inputs"] == 2**72
             access = reply["read"]
             assert access["length"] == 16 and access["size"] == 1
             assert 0 <= access["pc"] < len(bytes.fromhex(reply["bytes"]))
-            if path.stem == "read_masked":
+            if path.name.removesuffix(".spec.seal") == "read_masked":
                 assert "admitted" not in reply
             else:
-                assert reply["admitted"]["x"] == int(path.stem == "read_previous")
+                assert reply["admitted"]["x"] == int(path.name.removesuffix(".spec.seal") == "read_previous")
 
         for size in (1, 15, 16, 17, 2**32 + 1):
             spec.write_text(f"read read_at length {size} requires eq(x,{size - 1})")
@@ -355,7 +355,7 @@ def exercise_reads(work):
         spec.write_text(text)
         verify(work / "words" if "add64" in text else native, spec, word_proof, code)
 
-    spec = reads / "read_at.spec"
+    spec = reads / "read_at.spec.seal"
     original = native.read_bytes()
     code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
     assert original.count(code) == 1
@@ -411,13 +411,13 @@ def exercise_buffers(work):
     folder = examples.parent / "buffers"
     native, hosted = compile_both(work, folder / "buffers.a")
     expected = buffer_outputs()
-    swap = folder / "swap.spec"
+    swap = folder / "swap.spec.seal"
     guard = "requires and(lt(x,16),lt(y,16))"
     effects = "ensures store(x,old(y)),store(y,old(x))"
-    spec = work / "swap.spec"
+    spec = work / "swap.spec.seal"
     for image in (native, hosted):
         assert run(image) == expected
-        for path in sorted(folder.glob("*.spec")):
+        for path in sorted(folder.glob("*.spec.seal")):
             reply = verify(image, path, word_proof)
             assert reply["method"] == "bdd" and reply["input_bits"] == 128
             assert reply["inputs"] == 2**128 and "read" not in reply
@@ -430,7 +430,7 @@ def exercise_buffers(work):
                 assert buf["symbolic_bits"] == 216 and buf["initial_bytes"] == 3
                 assert [a["kind"] for a in buf["accesses"]] == ["read", "read", "write", "write"]
                 assert 0 < reply["steps"] < 32768
-        branch = work / "copy_if_less.spec"
+        branch = work / "copy_if_less.spec.seal"
         branch.write_text("buffer copy_if_less length 16 requires eq(x,full) ensures unchanged")
         verify(image, branch, word_proof)
         for condition, effect, failure in [
@@ -535,11 +535,11 @@ def exercise_branches(work):
     native, hosted = compile_both(work, folder / "branches.a", flags)
     for image in (native, hosted):
         assert run(image).strip() == b"branches OK"
-        choose = verify(image, folder / "choose.spec", word_proof)
+        choose = verify(image, folder / "choose.spec.seal", word_proof)
         pcs = [event["pc"] for event in choose["buffer"]["accesses"]]
         assert len(set(pcs)) < len(pcs)
-        verify(image, folder / "nested.spec", word_proof)
-        spec = work / "nested.spec"
+        verify(image, folder / "nested.spec.seal", word_proof)
+        spec = work / "nested.spec.seal"
         spec.write_text("buffer nested length 16 requires eq(y,full) ensures unchanged")
         verify(image, spec, word_proof)
         spec.write_text("buffer nested length 16 ensures unchanged")
@@ -549,7 +549,7 @@ def exercise_branches(work):
         w = verify(image, spec, word_proof, "S402")["counterexample"]
         assert w["x"] < w["y"] and w["actual"] == 11 and w["expected"] == 23
     original = native.read_bytes()
-    spec = folder / "nested.spec"
+    spec = folder / "nested.spec.seal"
     code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
     assert code[-5] == 0xe9 and original.count(code) == 1
     mutant = work / "cycle"
@@ -566,7 +566,7 @@ def exercise_transfers(work):
     for image, names in [(native, ("mem_copy", "mem_move")), (hosted, ("copy_bytes", "move_bytes"))]:
         assert run(image) == b""
         for index, name in enumerate(names):
-            r = verify(image, folder / f"{name}.spec", script)
+            r = verify(image, folder / f"{name}.spec.seal", script)
             reports[name] = r
             assert r["inputs"] == 2**64 and r["input_bits"] == 64
             assert r["steps"] <= 65536 * (1 + index)
@@ -594,7 +594,7 @@ def exercise_transfers(work):
         assert len(before) == len(after) and code.count(before) == original.count(code) == 1
         mutant = work / "changed-transfer"
         mutant.write_bytes(original.replace(code, code.replace(before, after)))
-        return verify(mutant, folder / f"{name}.spec", script, error)
+        return verify(mutant, folder / f"{name}.spec.seal", script, error)
 
     for name, before, after in [
         ("copy_bytes", "8a 0c 06", "8a 0c 07"),
@@ -617,7 +617,7 @@ def exercise_transfers(work):
     assert w["direction"] == "backward" and w["failure"] in {"bounds", "limit", "progress"}
     w = change("move_bytes", "8a 0c 06", "8a 4e 00", "S402")["counterexample"]
     assert w["direction"] == "forward" and w["failure"] in {"overlap", "preservation"}
-    other = work / "mem_copy.spec"
+    other = work / "mem_copy.spec.seal"
     other.write_text("loop mem_copy invariant prefix(r11),suffix(r11) ensures move")
     verify(native, other, script, "S503")
     other.write_text("loop mem_copy invariant prefix(r11) ensures move")
@@ -626,7 +626,7 @@ def exercise_transfers(work):
     verify(native, other, script, "S503")
 
     local = work / "custom.seal"
-    copy = folder / "mem_copy.spec"
+    copy = folder / "mem_copy.spec.seal"
     for constraint, byte, code in [
         ("lt(n,n)", "old", "S402"),
         ("le(i,n)", "old", "S402"),
@@ -655,7 +655,7 @@ def exercise_loops(work):
     native, hosted = compile_both(work, folder / "fill.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
     for image, symbol, counter in [(native, "mem_set", "r11"), (hosted, "fill", "rax")]:
         assert run(image).strip() == b"fill OK"
-        spec = folder / f"{symbol}.spec"
+        spec = folder / f"{symbol}.spec.seal"
         report = verify(image, spec, word_proof)
         assert report["inputs"] == 2**72 and report["input_bits"] == 72
         assert report["method"] == "bdd" and 0 < report["steps"] < 65536
@@ -665,12 +665,12 @@ def exercise_loops(work):
         assert loop["variant"] == "n - i" and loop["symbolic_bits"] == 208
         assert loop["head"] < loop["store"] < loop["back"] < len(bytes.fromhex(report["bytes"]))
         assert set(loop["obligations"]) == {"entry", "bounds", "progress", "limit", "preservation", "exit"}
-        bad = work / f"{symbol}.spec"
+        bad = work / f"{symbol}.spec.seal"
         bad.write_text(spec.read_text().replace("fill(value)", "fill(0)"))
         w = verify(image, bad, word_proof, "S402")["counterexample"]
         assert w["failure"] == "preservation" and w["probe"] == w["i"] and w["value"] != 0, w
 
-    spec = folder / "mem_set.spec"
+    spec = folder / "mem_set.spec.seal"
     module = work / "helper.seal"
     module.write_text("solve := fn(convert,input) convert(input)")
     script = work / "prefix.seal"
@@ -744,7 +744,7 @@ with tempfile.TemporaryDirectory() as work:
     exercise_transfers(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
-        spec = src.with_suffix(".spec")
+        spec = src.with_suffix(".spec.seal")
         native, hosted = compile_both(work, src)
         for image in (native, hosted):
             assert verify(image, spec)["inputs"] == 256
@@ -752,7 +752,7 @@ with tempfile.TemporaryDirectory() as work:
             assert observed == [reference(x) for x in range(256)], image
 
     image = work / "flags"
-    spec = examples / "flags.spec"
+    spec = examples / "flags.spec.seal"
     original = image.read_bytes()
     code = bytes.fromhex(verify(image, spec)["bytes"])
     assert original.count(code) == 1
@@ -769,8 +769,8 @@ with tempfile.TemporaryDirectory() as work:
     for invalid in (b"", original[:63], original[:-1], original[:40] + b"\xff" * 8 + original[48:]):
         mutant.write_bytes(invalid)
         verify(mutant, spec, error="S502")
-    verify(image, examples / "invert.spec", error="S502")
-    bad = work / "bad.spec"
+    verify(image, examples / "invert.spec.seal", error="S502")
+    bad = work / "bad.spec.seal"
     for text in ("byte flags = x7", spec.read_text() + " zero", spec.read_text().replace("x5", "x8")):
         bad.write_text(text)
         verify(image, bad, error="S501")

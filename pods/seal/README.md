@@ -98,10 +98,10 @@ From the repository root on Linux x86-64, build the checker as above. Compile an
 d=pods/seal/examples/bytes
 ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/flags.a" tmp/flags.o
 bash scripts/link_object.sh tmp/flags.o -o tmp/flags
-./seal binary tmp/flags "$d/flags.spec" "$d/proof.seal" --json
+./seal binary tmp/flags "$d/flags.spec.seal" "$d/proof.seal" --json
 ```
 
-The [independent contract](examples/bytes/flags.spec) names one exported function and gives the result bits from bit 7 down to bit 0.
+The [independent contract](examples/bytes/flags.spec.seal) names one exported function and gives the result bits from bit 7 down to bit 0.
 
 ```text
 byte flags = one zero x5 n4 x3 n2 x1 n0
@@ -119,7 +119,7 @@ For a `byte` contract, [Seal](binary.a) passes the eight symbolic output bits to
 
 ### Two byte inputs
 
-The [arithmetic program](examples/pairs/arithmetic.a) exports 14 functions. The [saturating addition contract](examples/pairs/sat_add.spec) requires the mathematical sum up to 255 and returns 255 above that limit.
+The [arithmetic program](examples/pairs/arithmetic.a) exports 14 functions. The [saturating addition contract](examples/pairs/sat_add.spec.seal) requires the mathematical sum up to 255 and returns 255 above that limit.
 
 ```text
 pair sat_add = select(carry(x, y), full, add(x, y))
@@ -129,7 +129,7 @@ pair sat_add = select(carry(x, y), full, add(x, y))
 d=pods/seal/examples/pairs
 ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/arithmetic.a" tmp/arithmetic.o
 bash scripts/link_object.sh tmp/arithmetic.o -o tmp/arithmetic
-./seal binary tmp/arithmetic "$d/sat_add.spec" pods/seal/examples/bytes/proof.seal --json
+./seal binary tmp/arithmetic "$d/sat_add.spec.seal" pods/seal/examples/bytes/proof.seal --json
 ```
 
 ### Symbolic word contracts
@@ -148,7 +148,7 @@ Run the [word examples](examples/words/words.a) with their separate [proof](exam
 d=pods/seal/examples/words
 ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/words.a" tmp/words.o
 bash scripts/link_object.sh tmp/words.o -o tmp/words
-./seal binary tmp/words "$d/sat64.spec" "$d/proof.seal" --json
+./seal binary tmp/words "$d/sat64.spec.seal" "$d/proof.seal" --json
 ```
 
 `pair` accepts `u8`, `u16`, `u32` or `u64` before the function name. Omitting the width selects `u8`. Both inputs and the result have the selected width `w`. Check the ABI against the actual signature independently. A boolean comparison returning only `AL` needs a byte contract or an explicit widening in the function. Every expression returns a word, including predicates, which produce 0 or 1. Signed operations interpret the same bits as two's complement. The legacy `normalize(machine)` expression invokes the same conversion for `pair`. Ordinary HOL terms still use beta normalization.
@@ -193,7 +193,7 @@ ensures and(eq(offset, add(x, 1)), eq(result, byte))
 d=pods/seal/examples/reads
 ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/reads.a" tmp/reads.o
 bash scripts/link_object.sh tmp/reads.o -o tmp/reads
-./seal binary tmp/reads "$d/read_next.spec" pods/seal/examples/words/proof.seal --json
+./seal binary tmp/reads "$d/read_next.spec.seal" pods/seal/examples/words/proof.seal --json
 ```
 
 Use `read` for an exported `fn(p &u8, index u64) u8`. The caller must supply a live, initialized, readable, contiguous region of the stated positive decimal length starting at `RDI`. Its addresses must be valid without wrapping. `x` is the unsigned 64-bit index in `RSI`. No absolute address enters the proof. Only a full-width register copy preserves the original pointer. The decoder accepts one indexed `MOVZX` byte load with scale 1, 2, 4 or 8 and an optional signed displacement. It rejects branches in this mode, other explicit accesses, untracked bases and unknown offset bits.
@@ -216,7 +216,7 @@ ensures store(x, old(y)), store(y, old(x))
 d=pods/seal/examples/buffers
 ABYSS_DEV="$PWD" ./tmp/abyssc-current b --emit-obj --hosted -O2 "$d/buffers.a" tmp/buffers.o
 bash scripts/link_object.sh tmp/buffers.o -o tmp/buffers
-./seal binary tmp/buffers "$d/swap.spec" pods/seal/examples/words/proof.seal --json
+./seal binary tmp/buffers "$d/swap.spec.seal" pods/seal/examples/words/proof.seal --json
 ```
 
 The [examples](examples/buffers/) use `fn(p &u8, i, j u64)` with the pointer in RDI and indices `x` and `y` in RSI and RDX. Assume a live, initialized, contiguous, readable and writable buffer with valid nonwrapping addresses, separate from the stack and code, and exclusive access throughout the call. The proof covers byte operations on acyclic paths and the final buffer. It excludes caller validity, the return stack, concurrency and other program code.
@@ -228,7 +228,7 @@ buffer copy_if_less length 16 requires lt(y,16)
 ensures when(lt(x,y),store(x,old(y)))
 ```
 
-The [conditional copy](examples/buffers/copy_if_less.spec) allows any `x` when `x >= y`. On that path no access occurs and the buffer stays unchanged. Seal explores both branch successors with complementary path conditions. Every load observes only writes enabled on its path. Every `when` predicate uses the input indices. An inactive update imposes no bounds on its addresses. Access reports list symbolic visits, so a shared suffix may occur more than once. The [branch fixtures](examples/branches/) exercise nested tests and a load after two paths join.
+The [conditional copy](examples/buffers/copy_if_less.spec.seal) allows any `x` when `x >= y`. On that path no access occurs and the buffer stays unchanged. Seal explores both branch successors with complementary path conditions. Every load observes only writes enabled on its path. Every `when` predicate uses the input indices. An inactive update imposes no bounds on its addresses. Access reports list symbolic visits, so a shared suffix may occur more than once. The [branch fixtures](examples/branches/) exercise nested tests and a load after two paths join.
 
 The [memory model](memory.a) tracks offsets through 64-bit pointer copies, LEA and ADD. It represents initial reads by fresh symbolic bytes selected consistently at equal addresses. Loads fold earlier stores in instruction order. The [contract](buffer.a) compares the two final bytes at an arbitrary 64-bit offset. This follows the functional update definition in HOL Light’s `Examples/mccarthy.ml` and pointwise equality in `class.ml`. The translation remains trusted. All equality and bounds obligations go through the existing kernel without a new axiom.
 
@@ -245,10 +245,10 @@ d=pods/seal/examples/loops
 export ABYSS_DEV="$PWD"
 ./tmp/abyssc-current b -O2 --hosted --emit-obj "$d/fill.a" tmp/fill.o
 bash scripts/link_object.sh tmp/fill.o -o tmp/fill
-./seal binary tmp/fill "$d/mem_set.spec" pods/seal/examples/words/proof.seal --json
+./seal binary tmp/fill "$d/mem_set.spec.seal" pods/seal/examples/words/proof.seal --json
 ./tmp/abyssc-current b -O2 "$d/fill.a" tmp/fill.c
 gcc -Os -fno-tree-loop-distribute-patterns -fcf-protection=none -no-pie tmp/fill.c -o tmp/fill-gcc
-./seal binary tmp/fill-gcc "$d/fill.spec" pods/seal/examples/words/proof.seal --json
+./seal binary tmp/fill-gcc "$d/fill.spec.seal" pods/seal/examples/words/proof.seal --json
 ```
 
 The GCC flags keep a scalar loop in the image and avoid substitution of an external library call. Each result applies to those exact linked bytes. Inspect new code after changing flags or compiler versions.

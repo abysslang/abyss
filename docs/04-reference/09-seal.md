@@ -119,7 +119,7 @@ main :: fn() {
 }
 ```
 
-Write an independent contract in `invert.spec`. Read it from the most significant output bit to the least significant. `x0` denotes input bit 0, `n0` denotes its complement, and `one` and `zero` denote constants.
+Write an independent contract in `invert.spec.seal`. Read it from the most significant output bit to the least significant. `x0` denotes input bit 0, `n0` denotes its complement, and `one` and `zero` denote constants.
 
 ```text
 byte invert = n7 n6 n5 n4 n3 n2 n1 n0
@@ -136,7 +136,7 @@ Compile the program and check the linked executable.
 ```sh
 abyssc b --emit-obj --hosted -O2 invert.a invert.o
 gcc -no-pie invert.o -o invert -lm -pthread
-seal binary invert invert.spec proof.seal --json
+seal binary invert invert.spec.seal proof.seal --json
 ```
 
 Seal finds the exported symbol, decodes its instructions into a term called `machine` and builds the goal `result` from the contract. The rule `normalize` proves equality with the term's beta normal form. All eight input bits are symbolic, so one proof covers all 256 possible bytes.
@@ -158,7 +158,7 @@ sat_add :: extern fn(x, y u8) u8 {
 main :: fn() { print(sat_add(250, 20)) }
 ```
 
-Write the requirement independently in `sat_add.spec`. The predicate `carry` uses the mathematical sum, `full` is 255 and `add` wraps modulo 256.
+Write the requirement independently in `sat_add.spec.seal`. The predicate `carry` uses the mathematical sum, `full` is 255 and `add` wraps modulo 256.
 
 ```text
 pair sat_add = select(carry(x, y), full, add(x, y))
@@ -169,12 +169,12 @@ Reuse `proof.seal` from the previous example.
 ```sh
 abyssc b --emit-obj --hosted -O2 saturate.a saturate.o
 gcc -no-pie saturate.o -o saturate -lm -pthread
-seal binary saturate sat_add.spec proof.seal --json
+seal binary saturate sat_add.spec.seal proof.seal --json
 ```
 
 Check for `method: "bdd"`, `input_bits: 16` and a proved `result`. The 65,536 input pairs are represented symbolically. Seal constructs an ordered binary decision diagram (BDD) and produces kernel theorems for the reductions. The existing `normalize(machine)` proof works for `pair` contracts.
 
-To see a diagnostic, save `pair sat_add = add(x,y)` in a separate `wrapping.spec` and check the same binary against it. Seal rejects the contract with `S402`. The `counterexample` field identifies an input where wrapping and saturation differ.
+To see a diagnostic, save `pair sat_add = add(x,y)` in a separate `wrapping.spec.seal` and check the same binary against it. Seal rejects the contract with `S402`. The `counterexample` field identifies an input where wrapping and saturation differ.
 
 ```json
 {"x":1,"y":255,"expected":0,"actual":255}
@@ -191,7 +191,7 @@ add64 :: extern fn(x, y u64) u64 { x + y }
 main :: fn() { print(add64(40, 2)) }
 ```
 
-Write `add64.spec` and `sum.seal` as separate files.
+Write `add64.spec.seal` and `sum.seal` as separate files.
 
 ```text
 pair u64 add64 = add(x, y)
@@ -204,7 +204,7 @@ prove result by bdd(machine)
 ```sh
 abyssc b --emit-obj --hosted -O2 sum.a sum.o
 gcc -no-pie sum.o -o sum -lm -pthread
-seal binary sum add64.spec sum.seal --json
+seal binary sum add64.spec.seal sum.seal --json
 ```
 
 Here `add` wraps modulo 2^64. Check `width: 64`, `input_bits: 128` and `method: "bdd"`. The `inputs` field describes the whole domain. The `steps` field measures distinct symbolic operations. The checker only needs one concrete input to replay a counterexample.
@@ -213,7 +213,7 @@ The [word examples](../../pods/seal/examples/words/) cover `u16`, `u32` and `u64
 
 ### Restrict a claim to valid inputs
 
-For the same `sum` executable, save a second specification as `monotone.spec`.
+For the same `sum` executable, save a second specification as `monotone.spec.seal`.
 
 ```text
 pair u64 add64
@@ -222,7 +222,7 @@ ensures eq(lt(result, x), zero)
 ```
 
 ```sh
-seal binary sum monotone.spec sum.seal --json
+seal binary sum monotone.spec.seal sum.seal --json
 ```
 
 This proves that the result is at least `x` whenever the sum fits. The `admitted` field gives a checked example satisfying `requires`. Contradictory inputs such as `lt(x,x)` fail with `S505`. To specify a precise output, use `requires` followed by `= expression` instead of `ensures`.
@@ -240,7 +240,7 @@ main :: fn() {
 }
 ```
 
-Save the following independent contract as `read_next.spec`. The caller supplies two initialized readable bytes at `p` in a valid region that does not wrap around the address space.
+Save the following independent contract as `read_next.spec.seal`. The caller supplies two initialized readable bytes at `p` in a valid region that does not wrap around the address space.
 
 ```text
 read read_next length 2
@@ -253,7 +253,7 @@ Reuse `sum.seal` from the previous example.
 ```sh
 abyssc b --emit-obj --hosted -O2 reads.a reads.o
 gcc -no-pie reads.o -o reads -lm -pthread
-seal binary reads read_next.spec sum.seal --json
+seal binary reads read_next.spec.seal sum.seal --json
 ```
 
 `x` is the index. Seal tracks the pointer and reconstructs the load address from the linked instructions. Every `read` contract requires the unsigned offset to be below the declared length. The postcondition also checks that the function reads the next byte and returns its value for every possible byte.

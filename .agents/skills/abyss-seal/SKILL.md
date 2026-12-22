@@ -4,7 +4,7 @@ description: >-
   Write, repair and verify .seal proofs in Abyss using Seal's HOL kernel.
   Use for reusable proof functions, Seal JSON diagnostics, check, goals,
   verify and symbolic BDD verification of linked x86-64 functions against
-  independent .spec contracts, including u8/u16/u32/u64 arithmetic,
+  independent .spec.seal contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
   bounds, guarded stores, prefix loop invariants and Seal tactic imports.
 ---
@@ -20,7 +20,7 @@ description: >-
 
 ## Verify an executable
 
-1. Pin the checker, independent `.spec` and final linked ELF. Use a Linux x86-64 non-PIE executable with a static symbol table. Require a global symbol except that `loop` also accepts a unique local function. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
+1. Pin the checker, independent `.spec.seal` and final linked ELF. Use a Linux x86-64 non-PIE executable with a static symbol table. Require a global symbol except that `loop` also accepts a unique local function. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
 2. Choose the [contract](../../../pods/seal/README.md#symbolic-word-contracts) independently. `byte flags = one zero x5 n4 x3 n2 x1 n0` lists bits 7 down to 0. `pair u64 sat64 = select(carry(x,y),full,add(x,y))` specifies 64-bit saturation. Widths are `u8` (default), `u16`, `u32` and `u64`. Decimal constants must fit. Use `carry` and `borrow` for unsigned boundaries, `overflow` and `sub_overflow` for signed ones, `lt` for unsigned comparisons and `slt` for signed comparisons. A predicate returns a full-width 0 or 1. Check upper bits when the implementation returns a boolean.
 3. For `pair`, `read`, `buffer` and `loop` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./seal binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
 4. For `S501` inspect the contract grammar and numeric range. For `S502` inspect the symbol, ELF type and executable mapping. For `S503` inspect the reported offset for unsupported operations and reads of undefined bits. `S010` means reduction is incomplete. Do not lower the width or weaken the contract to force a pass. For `S504` reject the result and retain all three files and the checker version.
@@ -56,7 +56,7 @@ ensures and(eq(offset, add(x, 1)), eq(result, byte))
 
 ### Verify a buffer transformation
 
-For `fn(p &u8, i, j u64)` use the [buffer workflow](../../../pods/seal/README.md#whole-buffer-updates) and `prove result by bdd(machine)`. Confirm a live, initialized, writable, exclusive region separate from stack and code. Check `buffer.accesses` against the linked instructions. Example for [swap](../../../pods/seal/examples/buffers/swap.spec) follows.
+For `fn(p &u8, i, j u64)` use the [buffer workflow](../../../pods/seal/README.md#whole-buffer-updates) and `prove result by bdd(machine)`. Confirm a live, initialized, writable, exclusive region separate from stack and code. Check `buffer.accesses` against the linked instructions. Example for [swap](../../../pods/seal/examples/buffers/swap.spec.seal) follows.
 
 ```text
 buffer swap length 16
