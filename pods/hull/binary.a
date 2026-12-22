@@ -2,6 +2,7 @@ pair :: @import("./pair")
 bdd :: @import("./bdd")
 buf :: @import("./buffer")
 loops :: @import("./loop")
+induction :: @import("./induction")
 rules :: @import("./shannon").Rules
 logic :: @import("./logic")
 elf :: @import("./elf")
@@ -196,8 +197,8 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     }
     if symbolic {
         r := rules.new(&s.g)
-        goal := r.statement(&circuit, claim)
-        if goal == .invalid {
+        raw := r.raw(&circuit, claim)
+        if raw == .invalid {
             s.e.fail(
                 name
                 "H504"
@@ -205,6 +206,12 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 "Check output wires and input widths before reduction."
             )
             ret false
+        }
+        goal := r.goal(raw)
+        obligation: induction.Obligation
+        if looping {
+            obligation = induction.Obligation.new(&s.g, r, raw, claim.lanes, circuit.cells)
+            goal = obligation.target
         }
         cert := bdd.verify(s.a, r, &circuit, claim)
         if cert.vacuous {
@@ -225,6 +232,18 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                     looping "Check the 65536 operation limit or simplify the memory contract." else "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
+        }
+        if looping and not cert.example.found {
+            if s.g.k.concl(cert.equation) != raw {
+                s.e.fail(
+                    name
+                    "H504"
+                    "Step does not match the transition"
+                    "Reject this certificate."
+                )
+                ret false
+            }
+            cert.theorem = obligation.prove(cert.equation)
         }
         image.width = width
         image.steps = cert.steps
@@ -291,7 +310,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(
             .(
                 goal
-                if looping "selector laws => prefix entry, write bounds, progress, preservation and exit" else if buffer fmt(
+                if looping "selector laws => well-founded induction over all 64-bit loop states" else if buffer fmt(
                     s.a
                     "selector laws => {} stays in bounds and satisfies the complete buffer update"
                     .(name)

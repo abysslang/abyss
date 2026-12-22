@@ -1,0 +1,41 @@
+proof :: @import("../proof")
+syn :: @import("../syntax")
+rules :: @import("../shannon")
+ind :: @import("../induction")
+
+check :: fn(ok bool) { if not ok { #fall } }
+
+main :: fn() {
+    a := Arena.new(8192)
+    err := syn.Error.clear()
+    s := proof.Session.new(&a, &err)
+    k := s.g.k
+    r := rules.Rules.new(&s.g)
+    ty := k.bool_ty()
+    f := k.mk_var("f", k.mk_fun_ty(ty, ty))
+    abs := k.mk_abs(f, r.a)
+    comb := k.mk_comb(f, r.a)
+    check(abs != comb and abs == k.mk_abs(f, r.a) and comb == k.mk_comb(f, r.a))
+    o := ind.Order.new(&s.g, r, 4, ty)
+    rule := o.induction()
+    check(k.is_thm(rule))
+    check(k.concl(rule) == r.imply(o.closure, o.all))
+    check(k.hyp(rule).contains(k.mk_eq(o.left, o.right)))
+    first := o.bit[0]
+    high := .[ .(r.yes, first) ]
+    check(o.prior[0] == k.mk_eq(r.pick(first, o.top, k.vsubst(as_slice(&high), o.block[0])), o.top))
+    left := r.pick(first, r.a, r.a)
+    sub := .[ .(first, r.v) ]
+    th := o.prove(rule, k.INST(as_slice(&sub), r.same))
+    check(k.is_thm(th) and k.hyp(th).len == 0)
+    check(k.concl(th) == o.goal(left, r.a))
+    check(k.concl(th) != o.goal(left, r.b))
+    check(k.concl(th) != r.goal(k.mk_eq(left, r.a)))
+    check(not k.is_thm(o.prove(rule, k.ASSUME(k.mk_eq(first, r.a)))))
+    bad := o.prove(rule, k.ASSUME(k.mk_eq(r.b, r.a)))
+    check(not k.is_thm(bad) or k.hyp(bad).len != 0)
+    check(not err.failed() and k.axioms().len == 0)
+    s.destroy()
+    a.destroy()
+    print("Induction OK")
+}

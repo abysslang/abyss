@@ -84,7 +84,7 @@ Kernel :: {
         constants           AList((Str, Ty))
         tys                 Vec(TypeNode)
         terms               Vec(Node)
-        applications        HashMap((u64, u64), u64)
+        compounds           HashMap((u64, u64, u64), u64)
         proofs              Vec(Sequent)
         axioms, definitions AList(Thm)
         boolean, alpha      Ty
@@ -113,15 +113,15 @@ Kernel :: {
         }
         term :: fn(self &Self, k Kind, name Str, ty Ty, a, b Term) Term {
             if not owns(&self.tys, ty) { ret .invalid }
-            if k == .comb {
-                pair := .((a as u128) as u64, (b as u128) as u64)
-                cached := self.applications.get(pair)
+            if k == .comb or k == .abs {
+                pair := .(k as u64, (a as u128) as u64, (b as u128) as u64)
+                cached := self.compounds.get(pair)
                 if cached != null() {
                     t := key(&self.terms, *cached) as Term
                     n := self.node(t)
-                    if n.kind == .comb and n.a == a and n.b == b and n.ty == ty { ret t }
+                    if n.kind == k and n.a == a and n.b == b and n.ty == ty { ret t }
                 }
-                self.applications.insert(pair, self.terms.len)
+                self.compounds.insert(pair, self.terms.len)
             } else {
                 for i, n in count(), self.terms {
                     if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
@@ -426,7 +426,7 @@ Kernel :: {
             s.constants = .new(&s.arena)
             s.tys = .new()
             s.terms = .new()
-            s.applications = .new()
+            s.compounds = .new()
             s.proofs = .new()
             s.axioms = .empty(&s.arena)
             s.definitions = .empty(&s.arena)
@@ -443,7 +443,7 @@ Kernel :: {
             s.tys.destroy()
             s.terms.destroy()
             s.proofs.destroy()
-            s.applications.destroy()
+            s.compounds.destroy()
             arena := s.arena
             *self = .invalid
             arena.destroy()

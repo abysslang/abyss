@@ -568,6 +568,7 @@ def exercise_loops(work):
         assert report["inputs"] == 2**72 and report["input_bits"] == 72
         assert report["method"] == "bdd" and 0 < report["steps"] < 65536
         loop = report["loop"]
+        assert loop["induction"] == "hol-u64"
         assert loop["invariant"] == "prefix" and loop["counter"] == counter
         assert loop["variant"] == "n - i" and loop["symbolic_bits"] == 208
         assert loop["head"] < loop["store"] < loop["back"] < len(bytes.fromhex(report["bytes"]))
