@@ -49,13 +49,31 @@ main :: fn() {
     check(d.ite(x.root, y.root, 0).proof == first.proof)
     g := c.Circuit.{ gates: .new(&a), width: 64, cells: 0 }
     claim := c.Claim.{ guard: 1, lanes: 1, left: c.input(c.probe, 64), right: c.constant(0) }
-    check(bdd.verify(&a, r, &g, claim).goal == .invalid)
+    check(r.statement(&g, claim) == .invalid)
+    check(not bdd.verify(&a, r, &g, claim).complete)
     g.cells = 1
     claim.left = c.input(c.first_cell, 8)
     claim.lanes = 8
     cert := bdd.verify(&a, r, &g, claim)
     check(cert.example.found and cert.example.actual == 1 and cert.example.expected == 0)
     check(cert.example.values[c.first_cell] == 1)
+    claim.right = claim.left
+    goal := r.statement(&g, claim)
+    equality := goal
+    for _ in r.premises { equality = k.rand(k.dest_eq(equality).0) }
+    packed := k.dest_eq(equality).0
+    for i in 8 {
+        check(k.rator(k.rator(packed)) == r.lane(&a, (7 - i) as u32))
+        packed = k.rand(packed)
+    }
+    check(r.lane(&a, 0) != r.lane(&a, 1))
+    solved := bdd.verify(&a, r, &g, claim)
+    check(solved.complete and k.is_thm(solved.theorem))
+    check(k.concl(solved.theorem) == goal and k.hyp(solved.theorem).len == 0)
+    claim.left[7] = 0
+    check(r.statement(&g, claim) != goal)
+    claim.left[7] = c.unknown
+    check(r.statement(&g, claim) == .invalid)
     bad := k.TRANS(first.proof, rules.sym(k, x.proof))
     check(not k.is_thm(bad))
     d.fuel = 0

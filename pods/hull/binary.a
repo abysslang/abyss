@@ -196,6 +196,16 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     }
     if symbolic {
         r := rules.new(&s.g)
+        goal := r.statement(&circuit, claim)
+        if goal == .invalid {
+            s.e.fail(
+                name
+                "H504"
+                "Invalid symbolic circuit"
+                "Check output wires and input widths before reduction."
+            )
+            ret false
+        }
         cert := bdd.verify(s.a, r, &circuit, claim)
         if cert.vacuous {
             s.e.fail(
@@ -206,7 +216,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             )
             ret false
         }
-        if cert.goal == .invalid {
+        if not cert.complete {
             s.e.fail(
                 name
                 "H010"
@@ -229,7 +239,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         image.gates = circuit.gates.len as u32
         if not cert.example.found and
             (
-                not s.g.k.is_thm(cert.theorem) or s.g.k.concl(cert.theorem) != cert.goal or
+                not s.g.k.is_thm(cert.theorem) or s.g.k.concl(cert.theorem) != goal or
                     s.g.k.hyp(cert.theorem).len != 0
             ) {
             s.e.fail(
@@ -280,7 +290,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         }
         labels.push(
             .(
-                cert.goal
+                goal
                 if looping "selector laws => prefix entry, write bounds, progress, preservation and exit" else if buffer fmt(
                     s.a
                     "selector laws => {} stays in bounds and satisfies the complete buffer update"
@@ -296,7 +306,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 ).as_str()
             )
         )
-        s.goals.push(.{ name: "result", target: cert.goal, proved: false })
+        s.goals.push(.{ name: "result", target: goal, proved: false })
     } else {
         machine := bits.lift(s.a, &circuit, result.unwrap())
         if machine == .invalid or not s.g.fits(machine, 0) {

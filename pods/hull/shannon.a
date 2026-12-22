@@ -1,4 +1,6 @@
 h :: @import("./hull")
+c :: @import("./circuit")
+fmt :: @import("std/fmt").fmt
 logic :: @import("./logic")
 Term :: h.Term
 Thm :: h.Thm
@@ -94,6 +96,45 @@ Rules :: struct {
         projection := k.MK_COMB(k.EQ_MP(def, k.ASSUME(ab)), k.REFL(first))
         r.first = k.EQ_MP(sym(k, r.reduce(l, projection)), truth)
         r
+    }
+    lane :: fn(self &Self, a &Arena, index u32) Term {
+        k := self.k
+        ty := k.bool_ty()
+        k.mk_var(fmt(a, "lane{}", .(index)).as_str(), k.mk_fun_ty(ty, k.mk_fun_ty(ty, ty)))
+    }
+    statement :: fn(self &Self, g &c.Circuit, claim c.Claim) Term {
+        if g.width > 64 or g.cells > c.max_cells or g.gates.len > c.limit or claim.lanes == 0 or
+            claim.lanes > 64 { ret .invalid }
+        k := self.k
+        a := g.gates.alloc
+        ty := k.bool_ty()
+        raw := AList(Term).with_cap(a, g.gates.len + c.first_gate as u64)
+        raw.push(self.no)
+        raw.push(self.yes)
+        for wire in range(2, c.first_gate as u64) {
+            bit := wire as u32
+            valid := bit < 2 + g.width or (bit >= 66 and bit < 66 + g.width) or
+                (g.cells != 0 and bit >= c.probe and bit < c.first_cell + 8 * g.cells)
+            raw.push(if valid k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), ty) else .invalid)
+        }
+        for gate in g.gates {
+            t := gate.test as u64
+            l := gate.yes as u64
+            b := gate.no as u64
+            if t >= raw.len or l >= raw.len or b >= raw.len { ret .invalid }
+            raw.push(self.pick(raw.get(t), raw.get(l), raw.get(b)))
+        }
+        left := k.mk_var("end", ty)
+        right := left
+        for i in claim.lanes {
+            x := claim.left[i] as u64
+            y := claim.right[i] as u64
+            if x >= raw.len or y >= raw.len { ret .invalid }
+            cons := self.lane(a, i)
+            left = k.mk_comb(k.mk_comb(cons, raw.get(x)), left)
+            right = k.mk_comb(k.mk_comb(cons, raw.get(y)), right)
+        }
+        self.goal(k.mk_eq(left, right))
     }
     goal :: fn(self &Self, claim Term) Term {
         k := self.k
