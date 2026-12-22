@@ -81,6 +81,15 @@ with tempfile.TemporaryDirectory() as directory:
     path.write_text("import tactics import tactics x: A y: A theorem t : lam(x,x)(y) = y by byReduction(lam(x,x)(y),y)")
     assert report("check", path)["goals"][0]["proved"]
     assert report("goals", path, status=1)["code"] == "H403"
+    path.write_text("""import tactics
+x: A
+y: A
+f: A -> A
+theorem applied : f(y) = f(y) by atArg(y)(refl(f))
+theorem chained : f(y) = f(y) by chain(applied,applied,applied)
+theorem two : lam(x,x)(lam(x,x)(y)) = y by thenConv(beta,beta)(lam(x,x)(lam(x,x)(y)),lam(x,x)(y))
+""")
+    assert len(report("check", path)["goals"]) == 3
     lib = path.with_name("shared.hull")
     other = path.with_name("project.hull")
     flags = ["--module", other, "--module", lib]
@@ -114,6 +123,8 @@ with tempfile.TemporaryDirectory() as directory:
     err = report("verify", spec, path, *flags, status=1)
     assert err["code"] == "H101" and err["file"] == str(lib)
     path.write_text("import project prove identity by reduce(lam(x,x)(y),y) prove mapped by mapEq(f,identity)")
+    lib.write_text("import tactics reduce := fn(a,b) assume(a = b)")
+    assert report("verify", spec, path, *flags, status=1)["code"] == "H401"
     lib.write_text("import tactics reduce := fn(a,b) trans(refl(a),refl(b))")
     err = report("verify", spec, path, *flags, status=1)
     assert err["code"] == "H302" and err["file"] == str(lib) and "reduce" in err["source"], err

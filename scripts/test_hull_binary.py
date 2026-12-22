@@ -20,8 +20,10 @@ def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, timeout=30).stdout
 
 
-def verify(image, spec, script=proof, error=None):
+def verify(image, spec, script=proof, error=None, *, module=None):
     cmd = [hull, "binary", image, spec, script, "--json"]
+    if module:
+        cmd.extend(["--module", module])
     proc = subprocess.run(cmd, capture_output=True, timeout=5)
     assert proc.returncode == (1 if error else 0), (cmd, proc)
     reply = json.loads(proc.stdout)
@@ -576,6 +578,13 @@ def exercise_loops(work):
         assert w["failure"] == "preservation" and w["probe"] == w["i"] and w["value"] != 0, w
 
     spec = folder / "mem_set.spec"
+    module = work / "helper.hull"
+    module.write_text("solve := fn(convert,input) convert(input)")
+    script = work / "prefix.hull"
+    script.write_text("import helper prove result by solve(bdd,machine)")
+    verify(native, spec, script, module=module)
+    module.write_text("solve := fn(convert,input) input")
+    verify(native, spec, script, "H201", module=module)
     original = native.read_bytes()
     code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
     assert original.count(code) == 1
