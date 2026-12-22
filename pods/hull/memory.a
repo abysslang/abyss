@@ -1,0 +1,54 @@
+c :: @import("./circuit")
+Word :: c.Word
+Cell :: struct {
+    offset, data Word
+}
+Access :: struct {
+    pc           u64
+    store        bool
+    offset, data Word
+}
+
+Memory :: struct {
+    g       &c.Circuit
+    initial AList(Cell)
+    events  AList(Access)
+
+    new :: fn(g &c.Circuit) Self {
+        .{ g, initial: .empty(g.gates.alloc), events: .empty(g.gates.alloc) }
+    }
+    old :: fn(self &Self, offset Word) Word {
+        for cell in self.initial {
+            if as_slice(&cell.offset).equals(as_slice(&offset)) { ret cell.data }
+        }
+        g := self.g
+        if g.cells >= c.max_cells {
+            g.cells = c.max_cells + 1
+            ret c.constant(0)
+        }
+        data := c.extend(c.input(c.first_cell + 8 * g.cells, 8), 8, false)
+        g.cells += 1
+        for cell in self.initial {
+            data = g.choose(g.equal(offset, cell.offset), cell.data, data, 8)
+        }
+        self.initial.push(.{ offset, data })
+        data
+    }
+    current :: fn(self &Self, offset Word) Word {
+        data := self.old(offset)
+        for event in self.events {
+            if event.store {
+                data = self.g.choose(self.g.equal(offset, event.offset), event.data, data, 8)
+            }
+        }
+        data
+    }
+    load :: fn(self &Self, pc u64, offset Word) Word {
+        data := self.current(offset)
+        self.events.push(.{ pc, store: false, offset, data })
+        data
+    }
+    store :: fn(self &Self, pc u64, offset, data Word) {
+        self.events.push(.{ pc, store: true, offset, data: c.extend(data, 8, false) })
+    }
+}
