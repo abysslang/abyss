@@ -6,7 +6,7 @@ description: >-
   verify and symbolic BDD verification of linked x86-64 functions against
   independent .spec contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
-  bounds and whole-buffer postconditions for indexed byte reads and writes.
+  bounds, guarded stores, prefix loop invariants and Hull tactic imports.
 ---
 
 # Proving goals with Hull
@@ -20,9 +20,9 @@ description: >-
 
 ## Verify an executable
 
-1. Pin the checker, independent `.spec` and final linked ELF. Require a global symbol in a Linux x86-64 non-PIE executable with a static symbol table. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
+1. Pin the checker, independent `.spec` and final linked ELF. Use a Linux x86-64 non-PIE executable with a static symbol table. Require a global symbol except that `loop` also accepts a unique local function. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
 2. Choose the [contract](../../../pods/hull/README.md#symbolic-word-contracts) independently. `byte flags = one zero x5 n4 x3 n2 x1 n0` lists bits 7 down to 0. `pair u64 sat64 = select(carry(x,y),full,add(x,y))` specifies 64-bit saturation. Widths are `u8` (default), `u16`, `u32` and `u64`. Decimal constants must fit. Use `carry` and `borrow` for unsigned boundaries, `overflow` and `sub_overflow` for signed ones, `lt` for unsigned comparisons and `slt` for signed comparisons. A predicate returns a full-width 0 or 1. Check upper bits when the implementation returns a boolean.
-3. For `pair` and `read` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./hull binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
+3. For `pair`, `read`, `buffer` and `loop` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./hull binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
 4. For `H501` inspect the contract grammar and numeric range. For `H502` inspect the symbol, ELF type and executable mapping. For `H503` inspect the reported offset for unsupported operations and reads of undefined bits. `H010` means reduction is incomplete. Do not lower the width or weaken the contract to force a pass. For `H504` reject the result and retain all three files and the checker version.
 5. For a `pair` failure `H402` with `counterexample`, preserve `x`, `y`, `expected` and `actual` using lossless integer parsing. The actual value comes from the decoded model. Reproduce the input in a trusted test build. Check the ABI, signedness, literal encoding and instruction widths. Keep the requirement fixed. When authorized to repair the implementation, change the code, relink and rerun. Without a witness, check the script first.
 6. Require exit status 0, `ok: true`, `mode: "binary"`, the intended `symbol` and `contract`, and exactly one proved `result`. Reject any counterexample. For `byte` expect `inputs: 256`. For `pair` check `method: "bdd"`, `width: w`, `input_bits: 2w` and `inputs` equal to 2^(2w). Report the artifact, address, bytes and scope. The domain size counts possible inputs. Use `steps` and `nodes` for symbolic work. Recheck after relinking.
@@ -65,6 +65,24 @@ ensures store(x,old(y)),store(y,old(x))
 ```
 
 Keep equal indices in scope. All sources use entry bytes, the last store wins, and omitted bytes must stay unchanged. Use `ensures unchanged` for an identity. Inspect `counterexample.initial` and `failure`. Never execute unsafe inputs. Report the region assumption and the exact binary. A resource error leaves the claim open.
+
+For a branch use `ensures when(lt(x,y),store(x,old(y)))`. An inactive update imposes no bounds. A machine read on an active path still requires a valid offset even if nothing is stored. Combine predicates using `and` and `or`. At a join, `buffer.accesses` may repeat a PC. Check both branch outcomes, nested guards, aliases and preservation outside the write set. See the [branch fixtures](../../../pods/hull/examples/branches/).
+
+### Verify a scalar fill loop
+
+```text
+loop mem_set invariant prefix(r11) ensures fill(value)
+```
+
+1. Follow the [build and verification commands](../../../pods/hull/README.md#scalar-fill-loops) for `std/mem.mem_set`. Inspect the final symbol and its counter. The native fixture checks `mem_set` with R11. The scalar GCC build checks `fill` with RAX. Keep the final build flags and symbol explicit. A proof of one artifact does not carry to a different build.
+2. Check the ABI. RDI holds the destination, SIL the byte, RDX the unsigned length `n`. Specify `fill(value)` for the input byte or `fill(0)` for zero. State the valid nonwrapping, writable, exclusive region and disjoint private stack assumptions. The checker verifies no return value.
+3. At the header require `i <= n`, the filled prefix up to `i` and unchanged memory beyond it. Use `prove result by bdd(machine)`. Require `input_bits: 72`, `loop.symbolic_bits: 208` and the expected counter, head, store and back-edge offsets. Check entry, store bounds, strict progress, upper limit, preservation and exit. The variant is `n - i`. A single symbolic step covers all counter values, including near full width.
+4. For `H402` inspect `counterexample.failure` with `n`, `i`, `start`, `next`, `probe`, `old`, `offset` and `data`. A failing obligation can describe an unreachable state. Do not execute it. For `H503` inspect the frame layout, transfers, compare and store. Calls, vectorized loops and unrecognized invariants are outside the model.
+5. Report this as a kernel check of the raw verification conditions under the selector laws. The translation and the argument from the conditions to total correctness by induction are trusted. Never generalize the result to libc, the whole program or the compiler.
+
+## Import tactics
+
+Put `import tactics` before proof declarations. Use `lift(f)(p)`, `atArg(x)(p)`, `chain(p,q,r)` or `byReduction(a,b)` from the [embedded source](../../../pods/hull/std/tactics.hull). For project helpers use `import helpers` with `--module path/to/helpers.hull`. Supply each dependency explicitly, up to 16. Use only imports followed by `name := fn(...) expression` in modules. Pass proof variables as parameters. Keep goals and contracts free of imports. A module error points at the failing definition. Follow `trace` across caller files.
 
 ## Run the logical proof loop
 
@@ -116,6 +134,7 @@ Use `file`, `line` and `column` to locate the failure. Inspect `expected`, `actu
 - `H101–H103` and `H201–H205` concern names, arity, argument kinds or types. Check scope, currying and the distinction between propositions and proofs. Run `./hull rules` for exact spellings.
 - `H301–H302` indicate a failed rule condition. Check which side each proof concludes and whether the arguments use the same types.
 - `H400` marks a hole. `H401` reports a remaining assumption. Replace the assumption with a derivation or discharge it. `H402` means the closed conclusion differs from the target.
+- `H407` indicates a missing, invalid or cyclic module. Check filenames and explicit dependencies.
 - `H403–H406` concern forbidden operations, file roles or obligations. Reconcile proof names with the trusted specification. Keep every obligation.
 - `H010` means a resource limit was reached. Reduce nesting, duplication or self-application. A resource failure leaves the question open.
 - `H000` and `H011` indicate invocation or file errors. Check the command and input paths before editing proofs.

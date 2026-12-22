@@ -72,6 +72,18 @@ hull verify chain-spec.hull chain-proof.hull --json
 
 Successful verification returns exit status zero, `mode: "verify"`, `ok: true` and `proved: true` for both named goals.
 
+## Share tactics
+
+```hull
+import tactics
+
+x: A
+y: A
+theorem reduce : lam(x,x)(y) = y by byReduction(lam(x,x)(y), y)
+```
+
+The [standard tactics](../../pods/hull/std/tactics.hull) are Hull functions. `lift(g)(p)` replaces the `under(g)(p)` definition above. For project functions, pass `--module helpers.hull` and start the proof with `import helpers`. Each module declares its own dependencies at the top and exports only functions. Keep imports out of the independent specification.
+
 ## Diagnose the first failed step
 
 Try replacing `trans(left, sym(right))` with `trans(left, right)` and run the same command. Hull reports `H302` at `trans` in the proof of `align`. The `expected` field shows the shared term `g(f(y))` with type annotations. The `actual` field shows the lambda application at the start of `right`. Reverse that proof with `sym` and verify again.
@@ -268,11 +280,30 @@ ensures store(x, old(y)), store(y, old(x))
 
 Use `prove result by bdd(machine)`. The caller supplies 16 initialized, exclusively accessible writable bytes. Both sources refer to the entry state. Equal indices leave the entire buffer unchanged. Hull checks every access and the final value at an arbitrary offset, so a stray change elsewhere also fails. See [whole-buffer updates](../../pods/hull/README.md#whole-buffer-updates) for the build commands and model assumptions.
 
+### Guard a copy
+
+```text
+buffer copy_if_less length 16 requires lt(y,16)
+ensures when(lt(x,y),store(x,old(y)))
+```
+
+The branch copies byte `y` to byte `x` only when `x < y`. A value of `x` greater than 15 is allowed on the path that touches no memory. Bounds follow the actual paths in the executable. Removing a guard from the implementation can therefore invalidate a previously proved contract.
+
+### Fill a variable number of bytes
+
+```text
+loop mem_set invariant prefix(r11) ensures fill(value)
+```
+
+Run the [native and GCC examples](../../pods/hull/README.md#scalar-fill-loops) with `prove result by bdd(machine)`. The native contract selects the counter in R11. The GCC example selects RAX. Inspect the final executable when choosing this register.
+
+At each visit to the header the first `i` bytes must contain `value` and all remaining bytes must have their entry values. Hull checks initialization, the store bound, preservation at an arbitrary byte, strict progress with `i <= n` and the final contents on exit. This covers symbolic 64-bit lengths under the caller’s region and stack assumptions. The kernel checks the generated verification conditions. The checker still supplies the induction argument and instruction semantics. A failing symbolic state can point to an insufficient invariant even if the state cannot occur at runtime.
+
 ## What verification establishes
 
 Hull evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read` or `buffer` contract to the selected function in a linked ELF file.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read`, `buffer` or `loop` contract to the selected function in a linked ELF file.
 
 See the [Hull reference](../../pods/hull/README.md#rules) for the full rule list, file limits and diagnostic fields.
 
