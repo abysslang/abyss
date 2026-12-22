@@ -5,6 +5,7 @@ Cell :: struct {
 }
 Access :: struct {
     pc           u64
+    guard        u32
     store        bool
     offset, data Word
 }
@@ -13,9 +14,10 @@ Memory :: struct {
     g       &c.Circuit
     initial AList(Cell)
     events  AList(Access)
+    guard   u32
 
     new :: fn(g &c.Circuit) Self {
-        .{ g, initial: .empty(g.gates.alloc), events: .empty(g.gates.alloc) }
+        .{ g, guard: 1, initial: .empty(g.gates.alloc), events: .empty(g.gates.alloc) }
     }
     old :: fn(self &Self, offset Word) Word {
         for cell in self.initial {
@@ -38,17 +40,24 @@ Memory :: struct {
         data := self.old(offset)
         for event in self.events {
             if event.store {
-                data = self.g.choose(self.g.equal(offset, event.offset), event.data, data, 8)
+                data = self.update(event.guard, offset, event.offset, event.data, data)
             }
         }
         data
     }
+    update :: fn(self &Self, guard u32, at, dest, value, prior Word) Word {
+        same := self.g.equal(at, dest)
+        if guard != 1 { same = self.g.mux(guard, same, 0) }
+        self.g.choose(same, value, prior, 8)
+    }
     load :: fn(self &Self, pc u64, offset Word) Word {
         data := self.current(offset)
-        self.events.push(.{ pc, store: false, offset, data })
+        self.events.push(.{ pc, guard: self.guard, store: false, offset, data })
         data
     }
     store :: fn(self &Self, pc u64, offset, data Word) {
-        self.events.push(.{ pc, store: true, offset, data: c.extend(data, 8, false) })
+        self.events.push(
+            .{ pc, guard: self.guard, store: true, offset, data: c.extend(data, 8, false) }
+        )
     }
 }

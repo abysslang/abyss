@@ -96,6 +96,13 @@ Decoder :: struct {
         out
     }
 
+    forward :: fn(self &Self, pc, size, bytes u64) u64 {
+        if not self.mark(pc, size) { ret 0 }
+        delta := word(self.code.ptr + pc + size - bytes, bytes)
+        target := pc + size + delta
+        if target >= self.code.len { ret 0 }
+        target
+    }
     path :: fn(self &Self, pc u64, s State) Maybe(Word) {
         g := self.g
         while pc < self.code.len and self.fuel > 0 {
@@ -112,20 +119,27 @@ Decoder :: struct {
                 if self.abi == .read { ret .some(c.extend(s.regs[0], 8, false)) }
                 ret .some(s.regs[0])
             }
+            if p[0] == 0xeb or p[0] == 0xe9 {
+                bytes := if p[0] == 0xeb { 1 as u64 } else 4
+                pc = self.forward(pc, bytes + 1, bytes)
+                if pc == 0 { ret .none() }
+                cont
+            }
             if (p[0] == 0x0f and tail.len >= 6 and (p[1] & 0xf0) == 0x80) or (p[0] & 0xf0) == 0x70 {
                 size := if p[0] == 0x0f { 6 as u64 } else 2
-                if self.abi == .read or self.abi == .buffer or not self.mark(pc, size) or
-                    not s.has_flags { ret .none() }
+                if self.abi == .read or not s.has_flags { ret .none() }
                 cc := p[if size == 6 1 else 0] & 15
-                if cc >> 1 == 5 or p[size - 1] >= 128 { ret .none() }
-                if size == 6 and (p[3] != 0 or p[4] != 0 or p[5] != 0) { ret .none() }
-                target := pc + size + p[if size == 6 2 else 1] as u64
-                if target >= self.code.len { ret .none() }
+                target := self.forward(pc, size, if size == 6 4 else 1)
+                if cc >> 1 == 5 or target == 0 { ret .none() }
                 cond := g.condition(cc, s.flags)
                 if cond == c.unknown { ret .none() }
+                parent := self.mem.guard
+                if self.abi == .buffer { self.mem.guard = g.mux(parent, cond, 0) }
                 yes := self.path(target, s)
                 if yes.is_none() { ret .none() }
+                if self.abi == .buffer { self.mem.guard = g.mux(parent, g.inv(cond), 0) }
                 no := self.path(pc + size, s)
+                self.mem.guard = parent
                 if no.is_none() { ret .none() }
                 ret .some(g.choose(cond, yes.unwrap(), no.unwrap(), g.width))
             }

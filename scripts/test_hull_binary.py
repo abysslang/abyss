@@ -392,6 +392,10 @@ def buffer_outputs():
         for x in range(16):
             for y in range(16):
                 data = bytearray(initial)
+                if x < y:
+                    data[x] = data[y]
+                expected.extend(data)
+                data[x] = initial[x]
                 data[x], data[y] = data[y], data[x]
                 expected.extend(data)
                 data[x] = data[y]
@@ -424,6 +428,18 @@ def exercise_buffers(work):
                 assert buf["symbolic_bits"] == 216 and buf["initial_bytes"] == 3
                 assert [a["kind"] for a in buf["accesses"]] == ["read", "read", "write", "write"]
                 assert 0 < reply["steps"] < 32768
+        branch = work / "copy_if_less.spec"
+        branch.write_text("buffer copy_if_less length 16 requires eq(x,full) ensures unchanged")
+        verify(image, branch, word_proof)
+        for condition, effect, failure in [
+            ("lt(y,17)", "unchanged", "read"),
+            ("lt(y,16)", "unchanged", "postcondition"),
+            ("eq(x,full)", "when(lt(y,x),store(x,old(y)))", "store"),
+            ("eq(y,full)", "when(eq(x,y),store(x,old(y)))", "read"),
+        ]:
+            branch.write_text(f"buffer copy_if_less length 16 requires {condition} ensures {effect}")
+            witness = verify(image, branch, word_proof, "H402")["counterexample"]
+            assert witness["failure"] == failure, witness
         spec.write_text(f"buffer swap length 16 {guard} ensures store(y,old(x)),store(x,old(y))")
         verify(image, spec, word_proof)
         spec.write_text("buffer swap length 16 requires and(lt(x,16),eq(x,y)) ensures unchanged")
@@ -467,6 +483,8 @@ def exercise_buffers(work):
         ("length 16 requires eq(result,x) ensures unchanged", "H501"),
         ("length 16 ensures store(x,256)", "H501"),
         ("length 16 ensures store(x,y)", "H501"),
+        ("length 16 ensures when(x,store(x,0))", "H501"),
+        ("length 16 ensures when(lt(x,y),store(x,0)", "H001"),
         ("length 16 ensures store(x,old(result))", "H501"),
         ("length 16 ensures unchanged, store(x,0)", "H501"),
         ("length 16 ensures store(x,old(y)),", "H001"),
