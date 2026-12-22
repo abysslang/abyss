@@ -248,11 +248,31 @@ hull binary reads read_next.spec sum.hull --json
 
 Try `lt(x, 2)` in a separate test contract. The failing case has `x = 1` and `offset = 2`. Inspect the reported instruction at `address + read.pc`. Never execute an out-of-bounds example. The [five read examples](../../pods/hull/examples/reads/) include a masked index that is safe for every `u64` input. See the [read model](../../pods/hull/README.md#bounds-for-one-byte-read) for the limits of this result.
 
+### Swap two bytes
+
+The [buffer program](../../pods/hull/examples/buffers/buffers.a) exports this function.
+
+```abyss
+swap :: extern fn(p &u8, i, j u64) {
+    temp := p[i]
+    p[i] = p[j]
+    p[j] = temp
+}
+```
+
+```text
+buffer swap length 16
+requires and(lt(x, 16), lt(y, 16))
+ensures store(x, old(y)), store(y, old(x))
+```
+
+Use `prove result by bdd(machine)`. The caller supplies 16 initialized, exclusively accessible writable bytes. Both sources refer to the entry state. Equal indices leave the entire buffer unchanged. Hull checks every access and the final value at an arbitrary offset, so a stray change elsewhere also fails. See [whole-buffer updates](../../pods/hull/README.md#whole-buffer-updates) for the build commands and model assumptions.
+
 ## What verification establishes
 
 Hull evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair` or `read` contract to the selected function in a linked ELF file.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read` or `buffer` contract to the selected function in a linked ELF file.
 
 See the [Hull reference](../../pods/hull/README.md#rules) for the full rule list, file limits and diagnostic fields.
 

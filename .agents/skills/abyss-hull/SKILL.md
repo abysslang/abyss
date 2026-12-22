@@ -6,7 +6,7 @@ description: >-
   verify and symbolic BDD verification of linked x86-64 functions against
   independent .spec contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
-  memory safety for one indexed byte read from a caller-supplied buffer.
+  bounds and whole-buffer postconditions for indexed byte reads and writes.
 ---
 
 # Proving goals with Hull
@@ -53,6 +53,18 @@ ensures and(eq(offset, add(x, 1)), eq(result, byte))
 2. Use `x` for `RSI`. Only `ensures` can observe the effective 64-bit `offset` relative to the original base, the arbitrary loaded `byte` and the returned `result` in `AL`. Require the intended address and returned value when functional correctness matters. A `read` always proves `offset < length`, including when `ensures` is absent.
 3. Check `method: "bdd"`, `width: 64`, `input_bits: 72`, `read.length`, `read.size: 1` and the load at `address + read.pc`. One straight-line indexed `MOVZX` byte load is supported. Writes, branches in a read function, untracked pointers and other accesses fail closed.
 4. For `H402` inspect `counterexample.x`, `offset` and `length`. Never execute an out-of-bounds witness. In bounds, compare `byte` and `result`. Report the exact region assumption and the selected instruction. This establishes no guarantee about caller lifetime, stack accesses, races or the complete program.
+
+### Verify a buffer transformation
+
+For `fn(p &u8, i, j u64)` use the [buffer workflow](../../../pods/hull/README.md#whole-buffer-updates) and `prove result by bdd(machine)`. Confirm a live, initialized, writable, exclusive region separate from stack and code. Check `buffer.accesses` against the linked instructions. Example for [swap](../../../pods/hull/examples/buffers/swap.spec) follows.
+
+```text
+buffer swap length 16
+requires and(lt(x,16),lt(y,16))
+ensures store(x,old(y)),store(y,old(x))
+```
+
+Keep equal indices in scope. All sources use entry bytes, the last store wins, and omitted bytes must stay unchanged. Use `ensures unchanged` for an identity. Inspect `counterexample.initial` and `failure`. Never execute unsafe inputs. Report the region assumption and the exact binary. A resource error leaves the claim open.
 
 ## Run the logical proof loop
 
