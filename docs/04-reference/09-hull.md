@@ -297,7 +297,20 @@ loop mem_set invariant prefix(r11) ensures fill(value)
 
 Run the [native and GCC examples](../../pods/hull/README.md#scalar-fill-loops) with `prove result by bdd(machine)`. The native contract selects the counter in R11. The GCC example selects RAX. Inspect the final executable when choosing this register.
 
-At each visit to the header the first `i` bytes must contain `value` and all remaining bytes must have their entry values. Hull checks initialization, the store bound, preservation at an arbitrary byte, strict progress with `i <= n` and the final contents on exit. This covers symbolic 64-bit lengths under the caller’s region and stack assumptions. The kernel checks the generated verification conditions. The checker still supplies the induction argument and instruction semantics. A failing symbolic state can point to an insufficient invariant even if the state cannot occur at runtime.
+At each visit to the header the first `i` bytes must contain `value` and all remaining bytes must have their entry values. Hull checks initialization, the store bound, preservation at an arbitrary byte, strict progress with `i <= n` and the final contents on exit using finite `hol-u64` induction derived in the HOL kernel (`pods/hull/induction.a`). This covers symbolic 64-bit lengths under the caller’s region and stack assumptions. The loop shape check and instruction semantics remain trusted. A failing symbolic state can point to an insufficient invariant even if the state cannot occur at runtime.
+
+### Custom invariants, `mem_copy`, and `mem_move`
+
+Proof scripts for `loop` contracts automatically load `std/loops.hull` (`prefix` and `suffix`) and can define custom invariants `fn(i,n,q,old,value)` and optional counter constraints `fn(i,n)` using symbolic operations (`lt`, `le`, `eq`, `and`, `or`, `not`, `select`, `add`, `sub`, `xor`). The [transfer examples](../../pods/hull/examples/transfers/) verify both `std/mem.mem_copy` (disjoint regions) and `std/mem.mem_move` (overlapping forward and backward loops):
+
+```text
+loop mem_copy invariant copied(r11) where within ensures copy
+loop copy_bytes invariant copied(rax) where within ensures copy returns dest
+loop mem_move invariant prefix(r11),suffix(r11) ensures move
+loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
+```
+
+`copy` adds a `read` bounds obligation. `move` checks both directions (variant `n - i` forward, `i` backward) and adds an `overlap` obligation proving that earlier stores do not overwrite unread source bytes. `returns dest` additionally requires returning `dest` in `RAX`. See [custom loop invariants and two-region transfers](../../pods/hull/README.md#custom-loop-invariants-and-two-region-transfers) for limits and diagnostics (`H506`).
 
 ## What verification establishes
 

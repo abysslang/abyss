@@ -271,16 +271,41 @@ At the header, `i` is the selected counter, `i <= n` and the byte at arbitrary o
 | Preservation | Applying the decoded store to the invariant gives the next prefix at every `q`. |
 | Exit | Whenever the guard exits, `i = n` and memory agrees with the final fill at every `q`. |
 
-This decomposition follows `CORRECT_WHILE` and `VC_TAC` in HOL Light’s [shallow program semantics](https://github.com/jrh13/hol-light/blob/master/Tutorial/Semantics_of_programming_languages_shallow.ml). Hull checks the generated conditions with kernel theorems under the selector laws. The connection to complete execution by well-founded induction, the loop shape check and the machine translation remain trusted. The HOL Light while theorem itself has not been ported.
+This decomposition follows `CORRECT_WHILE` and `VC_TAC` in HOL Light’s [shallow program semantics](https://github.com/jrh13/hol-light/blob/master/Tutorial/Semantics_of_programming_languages_shallow.ml). [Finite word induction](induction.a) derives the `hol-u64` induction principle inside the HOL kernel without adding an axiom, and checks all generated verification conditions under the selector laws. The loop shape check, machine translation and caller memory assumptions remain trusted.
 
 `input_bits` counts 72 length and byte bits. `loop.symbolic_bits` also counts the arbitrary 64-bit counter, 64-bit probe and eight original byte bits, for 208 total. `head`, `store` and `back` are byte offsets from the function entry. A failed condition reports a symbolic header state. The state may be unreachable and is unsuitable for direct execution.
+
+### Custom loop invariants and two-region transfers
+
+Proof scripts for `loop` contracts automatically load the embedded [`std/loops.hull`](std/loops.hull) module, which defines `prefix` and `suffix`:
+
+```hull
+prefix := fn(i,n,q,old,value) select(lt(q,i),value,old)
+suffix := fn(i,n,q,old,value) select(and(le(i,q),lt(q,n)),value,old)
+```
+
+Before `prove result by bdd(machine)`, a proof script or imported module may define custom invariant functions `fn(i,n,q,old,value)` and optional counter constraints `fn(i,n)` using the symbolic word operations `lt`, `le`, `eq`, `and`, `or`, `not`, `select`, `add`, `sub` and `xor`. Type or width mismatches in those symbolic expressions fail with `H506`.
+
+The [transfer fixtures](examples/transfers/) verify [`std/mem.mem_copy`](../std/mem.a) and [`std/mem.mem_move`](../std/mem.a) on both native and GCC binaries:
+
+```text
+loop mem_copy invariant copied(r11) where within ensures copy
+loop copy_bytes invariant copied(rax) where within ensures copy returns dest
+loop mem_move invariant prefix(r11),suffix(r11) ensures move
+loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
+```
+
+- `copy` assumes two disjoint regions (`dest` in RDI, `source` in RSI, unsigned 64-bit length `n` in RDX) and adds a `read` bounds obligation alongside `entry`, `bounds`, `progress`, `limit`, `preservation` and `exit`.
+- `move` allows overlapping regions, checks both a forward loop (`prefix`, variant `n - i`) and a reverse loop (`suffix`, variant `i`), and adds an `overlap` obligation proving that earlier writes do not corrupt unread source bytes.
+- Adding `returns dest` requires the function to return the original destination pointer in `RAX`.
+- Transfer loops use `input_bits: 64` and `loop.symbolic_bits: 216`. Two-direction `move` contracts allow up to `131072` BDD operations.
 
 ### How binary verification works
 
 1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a unique 1–128 byte function in the static symbol table. The symbol must be global except that `loop` also accepts a unique local function. The executable section and a single read-only executable load segment must map its address to the same file offset.
 2. The [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `INC`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, calls and cycles outside the supported loop shape fail verification. Buffer paths can use direct jumps to shared blocks that precede the jump in the file. Only `read`, `buffer` and `loop` permit explicit memory operands. The limits are 96 instruction visits across all paths and 8,192 gates for the function and contract together.
 3. For `pair` and `read`, the [contract](pair.a) builds its own circuit for arithmetic and comparison. For example, the decoder subtracts using complemented addition and the contract tracks borrow directly. Before running the solver, `Rules.statement` constructs the HOL goal from the raw circuit and the selected output lanes. Each lane uses its own universally free binary function so every bit can be projected independently.
-4. The [BDD conversion](bdd.a) reduces each reachable selector using the variable order `x(w−1), y(w−1), …, x0, y0`. It constructs proofs only for reachable wires, shares equal branches and caches each distinct selector application together with its theorem. The kernel reuses unchanged terms and hypotheses. Its growing tables release obsolete storage while handles retain their owner and index. It stops after 32,768 distinct operations for scalar and read contracts, or 65,536 for buffer and loop contracts. Some circuits require exponentially many nodes. Reaching the limit leaves the result unproved.
+4. The [BDD conversion](bdd.a) reduces each reachable selector using the variable order `x(w−1), y(w−1), …, x0, y0`. It constructs proofs only for reachable wires, shares equal branches and caches each distinct selector application together with its theorem. The kernel reuses unchanged terms and hypotheses. Its growing tables release obsolete storage while handles retain their owner and index. It stops after 32,768 distinct operations for scalar and read contracts, 65,536 for buffer and single-loop contracts, or 131,072 for two-direction `move` contracts. Some circuits require exponentially many nodes. Reaching the limit leaves the result unproved.
 5. The [Shannon lemmas](shannon.a) justify splitting, merging and eliminating branches. The kernel chains the two conversions per output bit, combines the bit equalities, and checks the closed conclusion against the original goal. A matching pair of BDD handles alone cannot close a goal.
 
 Require exit status zero, `mode: "binary"`, `ok: true` and the single proved goal `result`. Record the input paths, `symbol`, `contract`, virtual `address` and hexadecimal `bytes`. Recheck after relinking. For `pair`, `read`, `buffer` and `loop` require `method: "bdd"` and the intended `width`. The field `inputs` gives the size of the domain, 2 raised to `input_bits`. A 64-bit pair has 128 symbolic bits. No exhaustive input loop runs. `gates` counts circuit gates, `steps` counts distinct selector reductions and `nodes` counts allocated nonterminal decision nodes. Use an arbitrary-precision JSON reader for wide values.
@@ -310,7 +335,7 @@ The implementation draws on HOL Light's proof-producing conversions in [equal.ml
 | `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
 | `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
 | `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
-| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair`, `read` or `buffer` contract and proof script | The extracted function meets the contract under the documented model. |
+| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair`, `read`, `buffer` or `loop` contract and proof script | The extracted function meets the contract under the documented model. |
 
 The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Supply extra [tactic modules](#tactic-modules) explicitly on each invocation.
 
@@ -334,6 +359,7 @@ Hull stops at the first error. Read `file` first because verification can fail w
 | `H503` | Inspect the function at the reported byte offset. The model could not establish a result. |
 | `H504` | Certificate validation or witness replay failed. Reject the result and retain the inputs for investigation. |
 | `H505` | No input satisfies `requires`. Review the intended domain and word width. |
+| `H506` | Check symbolic operand kinds and bit widths in custom loop invariants (`where` / `copied`). |
 
 JSON diagnostics include a stable code, file, one-based line and byte column, zero-based byte offset, byte length, source line, goal, target, expected and actual values, hint and closure call trace. Human diagnostics go to standard error. JSON uses standard output. Exit status 1 reports a rejected input and 2 reports a command or file error.
 

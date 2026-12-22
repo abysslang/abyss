@@ -84,6 +84,14 @@ loop mem_set invariant prefix(r11) ensures fill(value)
 
 Put `import tactics` before proof declarations. Use `lift(f)(p)`, `atArg(x)(p)`, `chain(p,q,r)` or `byReduction(a,b)` from the [embedded source](../../../pods/hull/std/tactics.hull). For project helpers use `import helpers` with `--module path/to/helpers.hull`. Supply each dependency explicitly, up to 16. Use only imports followed by `name := fn(...) expression` in modules. Pass proof variables as parameters. Keep goals and contracts free of imports. A module error points at the failing definition. Follow `trace` across caller files.
 
+### Verify loops, custom invariants, and two-region transfers
+
+- Use `loop sym invariant prefix(r11) ensures fill(value)` (or a byte constant `0..255`) for scalar fills. Proof scripts for `loop` contracts automatically load `std/loops.hull` (`prefix` and `suffix`).
+- Define custom invariants `fn(i,n,q,old,value)` and optional counter constraints `where fn(i,n)` using `lt`, `le`, `eq`, `and`, `or`, `not`, `select`, `add`, `sub` and `xor` before `prove result by bdd(machine)` (or import them via `--module`). `H506` reports invalid symbolic operands or mismatched widths.
+- For two-region transfers (`dest` in `RDI`, `source` in `RSI`, `n` in `RDX`), use `ensures copy` (disjoint, adds `read` obligation) or `ensures move` with two invariants `prefix(fwd),suffix(bwd)` (allows overlap, adds `overlap` obligation and checks both forward variant `n - i` and reverse variant `i`). Append `returns dest` when the function returns `dest` in `RAX`.
+- Verify `loop.induction == "hol-u64"`, `symbolic_bits` (`208` for `fill`, `216` for `copy`/`move`), and inspect `counterexample.failure` (`entry`, `bounds`, `progress`, `limit`, `preservation`, `exit`, `read`, `overlap`, `invariant`) and `direction` on `H402`. Two-direction `move` contracts allow up to `131072` BDD operations.
+- Finite word induction is derived inside the HOL kernel (`pods/hull/induction.a`) with no new axiom; loop shape extraction, x86 translation and caller memory assumptions remain trusted.
+
 ## Run the logical proof loop
 
 Use the trusted executable specified by the user. For local work in an Abyss checkout, the commands below run from the root. Build a missing development binary with `./abyss b-hull`. Keep a supplied pinned checker unchanged.
