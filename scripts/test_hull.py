@@ -70,5 +70,53 @@ with tempfile.TemporaryDirectory() as directory:
     reject("f := fn(g) g(g) p := f(f)", "H010")
     reject("a" * 65537, "H010")
     reject("", "H405")
+    reject("import missing", "H407")
+    reject("import ../outside", "H002")
+    reject("x: A import tactics", "H403")
+    reject("import tactics lift := fn(x) x", "H102")
+    path.write_text("import tactics x: A y: A theorem t : x = y by byReduction(x,y)")
+    err = report("check", path, status=1)
+    assert err["code"] == "H302" and err["file"] == "std/tactics.hull"
+    assert err["trace"][-1]["file"] == str(path)
+    path.write_text("import tactics import tactics x: A y: A theorem t : lam(x,x)(y) = y by byReduction(lam(x,x)(y),y)")
+    assert report("check", path)["goals"][0]["proved"]
+    assert report("goals", path, status=1)["code"] == "H403"
+    lib = path.with_name("shared.hull")
+    other = path.with_name("project.hull")
+    flags = ["--module", other, "--module", lib]
+    lib.write_text("import tactics reduce := fn(a,b) byReduction(a,b)")
+    other.write_text("import shared mapEq := fn(f,p) lift(f)(p)")
+    path.write_text("import project import shared prove identity by reduce(lam(x,x)(y),y) prove mapped by mapEq(f,identity)")
+    assert report("verify", spec, path, *flags)["goals"] == result["goals"]
+    assert report("verify", spec, path, status=1)["code"] == "H407"
+    assert report("verify", spec, path, *flags, "--module", lib, status=1)["code"] == "H102"
+    assert report("goals", spec, *flags, status=2)["code"] == "H000"
+    assert report("check", path, "--module", status=2)["code"] == "H000"
+    assert report("check", path, "--module", path, status=1)["code"] == "H407"
+    for source, code in [
+        ("import project", "H407"),
+        ("import shared", "H407"),
+        ("import absent", "H407"),
+        ("unsafe := fn(a) a", "H102"),
+        ("forge := fn(a) admit(a)", "H403"),
+        ("forge := fn(a) x", "H101"),
+        ("a: A", "H403"),
+        ("theorem forged : x = x by refl(x)", "H102"),
+        ("prove identity by refl(x)", "H102"),
+        ("identity := fn(t) refl(t)", "H102"),
+        ("fake := refl(bool)", "H403"),
+    ]:
+        lib.write_text(source)
+        err = report("verify", spec, path, *flags, status=1)
+        assert err["code"] == code and err["file"] == str(lib), err
+    path.write_text("import tactics import project")
+    lib.write_text("reduce := fn(a,b) byReduction(a,b)")
+    err = report("verify", spec, path, *flags, status=1)
+    assert err["code"] == "H101" and err["file"] == str(lib)
+    path.write_text("import project prove identity by reduce(lam(x,x)(y),y) prove mapped by mapEq(f,identity)")
+    lib.write_text("import tactics reduce := fn(a,b) trans(refl(a),refl(b))")
+    err = report("verify", spec, path, *flags, status=1)
+    assert err["code"] == "H302" and err["file"] == str(lib) and "reduce" in err["source"], err
+    assert err["trace"][0]["file"] == str(path) and err["trace"][0]["call"] == "reduce"
 
 print("PASS  Hull CLI and independent proof obligations")

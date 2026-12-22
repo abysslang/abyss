@@ -6,6 +6,7 @@ proof :: @import("./proof")
 syn :: @import("./syntax")
 sys :: @import("std/sys")
 File :: @import("std/fs").File
+Path :: @import("std/path").Path
 Env :: @import("std/env").Env
 formatting :: @import("std/fmt")
 format :: formatting.fmt_into
@@ -15,8 +16,10 @@ usage :: `hull check FILE [--json]
 hull goals SPEC [--json]
 hull verify SPEC PROOF [--json]
 hull binary ELF SPEC PROOF [--json]
-hull rules`
+hull rules
+Proof commands accept repeated --module NAME.hull options.`
 rules :: `Terms       x: A   f: A -> B   f(x)   lam(x, body)   x = y   typeof(x)
+Modules     import tactics     import NAME with --module NAME.hull
 Functions   lift := fn(f) fn(p) comb(refl(f), p)
 Equality    refl(x)   sym(p)   trans(p, q)   comb(p, q)   abs(x, p)
 Reduction   beta(lam(x, body)(arg))   normalize(term)
@@ -166,10 +169,11 @@ buffer_failure :: fn(s &proof.Session, image binary.Image) {
 report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     out := AString.new(s.a)
     e := s.e
+    .(file, source) := s.origin(e.at, path)
     if json {
         out.push_str(if e.failed() `{"ok":false` else `{"ok":true`)
         field(&out, "mode", mode)
-        field(&out, "file", path)
+        field(&out, "file", file)
     }
     buffer := image.buffer != null()
     memory := image.length != 0 and not buffer
@@ -321,7 +325,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         }
     }
     if e.failed() {
-        loc := locate(s.a, s.p.src, e.at)
+        loc := locate(s.a, source, e.at)
         if json {
             field(&out, "code", e.code)
             position(&out, loc)
@@ -335,7 +339,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             field(&out, "target", s.target)
             out.push_str(`,"trace":[`)
         } else {
-            format(&out, "{}:{}:{} [{}] {}\n", .(path, loc.line, loc.column, e.code, e.message))
+            format(&out, "{}:{}:{} [{}] {}\n", .(file, loc.line, loc.column, e.code, e.message))
             if loc.snippet.len != 0 {
                 format(&out, "  {}\n  ", .(loc.snippet))
                 for _ in loc.column - 1 { out.push_char(32) }
@@ -349,14 +353,18 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         }
         for i in s.trace.len {
             at := s.trace.get(s.trace.len - 1 - i)
-            pos := locate(s.a, s.p.src, at)
+            .(caller, src) := s.origin(at, path)
+            pos := locate(s.a, src, at)
             if json {
                 if i > 0 { out.push_char(',') }
                 out.push_str(`{"call":`)
                 quote(&out, at)
+                field(&out, "file", caller)
                 position(&out, pos)
                 out.push_char('}')
-            } else { format(&out, "  called   {} at {}:{}\n", .(at, pos.line, pos.column)) }
+            } else {
+                format(&out, "  called   {} at {}:{}:{}\n", .(at, caller, pos.line, pos.column))
+            }
         }
     } else {
         if json { out.push_str(`,"goals":[`) }
@@ -416,16 +424,27 @@ load :: fn(s &proof.Session, path Str, mode proof.Mode) bool {
     not s.e.failed() and s.run(mode, input)
 }
 
+embedded :: fn() Str {
+    a := Arena.new(8192)
+    path := Path.join(&a, Path.dir(@source_location().file), "std/tactics.hull")
+    File.read_to_string(&a, path).unwrap()
+}
+
 main :: fn() i32 {
     a := Arena.new(8192)
     args := AList(Str).new(&a)
     json := false
+    modules := AList(Str).new(&a)
+    pending := false
     for i in range(1, Env.args_len()) {
         arg := Str.of(Env.arg(i))
-        if arg.eq("--json") { json = true } else { args.push(arg) }
+        if arg.eq("--json") { json = true } else if pending {
+            modules.push(arg)
+            pending = false
+        } else if arg.eq("--module") { pending = true } else { args.push(arg) }
     }
     cmd := if args.len == 0 "help" else args.get(0)
-    if not json and args.len <= 1 and
+    if not pending and modules.len == 0 and not json and args.len <= 1 and
         (cmd.eq("help") or cmd.eq("-h") or cmd.eq("--help") or cmd.eq("rules")) {
         print(if cmd.eq("rules") rules else usage)
         a.destroy()
@@ -435,17 +454,34 @@ main :: fn() i32 {
     s := proof.Session.new(&a, &e)
     path := "hull"
     image := binary.Image.empty()
-    if args.len == 2 and (cmd.eq("check") or cmd.eq("goals")) {
+    s.register("tactics", "std/tactics.hull", cmpt embedded())
+    if pending or modules.len > 16 or (cmd.eq("goals") and modules.len != 0) {
+        e.fail("", "H000", "Expected up to 16 proof modules", usage)
+    }
+    for module in modules {
+        if e.failed() { break }
+        path = module
+        base := Path.base(module)
+        name := if base.ends_with(".hull") base.sub(0, base.len - 5) else Str.empty()
+        parser := syn.Parser.new(&a, &e, name)
+        if not syn.named(name) or not parser.tok.eq(name) {
+            e.fail(name, "H407", "Invalid module name", "Use an identifier followed by .hull.")
+            break
+        }
+        source := read_input(&s, module, syn.max_bytes)
+        s.register(name, module, source)
+    }
+    if not e.failed() and args.len == 2 and (cmd.eq("check") or cmd.eq("goals")) {
         path = args.get(1)
         mode := if cmd.eq("check") proof.Mode.check else proof.Mode.goals
         load(&s, path, mode)
-    } else if args.len == 3 and cmd.eq("verify") {
+    } else if not e.failed() and args.len == 3 and cmd.eq("verify") {
         path = args.get(1)
         if load(&s, path, .goals) {
             path = args.get(2)
             load(&s, path, .verify)
         }
-    } else if args.len == 4 and cmd.eq("binary") {
+    } else if not e.failed() and args.len == 4 and cmd.eq("binary") {
         path = args.get(1)
         file := read_input(&s, path, 64 * 1024 * 1024)
         if not e.failed() {

@@ -9,6 +9,11 @@ Mode :: enum {
     goals
     verify
 }
+Module :: struct {
+    name, path, source Str
+    loading            bool
+    scope              u64
+}
 Goal :: struct {
     name   Str
     target h.Term
@@ -47,7 +52,8 @@ Session :: struct {
     bindings      AList(logic.Binding)
     goals         AList(Goal)
     trace         AList(Str)
-    env           u64
+    env, library  u64
+    modules       AList(Module)
     focus, target Str
 
     new :: fn(a &Arena, e &syn.Error) Self {
@@ -61,11 +67,14 @@ Session :: struct {
             goals: .new(a)
             trace: .new(a)
             env: 0
+            library: 0
+            modules: .new(a)
             focus: ""
             target: ""
         }
         s.env = s.bind(0, "bool", g.k.bool_ty())
         for .(name, _) in logic.rules { s.env = s.bind(s.env, name, name) }
+        s.library = s.env
         s
     }
     destroy :: fn(self &Self) { self.g.k.destroy() }
@@ -387,10 +396,123 @@ Session :: struct {
         goal.proved = true
         self.env = self.bind(self.env, goal.name, result)
     }
+    register :: fn(self &Self, name, path, source Str) {
+        if self.e.failed() { ret }
+        for m in self.modules {
+            if m.name.eq(name) {
+                self.e.fail(
+                    name
+                    "H102"
+                    "Duplicate module name"
+                    "Use distinct file names and keep the built-in tactics module."
+                )
+                ret
+            }
+        }
+        self.modules.push(.{ name, path, source, loading: false, scope: 0 })
+    }
+    origin :: fn(self &Self, at, path Str) (Str, Str) {
+        for m in self.modules {
+            if (at.ptr as u64) - (m.source.ptr as u64) <= m.source.len {
+                ret .(m.path, m.source)
+            }
+        }
+        .(path, self.p.src)
+    }
+    include_module :: fn(self &Self, m &Module, name Str) {
+        if m.scope != 0 { ret }
+        if m.loading {
+            self.e.fail(
+                name
+                "H407"
+                "Cyclic import"
+                "Remove this dependency or factor shared tactics into a separate module."
+            )
+            ret
+        }
+        m.loading = true
+        saved := self.p
+        self.p = syn.Parser.new(self.a, self.e, m.source)
+        scope := self.imports()
+        while not self.e.failed() and self.p.tok.len != 0 {
+            id := self.p.name()
+            if not self.fresh(id) { break }
+            if not self.p.eat(":=") {
+                self.e.fail(
+                    id
+                    "H403"
+                    "A module can only export functions"
+                    "Use name := fn(parameters) expression after the imports."
+                )
+                break
+            }
+            x := self.p.parse(false, true, 0)
+            if self.e.failed() { break }
+            if x.op != .closure {
+                self.e.fail(
+                    id
+                    "H403"
+                    "Expected a function definition"
+                    "Export a closure without calling it."
+                )
+                break
+            }
+            self.validate(x, scope, 0, false)
+            if self.e.failed() { break }
+            v := logic.Closure.{ expr: x, env: scope }
+            scope = self.bind(scope, id, v)
+            self.env = self.bind(self.env, id, v)
+        }
+        self.p = saved
+        m.loading = false
+        m.scope = scope
+    }
+    imports :: fn(self &Self) u64 {
+        scope := self.library
+        seen := AMap(Str, bool).new(self.a)
+        while not self.e.failed() and self.p.eat("import") {
+            name := self.p.name()
+            if self.e.failed() { break }
+            if seen.get(name) != null() { cont }
+            seen.insert(name, true)
+            found := false
+            for m in &self.modules {
+                if not m.name.eq(name) { cont }
+                found = true
+                self.include_module(m, name)
+                if scope == self.library { scope = m.scope, break }
+                i := m.scope
+                while not self.e.failed() and i > self.library {
+                    b := self.bindings.get(i - 1)
+                    if self.find(scope, b.name) == 0 { scope = self.bind(scope, b.name, b.value) }
+                    i = b.prev
+                }
+                break
+            }
+            if not found {
+                self.e.fail(
+                    name
+                    "H407"
+                    fmt(self.a, "Unknown module '{}'", .(name)).as_str()
+                    "Import tactics or supply --module NAME.hull to the checker."
+                )
+            }
+        }
+        scope
+    }
     statement :: fn(self &Self, mode Mode) {
         p := &self.p
         first := p.name()
         if self.e.failed() { ret }
+        if first.eq("import") {
+            self.e.fail(
+                first
+                "H403"
+                "Misplaced import"
+                "Put imports first in a proof file. Keep goal files independent."
+            )
+            ret
+        }
         if first.eq("prove") {
             if mode != .verify {
                 self.e.fail(
@@ -473,6 +595,7 @@ Session :: struct {
     }
     run :: fn(self &Self, mode Mode, source Str) bool {
         self.p = syn.Parser.new(self.a, self.e, source)
+        if mode != .goals { self.imports() }
         while self.p.tok.len > 0 and not self.e.failed() {
             self.focus = ""
             self.target = ""
