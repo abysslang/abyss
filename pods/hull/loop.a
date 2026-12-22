@@ -1,0 +1,195 @@
+c :: @import("./circuit")
+x :: @import("./x86")
+bdd :: @import("./bdd")
+syn :: @import("./syntax")
+pair :: @import("./pair")
+word :: @import("./elf").word
+Word :: c.Word
+
+value_byte :: fn() Word { c.extend(c.input(c.first_cell, 8), 8, false) }
+old_byte :: fn() Word { c.extend(c.input(c.first_cell + 8, 8), 8, false) }
+
+names :: .[ "rax", "rcx", "rdx", "", "", "", "rsi", "rdi", "r8", "r9", "r10", "r11" ]
+
+Prefix :: struct {
+    reg  u8
+    byte Word
+
+    parse :: fn(p &syn.Parser) Self {
+        p.need("invariant")
+        p.need("prefix")
+        p.need("(")
+        name := p.name()
+        reg: u8 = 12
+        for i in 12 { if name.eq(names[i]) { reg = i as u8 } }
+        if not x.allowed(reg) {
+            p.error.fail(
+                name
+                "H501"
+                "Invalid loop counter"
+                "Use a caller-saved 64-bit register such as r11 or rax."
+            )
+        }
+        p.need(")")
+        p.need("ensures")
+        p.need("fill")
+        p.need("(")
+        byte := value_byte()
+        if not p.eat("value") {
+            at := p.tok
+            lit := pair.Expr.parse(p, 0, 8, .inputs)
+            if lit == null() or lit.op != .literal {
+                p.error.fail(at, "H501", "Expected fill byte", "Use value or a byte constant.")
+            } else { byte = c.constant(lit.value) }
+        }
+        p.need(")")
+        .{ reg, byte }
+    }
+}
+
+stable :: fn(a, b &x.State, except u8) bool {
+    for i in 12 {
+        if i == except as i32 { cont }
+        if a.base[i] != b.base[i] or not as_slice(&a.regs[i]).equals(as_slice(&b.regs[i])) {
+            ret false
+        }
+    }
+    true
+}
+
+block :: fn(d &x.Decoder, s &x.State, pc, end u64) bool {
+    while pc < end {
+        d.fault = pc
+        size := d.step(d.code.sub(pc, end - pc), s)
+        if size == 0 { ret false }
+        pc += size
+    }
+    pc == end
+}
+
+Step :: struct {
+    head, back, store u64
+    counter Str
+    start, next, offset, data, fill Word
+    test u32
+
+    decode :: fn(d &x.Decoder, spec Prefix) &Self {
+        code := d.code
+        p := code.ptr
+        if code.len < 12 or code.len > 128 { ret null() }
+        framed := word(p, 8) == 0x10ec8348e5894855
+        end := code.len
+        if not framed {
+            if p[end - 1] != 0xc3 { ret null() }
+            end -= 1
+        }
+        bytes := if framed { 4 as u64 } else 1
+        back := end - bytes - 1
+        d.fault = back
+        if p[back] != (if framed 0xe9 else 0xeb) { ret null() }
+        distance := ((1 as u64) << (8 * bytes)) - word(p + back + 1, bytes)
+        if distance > end or distance <= bytes + 1 { ret null() }
+        head := end - distance
+        d.abi = .buffer
+        d.g.cells = 2
+        s := x.State.empty()
+        d.pointer(&s, 7, c.constant(0))
+        s.regs[6] = c.input(c.first_cell, 8)
+        s.regs[2] = c.input(2, 64)
+        if not block(d, &s, if framed 8 else 0, head) { ret null() }
+        d.fault = head
+        r := spec.reg
+        start := s.regs[r]
+        for bit in start { if bit == c.unknown { ret null() } }
+        s.write(r, c.input(66, 64), 64)
+        s.has_flags = false
+        prior := s
+        cmp := d.step(code.sub(head, back - head), &s)
+        if cmp == 0 or not stable(&prior, &s, 12) or d.mem.events.len != 0 { ret null() }
+        d.fault = head + cmp
+        jump := d.branch(d.fault, &s)
+        if jump.is_none() { ret null() }
+        j := jump.value
+        body := j.skip
+        test := j.test
+        if framed {
+            if j.take != j.skip + 2 or word(p + j.skip, 2) != 0xc3c9 { ret null() }
+            body = j.take
+        } else {
+            if j.take != end { ret null() }
+            test = d.g.inv(test)
+        }
+        if body >= back or not block(d, &s, body, back) or d.mem.events.len != 1 or
+            not stable(&prior, &s, r) { ret null() }
+        event := d.mem.events.get(0)
+        if not event.store { ret null() }
+        next := s.regs[r]
+        for bit in next { if bit == c.unknown { ret null() } }
+        syn.allocate(
+            d.g.gates.alloc
+            Self.{
+                head
+                back
+                store: event.pc
+                counter: names[r]
+                start
+                next
+                offset: event.offset
+                data: event.data
+                fill: spec.byte
+                test
+            }
+        )
+    }
+    replay :: fn(self &Self, w bdd.Witness) Str {
+        bits := w.values
+        if bdd.value(bits, self.start, 64) != 0 { ret "entry" }
+        n := w.x
+        i := w.y
+        if i > n { ret "" }
+        if bits[self.test] == 0 { ret if i == n "" else "exit" }
+        index := bdd.value(bits, self.offset, 64)
+        if index >= n { ret "bounds" }
+        next := bdd.value(bits, self.next, 64)
+        if next <= i { ret "progress" }
+        if next > n { ret "limit" }
+        at := bdd.value(bits, c.input(c.probe, 64), 64)
+        old := bdd.value(bits, old_byte(), 8)
+        fill := bdd.value(bits, self.fill, 8)
+        before := if at < i fill else old
+        after := if at == index bdd.value(bits, self.data, 8) else before
+        expected := if at < next fill else old
+        if after != expected "preservation" else ""
+    }
+    claim :: fn(self &Self, d &x.Decoder) c.Claim {
+        g := d.g
+        n := c.input(2, 64)
+        i := c.input(66, 64)
+        at := c.input(c.probe, 64)
+        inv := g.inv(g.less(n, i))
+        run := g.mux(inv, self.test, 0)
+        done := g.mux(inv, g.inv(self.test), 0)
+        old := old_byte()
+        initial := g.choose(g.less(at, self.start), self.fill, old, 8)
+        before := g.choose(g.less(at, i), self.fill, old, 8)
+        after := d.mem.update(1, at, self.offset, self.data, before)
+        prefix := g.choose(g.less(at, self.next), self.fill, old, 8)
+        post := g.choose(g.less(at, n), self.fill, old, 8)
+        left := c.constant(0)
+        right := c.constant(31)
+        left[0] = g.equal(self.start, c.constant(0))
+        left[1] = g.mux(run, g.less(self.offset, n), 1)
+        left[2] = g.mux(run, g.inv(g.less(n, self.next)), 1)
+        left[3] = g.mux(run, g.less(i, self.next), 1)
+        left[4] = g.mux(done, g.equal(i, n), 1)
+        for bit in 8 {
+            left[5 + bit] = g.mux(run, after[bit], 0)
+            right[5 + bit] = g.mux(run, prefix[bit], 0)
+            left[13 + bit] = g.mux(done, before[bit], 0)
+            right[13 + bit] = g.mux(done, post[bit], 0)
+            left[21 + bit] = initial[bit]
+            right[21 + bit] = old[bit]
+        }
+        .{ guard: 1, lanes: 29, left, right }
+    }
+}

@@ -1,4 +1,7 @@
 binary :: @import("./binary")
+bdd :: @import("./bdd")
+c :: @import("./circuit")
+loops :: @import("./loop")
 proof :: @import("./proof")
 syn :: @import("./syntax")
 sys :: @import("std/sys")
@@ -27,7 +30,8 @@ Contract    pair u64 add64 requires eq(carry(x,y),zero) ensures eq(result,add(x,
 Read        read read_at length 16 requires lt(x,16) ensures and(eq(offset,x),eq(result,byte))
 Buffer      buffer swap length 16 requires and(lt(x,16),lt(y,16))
             ensures store(x,old(y)), store(y,old(x))
-Updates     store(index,old(index)) or store(index,0..255) in order, or unchanged
+Updates     store(index,old(index)), store(index,0..255), when(predicate,store(...)) or unchanged
+Loop        loop mem_set invariant prefix(r11) ensures fill(value)
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -64,6 +68,32 @@ field :: fn(out &AString, key, value Str) {
 }
 position :: fn(out &AString, pos Location) {
     format(out, `,"line":{},"column":{},"offset":{}`, .(pos.line, pos.column, pos.offset))
+}
+loop_json :: fn(out &AString, step &loops.Step) {
+    out.push_str(`,"loop":{"invariant":"prefix","variant":"n - i","symbolic_bits":208`)
+    field(out, "counter", step.counter)
+    format(out, `,"head":{},"back":{},"store":{}`, .(step.head, step.back, step.store))
+    out.push_str(`,"obligations":["entry","bounds","progress","limit","preservation","exit"]}`)
+}
+loop_example :: fn(out &AString, step &loops.Step, w bdd.Witness) {
+    bits := w.values
+    format(out, `"n":{},"i":{},"value":{}`, .(w.x, w.y, bdd.value(bits, loops.value_byte(), 8)))
+    format(
+        out
+        `,"probe":{},"old":{}`
+        .(bdd.value(bits, c.input(c.probe, 64), 64), bdd.value(bits, loops.old_byte(), 8))
+    )
+    format(
+        out
+        `,"start":{},"next":{}`
+        .(bdd.value(bits, step.start, 64), bdd.value(bits, step.next, 64))
+    )
+    format(
+        out
+        `,"offset":{},"data":{}`
+        .(bdd.value(bits, step.offset, 64), bdd.value(bits, step.data, 8))
+    )
+    field(out, "failure", step.replay(w))
 }
 buffer_json :: fn(out &AString, image binary.Image) {
     b := image.buffer
@@ -143,7 +173,8 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     }
     buffer := image.buffer != null()
     memory := image.length != 0 and not buffer
-    input_bits := if memory { 72 as u32 } else 2 * image.width
+    looping := image.step != null()
+    input_bits := if memory or looping { 72 as u32 } else 2 * image.width
     if image.symbol.len != 0 {
         if json {
             field(&out, "symbol", image.symbol)
@@ -153,7 +184,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
-                    if memory "4722366482869645213696" else match image.width {
+                    if memory or looping "4722366482869645213696" else match image.width {
                         8 { "65536" }
                         16 { "4294967296" }
                         32 { "18446744073709551616" }
@@ -165,7 +196,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                     `,"width":{},"input_bits":{},"gates":{},"steps":{},"nodes":{}`
                     .(image.width, input_bits, image.gates, image.steps, image.nodes)
                 )
-                if buffer { buffer_json(&out, image) } else if memory {
+                if looping { loop_json(&out, image.step) } else if buffer {
+                    buffer_json(&out, image)
+                } else if memory {
                     out.push_str(`,"read":{`)
                     format(&out, `"length":{},"size":1,"pc":{}`, .(image.length, image.access))
                     out.push_str("}")
@@ -179,7 +212,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                 w := image.example
                 if w.found {
                     out.push_str(`,"counterexample":{`)
-                    if buffer { buffer_example(&out, image) } else if memory {
+                    if looping { loop_example(&out, image.step, w) } else if buffer {
+                        buffer_example(&out, image)
+                    } else if memory {
                         format(
                             &out
                             `"x":{},"offset":{},"length":{}`
@@ -214,7 +249,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             .(
                 image.contract
                 input_bits
-                if buffer "index pairs" else "inputs"
+                if looping "length and byte pairs" else if buffer "index pairs" else "inputs"
                 image.gates
                 image.steps
                 image.nodes
@@ -231,7 +266,34 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         e.expected = formatting.fmt(s.a, "{}", .(w.expected)).as_str()
         e.actual = formatting.fmt(s.a, "{}", .(w.actual)).as_str()
         e.hint = "Reproduce this input on the linked function. Keep the independent contract fixed."
-        if buffer { buffer_failure(s, image) } else if memory {
+        if looping {
+            step := image.step
+            failure := step.replay(w)
+            e.message = formatting.fmt(
+                s.a
+                "Loop {} failed for n={}, i={} at header +{}"
+                .(failure, w.x, w.y, step.head)
+            ).as_str()
+            e.expected = match failure {
+                "entry" { "initial i = 0" }
+                "bounds" { "store offset < n" }
+                "progress" { "i < next" }
+                "limit" { "next <= n" }
+                "exit" { "i = n at exit" }
+                else "filled prefix through next, original bytes beyond it"
+            }
+            e.actual = formatting.fmt(
+                s.a
+                "start={}, next={}, offset={}, data={}"
+                .(
+                    bdd.value(w.values, step.start, 64)
+                    bdd.value(w.values, step.next, 64)
+                    bdd.value(w.values, step.offset, 64)
+                    bdd.value(w.values, step.data, 8)
+                )
+            ).as_str()
+            e.hint = "Inspect the guard, store and counter update. This is a symbolic loop state and may be unreachable."
+        } else if buffer { buffer_failure(s, image) } else if memory {
             if image.offset >= image.length {
                 e.message = formatting.fmt(
                     s.a

@@ -1,6 +1,7 @@
 pair :: @import("./pair")
 bdd :: @import("./bdd")
 buf :: @import("./buffer")
+loops :: @import("./loop")
 rules :: @import("./shannon").Rules
 logic :: @import("./logic")
 elf :: @import("./elf")
@@ -15,6 +16,7 @@ fmt :: @import("std/fmt").fmt
 Image :: struct {
     symbol Str
     buffer &buf.Report
+    step &loops.Step
     address u64
     bytes, contract Str
     width, gates, steps, nodes u32
@@ -25,6 +27,7 @@ Image :: struct {
         .{
             symbol: ""
             buffer: null()
+            step: null()
             address: 0
             bytes: ""
             contract: ""
@@ -51,18 +54,20 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         "pair" { c.Abi.pair }
         "read" { c.Abi.read }
         "buffer" { c.Abi.buffer }
+        "loop" { c.Abi.loop }
         else {
             s.e.fail(
                 contract
                 "H001"
                 "Expected a binary contract"
-                "Begin with byte, pair, read or buffer."
+                "Begin with byte, pair, read, buffer or loop."
             )
             ret false
         }
     }
     read := abi == .read
     buffer := abi == .buffer
+    looping := abi == .loop
     symbolic := abi != .byte
     name := p.name()
     width: u32 = 8
@@ -84,15 +89,19 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         }
         name = p.name()
     }
-    if read or buffer { width = 64 }
+    if read or buffer or looping { width = 64 }
     if not symbolic { p.need("=") }
     if s.e.failed() { ret false }
     bits: b.Bits
     labels := AList((Term, Str)).new(s.a)
-    spec: pair.Contract
+    spec := pair.Contract.{ pre: null(), body: null(), length: 0, post: false }
+    prefix: loops.Prefix
     updates := Slice(buf.Update).empty()
     target := Term.invalid
-    if symbolic {
+    if looping {
+        prefix = loops.Prefix.parse(p)
+        if s.e.failed() { ret false }
+    } else if symbolic {
         spec = pair.Contract.parse(p, width, abi)
         if buffer { updates = buf.parse(p) }
         if s.e.failed() { ret false }
@@ -127,30 +136,36 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             p.tok
             "H501"
             "Unexpected input after contract"
-            "Use one complete byte, pair, read or buffer contract per file."
+            "Use one complete byte, pair, read, buffer or loop contract per file."
         )
         ret false
     }
-    fncode := elf.function(file, name)
+    fncode := elf.function(file, name, looping)
     if fncode.is_none() {
         s.e.fail(
             name
             "H502"
             "Cannot locate a unique executable function"
-            "Use an unstripped x86-64 ELF executable with a global function in a read-only executable load segment."
+            if looping "Use a unique local or global function in an unstripped executable." else "Use an unstripped x86-64 ELF executable with a global function in a read-only executable load segment."
         )
         ret false
     }
     f := fncode.unwrap()
     circuit := c.Circuit.{ gates: .new(s.a), width, cells: 0 }
     decoder := x86.Decoder.new(f.code, &circuit)
-    result := decoder.decode(abi)
+    result := Maybe(c.Word).none()
     claim: c.Claim
+    if looping {
+        image.step = loops.Step.decode(&decoder, prefix)
+        if image.step != null() {
+            claim = image.step.claim(&decoder)
+        }
+    } else { result = decoder.decode(abi) }
     if decoder.mem.events.len > 16 {
         s.e.fail(name, "H010", "Too many memory accesses", "Use at most 16 byte loads and stores.")
         ret false
     }
-    if symbolic and result.is_some() {
+    if symbolic and not looping and result.is_some() {
         claim = if buffer buf.claim(&decoder.mem, &spec, updates) else spec.claim(
             &circuit
             result.unwrap()
@@ -170,12 +185,12 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         s.e.fail(name, "H010", "Circuit exceeds 8192 gates", "Use a smaller function or contract.")
         ret false
     }
-    if result.is_none() {
+    if (looping and image.step == null()) or (not looping and result.is_none()) {
         s.e.fail(
             name
             "H503"
             fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
-            if buffer "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data." else if read "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
+            if looping "Check the counter register, one unsigned loop guard, one byte store, preserved registers and exact back edge." else if buffer "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data." else if read "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
         )
         ret false
     }
@@ -196,7 +211,8 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 name
                 "H010"
                 "Symbolic reduction incomplete"
-                if buffer "Check the 65536 operation limit or simplify the buffer contract." else "Check the 32768 operation limit or simplify the circuit."
+                if buffer or
+                    looping "Check the 65536 operation limit or simplify the memory contract." else "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
         }
@@ -232,7 +248,9 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         if w.found {
             valid = valid and spec.admits(w.x, w.y, mask) and w.actual != w.expected
         }
-        if w.found and buffer {
+        if w.found and looping {
+            valid = valid and image.step.replay(w).len != 0
+        } else if w.found and buffer {
             valid = valid and image.buffer.replay(&decoder.mem, updates, w, spec.length)
         } else if w.found {
             values := w.values
@@ -263,7 +281,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(
             .(
                 cert.goal
-                if buffer fmt(
+                if looping "selector laws => prefix entry, write bounds, progress, preservation and exit" else if buffer fmt(
                     s.a
                     "selector laws => {} stays in bounds and satisfies the complete buffer update"
                     .(name)

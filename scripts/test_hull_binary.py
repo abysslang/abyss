@@ -37,14 +37,14 @@ def verify(image, spec, script=proof, error=None):
     return reply
 
 
-def compile_both(work, src):
+def compile_both(work, src, gcc_flags=("-O2",)):
     name = src.stem
     obj, c = work / "out.o", work / "out.c"
     native, hosted = work / name, work / f"{name}-gcc"
     run(compiler, "b", "-O2", "--emit-obj", "--hosted", src, obj)
     run("bash", root / "scripts/link_object.sh", obj, "-o", native)
     run(compiler, "b", "-O2", src, c)
-    run("gcc", "-O2", "-fcf-protection=none", "-no-pie", c, "-o", hosted)
+    run("gcc", *gcc_flags, "-fcf-protection=none", "-no-pie", c, "-o", hosted)
     return native, hosted
 
 
@@ -527,12 +527,88 @@ def exercise_buffers(work):
     print("PASS  Hull whole-buffer updates, aliasing, read-after-write and frame checks on both backends")
 
 
+def exercise_loops(work):
+    folder = examples.parent / "loops"
+    native, hosted = compile_both(work, folder / "fill.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
+    for image, symbol, counter in [(native, "mem_set", "r11"), (hosted, "fill", "rax")]:
+        assert run(image).strip() == b"fill OK"
+        spec = folder / f"{symbol}.spec"
+        report = verify(image, spec, word_proof)
+        assert report["inputs"] == 2**72 and report["input_bits"] == 72
+        assert report["method"] == "bdd" and 0 < report["steps"] < 65536
+        loop = report["loop"]
+        assert loop["invariant"] == "prefix" and loop["counter"] == counter
+        assert loop["variant"] == "n - i" and loop["symbolic_bits"] == 208
+        assert loop["head"] < loop["store"] < loop["back"] < len(bytes.fromhex(report["bytes"]))
+        assert set(loop["obligations"]) == {"entry", "bounds", "progress", "limit", "preservation", "exit"}
+        bad = work / f"{symbol}.spec"
+        bad.write_text(spec.read_text().replace("fill(value)", "fill(0)"))
+        w = verify(image, bad, word_proof, "H402")["counterexample"]
+        assert w["failure"] == "preservation" and w["probe"] == w["i"] and w["value"] != 0, w
+
+    spec = folder / "mem_set.spec"
+    original = native.read_bytes()
+    code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
+    assert original.count(code) == 1
+    mutant = work / "changed-loop"
+
+    def change(before, after, error):
+        before, after = bytes.fromhex(before), bytes.fromhex(after)
+        assert len(before) == len(after) and code.count(before) == 1
+        mutant.write_bytes(original.replace(code, code.replace(before, after)))
+        return verify(mutant, spec, word_proof, error)
+
+    for before, after, failure in [
+        ("41 bb 00", "41 bb 01", "entry"),
+        ("0f 82", "0f 86", "bounds"),
+        ("0f 82", "0f 8c", "exit"),
+        ("49 83 c3 01", "49 83 c3 00", "progress"),
+        ("49 83 c3 01", "49 83 c3 02", "limit"),
+        ("47 88 04", "47 88 0c", "preservation"),
+        ("47 88 04 1a", "47 88 04 5a", "bounds"),
+    ]:
+        w = change(before, after, "H402")["counterexample"]
+        assert w["failure"] == failure, (before, w)
+        if failure == "exit":
+            assert w["n"] >= 2**63 and w["i"] < w["n"]
+        if failure == "bounds":
+            assert w["offset"] >= w["n"]
+        if failure == "progress":
+            assert w["next"] == w["i"] < w["n"]
+    for before, after in [
+        ("48 83 ec 10", "48 83 ec 20"),
+        ("c9 c3", "c9 90"),
+        ("e9 e8 ff ff ff", "e9 e9 ff ff ff"),
+        ("e9 e8 ff ff ff", "e9 00 00 00 00"),
+        ("0f 82 02", "0f 82 03"),
+        ("49 83 c3 01", "49 83 c1 01"),
+        ("47 88 04", "47 8a 04"),
+    ]:
+        change(before, after, "H503")
+    w = change("49 83 c3 01", "41 83 c3 01", "H402")["counterexample"]
+    assert w["failure"] == "progress" and w["i"] >= 2**32 - 1 and w["next"] <= w["i"]
+    change("0f 82", "0f 85", None)
+    for old, new, error in [
+        ("r11", "rsp", "H501"),
+        ("r11", "r9", "H503"),
+        ("value", "256", "H501"),
+        ("value", "x", "H501"),
+        ("invariant", "assume", "H001"),
+        ("prefix", "unknown", "H001"),
+        ("ensures fill(value)", "", "H001"),
+    ]:
+        bad.write_text(spec.read_text().replace(old, new))
+        verify(native, bad, word_proof, error)
+    print("PASS  Hull inductive byte fill on both backends, loop obligations and broken invariants")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_pairs(work)
     exercise_words(work)
     exercise_reads(work)
     exercise_buffers(work)
+    exercise_loops(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")

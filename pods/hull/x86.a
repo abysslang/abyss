@@ -9,6 +9,16 @@ State :: struct {
     flags     c.Flags
     has_flags bool
 
+    empty :: fn() Self {
+        s: State
+        s.has_flags = false
+        s.flags = .{ carry: 0, zero: 0, sign: 0, overflow: 0, less: 0 }
+        for i in 12 {
+            s.regs[i] = c.input(0, 0)
+            s.base[i] = null()
+        }
+        s
+    }
     write :: fn(self &Self, dest u8, value Word, width u32) {
         self.base[dest] = null()
         if width == 32 { value = c.extend(value, 32, false) }
@@ -36,6 +46,11 @@ State :: struct {
     }
 }
 allowed :: fn(r u8) bool { r < 3 or (r >= 6 and r < 12) }
+
+Branch :: struct {
+    take, skip u64
+    test       u32
+}
 
 Decoder :: struct {
     code        Str
@@ -73,13 +88,7 @@ Decoder :: struct {
     decode :: fn(self &Self, abi c.Abi) Maybe(Word) {
         self.abi = abi
         if self.code.len > 128 { ret .none() }
-        s: State
-        s.has_flags = false
-        s.flags = .{ carry: 0, zero: 0, sign: 0, overflow: 0, less: 0 }
-        for i in 12 {
-            s.regs[i] = c.input(0, 0)
-            s.base[i] = null()
-        }
+        s := State.empty()
         if abi == .read or abi == .buffer {
             s.base[7] = allocate(self.g.gates.alloc, c.constant(0))
             s.regs[6] = c.input(2, 64)
@@ -102,6 +111,21 @@ Decoder :: struct {
         target := pc + size + delta
         if target >= self.code.len { ret 0 }
         target
+    }
+    branch :: fn(self &Self, pc u64, s &State) Maybe(Branch) {
+        if not s.has_flags or pc >= self.code.len { ret .none() }
+        p := self.code.ptr + pc
+        long := p[0] == 0x0f
+        if long {
+            if self.code.len - pc < 6 or (p[1] & 0xf0) != 0x80 { ret .none() }
+        } else if (p[0] & 0xf0) != 0x70 { ret .none() }
+        size := if long { 6 as u64 } else 2
+        cc := p[if long 1 else 0] & 15
+        target := self.forward(pc, size, if long 4 else 1)
+        if cc >> 1 == 5 or target == 0 { ret .none() }
+        cond := self.g.condition(cc, s.flags)
+        if cond == c.unknown { ret .none() }
+        .some(.{ take: target, skip: pc + size, test: cond })
     }
     path :: fn(self &Self, pc u64, s State) Maybe(Word) {
         g := self.g
@@ -126,19 +150,15 @@ Decoder :: struct {
                 cont
             }
             if (p[0] == 0x0f and tail.len >= 6 and (p[1] & 0xf0) == 0x80) or (p[0] & 0xf0) == 0x70 {
-                size := if p[0] == 0x0f { 6 as u64 } else 2
-                if self.abi == .read or not s.has_flags { ret .none() }
-                cc := p[if size == 6 1 else 0] & 15
-                target := self.forward(pc, size, if size == 6 4 else 1)
-                if cc >> 1 == 5 or target == 0 { ret .none() }
-                cond := g.condition(cc, s.flags)
-                if cond == c.unknown { ret .none() }
+                j := self.branch(pc, &s)
+                if self.abi == .read or j.is_none() { ret .none() }
+                cond := j.value.test
                 parent := self.mem.guard
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, cond, 0) }
-                yes := self.path(target, s)
+                yes := self.path(j.value.take, s)
                 if yes.is_none() { ret .none() }
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, g.inv(cond), 0) }
-                no := self.path(pc + size, s)
+                no := self.path(j.value.skip, s)
                 self.mem.guard = parent
                 if no.is_none() { ret .none() }
                 ret .some(g.choose(cond, yes.unwrap(), no.unwrap(), g.width))
@@ -282,6 +302,9 @@ Decoder :: struct {
             if op == 0x89 { s.move(rm, reg, width) } else { s.move(reg, rm, width) }
         } else if op == 0x63 and width == 64 and allowed(reg) {
             s.write(reg, c.extend(a, 32, true), 64)
+        } else if op == 0xff and group == 0 {
+            s.alu(g, rm, 0, c.constant(1), width)
+            s.has_flags = false
         } else if op == 0xf7 and group == 2 {
             s.write(rm, g.logic(6, a, c.constant(~(0 as u64)), width), width)
         } else if (op == 0xc1 or op == 0xc0) and (group == 4 or group == 5) {
