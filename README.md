@@ -92,7 +92,7 @@ irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 |
 
 [Seal](docs/04-reference/09-seal.md) is an early-stage binary verifier in active development—not ready for production yet.
 
-**Vision:** prove critical functions directly from the linked binary using a tiny HOL kernel, with zero source changes and no trust in the compiler.
+**Vision:** a tight feedback harness for agentic development—prove programs end-to-end directly from the linked binary using a tiny HOL kernel, with zero source changes and no trust in the compiler.
 
 ---
 
