@@ -385,11 +385,136 @@ def exercise_reads(work):
     print("PASS  Hull bounds and returned bytes for five linked reads on both backends")
 
 
+def buffer_outputs():
+    expected = bytearray()
+    for seed in range(256):
+        initial = bytes((seed + 37 * n) % 256 for n in range(16))
+        for x in range(16):
+            for y in range(16):
+                data = bytearray(initial)
+                data[x], data[y] = data[y], data[x]
+                expected.extend(data)
+                data[x] = data[y]
+                expected.extend(data)
+                data[x] = data[y] = 42
+                expected.extend(data)
+    return expected
+
+
+def exercise_buffers(work):
+    folder = examples.parent / "buffers"
+    native, hosted = compile_both(work, folder / "buffers.a")
+    expected = buffer_outputs()
+    swap = folder / "swap.spec"
+    guard = "requires and(lt(x,16),lt(y,16))"
+    effects = "ensures store(x,old(y)),store(y,old(x))"
+    spec = work / "swap.spec"
+    for image in (native, hosted):
+        assert run(image) == expected
+        for path in sorted(folder.glob("*.spec")):
+            reply = verify(image, path, word_proof)
+            assert reply["method"] == "bdd" and reply["input_bits"] == 128
+            assert reply["inputs"] == 2**128 and "read" not in reply
+            assert reply["admitted"] == {"x": 0, "y": 0}
+            buf = reply["buffer"]
+            assert buf["length"] == 16 and buf["probe_bits"] == 64 and buf["size"] == 1
+            pcs = [a["pc"] for a in buf["accesses"]]
+            assert pcs == sorted(set(pcs)) and max(pcs) < len(bytes.fromhex(reply["bytes"]))
+            if path == swap:
+                assert buf["symbolic_bits"] == 216 and buf["initial_bytes"] == 3
+                assert [a["kind"] for a in buf["accesses"]] == ["read", "read", "write", "write"]
+                assert 0 < reply["steps"] < 32768
+        spec.write_text(f"buffer swap length 16 {guard} ensures store(y,old(x)),store(x,old(y))")
+        verify(image, spec, word_proof)
+        spec.write_text("buffer swap length 16 requires and(lt(x,16),eq(x,y)) ensures unchanged")
+        verify(image, spec, word_proof)
+        spec.write_text(f"buffer swap length 1 requires and(eq(x,0),eq(y,0)) {effects}")
+        verify(image, spec, word_proof)
+        spec.write_text(f"buffer swap length 4294967297 requires and(eq(x,4294967296),eq(y,0)) {effects}")
+        assert verify(image, spec, word_proof)["admitted"]["x"] == 2**32
+
+        for name, condition, op, offset in [
+            ("swap", "and(lt(x,17),lt(y,16))", "read", 16),
+            ("swap", "and(eq(y,full),eq(x,0))", "read", maximum),
+            ("put_byte", "lt(x,17)", "write", 16),
+            ("copy_byte", "and(eq(x,16),eq(y,15))", "write", 16),
+        ]:
+            spec.write_text(f"buffer {name} length 16 requires {condition} ensures unchanged")
+            err = verify(image, spec, word_proof, "H402")
+            w = err["counterexample"]
+            assert w["failure"] == op and w["offset"] == offset, err
+            assert {"kind": op, "pc": w["pc"]} in err["buffer"]["accesses"]
+            assert "Do not execute" in err["hint"]
+
+        spec.write_text(f"buffer copy_back length 16 {guard} {effects}")
+        w = verify(image, spec, word_proof, "H402")["counterexample"]
+        initial = {cell["offset"]: cell["byte"] for cell in w["initial"]}
+        assert w["failure"] == "postcondition" and w["offset"] == w["y"] != w["x"]
+        assert w["expected"] == initial[w["x"]] != initial[w["y"]] == w["actual"]
+        spec.write_text(f"buffer swap length 16 {guard} ensures unchanged")
+        w = verify(image, spec, word_proof, "H402")["counterexample"]
+        assert w["failure"] == "postcondition" and w["x"] != w["y"]
+
+    for post, failure in [("store(16,0)", "store"), ("store(x,old(16))", "old")]:
+        spec.write_text(f"buffer swap length 16 {guard} ensures {post}")
+        w = verify(native, spec, word_proof, "H402")["counterexample"]
+        assert w["failure"] == failure and w["offset"] == 16
+
+    for suffix, code in [
+        ("length 0 ensures unchanged", "H501"),
+        ("length 16 requires eq(x,y)", "H001"),
+        ("length 16 requires lt(x,x) ensures unchanged", "H505"),
+        ("length 16 requires eq(result,x) ensures unchanged", "H501"),
+        ("length 16 ensures store(x,256)", "H501"),
+        ("length 16 ensures store(x,y)", "H501"),
+        ("length 16 ensures store(x,old(result))", "H501"),
+        ("length 16 ensures unchanged, store(x,0)", "H501"),
+        ("length 16 ensures store(x,old(y)),", "H001"),
+        ("length 16 ensures " + ",".join(["store(x,0)"] * 17), "H010"),
+    ]:
+        spec.write_text("buffer swap " + suffix)
+        verify(native, spec, word_proof, code)
+
+    original = native.read_bytes()
+    code = bytes.fromhex(verify(native, swap, word_proof)["bytes"])
+    assert original.count(code) == 1
+    mutant = work / "changed-buffer"
+
+    def change(before, after, error):
+        before, after = bytes.fromhex(before), bytes.fromhex(after)
+        assert len(before) == len(after) and code.count(before) == 1
+        mutant.write_bytes(original.replace(code, code.replace(before, after)))
+        return verify(mutant, swap, word_proof, error)
+
+    for before, after in [
+        ("4c 8b d7", "44 8b d7"),
+        ("4f 8d 04 02", "47 8d 04 02"),
+        ("45 0f b6 18", "45 0f b7 18"),
+        ("45 88 08", "41 88 08"),
+        ("45 88 08", "45 89 08"),
+        ("45 88 08", "45 88 09"),
+        ("45 0f b6 c9", "75 02 89 c0"),
+    ]:
+        change(before, after, "H503")
+
+    w = change("45 88 1a", "45 88 0a", "H402")["counterexample"]
+    assert w["failure"] == "postcondition" and w["expected"] != w["actual"]
+    w = change("45 0f b6 c9", "c6 47 00 2a", "H402")["counterexample"]
+    assert w["offset"] == 0 and 0 not in (w["x"], w["y"]) and w["actual"] == 42
+    w = change("45 0f b6 c9", "c6 47 10 2a", "H402")["counterexample"]
+    assert w["failure"] == "write" and w["offset"] == 16
+    bad = work / "spoof.hull"
+    bad.write_text("prove result by refl(machine)")
+    verify(native, swap, bad, "H201")
+    print("PASS  Hull whole-buffer updates, aliasing, read-after-write and frame checks on both backends")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_pairs(work)
     exercise_words(work)
     exercise_reads(work)
+    exercise_buffers(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")
