@@ -251,9 +251,11 @@ Contract :: struct {
     length    u64
     post      bool
 
-    parse :: fn(p &syn.Parser, width u32, memory bool) Self {
+    parse :: fn(p &syn.Parser, width u32, abi c.Abi) Self {
+        read := abi == .read
+        buffer := abi == .buffer
         length: u64 = 0
-        if memory {
+        if read or buffer {
             p.need("length")
             at := p.tok
             size := Expr.parse(p, 0, width, .index)
@@ -267,12 +269,13 @@ Contract :: struct {
             } else { length = size.value }
         }
         pre: &Expr = null()
-        if p.eat("requires") { pre = Expr.condition(p, width, if memory .index else .inputs) }
+        if p.eat("requires") { pre = Expr.condition(p, width, if read .index else .inputs) }
+        if buffer { ret .{ pre, body: null(), length, post: true } }
         post := p.eat("ensures")
         body: &Expr = null()
         if post {
             at := p.tok
-            body = Expr.condition(p, width, if memory .load else .post)
+            body = Expr.condition(p, width, if read .load else .post)
             if not p.error.failed() and not body.observes() {
                 p.error.fail(
                     at
@@ -281,15 +284,18 @@ Contract :: struct {
                     "Mention result or the read offset in ensures."
                 )
             }
-        } else if not memory {
+        } else if not read {
             p.need("=")
             body = Expr.parse(p, 0, width, .inputs)
         }
         .{ pre, body, length, post }
     }
+    guard :: fn(self &Self, g &c.Circuit) u32 {
+        if self.pre == null() { ret 1 }
+        self.pre.build(g, null(), null())[0]
+    }
     claim :: fn(self &Self, g &c.Circuit, output, offset Word) c.Claim {
-        guard: u32 = 1
-        if self.pre != null() { guard = self.pre.build(g, &output, &offset)[0] }
+        guard := self.guard(g)
         expected := c.constant(0)
         if self.body != null() { expected = self.body.build(g, &output, &offset) }
         if self.length != 0 or self.post {

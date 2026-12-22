@@ -1,0 +1,168 @@
+c :: @import("./circuit")
+pair :: @import("./pair")
+syn :: @import("./syntax")
+mem :: @import("./memory")
+bdd :: @import("./bdd")
+
+Update :: struct {
+    dest, source &pair.Expr
+    old          bool
+}
+
+parse :: fn(p &syn.Parser) Slice(Update) {
+    p.need("ensures")
+    updates := AList(Update).empty(p.arena)
+    if p.eat("unchanged") { ret updates.as_slice() }
+    while not p.error.failed() {
+        if updates.len >= 16 {
+            p.error.fail(p.tok, "H010", "Too many buffer updates", "Use at most 16 stores.")
+            break
+        }
+        p.need("store")
+        p.need("(")
+        dest := pair.Expr.parse(p, 0, 64, .inputs)
+        p.need(",")
+        at := p.tok
+        old := p.eat("old")
+        if old { p.need("(") }
+        source := pair.Expr.parse(p, 0, 64, .inputs)
+        if p.error.failed() { break }
+        if old { p.need(")") } else if source.op != .literal or source.value > 255 {
+            p.error.fail(
+                at
+                "H501"
+                "Expected an initial byte or byte constant"
+                "Use old(index) or a number from 0 to 255."
+            )
+            break
+        }
+        p.need(")")
+        updates.push(.{ dest, source, old })
+        if not p.eat(",") { break }
+    }
+    updates.as_slice()
+}
+
+bounds :: fn(g &c.Circuit, goal &c.Claim, offset c.Word, length u64) {
+    goal.left[goal.lanes] = g.mux(goal.guard, g.below(offset, length), 1)
+    goal.lanes += 1
+}
+
+claim :: fn(m &mem.Memory, spec &pair.Contract, updates Slice(Update)) c.Claim {
+    g := m.g
+    goal := c.Claim.{
+        guard: spec.guard(g)
+        left: c.constant(0)
+        right: c.constant(~(0 as u64))
+        lanes: 0
+    }
+    for event in m.events { bounds(g, &goal, event.offset, spec.length) }
+    at := c.input(c.probe, 64)
+    actual := m.current(at)
+    expected := m.old(at)
+    for update in updates {
+        dest := update.dest.build(g, null(), null())
+        data := update.source.build(g, null(), null())
+        bounds(g, &goal, dest, spec.length)
+        if update.old {
+            bounds(g, &goal, data, spec.length)
+            data = m.old(data)
+        }
+        expected = g.choose(g.equal(at, dest), data, expected, 8)
+    }
+    for bit in 8 {
+        goal.left[goal.lanes] = g.mux(goal.guard, actual[bit], 0)
+        goal.right[goal.lanes] = g.mux(goal.guard, expected[bit], 0)
+        goal.lanes += 1
+    }
+    goal
+}
+
+Byte :: (u64, u64)
+lookup :: fn(data Slice(Byte), index u64) Maybe(u64) {
+    for i in data.len {
+        entry := data.get(data.len - 1 - i)
+        if entry.0 == index { ret .some(entry.1) }
+    }
+    .none()
+}
+
+Report :: struct {
+    events                       Slice(mem.Access)
+    initial                      AList(Byte)
+    cells, lane                  u32
+    failure                      Str
+    offset, pc, expected, actual u64
+
+    new :: fn(m &mem.Memory) Self {
+        .{
+            events: m.events.as_slice()
+            initial: .empty(m.g.gates.alloc)
+            cells: m.g.cells
+            lane: 0
+            failure: ""
+            offset: 0
+            pc: 0
+            expected: 0
+            actual: 0
+        }
+    }
+    check :: fn(self &Self, w bdd.Witness, index, length u64, op Str, pc u64) bool {
+        bit := (1 as u64) << (self.lane as u64)
+        self.lane += 1
+        if index >= length and self.failure.len == 0 {
+            self.failure = op
+            self.offset = index
+            self.pc = pc
+        }
+        (w.expected & bit) != 0 and ((w.actual & bit) != 0) == (index < length)
+    }
+    replay :: fn(self &Self, m &mem.Memory, updates Slice(Update), w bdd.Witness, length u64) bool {
+        bits := w.values
+        for i, cell in count(), m.initial {
+            index := bdd.value(bits, cell.offset, 64)
+            entry := lookup(self.initial.as_slice(), index)
+            fresh := bdd.value(bits, c.input(c.first_cell + i as u32 * 8, 8), 8)
+            data := entry.unwrap_or(fresh)
+            if data != bdd.value(bits, cell.data, 8) { ret false }
+            if entry.is_none() { self.initial.push(.(index, data)) }
+        }
+        initial := self.initial.as_slice()
+        current := AList(Byte).new(m.g.gates.alloc)
+        current.extend(initial.ptr, initial.len)
+        for event in self.events {
+            index := bdd.value(bits, event.offset, 64)
+            op := if event.store "write" else "read"
+            if not self.check(w, index, length, op, event.pc) { ret false }
+            data := bdd.value(bits, event.data, 8)
+            if event.store {
+                current.push(.(index, data))
+            } else {
+                observed := lookup(current.as_slice(), index)
+                if observed.is_none() or observed.value != data { ret false }
+            }
+        }
+        probe := bdd.value(bits, c.input(c.probe, 64), 64)
+        expected := lookup(initial, probe).unwrap_or(256)
+        for update in updates {
+            dest := update.dest.eval(w.x, w.y, ~(0 as u64), 0, 0)
+            data := update.source.eval(w.x, w.y, ~(0 as u64), 0, 0)
+            if not self.check(w, dest, length, "store", 0) { ret false }
+            if update.old {
+                if not self.check(w, data, length, "old", 0) { ret false }
+                data = lookup(initial, data).unwrap_or(256)
+                if data > 255 { ret false }
+            }
+            if dest == probe { expected = data }
+        }
+        actual := lookup(current.as_slice(), probe).unwrap_or(256)
+        if (w.actual >> self.lane as u64) != actual or
+            (w.expected >> self.lane as u64) != expected { ret false }
+        if self.failure.len != 0 { ret true }
+        self.failure = "postcondition"
+        self.offset = probe
+        self.expected = expected
+        self.actual = actual
+        probe < length and actual != expected
+    }
+}

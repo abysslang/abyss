@@ -25,6 +25,9 @@ Binary      byte symbol = x7 x6 x5 x4 x3 x2 x1 x0     prove result by normalize(
 Pair        pair u64 name = select(carry(x,y),full,add(x,y))    prove result by bdd(machine)
 Contract    pair u64 add64 requires eq(carry(x,y),zero) ensures eq(result,add(x,y))
 Read        read read_at length 16 requires lt(x,16) ensures and(eq(offset,x),eq(result,byte))
+Buffer      buffer swap length 16 requires and(lt(x,16),lt(y,16))
+            ensures store(x,old(y)), store(y,old(x))
+Updates     store(index,old(index)) or store(index,0..255) in order, or unchanged
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -62,6 +65,74 @@ field :: fn(out &AString, key, value Str) {
 position :: fn(out &AString, pos Location) {
     format(out, `,"line":{},"column":{},"offset":{}`, .(pos.line, pos.column, pos.offset))
 }
+buffer_json :: fn(out &AString, image binary.Image) {
+    b := image.buffer
+    out.push_str(`,"buffer":{`)
+    format(
+        out
+        `"length":{},"size":1,"probe_bits":64,"initial_bytes":{},"symbolic_bits":{}`
+        .(image.length, b.cells, 192 + 8 * b.cells)
+    )
+    out.push_str(`,"accesses":[`)
+    for i, event in count(), b.events {
+        if i != 0 { out.push_char(',') }
+        out.push_str(`{"kind":`)
+        quote(out, if event.store "write" else "read")
+        format(out, `,"pc":{}`, .(event.pc))
+        out.push_str("}")
+    }
+    out.push_str("]}")
+}
+buffer_example :: fn(out &AString, image binary.Image) {
+    b := image.buffer
+    w := image.example
+    format(out, `"x":{},"y":{},"offset":{},"length":{}`, .(w.x, w.y, b.offset, image.length))
+    field(out, "failure", b.failure)
+    if b.failure.eq("read") or b.failure.eq("write") { format(out, `,"pc":{}`, .(b.pc)) }
+    if b.failure.eq("postcondition") {
+        format(out, `,"expected":{},"actual":{}`, .(b.expected, b.actual))
+    }
+    out.push_str(`,"initial":[`)
+    first := true
+    for .(offset, data) in b.initial {
+        if offset >= image.length { cont }
+        if not first { out.push_char(',') }
+        first = false
+        out.push_str("{")
+        format(out, `"offset":{},"byte":{}`, .(offset, data))
+        out.push_str("}")
+    }
+    out.push_str("]")
+}
+buffer_failure :: fn(s &proof.Session, image binary.Image) {
+    e := s.e
+    b := image.buffer
+    w := image.example
+    if b.failure.eq("postcondition") {
+        e.message = formatting.fmt(
+            s.a
+            "Wrong final byte at offset {} for {}({}, {})"
+            .(b.offset, image.symbol, w.x, w.y)
+        ).as_str()
+        e.expected = formatting.fmt(s.a, "{}", .(b.expected)).as_str()
+        e.actual = formatting.fmt(s.a, "{}", .(b.actual)).as_str()
+        e.hint = "Inspect the initial bytes and the order of writes. Bytes omitted from the contract must retain their initial values."
+    } else {
+        source := if b.failure.eq("read") or b.failure.eq("write") formatting.fmt(
+            s.a
+            "instruction +{}"
+            .(b.pc)
+        ).as_str() else "contract"
+        e.message = formatting.fmt(
+            s.a
+            "Out-of-bounds {} in {} for indices ({}, {})"
+            .(b.failure, source, w.x, w.y)
+        ).as_str()
+        e.expected = formatting.fmt(s.a, "offset < {}", .(image.length)).as_str()
+        e.actual = formatting.fmt(s.a, "offset {}", .(b.offset)).as_str()
+        e.hint = "Check the index and region length. Do not execute this input on the buffer."
+    }
+}
 report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     out := AString.new(s.a)
     e := s.e
@@ -70,7 +141,8 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         field(&out, "mode", mode)
         field(&out, "file", path)
     }
-    memory := image.length != 0
+    buffer := image.buffer != null()
+    memory := image.length != 0 and not buffer
     input_bits := if memory { 72 as u32 } else 2 * image.width
     if image.symbol.len != 0 {
         if json {
@@ -93,7 +165,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                     `,"width":{},"input_bits":{},"gates":{},"steps":{},"nodes":{}`
                     .(image.width, input_bits, image.gates, image.steps, image.nodes)
                 )
-                if memory {
+                if buffer { buffer_json(&out, image) } else if memory {
                     out.push_str(`,"read":{`)
                     format(&out, `"length":{},"size":1,"pc":{}`, .(image.length, image.access))
                     out.push_str("}")
@@ -107,7 +179,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                 w := image.example
                 if w.found {
                     out.push_str(`,"counterexample":{`)
-                    if memory {
+                    if buffer { buffer_example(&out, image) } else if memory {
                         format(
                             &out
                             `"x":{},"offset":{},"length":{}`
@@ -138,8 +210,15 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     if not json and image.width != 0 {
         format(
             &out
-            "{} (2^{} inputs, {} gates, {} symbolic steps, {} decision nodes)\n"
-            .(image.contract, input_bits, image.gates, image.steps, image.nodes)
+            "{} (2^{} {}, {} gates, {} symbolic steps, {} decision nodes)\n"
+            .(
+                image.contract
+                input_bits
+                if buffer "index pairs" else "inputs"
+                image.gates
+                image.steps
+                image.nodes
+            )
         )
     }
     if image.example.found and e.code.eq("H402") {
@@ -152,7 +231,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         e.expected = formatting.fmt(s.a, "{}", .(w.expected)).as_str()
         e.actual = formatting.fmt(s.a, "{}", .(w.actual)).as_str()
         e.hint = "Reproduce this input on the linked function. Keep the independent contract fixed."
-        if memory {
+        if buffer { buffer_failure(s, image) } else if memory {
             if image.offset >= image.length {
                 e.message = formatting.fmt(
                     s.a

@@ -1,5 +1,6 @@
 pair :: @import("./pair")
 bdd :: @import("./bdd")
+buf :: @import("./buffer")
 rules :: @import("./shannon").Rules
 logic :: @import("./logic")
 elf :: @import("./elf")
@@ -13,6 +14,7 @@ fmt :: @import("std/fmt").fmt
 
 Image :: struct {
     symbol Str
+    buffer &buf.Report
     address u64
     bytes, contract Str
     width, gates, steps, nodes u32
@@ -22,6 +24,7 @@ Image :: struct {
     empty :: fn() Self {
         .{
             symbol: ""
+            buffer: null()
             address: 0
             bytes: ""
             contract: ""
@@ -44,20 +47,22 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     s.p = syn.Parser.new(s.a, s.e, contract)
     p := &s.p
     abi := match p.take() {
-        "byte" { x86.Abi.byte }
-        "pair" { x86.Abi.pair }
-        "read" { x86.Abi.read }
+        "byte" { c.Abi.byte }
+        "pair" { c.Abi.pair }
+        "read" { c.Abi.read }
+        "buffer" { c.Abi.buffer }
         else {
             s.e.fail(
                 contract
                 "H001"
                 "Expected a binary contract"
-                "Begin with byte, pair or read."
+                "Begin with byte, pair, read or buffer."
             )
             ret false
         }
     }
-    memory := abi == .read
+    read := abi == .read
+    buffer := abi == .buffer
     symbolic := abi != .byte
     name := p.name()
     width: u32 = 8
@@ -79,15 +84,17 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         }
         name = p.name()
     }
-    if memory { width = 64 }
+    if read or buffer { width = 64 }
     if not symbolic { p.need("=") }
     if s.e.failed() { ret false }
     bits: b.Bits
     labels := AList((Term, Str)).new(s.a)
     spec: pair.Contract
+    updates := Slice(buf.Update).empty()
     target := Term.invalid
     if symbolic {
-        spec = pair.Contract.parse(p, width, memory)
+        spec = pair.Contract.parse(p, width, abi)
+        if buffer { updates = buf.parse(p) }
         if s.e.failed() { ret false }
     } else {
         bits = b.Bits.new(s.g.k)
@@ -120,7 +127,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             p.tok
             "H501"
             "Unexpected input after contract"
-            "Use one complete byte, pair or read contract per file."
+            "Use one complete byte, pair, read or buffer contract per file."
         )
         ret false
     }
@@ -139,8 +146,25 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     decoder := x86.Decoder.new(f.code, &circuit)
     result := decoder.decode(abi)
     claim: c.Claim
+    if decoder.mem.events.len > 16 {
+        s.e.fail(name, "H010", "Too many memory accesses", "Use at most 16 byte loads and stores.")
+        ret false
+    }
     if symbolic and result.is_some() {
-        claim = spec.claim(&circuit, result.unwrap(), decoder.offset)
+        claim = if buffer buf.claim(&decoder.mem, &spec, updates) else spec.claim(
+            &circuit
+            result.unwrap()
+            decoder.offset
+        )
+    }
+    if circuit.cells > c.max_cells {
+        s.e.fail(
+            name
+            "H010"
+            "Too many symbolic bytes"
+            "Reduce distinct initial byte lookups, including the final observation."
+        )
+        ret false
     }
     if circuit.gates.len > c.limit {
         s.e.fail(name, "H010", "Circuit exceeds 8192 gates", "Use a smaller function or contract.")
@@ -151,7 +175,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             name
             "H503"
             fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
-            if memory "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
+            if buffer "Use straight-line byte loads and stores through the original 64-bit pointer with initialized indices and data." else if read "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
         )
         ret false
     }
@@ -172,7 +196,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 name
                 "H010"
                 "Symbolic reduction incomplete"
-                "Check the 32768 operation limit or simplify the circuit."
+                if buffer "Check the 65536 operation limit or simplify the buffer contract." else "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
         }
@@ -185,6 +209,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         image.post = spec.post
         image.length = spec.length
         image.access = decoder.access
+        if buffer { image.buffer = syn.allocate(s.a, buf.Report.new(&decoder.mem)) }
         image.gates = circuit.gates.len as u32
         if not cert.example.found and
             (
@@ -205,6 +230,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         mask := ~(0 as u64) >> (64 - width) as u64
         valid := spec.admits(cert.sample.x, cert.sample.y, mask)
         if w.found {
+            valid = valid and spec.admits(w.x, w.y, mask) and w.actual != w.expected
+        }
+        if w.found and buffer {
+            valid = valid and image.buffer.replay(&decoder.mem, updates, w, spec.length)
+        } else if w.found {
             values := w.values
             image.returned = bdd.value(values, result.unwrap(), width)
             image.offset = bdd.value(values, decoder.offset, 64)
@@ -212,8 +242,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             if spec.body != null() {
                 body = spec.body.eval(w.x, w.y, mask, image.returned, image.offset)
             }
-            valid = valid and spec.admits(w.x, w.y, mask) and w.actual != w.expected
-            if memory {
+            if read {
                 observed := (image.offset < spec.length) as u64 | (body << 1)
                 valid = valid and w.actual == observed and w.expected == (if spec.post 3 else 1)
             } else if spec.post {
@@ -234,7 +263,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(
             .(
                 cert.goal
-                if memory fmt(
+                if buffer fmt(
+                    s.a
+                    "selector laws => {} stays in bounds and satisfies the complete buffer update"
+                    .(name)
+                ).as_str() else if read fmt(
                     s.a
                     "selector laws => {} reads within {} bytes and satisfies contract"
                     .(name, spec.length)
