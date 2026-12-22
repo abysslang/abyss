@@ -1,11 +1,12 @@
 c :: @import("./circuit")
 word :: @import("./elf").word
 Word :: c.Word
-Memory :: @import("./memory").Memory
+mem :: @import("./memory")
+Memory :: mem.Memory
 allocate :: @import("./syntax").allocate
 State :: struct {
     regs      [12]Word
-    base      [12]&Word
+    base      [12]&mem.Address
     flags     c.Flags
     has_flags bool
 
@@ -56,7 +57,7 @@ Decoder :: struct {
     code        Str
     g           &c.Circuit
     fault, fuel u64
-    owner       [128]u8
+    owner       [192]u8
     abi         c.Abi
     mem         Memory
     loaded      bool
@@ -74,11 +75,11 @@ Decoder :: struct {
         d.loaded = false
         d.offset = c.constant(0)
         d.access = 0
-        for i in 128 { d.owner[i] = 0 }
+        for i in 192 { d.owner[i] = 0 }
         d
     }
     mark :: fn(self &Self, pc, n u64) bool {
-        if n > self.code.len - pc { ret false }
+        if pc > self.code.len or self.code.len > 192 or n > self.code.len - pc { ret false }
         for i in range(pc, pc + n) {
             if self.owner[i] != 0 and self.owner[i] != (pc + 1) as u8 { ret false }
             self.owner[i] = (pc + 1) as u8
@@ -90,7 +91,7 @@ Decoder :: struct {
         if self.code.len > 128 { ret .none() }
         s := State.empty()
         if abi == .read or abi == .buffer {
-            s.base[7] = allocate(self.g.gates.alloc, c.constant(0))
+            self.pointer(&s, 7, .destination, c.constant(0))
             s.regs[6] = c.input(2, 64)
             if abi == .buffer { s.regs[2] = c.input(66, 64) }
         } else {
@@ -118,7 +119,15 @@ Decoder :: struct {
         target
     }
     branch :: fn(self &Self, pc u64, s &State) Maybe(Branch) {
-        if not s.has_flags or pc >= self.code.len { ret .none() }
+        if not s.has_flags { ret .none() }
+        j := self.jump(pc)
+        if j.is_none() { ret .none() }
+        cond := self.g.condition(j.value.test as u8, s.flags)
+        if cond == c.unknown { ret .none() }
+        .some(.{ take: j.value.take, skip: j.value.skip, test: cond })
+    }
+    jump :: fn(self &Self, pc u64) Maybe(Branch) {
+        if pc >= self.code.len { ret .none() }
         p := self.code.ptr + pc
         long := p[0] == 0x0f
         if long {
@@ -128,9 +137,7 @@ Decoder :: struct {
         cc := p[if long 1 else 0] & 15
         target := self.direct(pc, size, if long 4 else 1)
         if cc >> 1 == 5 or target < pc + size { ret .none() }
-        cond := self.g.condition(cc, s.flags)
-        if cond == c.unknown { ret .none() }
-        .some(.{ take: target, skip: pc + size, test: cond })
+        .some(.{ take: target, skip: pc + size, test: cc as u32 })
     }
     path :: fn(self &Self, pc u64, s State) Maybe(Word) {
         g := self.g
@@ -175,9 +182,9 @@ Decoder :: struct {
         self.fault = pc
         .none()
     }
-    pointer :: fn(self &Self, s &State, dest u8, offset Word) {
+    pointer :: fn(self &Self, s &State, dest u8, region mem.Region, offset Word) {
         s.write(dest, c.input(0, 0), 64)
-        s.base[dest] = allocate(self.g.gates.alloc, offset)
+        s.base[dest] = allocate(self.g.gates.alloc, mem.Address.{ region, offset })
     }
     plus :: fn(self &Self, a, b Word) Word {
         zero := c.constant(0)
@@ -213,7 +220,8 @@ Decoder :: struct {
             for bit in delta { if bit == c.unknown { ret 0 } }
         }
         if not allowed(base) or s.base[base] == null() { ret 0 }
-        offset := *s.base[base]
+        region := s.base[base].region
+        offset := s.base[base].offset
         if indexed { offset = self.plus(offset, delta) }
         bytes := if mode == 0 { 0 as u64 } else if mode == 1 1 else 4
         if n + bytes > tail.len { ret 0 }
@@ -222,17 +230,18 @@ Decoder :: struct {
             offset = self.plus(disp, offset)
         }
         if not ext and op == 0x8d and width == 64 {
-            self.pointer(s, reg, offset)
+            self.pointer(s, reg, region, offset)
         } else if self.abi == .read {
             self.offset = offset
             self.access = self.fault
             self.loaded = true
             s.write(reg, c.extend(c.input(66, 8), 8, false), width)
         } else if ext and op == 0xb6 {
-            s.write(reg, self.mem.load(self.fault, offset), width)
+            s.write(reg, self.mem.load(self.fault, region, offset), width)
         } else if not ext and (rex != 0 or reg < 4) and op == 0x8a {
-            s.write(reg, self.mem.load(self.fault, offset), 8)
-        } else if not ext and (rex != 0 or reg < 4) and op == 0x88 {
+            s.write(reg, self.mem.load(self.fault, region, offset), 8)
+        } else if region == .source { ret 0 } else if not ext and (rex != 0 or reg < 4) and
+            op == 0x88 {
             for i in 8 { if s.regs[reg][i] == c.unknown { ret 0 } }
             self.mem.store(self.fault, offset, s.regs[reg])
         } else if not ext and op == 0xc6 and reg == 0 and n + bytes < tail.len {
@@ -313,8 +322,10 @@ Decoder :: struct {
             if op == 0x89 { s.move(rm, reg, width) } else { s.move(reg, rm, width) }
         } else if op == 0x63 and width == 64 and allowed(reg) {
             s.write(reg, c.extend(a, 32, true), 64)
-        } else if op == 0xff and group == 0 {
-            s.alu(g, rm, 0, c.constant(1), width)
+        } else if op == 0x85 and rm == reg {
+            s.alu(g, rm, 7, c.constant(0), width)
+        } else if op == 0xff and group < 2 {
+            s.alu(g, rm, if group == 0 0 else 5, c.constant(1), width)
             s.has_flags = false
         } else if op == 0xf7 and group == 2 {
             s.write(rm, g.logic(6, a, c.constant(~(0 as u64)), width), width)
@@ -349,7 +360,12 @@ Decoder :: struct {
                 base := if s.base[dest] != null() dest else src
                 index := if base == dest src else dest
                 for bit in s.regs[index] { if bit == c.unknown { ret 0 } }
-                self.pointer(s, dest, self.plus(*s.base[base], s.regs[index]))
+                self.pointer(
+                    s
+                    dest
+                    s.base[base].region
+                    self.plus(s.base[base].offset, s.regs[index])
+                )
                 s.has_flags = false
             } else if alu == 6 and rm == reg {
                 s.write(dest, c.constant(0), width)

@@ -1,0 +1,67 @@
+c :: @import("./circuit")
+syn :: @import("./syntax")
+Op :: enum {
+    lt
+    le
+    eq
+    and_
+    or_
+    not_
+    choose
+    add
+    sub
+    xor_
+}
+ops :: .[
+    .("lt", Op.lt)
+    .("le", Op.le)
+    .("eq", Op.eq)
+    .("and", Op.and_)
+    .("or", Op.or_)
+    .("not", Op.not_)
+    .("select", Op.choose)
+    .("add", Op.add)
+    .("sub", Op.sub)
+    .("xor", Op.xor_)
+]
+Word :: struct {
+    g     &c.Circuit
+    width u32
+    bits  c.Word
+
+    new :: fn(g &c.Circuit, width u32, bits c.Word) &Self {
+        syn.allocate(g.gates.alloc, Self.{ g, width, bits })
+    }
+}
+build :: fn(op Op, a, b, d &Word) &Word {
+    g := a.g
+    n := a.width
+    x := a.bits
+    v := c.constant(0)
+    if op == .not_ {
+        if n != 1 { ret null() }
+        v[0] = g.inv(x[0])
+        ret Word.new(g, 1, v)
+    }
+    y := b.bits
+    if op == .choose {
+        if n != 1 or b.width != d.width { ret null() }
+        ret Word.new(g, b.width, g.choose(x[0], y, d.bits, b.width))
+    }
+    if n != b.width { ret null() }
+    match op {
+        .lt { v[0] = g.less(x, y) }
+        .le { v[0] = g.inv(g.less(y, x)) }
+        .eq { v[0] = g.equal(x, y) }
+        .and_, .or_, .xor_ {
+            code := if op == .and_ { 4 as u8 } else if op == .or_ 1 else 6
+            ret Word.new(g, n, g.logic(code, x, y, n))
+        }
+        .add, .sub {
+            flags: c.Flags
+            ret Word.new(g, n, g.arithmetic(x, y, op == .sub, &flags, n))
+        }
+        else { ret null() }
+    }
+    Word.new(g, 1, v)
+}

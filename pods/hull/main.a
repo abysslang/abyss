@@ -35,6 +35,9 @@ Buffer      buffer swap length 16 requires and(lt(x,16),lt(y,16))
             ensures store(x,old(y)), store(y,old(x))
 Updates     store(index,old(index)), store(index,0..255), when(predicate,store(...)) or unchanged
 Loop        loop mem_set invariant prefix(r11) ensures fill(value)
+Transfer    loop mem_copy invariant prefix(r11) ensures copy
+Overlap     loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
+Invariant   fn(i,n,q,old,value) select(lt(q,i),value,old)    optional where fn(i,n)
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -72,17 +75,48 @@ field :: fn(out &AString, key, value Str) {
 position :: fn(out &AString, pos Location) {
     format(out, `,"line":{},"column":{},"offset":{}`, .(pos.line, pos.column, pos.offset))
 }
-loop_json :: fn(out &AString, step &loops.Step) {
-    out.push_str(
-        `,"loop":{"induction":"hol-u64","invariant":"prefix","variant":"n - i","symbolic_bits":208`
-    )
+arm_json :: fn(out &AString, step &loops.Step) {
+    field(out, "invariant", step.inv.name)
+    if step.inv.constraint.len != 0 { field(out, "where", step.inv.constraint) }
     field(out, "counter", step.counter)
+    field(out, "variant", if step.reverse "i" else "n - i")
     format(out, `,"head":{},"back":{},"store":{}`, .(step.head, step.back, step.store))
-    out.push_str(`,"obligations":["entry","bounds","progress","limit","preservation","exit"]}`)
+    if step.copy { format(out, `,"load":{}`, .(step.load)) }
+}
+loop_json :: fn(out &AString, step &loops.Step) {
+    out.push_str(`,"loop":{"induction":"hol-u64"`)
+    format(out, `,"symbolic_bits":{}`, .(if step.copy 216 else 208))
+    arm_json(out, step)
+    if step.copy {
+        out.push_str(`,"regions":["dest","source"]`)
+        field(out, "aliasing", if step.move "overlap" else "disjoint")
+        if step.returns { field(out, "returns", "dest") }
+    }
+    if step.other != null() {
+        out.push_str(`,"reverse":{"direction":"backward"`)
+        arm_json(out, step.other)
+        out.push_str("}")
+    }
+    out.push_str(`,"obligations":["entry","bounds","progress","limit","preservation","exit"`)
+    if step.copy { out.push_str(`,"read"`) }
+    if step.move { out.push_str(`,"overlap"`) }
+    out.push_str("]}")
 }
 loop_example :: fn(out &AString, step &loops.Step, w bdd.Witness) {
     bits := w.values
-    format(out, `"n":{},"i":{},"value":{}`, .(w.x, w.y, bdd.value(bits, loops.value_byte(), 8)))
+    format(out, `"n":{},"i":{}`, .(w.x, bdd.value(bits, step.index, 64)))
+    field(out, "direction", if step.reverse "backward" else "forward")
+    if step.copy {
+        format(
+            out
+            `,"read":{},"loaded":{},"source":{}`
+            .(
+                bdd.value(bits, step.read, 64)
+                bdd.value(bits, step.loaded, 8)
+                bdd.value(bits, step.fill, 8)
+            )
+        )
+    } else { format(out, `,"value":{}`, .(bdd.value(bits, loops.value_byte(), 8))) }
     format(
         out
         `,"probe":{},"old":{}`
@@ -180,7 +214,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     buffer := image.buffer != null()
     memory := image.length != 0 and not buffer
     looping := image.step != null()
-    input_bits := if memory or looping { 72 as u32 } else 2 * image.width
+    transfer := looping and image.step.copy
+    input_bits := if transfer { 64 as u32 } else if memory or looping { 72 as u32 } else 2 *
+        image.width
     if image.symbol.len != 0 {
         if json {
             field(&out, "symbol", image.symbol)
@@ -190,7 +226,8 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
-                    if memory or looping "4722366482869645213696" else match image.width {
+                    if transfer "18446744073709551616" else if memory or
+                        looping "4722366482869645213696" else match image.width {
                         8 { "65536" }
                         16 { "4294967296" }
                         32 { "18446744073709551616" }
@@ -218,7 +255,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                 w := image.example
                 if w.found {
                     out.push_str(`,"counterexample":{`)
-                    if looping { loop_example(&out, image.step, w) } else if buffer {
+                    if looping { loop_example(&out, image.step.failing(w), w) } else if buffer {
                         buffer_example(&out, image)
                     } else if memory {
                         format(
@@ -255,7 +292,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             .(
                 image.contract
                 input_bits
-                if looping "length and byte pairs" else if buffer "index pairs" else "inputs"
+                if transfer "lengths" else if looping "length and byte pairs" else if buffer "index pairs" else "inputs"
                 image.gates
                 image.steps
                 image.nodes
@@ -273,20 +310,23 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
         e.actual = formatting.fmt(s.a, "{}", .(w.actual)).as_str()
         e.hint = "Reproduce this input on the linked function. Keep the independent contract fixed."
         if looping {
-            step := image.step
+            step := image.step.failing(w)
             failure := step.replay(w)
             e.message = formatting.fmt(
                 s.a
                 "Loop {} failed for n={}, i={} at header +{}"
-                .(failure, w.x, w.y, step.head)
+                .(failure, w.x, bdd.value(w.values, step.index, 64), step.head)
             ).as_str()
             e.expected = match failure {
-                "entry" { "initial i = 0" }
+                "entry" { "entry counter and original memory satisfy the invariant" }
                 "bounds" { "store offset < n" }
-                "progress" { "i < next" }
+                "progress" { if step.reverse "next < i" else "i < next" }
+                "read" { "source offset < n" }
+                "overlap" { "an unread source byte remains unchanged" }
+                "invariant" { "counter constraint holds at the next header" }
                 "limit" { "next <= n" }
-                "exit" { "i = n at exit" }
-                else "filled prefix through next, original bytes beyond it"
+                "exit" { "complete update when the guard exits" }
+                else "the stated memory invariant after the store"
             }
             e.actual = formatting.fmt(
                 s.a
@@ -426,9 +466,9 @@ load :: fn(s &proof.Session, path Str, mode proof.Mode) bool {
     not s.e.failed() and s.run(mode, input)
 }
 
-embedded :: fn() Str {
+embedded :: fn(file Str) Str {
     a := Arena.new(8192)
-    path := Path.join(&a, Path.dir(@source_location().file), "std/tactics.hull")
+    path := Path.join(&a, Path.dir(@source_location().file), file)
     File.read_to_string(&a, path).unwrap()
 }
 
@@ -456,7 +496,7 @@ main :: fn() i32 {
     s := proof.Session.new(&a, &e)
     path := "hull"
     image := binary.Image.empty()
-    s.register("tactics", "std/tactics.hull", cmpt embedded())
+    s.register("tactics", "std/tactics.hull", cmpt embedded("std/tactics.hull"))
     if pending or modules.len > 16 or (cmd.eq("goals") and modules.len != 0) {
         e.fail("", "H000", "Expected up to 16 proof modules", usage)
     }
@@ -489,9 +529,31 @@ main :: fn() i32 {
         if not e.failed() {
             path = args.get(2)
             contract := read_input(&s, path, syn.max_bytes)
-            if not e.failed() and binary.prepare(&s, file, contract, &image) {
+            header := syn.Parser.new(&a, &e, contract)
+            looping := header.tok.eq("loop")
+            if looping and not e.failed() {
                 path = args.get(3)
-                if load(&s, path, .verify) and image.example.found {
+                script := read_input(&s, path, syn.max_bytes)
+                if not e.failed() { s.prelude(script, cmpt embedded("std/loops.hull")) }
+            }
+            pending_proof := s.p
+            if not e.failed() { path = args.get(2) }
+            ready := not e.failed() and binary.prepare(&s, file, contract, &image)
+            if looping and
+                (
+                    ready or
+                        (
+                            (e.at.ptr as u64) - (pending_proof.src.ptr as u64) <=
+                                pending_proof.src.len
+                        )
+                ) {
+                path = args.get(3)
+                s.p = pending_proof
+            }
+            if ready {
+                path = args.get(3)
+                accepted := if looping s.resume(.verify) else load(&s, path, .verify)
+                if accepted and image.example.found {
                     e.fail(
                         s.p.tok
                         "H504"

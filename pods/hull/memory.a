@@ -1,10 +1,20 @@
 c :: @import("./circuit")
 Word :: c.Word
+Region :: enum {
+    destination
+    source
+}
+Address :: struct {
+    region Region
+    offset Word
+}
+
 Cell :: struct {
     offset, data Word
 }
 Access :: struct {
     pc           u64
+    region       Region
     guard        u32
     store        bool
     offset, data Word
@@ -50,14 +60,25 @@ Memory :: struct {
         if guard != 1 { same = self.g.mux(guard, same, 0) }
         self.g.choose(same, value, prior, 8)
     }
-    load :: fn(self &Self, pc u64, offset Word) Word {
-        data := self.current(offset)
-        self.events.push(.{ pc, guard: self.guard, store: false, offset, data })
+    load :: fn(self &Self, pc u64, region Region, offset Word) Word {
+        data := if region == .source c.extend(
+            c.input(c.first_cell + 16, 8)
+            8
+            false
+        ) else self.current(offset)
+        self.events.push(.{ pc, region, guard: self.guard, store: false, offset, data })
         data
     }
     store :: fn(self &Self, pc u64, offset, data Word) {
         self.events.push(
-            .{ pc, guard: self.guard, store: true, offset, data: c.extend(data, 8, false) }
+            .{
+                pc
+                region: .destination
+                guard: self.guard
+                store: true
+                offset
+                data: c.extend(data, 8, false)
+            }
         )
     }
 }

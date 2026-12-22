@@ -96,11 +96,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     bits: b.Bits
     labels := AList((Term, Str)).new(s.a)
     spec := pair.Contract.{ pre: null(), body: null(), length: 0, post: false }
-    prefix: loops.Prefix
+    prefix: loops.Spec
     updates := Slice(buf.Update).empty()
     target := Term.invalid
     if looping {
-        prefix = loops.Prefix.parse(p)
+        prefix = loops.Spec.parse(p)
         if s.e.failed() { ret false }
     } else if symbolic {
         spec = pair.Contract.parse(p, width, abi)
@@ -159,7 +159,8 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     if looping {
         image.step = loops.Step.decode(&decoder, prefix)
         if image.step != null() {
-            claim = image.step.claim(&decoder)
+            claim = image.step.claim(s, &decoder)
+            if s.e.failed() { ret false }
         }
     } else { result = decoder.decode(abi) }
     if decoder.mem.events.len > 16 {
@@ -182,8 +183,14 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         )
         ret false
     }
-    if circuit.gates.len > c.limit {
-        s.e.fail(name, "H010", "Circuit exceeds 8192 gates", "Use a smaller function or contract.")
+    parts := if looping and prefix.move { 2 as u32 } else 1
+    if circuit.gates.len > c.limit * parts as u64 {
+        s.e.fail(
+            name
+            "H010"
+            "Circuit exceeds its gate budget"
+            "Use a smaller function or contract."
+        )
         ret false
     }
     if (looping and image.step == null()) or (not looping and result.is_none()) {
@@ -191,7 +198,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             name
             "H503"
             fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
-            if looping "Check the counter register, one unsigned loop guard, one byte store, preserved registers and exact back edge." else if buffer "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data." else if read "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
+            if looping "Check the unsigned dispatch, counter, base registers, load and store, back edge and return sequence." else if buffer "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data." else if read "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
         )
         ret false
     }
@@ -213,7 +220,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             obligation = induction.Obligation.new(&s.g, r, raw, claim.lanes, circuit.cells)
             goal = obligation.target
         }
-        cert := bdd.verify(s.a, r, &circuit, claim)
+        cert := bdd.reduce(s.a, r, &circuit, claim, parts)
         if cert.vacuous {
             s.e.fail(
                 name
@@ -228,7 +235,8 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 name
                 "H010"
                 "Symbolic reduction incomplete"
-                if buffer or
+                if parts ==
+                    2 "Check the 131072 operation limit for both directions." else if buffer or
                     looping "Check the 65536 operation limit or simplify the memory contract." else "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
@@ -278,7 +286,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             valid = valid and spec.admits(w.x, w.y, mask) and w.actual != w.expected
         }
         if w.found and looping {
-            valid = valid and image.step.replay(w).len != 0
+            valid = valid and image.step.failing(w).replay(w).len != 0
         } else if w.found and buffer {
             valid = valid and image.buffer.replay(&decoder.mem, updates, w, spec.length)
         } else if w.found {

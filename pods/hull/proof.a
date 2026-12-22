@@ -3,6 +3,7 @@ syn :: @import("./syntax")
 logic :: @import("./logic")
 fmt :: @import("std/fmt").fmt
 Value :: logic.Value
+symbol :: @import("./symbol")
 Expr :: syn.Expr
 Mode :: enum {
     check
@@ -213,6 +214,37 @@ Session :: struct {
             out := self.eval(fnval.expr.right, env, depth + 1, spec)
             if not self.e.failed() { self.trace.pop() }
             ret out
+        }
+        if @is(callee, symbol.Op) {
+            op := callee as symbol.Op
+            n := if op == .not_ { 1 as u64 } else if op == .choose 3 else 2
+            if xs.len != n { self.arity(x.at, n, xs.len), ret h.Term.invalid }
+            args: [3]&symbol.Word
+            for i in 3 { args[i] = null() }
+            for i in n {
+                v := xs.get(i)
+                if not @is(v, &symbol.Word) {
+                    self.e.fail(
+                        x.at
+                        "H506"
+                        "Expected a symbolic operand"
+                        "Pass index, byte or predicate parameters to symbolic operations."
+                    )
+                    ret h.Term.invalid
+                }
+                args[i] = v as &symbol.Word
+            }
+            result := symbol.build(op, args[0], args[1], args[2])
+            if result == null() {
+                self.e.fail(
+                    x.at
+                    "H506"
+                    "Mismatched symbolic widths"
+                    "Use matching operands and a one-bit predicate for select."
+                )
+                ret h.Term.invalid
+            }
+            ret result
         }
         if @is(callee, Str) {
             name := callee as Str
@@ -593,9 +625,25 @@ Session :: struct {
             )
         }
     }
+    prelude :: fn(self &Self, src, standard Str) {
+        self.p = syn.Parser.new(self.a, self.e, src)
+        for .(name, op) in symbol.ops { self.env = self.bind(self.env, name, op) }
+        self.library = self.env
+        self.register("loops", "std/loops.hull", standard)
+        if self.e.failed() { ret }
+        self.include_module(self.modules.ptr_at(self.modules.len - 1), "loops")
+        self.imports()
+        while self.p.tok.len > 0 and not self.e.failed() and not self.p.tok.eq("prove") {
+            self.statement(.verify)
+        }
+        for name in .[ "machine", "bdd", "result" ] { if not self.fresh(name) { ret } }
+    }
     run :: fn(self &Self, mode Mode, source Str) bool {
         self.p = syn.Parser.new(self.a, self.e, source)
         if mode != .goals { self.imports() }
+        self.resume(mode)
+    }
+    resume :: fn(self &Self, mode Mode) bool {
         while self.p.tok.len > 0 and not self.e.failed() {
             self.focus = ""
             self.target = ""

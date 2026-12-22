@@ -558,6 +558,98 @@ def exercise_branches(work):
     print("PASS  Hull nested guards, shared memory after joins and rejection of cycles")
 
 
+def exercise_transfers(work):
+    folder = examples.parent / "transfers"
+    native, hosted = compile_both(work, folder / "transfer.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
+    script = folder / "proof.hull"
+    reports = {}
+    for image, names in [(native, ("mem_copy", "mem_move")), (hosted, ("copy_bytes", "move_bytes"))]:
+        assert run(image) == b""
+        for index, name in enumerate(names):
+            r = verify(image, folder / f"{name}.spec", script)
+            reports[name] = r
+            assert r["inputs"] == 2**64 and r["input_bits"] == 64
+            assert r["steps"] <= 65536 * (1 + index)
+            loop = r["loop"]
+            assert loop["induction"] == "hol-u64" and loop["symbolic_bits"] == 216
+            assert loop["regions"] == ["dest", "source"]
+            assert loop["head"] < loop["load"] < loop["store"] < loop["back"]
+            assert loop.get("returns") == ("dest" if image == hosted else None)
+            assert "read" in loop["obligations"]
+            if index:
+                assert loop["aliasing"] == "overlap" and "overlap" in loop["obligations"]
+                reverse = loop["reverse"]
+                assert reverse["variant"] == "i" and reverse["invariant"] == "suffix"
+                assert reverse["head"] < reverse["load"] < reverse["store"] < reverse["back"]
+                assert reverse["counter"] == ("rdx" if image == hosted else "r11")
+            else:
+                assert loop["aliasing"] == "disjoint" and "reverse" not in loop
+                assert loop["invariant"] == "copied" and loop["where"] == "within"
+
+    def change(name, before, after, error):
+        image = native if name.startswith("mem_") else hosted
+        original = image.read_bytes()
+        code = bytes.fromhex(reports[name]["bytes"])
+        before, after = bytes.fromhex(before), bytes.fromhex(after)
+        assert len(before) == len(after) and code.count(before) == original.count(code) == 1
+        mutant = work / "changed-transfer"
+        mutant.write_bytes(original.replace(code, code.replace(before, after)))
+        return verify(mutant, folder / f"{name}.spec", script, error)
+
+    for name, before, after in [
+        ("copy_bytes", "8a 0c 06", "8a 0c 07"),
+        ("copy_bytes", "88 0c 07", "88 0c 06"),
+        ("copy_bytes", "48 89 f8", "48 89 f0"),
+        ("move_bytes", "48 39 fe", "48 39 f6"),
+        ("move_bytes", "48 39 fe", "40 39 fe"),
+        ("move_bytes", "8a 04 16", "8a 04 17"),
+        ("move_bytes", "88 04 17", "88 04 16"),
+        ("mem_move", "0f 86 08", "0f 8e 08"),
+        ("mem_move", "e9 db ff", "e9 dc ff"),
+    ]:
+        change(name, before, after, "H503")
+
+    w = change("mem_move", "0f 86 08", "0f 87 08", "H402")["counterexample"]
+    assert w["failure"] == "entry"
+    w = change("copy_bytes", "8a 0c 06", "8a 0c 46", "H402")["counterexample"]
+    assert w["failure"] == "read" and w["read"] >= w["n"]
+    w = change("move_bytes", "48 ff ca", "48 ff c2", "H402")["counterexample"]
+    assert w["direction"] == "backward" and w["failure"] in {"bounds", "limit", "progress"}
+    w = change("move_bytes", "8a 0c 06", "8a 4e 00", "H402")["counterexample"]
+    assert w["direction"] == "forward" and w["failure"] in {"overlap", "preservation"}
+    other = work / "mem_copy.spec"
+    other.write_text("loop mem_copy invariant prefix(r11),suffix(r11) ensures move")
+    verify(native, other, script, "H503")
+    other.write_text("loop mem_copy invariant prefix(r11) ensures move")
+    verify(native, other, script, "H501")
+    other.write_text("loop mem_copy invariant prefix(r11) ensures copy returns dest")
+    verify(native, other, script, "H503")
+
+    local = work / "custom.hull"
+    copy = folder / "mem_copy.spec"
+    for constraint, byte, code in [
+        ("lt(n,n)", "old", "H402"),
+        ("le(i,n)", "old", "H402"),
+        ("le(i,n)", "source", "H402"),
+        ("eq(i,sub(i,i))", "select(lt(q,i),source,old)", "H402"),
+        ("i", "old", "H506"),
+        ("le(i,n)", "add(q,old)", "H506"),
+        ("le(i,n)", "lt(i,n)", "H506"),
+        ("le(i,n)", "select(n,old,source)", "H506"),
+        ("le(i,n)", "lt(i)", "H103"),
+        ("le(i,n)", "assume(old)", "H201"),
+    ]:
+        local.write_text(f"within := fn(i,n) {constraint} copied := fn(i,n,q,old,source) {byte} prove result by bdd(machine)")
+        err = verify(native, copy, local, code)
+        if code == "H402":
+            assert err["counterexample"]["failure"] in {"entry", "preservation", "invariant", "exit"}
+    lib = work / "predicates.hull"
+    lib.write_text("import loops within := fn(i,n) not(lt(n,i)) copied := fn(i,n,q,a,b) prefix(i,n,q,a,b)")
+    local.write_text("import predicates prove result by bdd(machine)")
+    verify(native, copy, local, module=lib)
+    print("PASS  Hull HOL induction, custom invariants and two-region copy and move on both backends")
+
+
 def exercise_loops(work):
     folder = examples.parent / "loops"
     native, hosted = compile_both(work, folder / "fill.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
@@ -649,6 +741,7 @@ with tempfile.TemporaryDirectory() as work:
     exercise_buffers(work)
     exercise_branches(work)
     exercise_loops(work)
+    exercise_transfers(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"
         spec = src.with_suffix(".spec")
