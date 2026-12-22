@@ -527,6 +527,35 @@ def exercise_buffers(work):
     print("PASS  Hull whole-buffer updates, aliasing, read-after-write and frame checks on both backends")
 
 
+def exercise_branches(work):
+    folder = examples.parent / "branches"
+    flags = ("-Os", "-fno-if-conversion", "-fno-if-conversion2")
+    native, hosted = compile_both(work, folder / "branches.a", flags)
+    for image in (native, hosted):
+        assert run(image).strip() == b"branches OK"
+        choose = verify(image, folder / "choose.spec", word_proof)
+        pcs = [event["pc"] for event in choose["buffer"]["accesses"]]
+        assert len(set(pcs)) < len(pcs)
+        verify(image, folder / "nested.spec", word_proof)
+        spec = work / "nested.spec"
+        spec.write_text("buffer nested length 16 requires eq(y,full) ensures unchanged")
+        verify(image, spec, word_proof)
+        spec.write_text("buffer nested length 16 ensures unchanged")
+        w = verify(image, spec, word_proof, "H402")["counterexample"]
+        assert w["failure"] == "postcondition" and w["x"] < w["y"] < 16
+        spec.write_text("buffer choose length 16 requires and(lt(x,16),lt(y,16)) ensures store(x,23),store(y,23)")
+        w = verify(image, spec, word_proof, "H402")["counterexample"]
+        assert w["x"] < w["y"] and w["actual"] == 11 and w["expected"] == 23
+    original = native.read_bytes()
+    spec = folder / "nested.spec"
+    code = bytes.fromhex(verify(native, spec, word_proof)["bytes"])
+    assert code[-5] == 0xe9 and original.count(code) == 1
+    mutant = work / "cycle"
+    mutant.write_bytes(original.replace(code, code[:-4] + (-5).to_bytes(4, "little", signed=True)))
+    verify(mutant, spec, word_proof, "H503")
+    print("PASS  Hull nested guards, shared memory after joins and rejection of cycles")
+
+
 def exercise_loops(work):
     folder = examples.parent / "loops"
     native, hosted = compile_both(work, folder / "fill.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
@@ -608,6 +637,7 @@ with tempfile.TemporaryDirectory() as work:
     exercise_words(work)
     exercise_reads(work)
     exercise_buffers(work)
+    exercise_branches(work)
     exercise_loops(work)
     for name, reference in programs.items():
         src = examples / f"{name}.a"

@@ -105,10 +105,15 @@ Decoder :: struct {
         out
     }
 
-    forward :: fn(self &Self, pc, size, bytes u64) u64 {
+    direct :: fn(self &Self, pc, size, bytes u64) u64 {
         if not self.mark(pc, size) { ret 0 }
         delta := word(self.code.ptr + pc + size - bytes, bytes)
+        span := (1 as u64) << (bytes * 8)
         target := pc + size + delta
+        if delta >= span / 2 {
+            if target < span { ret 0 }
+            target -= span
+        }
         if target >= self.code.len { ret 0 }
         target
     }
@@ -121,8 +126,8 @@ Decoder :: struct {
         } else if (p[0] & 0xf0) != 0x70 { ret .none() }
         size := if long { 6 as u64 } else 2
         cc := p[if long 1 else 0] & 15
-        target := self.forward(pc, size, if long 4 else 1)
-        if cc >> 1 == 5 or target == 0 { ret .none() }
+        target := self.direct(pc, size, if long 4 else 1)
+        if cc >> 1 == 5 or target < pc + size { ret .none() }
         cond := self.g.condition(cc, s.flags)
         if cond == c.unknown { ret .none() }
         .some(.{ take: target, skip: pc + size, test: cond })
@@ -143,9 +148,9 @@ Decoder :: struct {
                 if self.abi == .read { ret .some(c.extend(s.regs[0], 8, false)) }
                 ret .some(s.regs[0])
             }
-            if p[0] == 0xeb or p[0] == 0xe9 {
+            if self.abi == .buffer and (p[0] == 0xeb or p[0] == 0xe9) {
                 bytes := if p[0] == 0xeb { 1 as u64 } else 4
-                pc = self.forward(pc, bytes + 1, bytes)
+                pc = self.direct(pc, bytes + 1, bytes)
                 if pc == 0 { ret .none() }
                 cont
             }
@@ -252,6 +257,12 @@ Decoder :: struct {
         op := p[i]
         m := p[i + 1]
         n := i + 2
+        if not ext and (op & 0xf8) == 0xb0 {
+            r := (op & 7) | ((rex & 1) << 3)
+            if not allowed(r) or (rex == 0 and r >= 4) { ret 0 }
+            s.write(r, c.constant(m as u64), 8)
+            ret n
+        }
         if not ext and (op & 0xf8) == 0xb8 {
             r := (op & 7) | ((rex & 1) << 3)
             bytes := width as u64 / 8
