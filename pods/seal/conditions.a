@@ -1,0 +1,266 @@
+m :: @import("./model")
+c :: @import("./circuit")
+ct :: @import("./contract")
+x :: @import("./x86")
+Expr :: ct.Expr
+Word :: c.Word
+Value :: m.Value
+Frame :: m.Frame
+Context :: m.Context
+zero :: m.zero
+bit :: m.bit
+scalar :: m.scalar
+
+size :: fn(op Str) u32 {
+    match op {
+        "load8", "store8" { 1 }
+        "load16", "store16" { 2 }
+        "load32", "store32" { 4 }
+        else { 8 }
+    }
+}
+slice :: fn(v Value, n u32) Value {
+    if n == 65 { ret v }
+    scalar(c.extend(v.bits, n, false))
+}
+pointer :: fn(t &Context, v Value) &m.Addr {
+    if v.ptr != null() and v.ptr.id >= 18 { ret v.ptr }
+    t.fail("contract", "Expected a declared object pointer.")
+    m.address(t.a, 18, 0, zero()).ptr
+}
+truth :: fn(t &Context, v Value) u32 {
+    if not m.known(v.bits) { t.fail("contract", "Use a defined scalar expression."), ret 0 }
+    t.g.equal(v.bits, c.constant(1))
+}
+eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
+    if t.e.failed() { ret scalar(zero()) }
+    g := t.g
+    op := e.op
+    if op.len == 0 { ret scalar(c.constant(e.num)) }
+    if e.xs.len == 0 {
+        if op.eq("result") and not old and t.spec.output != 0 and f.active == null() {
+            ret slice(m.read(&f.cpu, 0), t.spec.output)
+        }
+        if f.active != null() {
+            if op.eq(ct.names[f.active.cut.counter]) { ret m.read(&f.cpu, f.active.cut.counter) }
+        }
+        ret t.find(op)
+    }
+    if op.eq("old") { ret eval(t, f, e.arg(0), true) }
+    a := eval(t, f, e.arg(0), old)
+    if t.e.failed() { ret scalar(zero()) }
+    if op.eq("null") { ret bit(t.eq(a, scalar(zero()))) }
+    if op.eq("not") { ret bit(g.inv(truth(t, a))) }
+    if op.eq("base") {
+        p := pointer(t, a)
+        ret m.address(t.a, p.id, p.nil, zero())
+    }
+    if op.eq("offset") { ret scalar(pointer(t, a).offset) }
+    if op.eq("fresh") {
+        if a.ptr == null() { ret bit(0) }
+        ret bit(if t.region(a.ptr.id).fresh g.inv(a.ptr.nil) else 0)
+    }
+    if op.eq("aligned") {
+        w := if a.ptr == null() a.bits else a.ptr.offset
+        ret bit(g.equal(c.extend(w, 3, false), zero()))
+    }
+    if e.xs.len < 2 { t.fail("contract", "Expected a value expression."), ret scalar(zero()) }
+    if op.eq("select") or op.eq("implies") {
+        pred := truth(t, a)
+        if pred == 0 and op.eq("implies") { ret bit(1) }
+        if pred == 0 { ret eval(t, f, e.arg(2), old) }
+        parent := f.path
+        f.path = g.mux(parent, pred, 0)
+        yes := eval(t, f, e.arg(1), old)
+        f.path = parent
+        if pred == 1 { ret yes }
+        if op.eq("implies") { ret bit(g.mux(pred, truth(t, yes), 1)) }
+        f.path = g.mux(parent, g.inv(pred), 0)
+        no := eval(t, f, e.arg(2), old)
+        f.path = parent
+        ret scalar(g.choose(pred, yes.bits, no.bits, 64))
+    }
+    b := eval(t, f, e.arg(1), old)
+    if op.eq("eq") { ret bit(t.eq(a, b)) }
+    if op.eq("fits") {
+        if a.ptr == null() { ret bit(0) }
+        obj := t.region(a.ptr.id)
+        ret bit(g.mux(a.ptr.nil, 0, t.fits(a.ptr.offset, b.bits, obj.length)))
+    }
+    match op {
+        "load8", "load16", "load32", "load64", "field" {
+            p := pointer(t, a)
+            at := m.address(t.a, p.id, p.nil, t.add(p.offset, b.bits, false)).ptr
+            bytes := size(op)
+            t.check(
+                f.path
+                "spec_bounds"
+                t.fits(at.offset, c.constant(bytes as u64), t.region(p.id).length)
+            )
+            if t.region(p.id).fresh {
+                if old {
+                    t.fail("lifetime", "Fresh storage has no entry value.")
+                    ret scalar(zero())
+                }
+                t.access(f, at, c.constant(bytes as u64), false)
+            }
+            v := t.load(f, at, bytes, old)
+            if op.eq("field") != (v.ptr != null()) {
+                t.fail("contract", "Use field for pointers and loadN for scalars.")
+            }
+            ret v
+        }
+        else {}
+    }
+    if not m.known(a.bits) or not m.known(b.bits) {
+        t.fail("contract", "Use scalar operands.")
+        ret scalar(zero())
+    }
+    l := a.bits
+    r := b.bits
+    match op {
+        "lt" { bit(g.less(l, r)) }
+        "le" { bit(g.inv(g.less(r, l))) }
+        "max" { scalar(g.choose(g.less(l, r), r, l, 64)) }
+        "add", "sub" { scalar(t.add(l, r, op.eq("sub"))) }
+        "and", "or", "xor" {
+            scalar(g.logic(if op.eq("and") 4 else if op.eq("or") 1 else 6, l, r, 64))
+        }
+        else { t.fail("contract", "Expected a scalar expression."), scalar(zero()) }
+    }
+}
+
+fact :: fn(t &Context, f &Frame, e &Expr) m.Fact {
+    .{
+        op: e.op
+        left: eval(t, f, e.arg(0), true)
+        right: eval(t, f, e.arg(1), true)
+        n: eval(t, f, e.arg(2), true).bits
+    }
+}
+effect :: fn(e &Expr) bool {
+    e.xs.len == 3 and (e.op.eq("fill") or e.op.eq("equal") or e.op.eq("cleared"))
+}
+store :: fn(e &Expr) bool {
+    if e.xs.len != 3 { ret false }
+    match e.op {
+        "store8", "store16", "store32", "store64" { true }
+        else false
+    }
+}
+setup :: fn(t &Context, f &Frame) {
+    for i, arg in count(), t.spec.formals {
+        v := if arg.bits == 65 t.object(zero(), 0, false) else scalar(t.input(arg.name, arg.bits))
+        t.bind(arg.name, v)
+        v.put(&f.cpu, ct.args[i])
+        if arg.bits < 64 {
+            for j in range(arg.bits as u64, 64) { f.cpu.regs[ct.args[i]][j] = c.unknown }
+        }
+    }
+    declared := ASet(u32).new(t.a)
+    for e in t.spec.setup {
+        if t.e.failed() { ret }
+        if e.op.eq("runtime") or e.op.eq("inline") {
+            if e.arg(0).xs.len != 0 or e.arg(0).op.len == 0 {
+                t.fail("contract", "Select one named dependency.")
+            }
+            cont
+        }
+        if e.op.eq("let") {
+            if e.arg(0).xs.len != 0 { t.fail("contract", "Name the expression."), ret }
+            t.bind(e.arg(0).op, eval(t, f, e.arg(1), true))
+            cont
+        }
+        a := pointer(t, eval(t, f, e.arg(0), true))
+        if t.e.failed() { ret }
+        if e.xs.len < 2 or not m.same(a.offset, zero()) {
+            t.fail("contract", "Use a named region base.")
+            ret
+        }
+        b := eval(t, f, e.arg(1), true)
+        if e.op.eq("region") {
+            if declared.contains(a.id) or not m.known(b.bits) {
+                t.fail("contract", "Declare each region length once.")
+                ret
+            }
+            t.objects.ptr[a.id - 18].length = b.bits
+            declared.insert(a.id)
+            cont
+        }
+        if not declared.contains(a.id) { t.fail("contract", "Declare the base region first."), ret }
+        if e.op.eq("disjoint") {
+            if pointer(t, b).id == a.id { t.fail("disjoint", "Use distinct region names.") }
+            cont
+        }
+        if e.op.eq("modifies") {
+            len := eval(t, f, e.arg(2), true).bits
+            if not m.known(b.bits) or not m.known(len) {
+                t.fail("frame", "Use scalar frame bounds.")
+                ret
+            }
+            t.ranges.push(.{ id: a.id, start: b.bits, len })
+            cont
+        }
+        if not e.op.eq("link") and not e.op.eq("chain") and not e.op.eq("backing") {
+            t.fail("contract", "Unknown region clause.")
+            ret
+        }
+        off := m.literal(b.bits)
+        if off.is_none() { t.fail("contract", "Use a fixed field offset."), ret }
+        t.check(1, "layout", t.fits(b.bits, c.constant(8), t.region(a.id).length))
+        name := e.arg(2).op
+        if e.arg(2).xs.len != 0 { t.fail("contract", "Name the linked region."), ret }
+        length := eval(t, f, e.arg(3), true).bits
+        if not m.known(length) { t.fail("layout", "Use a scalar byte length."), ret }
+        nil: u32 = 0
+        if e.op.eq("backing") {
+            at_cap := m.literal(length)
+            if at_cap.is_none() or at_cap.unwrap() - off.unwrap() < 8 or
+                off.unwrap() - at_cap.unwrap() < 8 {
+                t.fail("layout", "Keep capacity and pointer fields disjoint.")
+                ret
+            }
+            cap := m.address(t.a, a.id, 0, length).ptr
+            t.check(1, "layout", t.fits(length, c.constant(8), t.region(a.id).length))
+            length = t.load(f, cap, 8, true).bits
+        } else { nil = t.input(name, 1)[0] }
+        slot := t.initial
+        while slot != null() {
+            if slot.id == a.id and
+                (
+                    t.g.equal(slot.off, b.bits) != 0 or m.literal(slot.off).is_none() or
+                        m.literal(slot.off).unwrap() - off.unwrap() < 8 or
+                        off.unwrap() - m.literal(slot.off).unwrap() < slot.size as u64
+                ) {
+                t.fail("layout", "Declare pointer fields before reading them, without overlap.")
+                ret
+            }
+            slot = slot.prev
+        }
+        child := t.object(length, nil, false)
+        t.initial = t.slot(t.initial, a.id, b.bits, 8, child)
+        t.bind(name, child)
+        declared.insert(child.ptr.id)
+        if e.op.eq("chain") {
+            if t.chain != 0 or e.arg(4).op.len != 0 {
+                t.fail("contract", "Use one finite chain with a constant next offset.")
+                ret
+            }
+            t.chain = child.ptr.id as u64
+            t.link_offset = e.arg(4).num
+            t.check(1, "layout", t.fits(c.constant(t.link_offset), c.constant(8), length))
+            next := t.object(length, t.input("tail", 1)[0], false)
+            t.chain_next = next.ptr
+            declared.insert(next.ptr.id)
+            t.initial = t.slot(t.initial, child.ptr.id, c.constant(t.link_offset), 8, next)
+        }
+    }
+    for obj in t.objects {
+        if not declared.contains(obj.id) { t.fail("region", "Declare a length for every pointer.") }
+    }
+    for e in t.spec.pre {
+        v := truth(t, eval(t, f, e, true))
+        t.guard = t.g.mux(t.guard, v, 0)
+    }
+    f.path = t.guard
+}

@@ -1,0 +1,196 @@
+syn :: @import("./syntax")
+elf :: @import("./elf")
+Parser :: syn.Parser
+args :: [6]u8.[ 7, 6, 2, 1, 8, 9 ]
+preserved :: [6]u8.[ 3, 5, 12, 13, 14, 15 ]
+names :: .[
+    "rax"
+    "rcx"
+    "rdx"
+    "rbx"
+    "rsp"
+    "rbp"
+    "rsi"
+    "rdi"
+    "r8"
+    "r9"
+    "r10"
+    "r11"
+    "r12"
+    "r13"
+    "r14"
+    "r15"
+]
+
+invalid :: fn(p &Parser, at, hint Str) {
+    p.error.fail(at, "S501", "Invalid function contract", hint)
+}
+
+number :: fn(p &Parser) u64 {
+    v: u64 = 0
+    at := p.tok
+    end := at.ptr
+    while p.tok.len != 0 and p.tok.ptr == end and end[0] >= '0' and end[0] <= '9' {
+        n := (end[0] - '0') as u64
+        if v > (~(0 as u64) - n) / 10 { invalid(p, at, "Use an unsigned 64-bit literal."), ret 0 }
+        v = v * 10 + n
+        p.take()
+        end = end + 1
+    }
+    if end == at.ptr { invalid(p, at, "Expected a decimal number.") }
+    v
+}
+
+reg :: fn(p &Parser) u8 {
+    name := p.name()
+    for i, r in count(), names { if r.eq(name) and i != 4 { ret i as u8 } }
+    invalid(p, name, "Name a general register other than rsp.")
+    0
+}
+
+width :: fn(p &Parser) u32 {
+    at := p.name()
+    match at {
+        "ptr" { 65 }
+        "u64" { 64 }
+        "u32" { 32 }
+        "u16" { 16 }
+        "u8" { 8 }
+        else { invalid(p, at, "Use ptr, u8, u16, u32 or u64."), 0 }
+    }
+}
+
+Expr :: struct {
+    op  Str
+    num u64
+    xs  Slice(&Expr)
+    arg :: fn(self &Self, i u64) &Self { self.xs.ptr[i] }
+    parse :: fn(p &Parser, depth u32) &Self {
+        at := p.tok
+        x := syn.allocate(p.arena, Self.{ op: at, num: 0, xs: .empty() })
+        if depth >= 24 or p.error.failed() {
+            invalid(p, at, "Keep expressions below 24 levels.")
+            ret x
+        }
+        if not syn.named(at) { x.num = number(p), x.op = "", ret x }
+        p.take()
+        if not p.eat("(") { ret x }
+        items := AList(&Self).new(p.arena)
+        while not p.error.failed() {
+            items.push(Self.parse(p, depth + 1))
+            if not p.eat(",") { break }
+        }
+        p.need(")")
+        x.xs = items.as_slice()
+        arity := match at {
+            "old", "null", "not", "aligned", "fresh", "base", "inline", "runtime", "offset" {
+                1 as u64
+            }
+            "let", "region", "disjoint", "add", "sub", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
+                2 as u64
+            }
+            "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
+                3 as u64
+            }
+            "link", "backing" { 4 as u64 }
+            "chain" { 5 as u64 }
+            else { invalid(p, at, "Use a supported expression or clause."), 0 as u64 }
+        }
+        if items.len != arity { invalid(p, at, "Check the number of operands.") }
+        x
+    }
+}
+
+Cut :: struct {
+    pc         u64
+    counter    u8
+    live       [16]bool
+    fact, rank &Expr
+    used       bool
+    parse :: fn(p &Parser) &Self {
+        cut: Self
+        cut.pc = number(p)
+        cut.used = false
+        p.need("(")
+        cut.counter = reg(p)
+        for i in 16 { cut.live[i] = false }
+        for r in preserved { cut.live[r] = true }
+        cut.live[4] = true
+        while p.eat(",") { cut.live[reg(p)] = true }
+        p.need(")")
+        cut.fact = Expr.parse(p, 0)
+        p.need("variant")
+        cut.rank = Expr.parse(p, 0)
+        syn.allocate(p.arena, cut)
+    }
+}
+
+Arg :: struct {
+    name Str
+    bits u32
+}
+Spec :: struct {
+    name             Str
+    formals          AList(Arg)
+    output           u32
+    setup, pre, post AList(&Expr)
+    cuts             AList(&Cut)
+    body             elf.Function
+    parse :: fn(p &Parser, file Str) &Self {
+        a := p.arena
+        p.need("fn")
+        name := p.name()
+        s := syn.allocate(
+            a
+            Self.{
+                name
+                formals: .new(a)
+                output: 0
+                setup: .new(a)
+                pre: .new(a)
+                post: .new(a)
+                cuts: .new(a)
+                body: .{ address: 0, code: "" }
+            }
+        )
+        p.need("(")
+        if not p.eat(")") {
+            while not p.error.failed() {
+                id := p.name()
+                for arg in s.formals {
+                    if id.eq(arg.name) { invalid(p, id, "Give each argument a distinct name.") }
+                }
+                if id.eq("result") or s.formals.len >= 6 {
+                    invalid(p, id, "Use at most six arguments and reserve result.")
+                }
+                p.need(":")
+                s.formals.push(.{ name: id, bits: width(p) })
+                if not p.eat(",") { break }
+            }
+            p.need(")")
+        }
+        if p.eat("->") { s.output = width(p) }
+        while not p.error.failed() and p.tok.len != 0 and not p.tok.eq("fn") {
+            if p.eat("requires") { s.pre.push(Expr.parse(p, 0)) } else if p.eat("ensures") {
+                s.post.push(Expr.parse(p, 0))
+            } else if p.eat("invariant") { s.cuts.push(Cut.parse(p)) } else {
+                item := Expr.parse(p, 0)
+                if item.xs.len == 0 { invalid(p, item.op, "Use a function clause with operands.") }
+                s.setup.push(item)
+            }
+        }
+        if s.post.len == 0 { invalid(p, name, "Supply at least one ensures clause.") }
+        if not p.error.failed() {
+            f := elf.function(file, name, true)
+            if f.is_none() {
+                p.error.fail(
+                    name
+                    "S502"
+                    "Missing or ambiguous executable symbol"
+                    "Link a unique function into a non-PIE x86-64 ELF."
+                )
+            } else { s.body = f.unwrap() }
+        }
+        s
+    }
+}

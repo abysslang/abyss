@@ -1,0 +1,233 @@
+m :: @import("./model")
+c :: @import("./circuit")
+x :: @import("./x86")
+ct :: @import("./contract")
+word :: @import("./elf").word
+Context :: m.Context
+Frame :: m.Frame
+Value :: m.Value
+Word :: c.Word
+zero :: m.zero
+
+start :: fn(t &Context) Frame {
+    cpu := x.State.empty()
+    for r in ct.preserved { m.address(t.a, 2 + r as u32, 0, zero()).put(&cpu, r) }
+    m.address(t.a, 1, 0, zero()).put(&cpu, 4)
+    .{
+        cpu
+        mem: null()
+        stack: null()
+        released: null()
+        path: 1
+        active: null()
+        effects: null()
+        pc: 0
+    }
+}
+sp :: fn(t &Context, f &Frame) i64 {
+    p := f.cpu.base[4]
+    if p == null() or p.id != 1 or m.literal(p.offset).is_none() {
+        t.fail("stack", "Keep rsp relative to entry.")
+        ret 0
+    }
+    m.literal(p.offset).unwrap() as i64
+}
+adjust :: fn(t &Context, f &Frame, n i64) {
+    old := sp(t, f)
+    if n > 0 or n < -1048576 {
+        t.fail("stack", "Keep the local frame below the return address and within 1 MiB.")
+        ret
+    }
+    if n > old {
+        kept: &m.Slot = null()
+        cur := f.stack
+        xs := AList(&m.Slot).new(t.a)
+        while cur != null() {
+            if m.literal(cur.off).unwrap() as i64 >= n { xs.push(cur) }
+            cur = cur.prev
+        }
+        for i in xs.len {
+            s := xs.get(xs.len - i - 1)
+            kept = t.slot(kept, 1, s.off, s.size, s.value)
+        }
+        f.stack = kept
+    }
+    f.cpu.base[4] = m.address(t.a, 1, 0, c.constant(n as u64)).ptr
+}
+saved :: fn(t &Context, f &Frame) {
+    if sp(t, f) != 0 { t.check(f.path, "abi_stack", 0) }
+    for r in ct.preserved {
+        p := f.cpu.base[r]
+        if p == null() or p.id != 2 + r as u32 or not m.same(p.offset, zero()) {
+            t.check(f.path, "abi_callee_saved", 0)
+        }
+    }
+}
+clobber :: fn(f &Frame) {
+    for r in [9]u8.[ 0, 1, 2, 6, 7, 8, 9, 10, 11 ] { f.cpu.write(r, c.input(0, 0), 64) }
+    f.cpu.has_flags = false
+}
+write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
+    if v.ptr != null() {
+        if p.id != 1 and v.ptr.id >= 18 and not m.same(v.ptr.offset, zero()) {
+            t.access(f, v.ptr, zero(), false)
+        }
+        if size != 8 or (p.id != 1 and v.ptr.id < 18) {
+            t.fail("escape", "Keep stack and saved-register tokens local.")
+            ret
+        }
+    } else if not m.known(c.extend(v.bits, size * 8, false)) {
+        t.fail("initialized", "Store only defined bits.")
+        ret
+    }
+    if v.ptr == null() { v.bits = c.extend(v.bits, size * 8, false) }
+    if p.id == 1 and f.active != null() {
+        t.fail("invariant", "Keep stack slots immutable during the step.")
+        ret
+    }
+    if p.id == 1 { f.stack = t.slot(f.stack, 1, p.offset, size, v), ret }
+    t.access(f, p, c.constant(size as u64), true)
+    f.mem = t.slot(f.mem, p.id, p.offset, size, v)
+}
+pop :: fn(t &Context, f &Frame, r u8) {
+    n := sp(t, f)
+    if n > -8 or r == 4 { t.fail("stack", "Pop an initialized local slot."), ret }
+    mval := t.load(f, f.cpu.base[4], 8, false)
+    mval.put(&f.cpu, r)
+    adjust(t, f, n + 8)
+}
+operand :: fn(t &Context, f &Frame, tail Str, n u64, rex, op, modrm u8, ext bool, width u32) u64 {
+    mode := modrm >> 6
+    base := (modrm & 7) | ((rex & 1) << 3)
+    reg := ((modrm >> 3) & 7) | ((rex & 4) << 1)
+    s := &f.cpu
+    off := zero()
+    if (modrm & 7) == 4 {
+        if n >= tail.len { ret 0 }
+        sib := tail.ptr[n]
+        n += 1
+        base = (sib & 7) | ((rex & 1) << 3)
+        idx := ((sib >> 3) & 7) | ((rex & 2) << 2)
+        if idx != 4 { off = c.shift(s.regs[idx], 64, (sib >> 6) as i32) }
+    }
+    if mode == 0 and (base & 7) == 5 { ret 0 }
+    bytes := if mode == 0 { 0 as u64 } else if mode == 1 1 else 4
+    if n + bytes > tail.len { ret 0 }
+    if bytes != 0 {
+        disp := c.extend(c.constant(word(tail.ptr + n, bytes)), (bytes * 8) as u32, true)
+        off = t.add(off, disp, false)
+        n += bytes
+    }
+    p := s.base[base]
+    if p == null() {
+        if op == 0x8d and not ext { s.write(reg, t.add(s.regs[base], off, false), width), ret n }
+        ret 0
+    }
+    if p.id != 1 and p.id < 18 or not m.known(off) { ret 0 }
+    off = t.add(p.offset, off, false)
+    at := m.address(t.a, p.id, p.nil, off)
+    if not ext and op == 0x8d and width == 64 and reg != 4 {
+        at.put(s, reg)
+        ret n
+    }
+    size := width / 8
+    if ext {
+        if (op & 0xf6) != 0xb6 { ret 0 }
+        size = if (op & 1) == 0 1 else 2
+        if width <= size * 8 { ret 0 }
+    } else if op == 0x88 or op == 0x8a or op == 0xc6 {
+        if rex == 0 and reg >= 4 { ret 0 }
+        size = 1
+        width = 8
+    }
+    if p.id == 1 {
+        pos := m.literal(off)
+        if pos.is_none() or pos.unwrap() as i64 < sp(t, f) or pos.unwrap() as i64 > -(size as i64) {
+            t.fail("stack_bounds", "Keep the entire operand inside the live frame.")
+            ret 0
+        }
+    }
+    if ext or op == 0x8b or op == 0x8a {
+        if reg == 4 { ret 0 }
+        if f.active != null() and f.active.fact.op.eq("fill") and
+            p.id == f.active.fact.left.ptr.id {
+            t.fail("invariant", "Do not read a partially filled range.")
+            ret 0
+        }
+        if f.active != null() and f.active.next != null() and
+            (p.id as u64 != t.chain or not m.same(off, c.constant(t.link_offset))) {
+            t.fail("invariant", "Traverse a finite chain using only its next link.")
+            ret 0
+        }
+        if p.id != 1 { t.access(f, at.ptr, c.constant(size as u64), false) }
+        data := t.load(f, at.ptr, size, false)
+        if data.ptr != null() {
+            if size != 8 { ret 0 }
+            data.put(s, reg)
+        } else {
+            bits := if ext c.extend(data.bits, size * 8, (op & 8) != 0) else data.bits
+            s.write(reg, bits, width)
+        }
+    } else if op == 0x89 or op == 0x88 {
+        write(t, f, at.ptr, size, m.read(s, reg))
+    } else if op == 0xc6 or op == 0xc7 {
+        count := if size == 8 { 4 as u64 } else size as u64
+        if reg != 0 or n + count > tail.len { ret 0 }
+        v := c.extend(c.constant(word(tail.ptr + n, count)), count as u32 * 8, true)
+        n += count
+        write(t, f, at.ptr, size, m.scalar(v))
+    } else { ret 0 }
+    n
+}
+step :: fn(t &Context, d &x.Decoder, f &Frame, tail Str) u64 {
+    p := tail.ptr
+    s := &f.cpu
+    if p[0] == 0x90 { ret 1 }
+    if p[0] == 0xc9 {
+        bp := s.base[5]
+        if bp == null() or bp.id != 1 or m.literal(bp.offset).is_none() { ret 0 }
+        n := m.literal(bp.offset).unwrap() as i64
+        if n < sp(t, f) { ret 0 }
+        adjust(t, f, n)
+        pop(t, f, 5)
+        ret 1
+    }
+    half := p[0] == 0x66
+    i := if half { 1 as u64 } else 0
+    if i >= tail.len { ret 0 }
+    rex := if p[i] >> 4 == 4 p[i] else 0
+    if rex != 0 { i += 1 }
+    if i >= tail.len or (half and (rex & 8) != 0) { ret 0 }
+    if not half and p[i] >> 4 == 5 {
+        r := (p[i] & 7) | ((rex & 1) << 3)
+        if r == 4 { ret 0 }
+        if (p[i] & 8) == 0 {
+            adjust(t, f, sp(t, f) - 8)
+            write(t, f, s.base[4], 8, m.read(s, r))
+        } else { pop(t, f, r) }
+        ret i + 1
+    }
+    ext := p[i] == 0x0f
+    if ext { i += 1 }
+    if i + 2 > tail.len { ret 0 }
+    op := p[i]
+    modrm := p[i + 1]
+    width := if half { 16 as u32 } else if (rex & 8) != 0 64 else 32
+    if not ext and width == 64 and (rex & 1) == 0 and (op == 0x83 or op == 0x81) and
+        (modrm == 0xec or modrm == 0xc4) {
+        bytes := if op == 0x83 { 1 as u64 } else 4
+        if i + 2 + bytes > tail.len { ret 0 }
+        n := word(p + i + 2, bytes) as i64
+        if n >= (1 as i64 << (bytes * 8 - 1) as i64) { ret 0 }
+        adjust(t, f, sp(t, f) + (if modrm == 0xec { -n } else n))
+        s.has_flags = false
+        ret i + 2 + bytes
+    }
+    if (modrm >> 6) != 3 and (ext or op >> 4 != 11) {
+        ret operand(t, f, tail, i + 2, rex, op, modrm, ext, width)
+    }
+    prior := s.base[4]
+    size := d.step(tail, s)
+    if s.base[4] != prior { ret 0 }
+    size
+}

@@ -1,0 +1,317 @@
+c :: @import("./circuit")
+x :: @import("./x86")
+ct :: @import("./contract")
+syn :: @import("./syntax")
+Addr :: @import("./memory").Address
+fmt :: @import("std/fmt").fmt
+Word :: c.Word
+Expr :: ct.Expr
+alloc :: syn.allocate
+
+zero :: fn() Word { c.constant(0) }
+same :: fn(a, b Word) bool { as_slice(&a).equals(as_slice(&b)) }
+known :: fn(v Word) bool { for bit in v { if bit == c.unknown { ret false } }, true }
+literal :: fn(v Word) Maybe(u64) {
+    n: u64 = 0
+    for i in 64 { if v[i] > 1 { ret .none() }, n = n | (v[i] as u64 << i as u64) }
+    .some(n)
+}
+Value :: struct {
+    bits Word
+    ptr  &Addr
+    put :: fn(self &Self, s &x.State, r u8) {
+        s.write(r, self.bits, 64)
+        s.base[r] = self.ptr
+    }
+}
+scalar :: fn(bits Word) Value { .{ bits, ptr: null() } }
+bit :: fn(w u32) Value { v := zero(), v[0] = w, scalar(v) }
+read :: fn(s &x.State, r u8) Value { .{ bits: s.regs[r], ptr: s.base[r] } }
+address :: fn(a &Arena, id, nil u32, offset Word) Value {
+    .{ bits: c.input(0, 0), ptr: alloc(a, Addr.{ region: .destination, id, nil, offset }) }
+}
+Binding :: struct {
+    name Str
+    v    Value
+}
+Region :: struct {
+    id     u32
+    length Word
+    fresh  bool
+}
+Range :: struct {
+    id         u32
+    start, len Word
+}
+Slot :: struct {
+    id    u32
+    off   Word
+    size  u32
+    value Value
+    prev  &Slot
+}
+Check :: struct {
+    at   u64
+    kind Str
+    wire u32
+}
+Fact :: struct {
+    op          Str
+    left, right Value
+    n           Word
+}
+Loop :: struct {
+    cut           &ct.Cut
+    head          x.State
+    before, stack &Slot
+    fact          Fact
+    cursor        Value
+    rank          Word
+    next          &Addr
+    back          bool
+}
+Frame :: struct {
+    cpu        x.State
+    mem, stack &Slot
+    released   &Slot
+    path       u32
+    active     &Loop
+    effects    &Effect
+    pc         u64
+}
+Effect :: struct {
+    fact Fact
+    prev &Effect
+}
+Input :: struct {
+    name Str
+    bits Word
+}
+Context :: struct {
+    a                  &Arena
+    e                  &syn.Error
+    g                  &c.Circuit
+    spec               &ct.Spec
+    pc                 u64
+    kind               Str
+    objects            AList(Region)
+    ranges             AList(Range)
+    bindings           AList(Binding)
+    initial, prior     &Slot
+    checks             AList(Check)
+    inputs             AList(Input)
+    guard, wires       u32
+    count              u64
+    chain, link_offset u64
+    chain_next         &Addr
+    new :: fn(p &syn.Parser, g &c.Circuit, spec &ct.Spec) Self {
+        a := p.arena
+        .{
+            a
+            e: p.error
+            g
+            spec
+            pc: spec.body.address
+            kind: ""
+            objects: .new(a)
+            ranges: .new(a)
+            bindings: .new(a)
+            initial: null()
+            prior: null()
+            checks: .new(a)
+            inputs: .new(a)
+            guard: 1
+            wires: 2
+            count: 0
+            chain: 0
+            link_offset: 0
+            chain_next: null()
+        }
+    }
+    fail :: fn(self &Self, kind, hint Str) {
+        if self.e.failed() { ret }
+        self.kind = kind
+        self.e.fail(
+            self.spec.name
+            "S503"
+            fmt(self.a, "{} at PC {} in {}", .(kind, self.pc, self.spec.name)).as_str()
+            hint
+        )
+    }
+    check :: fn(self &Self, path u32, kind Str, test u32) {
+        if test == c.unknown or path == c.unknown {
+            self.fail(kind, "Initialize all operand bits and stay within the circuit budget.")
+            ret
+        }
+        self.count += 1
+        if test == 1 or path == 0 or path == test { ret }
+        w := self.g.mux(path, test, 1)
+        if w != 1 { self.checks.push(.{ at: self.pc, kind, wire: w }) }
+    }
+    input :: fn(self &Self, name Str, width u32) Word {
+        if self.wires == 66 { self.wires += 64 }
+        if self.wires + 64 > c.first_gate {
+            self.fail("inputs", "Reduce independent symbolic words.")
+            ret zero()
+        }
+        v := c.extend(c.input(self.wires, width), width, false)
+        self.wires += 64
+        if self.wires > c.first_cell { self.g.cells = (self.wires - c.first_cell) / 8 }
+        self.inputs.push(.{ name, bits: v })
+        v
+    }
+    object :: fn(self &Self, len Word, nil u32, fresh bool) Value {
+        id := 18 + self.objects.len as u32
+        self.objects.push(.{ id, length: len, fresh })
+        address(self.a, id, nil, zero())
+    }
+    region :: fn(self &Self, id u32) Region {
+        if id < 18 or (id - 18) as u64 >= self.objects.len {
+            self.fail("bounds", "Declare this pointer's region.")
+            ret .{ id: 0, length: zero(), fresh: false }
+        }
+        self.objects.get((id - 18) as u64)
+    }
+    add :: fn(self &Self, a, b Word, sub bool) Word {
+        if same(b, zero()) { ret a }
+        if not sub and same(a, zero()) { ret b }
+        f: c.Flags
+        self.g.arithmetic(a, b, sub, &f, 64)
+    }
+    eq :: fn(self &Self, a, b Value) u32 {
+        if a.ptr == null() and b.ptr == null() {
+            if not known(a.bits) or not known(b.bits) { ret c.unknown }
+            ret self.g.equal(a.bits, b.bits)
+        }
+        if a.ptr == null() { ret self.eq(b, a) }
+        if not known(a.ptr.offset) { ret c.unknown }
+        if b.ptr == null() { if same(b.bits, zero()) { ret a.ptr.nil }, ret c.unknown }
+        if a.ptr.id == b.ptr.id { ret self.g.equal(a.ptr.offset, b.ptr.offset) }
+        if a.ptr.id < 18 or b.ptr.id < 18 { ret c.unknown }
+        self.g.mux(a.ptr.nil, b.ptr.nil, 0)
+    }
+    fits :: fn(self &Self, start, len, limit Word) u32 {
+        g := self.g
+        if same(start, zero()) { ret if same(len, limit) 1 else g.inv(g.less(limit, len)) }
+        if same(len, c.constant(1)) { ret g.less(start, limit) }
+        g.mux(g.less(limit, start), 0, g.inv(g.less(self.add(limit, start, true), len)))
+    }
+    access :: fn(self &Self, f &Frame, p &Addr, size Word, store bool) {
+        if p == null() or p.id < 18 {
+            self.fail("bounds", "Use a declared pointer for each memory operand.")
+            ret
+        }
+        effect := f.effects
+        while effect != null() {
+            if effect.fact.left.ptr.id == p.id {
+                self.fail("frame", "Summarized ranges are sealed until return.")
+                ret
+            }
+            effect = effect.prev
+        }
+        released := f.released
+        while released != null() {
+            if released.id == p.id { self.check(f.path, "lifetime", 0) }
+            released = released.prev
+        }
+        reg := self.region(p.id)
+        self.check(f.path, "bounds", self.g.mux(p.nil, 0, self.fits(p.offset, size, reg.length)))
+        if not store or reg.fresh { ret }
+        ok: u32 = 0
+        for r in self.ranges {
+            if r.id != p.id { cont }
+            inside := self.fits(self.add(p.offset, r.start, true), size, r.len)
+            ok = self.g.mux(self.g.less(p.offset, r.start), ok, self.g.mux(inside, 1, ok))
+        }
+        self.check(f.path, "frame", ok)
+    }
+    bind :: fn(self &Self, name Str, v Value) {
+        for b in self.bindings {
+            if b.name.eq(name) { self.fail("contract", "Duplicate binding."), ret }
+        }
+        if name.len == 0 or name.eq("result") {
+            self.fail("contract", "Use a distinct binding name.")
+            ret
+        }
+        self.bindings.push(.{ name, v })
+    }
+    find :: fn(self &Self, name Str) Value {
+        for b in self.bindings { if b.name.eq(name) { ret b.v } }
+        self.fail("contract", fmt(self.a, "Unknown operand '{}'.", .(name)).as_str())
+        scalar(zero())
+    }
+    slot :: fn(self &Self, prev &Slot, id u32, off Word, size u32, value Value) &Slot {
+        alloc(self.a, Slot.{ prev, id, off, size, value })
+    }
+    load :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {
+        if p == null() { self.fail("bounds", "Expected a region pointer."), ret scalar(zero()) }
+        if not old {
+            effect := f.effects
+            while effect != null() {
+                if effect.fact.left.ptr.id == p.id {
+                    self.fail(
+                        "frame"
+                        "Read the initial contents only through old after a range summary."
+                    )
+                    ret scalar(zero())
+                }
+                effect = effect.prev
+            }
+        }
+        head: &Slot = f.mem
+        if p.id == 1 { head = f.stack }
+        if old { head = self.prior }
+        hits := AList(&Slot).new(self.a)
+        initial_count: u64 = 0
+        for stage, start in count(), .[ head, self.initial ] {
+            slot := start
+            while slot != null() {
+                if slot.id == p.id {
+                    if same(slot.off, p.offset) and size == slot.size and hits.len == 0 {
+                        ret slot.value
+                    }
+                    a := literal(p.offset)
+                    b := literal(slot.off)
+                    if a.is_none() or b.is_none() or
+                        (
+                            a.unwrap() - b.unwrap() < slot.size as u64 or
+                                b.unwrap() - a.unwrap() < size as u64
+                        ) {
+                        if slot.value.ptr != null() {
+                            self.fail("alias", "Use exact, whole pointer fields.")
+                            ret scalar(zero())
+                        }
+                        if stage == 0 { initial_count += 1 }
+                        hits.push(slot)
+                    }
+                }
+                slot = slot.prev
+            }
+        }
+        if p.id == 1 or self.region(p.id).fresh {
+            self.fail(
+                "initialized"
+                "Read initialized stack and fresh-object slots at the written width."
+            )
+            ret scalar(zero())
+        }
+        v := self.input(fmt(self.a, "load{}", .(self.inputs.len)).as_str(), size * 8)
+        base := v
+        for k in hits.len {
+            w := hits.get(hits.len - 1 - k)
+            if k == hits.len - initial_count { base = v }
+            for i in size {
+                at := self.add(p.offset, c.constant(i as u64), false)
+                for j in w.size {
+                    test := self.g.equal(at, self.add(w.off, c.constant(j as u64), false))
+                    for b in (8 as u32) {
+                        v[8 * i + b] = self.g.mux(test, w.value.bits[8 * j + b], v[8 * i + b])
+                    }
+                }
+            }
+        }
+        if initial_count == 0 { base = v }
+        self.initial = self.slot(self.initial, p.id, p.offset, size, scalar(base))
+        scalar(v)
+    }
+}
