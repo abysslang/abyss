@@ -129,8 +129,11 @@ main :: fn() {
 | `realloc` | `extern fn(ptr &u8, size u64) &u8` | Resize an existing allocation. |
 | `mem_copy` | `fn(dest &u8, src &u8, count u64)` | Byte copy. |
 | `mem_set` | `fn(dest &u8, val u8, count u64)` | Fill with a byte. |
+| `mem_zero` | `fn(dest &u8, count u64)` | Write zero to the first `count` bytes with `mem_set`. |
+| `mem_eq` | `fn(a, b &u8, count u64) bool` | Compare `count` bytes, stopping at the first mismatch. |
+| `mem_move` | `fn(dest &u8, source &u8, count u64)` | Copy bytes, allowing overlap. |
 
-`free` and `realloc` come from the C runtime; `mem_copy` and `mem_set` are implemented in Abyss. There is no `mem_zero` or `mem_eq`: use `mem_set(ptr, 0, count)` to zero memory and compare bytes in a loop or with `Str.eq`.
+Provide valid ranges for the entire count. Zero-length operations touch no memory and `mem_eq` returns true in that case. The [linked examples](../../pods/seal/examples/functions/) check the zero-fill call and early return on unequal bytes.
 
 ## 3. Choosing a Strategy
 
