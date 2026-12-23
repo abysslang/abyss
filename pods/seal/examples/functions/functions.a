@@ -1,0 +1,48 @@
+mem :: @import("std/mem")
+Arena :: @import("std/allocator").Arena
+
+clear :: extern fn(dest &u8, n u64) { mem.mem_zero(dest, n) }
+compare :: extern fn(a, b &u8, n u64) bool { mem.mem_eq(a, b, n) }
+reserve :: extern fn(a &Arena, n u64) &u8 { a.alloc(n) }
+rewind_arena :: extern fn(a &Arena) { a.reset() }
+
+transfer :: extern fn(a &u64, b &u32, d &u16, x u64, y u32, z u16) u64 {
+    v := *a
+    *a = x
+    *b = y
+    *d = z
+    v
+}
+
+advance :: extern fn(p &u64, x u64) u64 {
+    v := *p
+    if v > x { ret v }
+    *p = x
+    x
+}
+
+advance_twice :: extern fn(p &u64, x u64) u64 {
+    advance(p, x)
+    advance(p, x)
+}
+
+main :: fn() {
+    a := Arena.new(32)
+    p := reserve(&a, 16)
+    q := reserve(&a, 32)
+    clear(p, 16)
+    clear(q, 32)
+    if not compare(p, q, 16) { #fall }
+    q[15] = 1
+    if compare(p, q, 16) { #fall }
+    rewind_arena(&a)
+    if reserve(&a, 8) != q { #fall }
+    a.destroy()
+}
+
+passes :: extern fn(n u64) u64 {
+    i: u64 = 0
+    while i < n { i += 1 }
+    while i != 0 { i -= 1 }
+    i
+}

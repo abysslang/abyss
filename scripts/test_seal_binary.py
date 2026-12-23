@@ -20,11 +20,11 @@ def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, timeout=30).stdout
 
 
-def verify(image, spec, script=proof, error=None, *, module=None):
+def verify(image, spec, script=proof, error=None, *, module=None, timeout=5):
     cmd = [seal, "binary", image, spec, script, "--json"]
     if module:
         cmd.extend(["--module", module])
-    proc = subprocess.run(cmd, capture_output=True, timeout=5)
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
     assert proc.returncode == (1 if error else 0), (cmd, proc)
     reply = json.loads(proc.stdout)
     assert reply["mode"] == "binary" and reply["ok"] == (error is None), reply
@@ -733,8 +733,92 @@ def exercise_loops(work):
     print("PASS  Seal inductive byte fill on both backends, loop obligations and broken invariants")
 
 
+def exercise_functions(work):
+    folder = examples.parent / "functions"
+    script = examples.parent / "words/proof.seal"
+    src = folder / "functions.a"
+    obj = work / "functions.o"
+    image = work / "functions"
+    run(compiler, "b", "-O2", "--emit-obj", "--hosted", src, obj)
+    run("bash", root / "scripts/link_object.sh", obj, "-o", image)
+    run(image)
+    results = {}
+    for spec in sorted(folder.glob("*.spec.seal")):
+        report = verify(image, spec, script, timeout=20)
+        assert report["method"] == "vcgen"
+        for member in report["manifest"]:
+            assert bytes.fromhex(member["bytes"]) in image.read_bytes()
+            assert member["checks"] and member["instructions"]
+        results[report["symbol"]] = report
+    zero = results["mem_zero"]
+    fill, caller = zero["manifest"]
+    edge, = zero["calls"]
+    assert edge["kind"] == "summary" and edge["target"] == fill["symbol"] == "mem_set"
+    assert edge["address"] == fill["address"] and fill["loops"] == 1
+    assert len(results["advance_twice"]["calls"]) == 2
+    assert results["passes"]["manifest"][0]["loops"] == 2
+    assert results["reset"]["manifest"][0]["loops"] == 1
+    arena = results["alloc"]
+    assert len(bytes.fromhex(arena["bytes"])) > 192
+    assert [edge["target"] for edge in arena["calls"]] == ["new", "malloc", "malloc", "free"]
+    bad = work / "bad.spec.seal"
+
+    def reject(text, error, obligation=None, binary=image):
+        bad.write_text(text)
+        error_report = verify(binary, bad, script, error, timeout=20)
+        if obligation:
+            assert error_report["obligation"] == obligation and error_report["pc"] > 0, error_report
+        if error == "S402":
+            for value in error_report["counterexample"]:
+                assert isinstance(value["value"], str) and 0 <= int(value["value"]) < 2**64
+        return error_report
+
+    transfer = results["transfer"]["contract"]
+    reject(transfer.replace("region(d,2)", "region(d,1)"), "S402", "bounds")
+    reject(transfer.replace("modifies(b,0,4)", ""), "S402", "frame")
+    reject(transfer.replace("disjoint(a,b)", "disjoint(a,a)"), "S503", "disjoint")
+    reject(transfer.replace("load64(a,0)", "load64(a,1)"), "S402", "spec_bounds")
+    high = transfer.replace("ensures eq(result,old(load64(a,0)))",
+                            "requires eq(x,18446744073709551615) ensures eq(x,0)")
+    failure = reject(high, "S402", "ensures")
+    assert {"name": "x", "value": str(2**64 - 1)} in failure["counterexample"]
+    reject(high.replace("18446744073709551615", str(2**64)), "S501")
+    reject(transfer + " requires lt(x,x)", "S505")
+    reject(transfer + " ensures store32(b,0)", "S501")
+    reject(transfer + " fn transfer() ensures 1", "S501")
+    reject(zero["contract"].split("\n\n")[1], "S503", "call_target")
+    reject(zero["contract"].replace("variant sub(n,r11)", "variant r11"), "S402", "variant")
+    reject(zero["contract"].replace("fill(d,0,n)", "fill(d,1,n)"), "S402", "ensures")
+    chain = results["advance_twice"]["contract"]
+    reject(chain[:chain.rindex("requires")] + chain[chain.rindex("ensures eq"):], "S402", "call_pre")
+    reject(arena["contract"].replace("runtime(libc)", ""), "S503", "call_target")
+    reject(results["reset"]["contract"].replace("variant tail", "variant 1"), "S503", "variant")
+
+    def mutate(name, old, new, error, obligation):
+        report = results[name]
+        code = bytes.fromhex(report["bytes"])
+        original = image.read_bytes()
+        assert original.count(code) == code.count(old) == 1 and len(old) == len(new)
+        mutant = work / "changed"
+        mutant.write_bytes(original.replace(code, code.replace(old, new)))
+        reject(report["contract"], error, obligation, mutant)
+
+    at = edge["pc"] - caller["address"]
+    opcode = bytes.fromhex(caller["bytes"])[at:at+5]
+    assert opcode[0] == 0xe8
+    mutate("mem_zero", opcode, bytes.fromhex("e800000000"), "S503", "call_target")
+    mutate("mem_zero", bytes.fromhex("488b5df8"), bytes.fromhex("488b5df0"),
+           "S402", "abi_callee_saved")
+    mutate("mem_zero", bytes.fromhex("4883ec20"), bytes.fromhex("4883ec28"),
+           "S503", "abi_alignment")
+    mutate("mem_eq", bytes.fromhex("0f840f000000"), bytes.fromhex("0f850f000000"),
+           "S402", "early_return")
+    print("PASS  Seal linked call summaries, object frames, loop cuts and allocator paths")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
+    exercise_functions(work)
     exercise_pairs(work)
     exercise_words(work)
     exercise_reads(work)
