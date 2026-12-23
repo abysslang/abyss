@@ -244,6 +244,28 @@ reduce :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim, parts u32) Certi
     }
     results.push(.{ root: 0, proof: k.REFL(r.no) })
     results.push(.{ root: 1, proof: k.REFL(r.yes) })
+    if g.index != null() {
+        d.order.len = 0
+        d.vars.len = 0
+        words := 3 + g.cells / 8
+        singles: [32]bool
+        for j in words {
+            base := 2 + j as u32 * 64
+            single := used[base] != 0
+            for b in 63 { if used[base + 1 + b as u32] != 0 { single = false } }
+            singles[j] = single
+            if single { d.order.push(base) }
+        }
+        for i in 64 {
+            for j in words {
+                wire := 2 + j as u32 * 64 + 63 - i as u32
+                if not singles[j] and used[wire] != 0 { d.order.push(wire) }
+            }
+        }
+        for wire in d.order {
+            d.vars.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
+        }
+    }
     levels: [c.first_gate]u32
     for i in c.first_gate { levels[i] = c.unknown }
     for i, wire in count(), d.order { levels[wire] = i as u32 }

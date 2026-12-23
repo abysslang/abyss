@@ -5,8 +5,8 @@ mem :: @import("./memory")
 Memory :: mem.Memory
 allocate :: @import("./syntax").allocate
 State :: struct {
-    regs      [12]Word
-    base      [12]&mem.Address
+    regs      [16]Word
+    base      [16]&mem.Address
     flags     c.Flags
     has_flags bool
 
@@ -14,7 +14,7 @@ State :: struct {
         s: State
         s.has_flags = false
         s.flags = .{ carry: 0, zero: 0, sign: 0, overflow: 0, less: 0 }
-        for i in 12 {
+        for i in 16 {
             s.regs[i] = c.input(0, 0)
             s.base[i] = null()
         }
@@ -35,6 +35,21 @@ State :: struct {
     alu :: fn(self &Self, g &c.Circuit, dest, op u8, b Word, width u32) bool {
         a := self.regs[dest]
         self.has_flags = false
+        ptr := self.base[dest]
+        if ptr != null() and ptr.id != 0 and op == 7 and width == 64 {
+            zero := c.constant(0)
+            if ptr.id < 18 or not as_slice(&zero).equals(as_slice(&ptr.offset)) { ret false }
+            if not as_slice(&b).equals(as_slice(&zero)) { ret false }
+            self.flags = .{
+                zero: ptr.nil
+                carry: c.unknown
+                sign: c.unknown
+                less: c.unknown
+                overflow: c.unknown
+            }
+            self.has_flags = true
+            ret true
+        }
         if op == 1 or op == 4 or op == 6 {
             self.write(dest, g.logic(op, a, b, width), width)
             ret true
@@ -57,7 +72,8 @@ Decoder :: struct {
     code        Str
     g           &c.Circuit
     fault, fuel u64
-    owner       [192]u8
+    owner       &u32
+    wide        bool
     abi         c.Abi
     mem         Memory
     loaded      bool
@@ -69,26 +85,27 @@ Decoder :: struct {
         d.code = code
         d.g = g
         d.fault = 0
-        d.fuel = 96
+        d.fuel = 256 + code.len * 16
+        d.wide = false
+        d.owner = g.gates.alloc.alloc(code.len * 4) as &u32
         d.abi = .byte
         d.mem = Memory.new(g)
         d.loaded = false
         d.offset = c.constant(0)
         d.access = 0
-        for i in 192 { d.owner[i] = 0 }
+        for i in code.len { d.owner[i] = 0 }
         d
     }
     mark :: fn(self &Self, pc, n u64) bool {
-        if pc > self.code.len or self.code.len > 192 or n > self.code.len - pc { ret false }
+        if pc > self.code.len or n > self.code.len - pc { ret false }
         for i in range(pc, pc + n) {
-            if self.owner[i] != 0 and self.owner[i] != (pc + 1) as u8 { ret false }
-            self.owner[i] = (pc + 1) as u8
+            if self.owner[i] != 0 and self.owner[i] != (pc + 1) as u32 { ret false }
+            self.owner[i] = (pc + 1) as u32
         }
         true
     }
     decode :: fn(self &Self, abi c.Abi) Maybe(Word) {
         self.abi = abi
-        if self.code.len > 128 { ret .none() }
         s := State.empty()
         if abi == .read or abi == .buffer {
             self.pointer(&s, 7, .destination, c.constant(0))
@@ -98,7 +115,7 @@ Decoder :: struct {
             s.regs[7] = c.input(2, self.g.width)
             if abi == .pair { s.regs[6] = c.input(66, self.g.width) }
         }
-        out := self.path(0, s)
+        out := self.path(0, s, 0)
         if out.is_none() { ret out }
         for i in self.code.len {
             if self.owner[i] == 0 { self.fault = i, ret .none() }
@@ -139,7 +156,8 @@ Decoder :: struct {
         if cc >> 1 == 5 or target < pc + size { ret .none() }
         .some(.{ take: target, skip: pc + size, test: cc as u32 })
     }
-    path :: fn(self &Self, pc u64, s State) Maybe(Word) {
+    path :: fn(self &Self, pc u64, s State, depth u32) Maybe(Word) {
+        if depth > 64 { ret .none() }
         g := self.g
         while pc < self.code.len and self.fuel > 0 {
             self.fuel -= 1
@@ -167,10 +185,10 @@ Decoder :: struct {
                 cond := j.value.test
                 parent := self.mem.guard
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, cond, 0) }
-                yes := self.path(j.value.take, s)
+                yes := self.path(j.value.take, s, depth + 1)
                 if yes.is_none() { ret .none() }
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, g.inv(cond), 0) }
-                no := self.path(j.value.skip, s)
+                no := self.path(j.value.skip, s, depth + 1)
                 self.mem.guard = parent
                 if no.is_none() { ret .none() }
                 ret .some(g.choose(cond, yes.unwrap(), no.unwrap(), g.width))
@@ -184,7 +202,7 @@ Decoder :: struct {
     }
     pointer :: fn(self &Self, s &State, dest u8, region mem.Region, offset Word) {
         s.write(dest, c.input(0, 0), 64)
-        s.base[dest] = allocate(self.g.gates.alloc, mem.Address.{ region, offset })
+        s.base[dest] = allocate(self.g.gates.alloc, mem.Address.{ region, offset, id: 0, nil: 0 })
     }
     plus :: fn(self &Self, a, b Word) Word {
         zero := c.constant(0)
@@ -250,6 +268,7 @@ Decoder :: struct {
         } else { ret 0 }
         n + bytes
     }
+    register :: fn(self &Self, r u8) bool { self.wide or allowed(r) }
     step :: fn(self &Self, tail Str, s &State) u64 {
         p := tail.ptr
         g := self.g
@@ -268,18 +287,19 @@ Decoder :: struct {
         n := i + 2
         if not ext and (op & 0xf8) == 0xb0 {
             r := (op & 7) | ((rex & 1) << 3)
-            if not allowed(r) or (rex == 0 and r >= 4) { ret 0 }
+            if not self.register(r) or (rex == 0 and r >= 4) { ret 0 }
             s.write(r, c.constant(m as u64), 8)
             ret n
         }
         if not ext and (op & 0xf8) == 0xb8 {
             r := (op & 7) | ((rex & 1) << 3)
             bytes := width as u64 / 8
-            if not allowed(r) or tail.len < i + 1 + bytes { ret 0 }
+            if not self.register(r) or tail.len < i + 1 + bytes { ret 0 }
             s.write(r, c.constant(word(p + i + 1, bytes)), width)
             ret i + 1 + bytes
         }
-        if self.abi != .buffer and not ext and op == 0x8d and m == 4 and (rex & 7) == 0 and
+        if not self.wide and self.abi != .buffer and not ext and op == 0x8d and m == 4 and
+            (rex & 7) == 0 and
             n < tail.len {
             if p[n] == 0x37 {
                 ignored: c.Flags
@@ -295,10 +315,11 @@ Decoder :: struct {
         group := (m >> 3) & 7
         reg := group | ((rex & 4) << 1)
         if (m & 0xc0) != 0xc0 {
+            if self.wide { ret 0 }
             ret self.memory_operand(s, tail, n, rex, m, reg, op, ext, width)
         }
         rm := (m & 7) | ((rex & 1) << 3)
-        if not allowed(rm) { ret 0 }
+        if not self.register(rm) { ret 0 }
         a := s.regs[rm]
         if ext and ((op & 0xf0) == 0x90 or (op & 0xf0) == 0x40) {
             if not s.has_flags or ((op >> 1) & 7) == 5 { ret 0 }
@@ -310,20 +331,22 @@ Decoder :: struct {
                 b[0] = cond
                 s.write(rm, b, 8)
             } else {
-                if not allowed(reg) { ret 0 }
+                if not self.register(reg) { ret 0 }
                 s.write(reg, g.choose(cond, a, s.regs[reg], width), width)
             }
         } else if ext and ((op & 0xf6) == 0xb6) {
             from := if (op & 1) == 0 { 8 as u32 } else 16
-            if not allowed(reg) or width <= from or (from == 8 and rex == 0 and rm >= 4) { ret 0 }
+            if not self.register(reg) or width <= from or (from == 8 and rex == 0 and rm >= 4) {
+                ret 0
+            }
             s.write(reg, c.extend(a, from, (op & 8) != 0), width)
         } else if ext { ret 0 } else if op == 0x89 or op == 0x8b {
-            if not allowed(reg) { ret 0 }
+            if not self.register(reg) { ret 0 }
             if op == 0x89 { s.move(rm, reg, width) } else { s.move(reg, rm, width) }
-        } else if op == 0x63 and width == 64 and allowed(reg) {
+        } else if op == 0x63 and width == 64 and self.register(reg) {
             s.write(reg, c.extend(a, 32, true), 64)
         } else if op == 0x85 and rm == reg {
-            s.alu(g, rm, 7, c.constant(0), width)
+            if not s.alu(g, rm, 7, c.constant(0), width) { ret 0 }
         } else if op == 0xff and group < 2 {
             s.alu(g, rm, if group == 0 0 else 5, c.constant(1), width)
             s.has_flags = false
@@ -347,7 +370,7 @@ Decoder :: struct {
             } else if not s.alu(g, rm, group, v, width) { ret 0 }
             n += bytes
         } else {
-            if not allowed(reg) or (op & 0xc4) != 0 { ret 0 }
+            if not self.register(reg) or (op & 0xc4) != 0 { ret 0 }
             if (op & 1) == 0 {
                 if rex == 0 and (rm >= 4 or reg >= 4) { ret 0 }
                 width = 8

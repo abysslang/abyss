@@ -14,7 +14,8 @@ span :: fn(file Str, start, size u64) Str {
     file.sub(start, size)
 }
 
-function :: fn(file, name Str, local bool) Maybe(Function) {
+function :: fn(file, name Str, local bool) Maybe(Function) { lookup(file, name, local, 0) }
+lookup :: fn(file, name Str, local bool, target u64) Maybe(Function) {
     h := file.ptr
     if file.len < 64 or word(h, 4) != 0x464c457f or word(h + 4, 3) != 0x010102 or
         word(h + 16, 4) != 0x003e0002 or
@@ -48,6 +49,7 @@ function :: fn(file, name Str, local bool) Maybe(Function) {
         at := word(sym, 4)
         if at >= strings.len or name.len >= strings.len - at or strings.ptr[at + name.len] != 0 or
             not strings.sub(at, name.len).eq(name) { cont }
+        if target != 0 and word(sym + 8, 8) != target { cont }
         idx := word(sym + 6, 2)
         if size != 0 or (sym[4] != 0x12 and (not local or sym[4] != 2)) or idx == 0 or
             idx >= sections { ret .none() }
@@ -55,8 +57,7 @@ function :: fn(file, name Str, local bool) Maybe(Function) {
         base := word(text + 16, 8)
         address = word(sym + 8, 8)
         size = word(sym + 16, 8)
-        if address < base or size == 0 or size > (if local 192 else 128) or
-            address + size < address or
+        if address < base or size == 0 or size > 65536 or address + size < address or
             word(text + 4, 4) != 1 or
             (word(text + 8, 8) & 7) != 6 { ret .none() }
         bytes := span(file, word(text + 24, 8), word(text + 32, 8))
@@ -82,4 +83,48 @@ function :: fn(file, name Str, local bool) Maybe(Function) {
     }
     if not found { ret .none() }
     .some(.{ address, code: file.sub(offset, size) })
+}
+
+section_bytes :: fn(file Str, s &u8) Str { span(file, word(s + 24, 8), word(s + 32, 8)) }
+import_at :: fn(file Str, pc u64) Str {
+    h := file.ptr
+    n := word(h + 60, 2)
+    sh := span(file, word(h + 40, 8), 64 * n)
+    ph := span(file, word(h + 32, 8), 56 * word(h + 56, 2))
+    slot: u64 = 0
+    for i in (ph.len / 56) {
+        p := ph.ptr + i * 56
+        if word(p, 4) != 1 or word(p + 4, 4) != 5 { cont }
+        bytes := span(file, word(p + 8, 8), word(p + 32, 8))
+        stub := span(bytes, pc - word(p + 16, 8), 6)
+        if stub.len == 0 or word(stub.ptr, 2) != 0x25ff { cont }
+        if slot != 0 { ret "" }
+        slot = pc + 6 + (word(stub.ptr + 2, 4) as i32 as i64 as u64)
+    }
+    if slot == 0 { ret "" }
+    found := Str.empty()
+    for i in (sh.len / 64) {
+        s := sh.ptr + i * 64
+        if word(s + 4, 4) != 4 or word(s + 56, 8) != 24 { cont }
+        rel := section_bytes(file, s)
+        for j in (rel.len / 24) {
+            r := rel.ptr + j * 24
+            if word(r, 8) != slot { cont }
+            link := word(s + 40, 4)
+            if link >= n or word(r + 8, 4) != 7 or found.len != 0 or word(r + 16, 8) != 0 { ret "" }
+            dyn := sh.ptr + link * 64
+            link = word(dyn + 40, 4)
+            if link >= n or word(dyn + 4, 4) != 11 or word(dyn + 56, 8) != 24 { ret "" }
+            sym := span(section_bytes(file, dyn), word(r + 12, 4) * 24, 24)
+            if sym.len == 0 or word(sym.ptr + 6, 2) != 0 { ret "" }
+            strings := section_bytes(file, sh.ptr + link * 64)
+            at := word(sym.ptr, 4)
+            for name in .[ "malloc", "free" ] {
+                if at + name.len < strings.len and strings.ptr[at + name.len] == 0 and
+                    strings.sub(at, name.len).eq(name) { found = name }
+            }
+            if found.len == 0 { ret "" }
+        }
+    }
+    found
 }

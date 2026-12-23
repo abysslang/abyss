@@ -9,7 +9,9 @@ Word :: [64]u32
 unknown :: 0xffffffff as u32
 probe :: 130 as u32
 first_cell :: 194 as u32
-max_cells :: 16 as u32
+byte_limit :: 16 as u32
+max_cells :: 232 as u32
+Index :: AMap((u32, u32, u32), u32)
 first_gate :: first_cell + max_cells * 8
 limit :: 8192
 Claim :: struct {
@@ -56,15 +58,35 @@ Flags :: struct {
 Circuit :: struct {
     gates        AList(Gate)
     width, cells u32
+    index        &Index
 
     mux :: fn(self &Self, test, yes, no u32) u32 {
         if test == unknown or yes == unknown or no == unknown or self.gates.len > limit * 2 {
             ret unknown
         }
+        if self.index != null() {
+            if test == 0 { ret no }
+            if test == 1 or yes == no { ret yes }
+            if yes == 1 and no == 0 { ret test }
+            if yes == 0 and no == 1 and test >= first_gate {
+                gate := self.gates.get((test - first_gate) as u64)
+                if gate.yes == 0 and gate.no == 1 { ret gate.test }
+            }
+            if test == yes and no == 1 { ret 1 }
+            if test == no and yes == 0 { ret 0 }
+            key := .(test, yes, no)
+            prior := self.index.get(key)
+            if prior != null() { ret *prior }
+            self.index.insert(key, first_gate + self.gates.len as u32)
+        }
         self.gates.push(.{ test, yes, no })
         first_gate - 1 + self.gates.len as u32
     }
     equal :: fn(self &Self, a, b Word) u32 {
+        if self.index != null() and as_slice(&a).equals(as_slice(&b)) {
+            for wire in a { if wire == unknown { ret unknown } }
+            ret 1
+        }
         same: u32 = 1
         for i in 64 { same = self.mux(self.xor_bit(a[i], b[i]), 0, same) }
         same
