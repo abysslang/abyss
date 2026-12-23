@@ -1,0 +1,260 @@
+m :: @import("./model")
+cond :: @import("./conditions")
+ct :: @import("./contract")
+x :: @import("./x86")
+elf :: @import("./elf")
+c :: @import("./circuit")
+syn :: @import("./syntax")
+abi :: @import("./machine")
+cutpoint :: @import("./cutpoint")
+calls :: @import("./calls")
+Context :: m.Context
+Frame :: m.Frame
+alloc :: syn.allocate
+
+Code :: struct {
+    base u64
+    d    x.Decoder
+    name Str
+}
+Task :: struct {
+    code   &Code
+    frame  Frame
+    parent &Task
+}
+Edge :: struct {
+    pc, target u64
+    name, kind Str
+}
+Graph :: struct {
+    t            &Context
+    file         Str
+    proven       Slice(&ct.Spec)
+    inline_code  AList(&Code)
+    work         AList(&Task)
+    loops        AList(&m.Loop)
+    edges        AList(Edge)
+    libc         bool
+    steps, exits u64
+    init :: fn(t &Context, file Str, proven Slice(&ct.Spec)) Self {
+        .{
+            t
+            file
+            proven
+            inline_code: .new(t.a)
+            work: .new(t.a)
+            loops: .new(t.a)
+            edges: .new(t.a)
+            libc: false
+            steps: 0
+            exits: 0
+        }
+    }
+    code :: fn(self &Self, body elf.Function) &Code {
+        d := x.Decoder.new(body.code, self.t.g)
+        d.wide = true
+        alloc(self.t.a, Code.{ base: body.address, d, name: "" })
+    }
+    queue :: fn(self &Self, code &Code, f Frame, parent &Task) {
+        if self.work.len > 1024 {
+            self.t.fail("cfg_budget", "Split the function or add a call contract.")
+            ret
+        }
+        self.work.push(alloc(self.t.a, Task.{ code, frame: f, parent }))
+    }
+    call :: fn(self &Self, job &Task, target u64) {
+        t := self.t
+        f := &job.frame
+        if f.active != null() {
+            t.fail("invariant", "Calls inside induction steps need a frame invariant.")
+            ret
+        }
+        if (abi.sp(t, f) & 15) != 8 {
+            t.fail("abi_alignment", "Align rsp to 16 bytes before call.")
+            ret
+        }
+        for s in self.proven {
+            if s.body.address == target {
+                calls.summarize(t, f, s)
+                self.record(.{ pc: t.pc, target, name: s.name, kind: "summary" })
+                self.queue(job.code, *f, job.parent)
+                ret
+            }
+        }
+        if job.parent == null() {
+            for e in t.spec.setup {
+                if not e.op.eq("inline") { cont }
+                name := e.arg(0).op
+                exists := false
+                for body in self.inline_code { if body.base == target { exists = true } }
+                if exists { break }
+                selected := elf.lookup(self.file, name, true, target)
+                if selected.is_some() and target != 0 and target != t.spec.body.address {
+                    code := self.code(selected.unwrap())
+                    code.name = name
+                    self.inline_code.push(code)
+                    break
+                }
+            }
+        }
+        for body in self.inline_code {
+            if body.base != target { cont }
+            if job.parent != null() {
+                t.fail("call_target", "Use a proved summary for deeper calls.")
+                ret
+            }
+            inner := abi.start(t)
+            for r in ct.args {
+                arg := m.read(&f.cpu, r)
+                if arg.ptr == null() or arg.ptr.id >= 18 { arg.put(&inner.cpu, r) }
+            }
+            inner.path = f.path
+            inner.mem = f.mem
+            inner.effects = f.effects
+            inner.released = f.released
+            self.record(.{ pc: t.pc, target, name: body.name, kind: "inline" })
+            self.queue(body, inner, job)
+            ret
+        }
+        if self.libc {
+            name := elf.import_at(self.file, target)
+            if name.len != 0 {
+                calls.runtime(t, f, name)
+                self.record(.{ pc: t.pc, target, name, kind: "runtime" })
+                self.queue(job.code, *f, job.parent)
+                ret
+            }
+        }
+        t.fail(
+            "call_target"
+            "Prove the exact linked target earlier in this manifest or explicitly inline it."
+        )
+    }
+    finish :: fn(self &Self, job &Task) {
+        f := &job.frame
+        t := self.t
+        if job.parent == null() {
+            cutpoint.finish(t, f)
+            calls.finish(t, f)
+            self.exits += 1
+        } else {
+            abi.saved(t, f)
+            caller := job.parent.frame
+            abi.clobber(&caller)
+            result := m.read(&f.cpu, 0)
+            if result.ptr != null() and result.ptr.id < 18 {
+                t.fail("escape", "Keep callee stack pointers local.")
+                ret
+            }
+            result.put(&caller.cpu, 0)
+            caller.mem = f.mem
+            caller.effects = f.effects
+            caller.released = f.released
+            caller.path = f.path
+            self.queue(job.parent.code, caller, job.parent.parent)
+        }
+    }
+    walk :: fn(self &Self, job &Task) {
+        t := self.t
+        d := &job.code.d
+        f := &job.frame
+        while not t.e.failed() and f.path != 0 {
+            self.steps += 1
+            pc := f.pc
+            t.pc = job.code.base + pc
+            if self.steps > 65536 {
+                t.fail("cfg_budget", "Add a cut at each loop header or split the manifest.")
+                ret
+            }
+            if pc >= d.code.len {
+                t.fail("cfg_target", "Keep jumps within the selected function.")
+                ret
+            }
+            if job.parent == null() {
+                for cut in t.spec.cuts {
+                    if cut.pc != pc { cont }
+                    if f.active != null() and f.active.cut == cut { cutpoint.back(t, f), ret }
+                    cutpoint.enter(t, f, cut)
+                    if t.e.failed() { ret }
+                    self.loops.push(f.active)
+                }
+            }
+            tail := d.code.sub(pc, d.code.len - pc)
+            op := tail.ptr[0]
+            if op == 0xc3 {
+                if not d.mark(pc, 1) { break }
+                self.finish(job)
+                ret
+            }
+            if op == 0xe8 or op == 0xe9 or op == 0xeb or op >> 4 == 7 or
+                (op == 15 and tail.len > 1 and tail.ptr[1] >> 4 == 8) {
+                size := if op == 15 { 6 as u64 } else if op == 0xe8 or op == 0xe9 5 else 2
+                if not d.mark(pc, size) { break }
+                delta := if size == 2 tail.ptr[1] as i8 as i64 else elf.word(
+                    tail.ptr + size - 4
+                    4
+                ) as i32 as i64
+                f.pc += size
+                target := f.pc + delta as u64
+                if op == 0xe8 { self.call(job, job.code.base + target), ret }
+                if target >= d.code.len {
+                    t.fail("cfg_target", "Branch target outside the selected function.")
+                    ret
+                }
+                if op != 0xeb and op != 0xe9 {
+                    cc := (if op == 15 tail.ptr[1] else op) & 15
+                    if not f.cpu.has_flags or cc >> 1 == 5 { break }
+                    test := t.g.condition(cc, f.cpu.flags)
+                    if test == c.unknown { break }
+                    skip := *f
+                    skip.path = t.g.mux(f.path, t.g.inv(test), 0)
+                    if skip.path != 0 { self.queue(job.code, skip, job.parent) }
+                    f.path = t.g.mux(f.path, test, 0)
+                }
+                f.pc = target
+                cont
+            }
+            n := abi.step(t, d, f, tail)
+            if n == 0 or not d.mark(pc, n) { break }
+            f.pc += n
+        }
+        if f.path != 0 {
+            t.fail(
+                "decode"
+                "Check instruction boundaries, initialized flags, stack and pointer operands."
+            )
+        }
+    }
+    record :: fn(self &Self, edge Edge) {
+        for prev in self.edges { if prev.pc == edge.pc { ret } }
+        self.edges.push(edge)
+    }
+    run :: fn(self &Self) {
+        t := self.t
+        f := abi.start(t)
+        cond.setup(t, &f)
+        if t.e.failed() { ret }
+        for e in t.spec.setup {
+            if e.op.eq("runtime") {
+                if not e.arg(0).op.eq("libc") or e.arg(0).xs.len != 0 {
+                    t.fail("contract", "Use runtime(libc) for explicit allocation assumptions.")
+                    ret
+                }
+                self.libc = true
+            }
+        }
+        self.queue(self.code(t.spec.body), f, null())
+        while not t.e.failed() and self.work.len != 0 {
+            job := self.work.get(self.work.len - 1)
+            self.work.len -= 1
+            self.walk(job)
+        }
+        if self.loops.len != t.spec.cuts.len {
+            t.fail("invariant", "Place each invariant at a reachable instruction boundary.")
+        }
+        for loop in self.loops {
+            if not loop.back { t.fail("invariant", "No back edge reaches this header.") }
+        }
+        if self.exits == 0 and t.guard != 0 { t.fail("cfg_exit", "No modeled return was reached.") }
+    }
+}

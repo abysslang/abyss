@@ -1,0 +1,197 @@
+m :: @import("./model")
+c :: @import("./circuit")
+ct :: @import("./contract")
+syn :: @import("./syntax")
+cond :: @import("./conditions")
+Context :: m.Context
+Frame :: m.Frame
+zero :: m.zero
+
+predicate :: fn(t &Context, f &Frame) u32 {
+    loop := f.active
+    if not cond.effect(loop.cut.fact) { ret cond.truth(t, cond.eval(t, f, loop.cut.fact, false)) }
+    if loop.fact.op.eq("cleared") { ret 1 }
+    t.g.inv(t.g.less(loop.fact.n, f.cpu.regs[loop.cut.counter]))
+}
+match_byte :: fn(t &Context, f &Frame) u32 {
+    l := f.active
+    i := l.cursor.bits
+    a := cond.pointer(t, l.fact.left)
+    b := cond.pointer(t, l.fact.right)
+    left := t.load(f, m.address(t.a, a.id, 0, i).ptr, 1, true)
+    right := t.load(f, m.address(t.a, b.id, 0, i).ptr, 1, true)
+    t.eq(left, right)
+}
+enter :: fn(t &Context, f &Frame, cut &ct.Cut) {
+    if f.active != null() {
+        if f.active.fact.op.eq("equal") { t.fail("invariant", "Check equality at return."), ret }
+        finish(t, f)
+    }
+    if cut.used { t.fail("invariant", "Each cut needs a single entry state."), ret }
+    cut.used = true
+    counter := cut.counter
+    for b in t.bindings {
+        if b.name.eq(ct.names[counter]) {
+            t.fail("invariant", "Give the counter and parameters distinct names.")
+            ret
+        }
+    }
+    v := m.read(&f.cpu, counter)
+    info := m.Fact.{ op: "", left: m.scalar(zero()), right: m.scalar(zero()), n: zero() }
+    l := syn.allocate(
+        t.a
+        m.Loop.{
+            cut
+            head: f.cpu
+            before: f.mem
+            stack: f.stack
+            fact: info
+            cursor: v
+            rank: zero()
+            next: null()
+            back: false
+        }
+    )
+    f.active = l
+    if cond.effect(cut.fact) {
+        l.fact = cond.fact(t, f, cut.fact)
+        p := cond.pointer(t, l.fact.left)
+        if not m.same(p.offset, zero()) or f.mem != null() {
+            t.fail("invariant", "Begin a range proof on intact input objects.")
+            ret
+        }
+        if l.fact.op.eq("cleared") {
+            if t.chain != p.id as u64 or not cut.rank.op.eq("tail") or cut.rank.xs.len != 0 or
+                v.ptr != p {
+                t.fail("variant", "Start on the declared list head and use variant tail.")
+                ret
+            }
+            if t.spec.pre.len != 0 {
+                t.fail("invariant", "A chain step must hold for an arbitrary remaining suffix.")
+                ret
+            }
+            for r in 16 {
+                if r as u8 != counter and cut.live[r] and f.cpu.base[r] != null() and
+                    f.cpu.base[r].id >= 18 {
+                    t.fail("invariant", "Keep only the cursor live across a chain step.")
+                    ret
+                }
+            }
+            l.next = t.chain_next
+            l.cursor = m.address(t.a, p.id, t.input("suffix_empty", 1)[0], zero())
+            l.cursor.put(&f.cpu, counter)
+            if m.literal(l.fact.right.bits).is_none() or not m.known(l.fact.n) {
+                t.fail("invariant", "Use a fixed non-link field and scalar value.")
+                ret
+            }
+            off := m.literal(l.fact.right.bits).unwrap()
+            if off - t.link_offset < 8 or t.link_offset - off < 8 {
+                t.fail("frame", "Preserve the list link.")
+                ret
+            }
+        } else {
+            t.check(f.path, "invariant_init", t.eq(v, m.scalar(zero())))
+            t.access(f, p, l.fact.n, false)
+            if l.fact.op.eq("equal") {
+                q := cond.pointer(t, l.fact.right)
+                t.access(f, q, l.fact.n, false)
+                if not m.same(q.offset, zero()) {
+                    t.fail("invariant", "Use region bases for equality.")
+                    ret
+                }
+            } else if not m.known(l.fact.right.bits) {
+                t.fail("invariant", "Use a scalar fill value.")
+                ret
+            }
+        }
+    } else { t.check(f.path, "invariant_init", predicate(t, f)) }
+    if l.next == null() {
+        i := c.input(66, 64)
+        if t.spec.cuts.len > 1 { i = t.input("index", 64) } else {
+            t.inputs.push(.{ name: "index", bits: i })
+        }
+        l.cursor = m.scalar(i)
+        l.cursor.put(&f.cpu, counter)
+        l.rank = cond.eval(t, f, cut.rank, false).bits
+    }
+    for i in 16 {
+        if not cut.live[i] and i as u8 != counter { f.cpu.write(i as u8, c.input(0, 0), 64) }
+    }
+    f.cpu.has_flags = false
+    f.path = t.g.mux(f.path, predicate(t, f), 0)
+    l.head = f.cpu
+}
+back :: fn(t &Context, f &Frame) {
+    l := f.active
+    l.back = true
+    if f.stack != l.stack {
+        t.fail("invariant", "Preserve the stack slots across the back edge.")
+        ret
+    }
+    g := t.g
+    path := f.path
+    for i in 16 {
+        r := i as u8
+        if not l.cut.live[i] or r == l.cut.counter { cont }
+        a := m.read(&l.head, r)
+        b := m.read(&f.cpu, r)
+        if a.ptr == b.ptr and m.same(a.bits, b.bits) { cont }
+        t.check(path, "invariant_live", t.eq(a, b))
+    }
+    t.check(path, "invariant_step", predicate(t, f))
+    next := m.read(&f.cpu, l.cut.counter)
+    if l.next != null() {
+        t.check(path, "variant", g.inv(l.cursor.ptr.nil))
+        if next.ptr != l.next { t.check(path, "variant", 0) }
+    } else {
+        rank := cond.eval(t, f, l.cut.rank, false).bits
+        t.check(path, "variant", g.less(rank, l.rank))
+        if l.fact.op.len != 0 {
+            t.check(path, "invariant_step", g.less(l.cursor.bits, l.fact.n))
+            t.check(
+                path
+                "invariant_step"
+                g.equal(next.bits, t.add(l.cursor.bits, c.constant(1), false))
+            )
+        }
+    }
+    if l.fact.op.eq("equal") { t.check(path, "invariant_step", match_byte(t, f)) }
+    if l.fact.op.eq("fill") or l.fact.op.eq("cleared") {
+        w := f.mem
+        list := l.next != null()
+        if w == l.before or w.prev != l.before or w.id != l.fact.left.ptr.id or
+            w.size != (if list 8 else 1) {
+            t.check(path, "frame", 0)
+            ret
+        }
+        off := if list l.fact.right.bits else l.cursor.bits
+        required := if list l.fact.n else c.extend(l.fact.right.bits, 8, false)
+        t.check(path, "invariant_store", g.equal(w.off, off))
+        t.check(
+            path
+            "invariant_store"
+            g.equal(c.extend(w.value.bits, w.size * 8, false), required)
+        )
+    } else if f.mem != l.before { t.check(path, "frame", 0) }
+}
+finish :: fn(t &Context, f &Frame) {
+    l := f.active
+    if l == null() { ret }
+    if f.mem != l.before { t.check(f.path, "frame", 0) }
+    if l.fact.op.len != 0 {
+        if l.next != null() { t.check(f.path, "loop_exit", l.cursor.ptr.nil) } else {
+            end := t.g.equal(l.cursor.bits, l.fact.n)
+            if l.fact.op.eq("equal") {
+                if t.spec.output == 0 or t.spec.output == 65 {
+                    t.fail("ensures", "Return a scalar Boolean.")
+                    ret
+                }
+                result := cond.slice(m.read(&f.cpu, 0), t.spec.output)
+                t.check(f.path, "loop_exit", t.eq(result, m.bit(end)))
+                t.check(f.path, "early_return", t.g.mux(end, 1, t.g.inv(match_byte(t, f))))
+            } else { t.check(f.path, "loop_exit", end) }
+        }
+        f.effects = syn.allocate(t.a, m.Effect.{ fact: l.fact, prev: f.effects })
+    }
+    f.active = null()
+}

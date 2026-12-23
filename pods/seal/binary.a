@@ -1,3 +1,4 @@
+manifest :: @import("./manifest")
 pair :: @import("./pair")
 bdd :: @import("./bdd")
 buf :: @import("./buffer")
@@ -16,6 +17,7 @@ fmt :: @import("std/fmt").fmt
 
 Image :: struct {
     symbol Str
+    manifest &manifest.Report
     buffer &buf.Report
     step &loops.Step
     address u64
@@ -27,6 +29,7 @@ Image :: struct {
     empty :: fn() Self {
         .{
             symbol: ""
+            manifest: null()
             buffer: null()
             step: null()
             address: 0
@@ -50,6 +53,25 @@ Image :: struct {
 prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     s.p = syn.Parser.new(s.a, s.e, contract)
     p := &s.p
+    if p.tok.eq("fn") {
+        rep := manifest.Report.new(s.a)
+        image.manifest = rep
+        ready := manifest.verify(s, file, rep)
+        if rep.members.len != 0 {
+            m := rep.members.get(rep.members.len - 1)
+            image.symbol = m.name
+            image.address = m.address
+            image.bytes = m.bytes
+            end := contract.len
+            while end > 0 and contract.ptr[end - 1] <= 32 { end -= 1 }
+            image.contract = contract.sub(0, end)
+            image.width = 64
+            image.gates = rep.gates
+            image.nodes = rep.nodes
+            image.steps = rep.steps
+        }
+        ret ready
+    }
     abi := match p.take() {
         "byte" { c.Abi.byte }
         "pair" { c.Abi.pair }
@@ -61,7 +83,7 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 contract
                 "S001"
                 "Expected a binary contract"
-                "Begin with byte, pair, read, buffer or loop."
+                "Begin with fn, byte, pair, read, buffer or loop."
             )
             ret false
         }
@@ -346,18 +368,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         s.goals.push(.{ name: "result", target: s.g.k.mk_eq(machine, target), proved: false })
     }
     s.g.aliases = labels.as_slice()
-    bytes := AString.new(s.a)
-    hex := "0123456789abcdef"
-    for i in f.code.len {
-        v := f.code.ptr[i]
-        bytes.push_char(hex.ptr[v >> 4])
-        bytes.push_char(hex.ptr[v & 15])
-    }
     image.symbol = name
     end := contract.len
     while end != 0 and contract.ptr[end - 1] <= 32 { end -= 1 }
     image.contract = contract.sub(0, end)
     image.address = f.address
-    image.bytes = bytes.as_str()
+    image.bytes = manifest.hex(s.a, f.code)
     true
 }

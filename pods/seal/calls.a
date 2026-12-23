@@ -1,0 +1,205 @@
+m :: @import("./model")
+cond :: @import("./conditions")
+c :: @import("./circuit")
+x :: @import("./x86")
+ct :: @import("./contract")
+syn :: @import("./syntax")
+abi :: @import("./machine")
+Context :: m.Context
+Frame :: m.Frame
+zero :: m.zero
+
+pure :: fn(e &ct.Expr) bool {
+    if e.op.eq("result") { ret false }
+    for arg in e.xs { if not pure(arg) { ret false } }
+    true
+}
+summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
+    if f.effects != null() {
+        for arg in s.formals {
+            if arg.bits == 65 {
+                t.fail("call_pre", "Use an intact input region for a memory summary.")
+                ret
+            }
+        }
+    }
+    t.prior = f.mem
+    original := t.bindings
+    t.bindings = .new(t.a)
+    for i, arg in count(), s.formals {
+        v := cond.slice(m.read(&f.cpu, ct.args[i]), arg.bits)
+        if arg.bits == 65 {
+            p := cond.pointer(t, v)
+            t.check(f.path, "call_pre", t.g.inv(p.nil))
+            t.access(f, p, zero(), false)
+            slot := t.initial
+            while slot != null() {
+                if slot.id == p.id and slot.value.ptr != null() {
+                    t.fail("call_pre", "Use flat regions with value summaries.")
+                    ret
+                }
+                slot = slot.prev
+            }
+            if not m.same(p.offset, zero()) {
+                t.fail("call_pre", "Pass the base of each region.")
+                ret
+            }
+            for prev in t.bindings {
+                if prev.v.ptr != null() and prev.v.ptr.id == p.id {
+                    t.fail("call_pre", "Supply separated objects.")
+                    ret
+                }
+            }
+        } else if not m.known(v.bits) {
+            t.fail("call_pre", "Initialize the requested argument width.")
+            ret
+        }
+        t.bind(arg.name, v)
+    }
+    writable := false
+    for e in s.setup {
+        if e.op.eq("region") {
+            p := cond.pointer(t, cond.eval(t, f, e.arg(0), true))
+            n := cond.eval(t, f, e.arg(1), true).bits
+            t.check(f.path, "call_pre", t.fits(p.offset, n, t.region(p.id).length))
+        } else if e.op.eq("modifies") { writable = true } else if e.op.eq("let") {
+            t.bind(e.arg(0).op, cond.eval(t, f, e.arg(1), true))
+        } else if not e.op.eq("disjoint") {
+            t.fail(
+                "call_pre"
+                "Inline functions that require nested objects or runtime allocation."
+            )
+            ret
+        }
+    }
+    for e in s.pre { t.check(f.path, "call_pre", cond.truth(t, cond.eval(t, f, e, true))) }
+    e := s.post.get(0)
+    if s.post.len == 1 and not writable and e.op.eq("eq") and e.xs.len == 2 and
+        e.arg(0).op.eq("result") and
+        pure(e.arg(1)) and
+        s.output != 0 {
+        result := cond.slice(cond.eval(t, f, e.arg(1), true), s.output)
+        abi.clobber(f)
+        result.put(&f.cpu, 0)
+        if s.output < 64 { for i in range(s.output as u64, 64) { f.cpu.regs[0][i] = c.unknown } }
+    } else if s.post.len == 1 and e.op.eq("fill") and e.xs.len == 3 and s.output == 0 and pure(e) {
+        fact := cond.fact(t, f, e)
+        p := cond.pointer(t, fact.left)
+        t.access(f, p, fact.n, true)
+        f.effects = syn.allocate(t.a, m.Effect.{ fact, prev: f.effects })
+        abi.clobber(f)
+    } else {
+        if s.output == 65 {
+            t.fail("call_summary", "Use an exact return expression for pointer summaries.")
+            ret
+        }
+        for item in s.setup {
+            if not item.op.eq("modifies") { cont }
+            p := cond.pointer(t, cond.eval(t, f, item.arg(0), true))
+            off := cond.eval(t, f, item.arg(1), true).bits
+            size := m.literal(cond.eval(t, f, item.arg(2), true).bits)
+            if size.is_none() or size.unwrap() == 0 or size.unwrap() > 8 {
+                t.fail(
+                    "call_summary"
+                    "Use fixed frame slices of one to eight bytes or a fill summary."
+                )
+                ret
+            }
+            n := size.unwrap() as u32
+            at := m.address(t.a, p.id, p.nil, off)
+            abi.write(t, f, at.ptr, n, m.scalar(t.input("modified", n * 8)))
+        }
+        abi.clobber(f)
+        if s.output != 0 {
+            v := t.input("returned", s.output)
+            for i in s.output { f.cpu.regs[0][i] = v[i] }
+        }
+        parent := t.spec
+        t.spec = s
+        for post in s.post {
+            if cond.effect(post) {
+                t.fail("call_summary", "Use a single fill summary for a variable range.")
+                ret
+            }
+            assumption := postcondition(t, f, post)
+            f.path = t.g.mux(f.path, assumption, 0)
+        }
+        t.spec = parent
+    }
+    t.prior = null()
+    t.bindings = original
+}
+runtime :: fn(t &Context, f &Frame, name Str) {
+    arg := m.read(&f.cpu, 7)
+    abi.clobber(f)
+    if name.eq("malloc") {
+        if not m.known(arg.bits) { t.fail("call_pre", "Pass an initialized allocation size."), ret }
+        p := t.object(arg.bits, t.input("allocation_failed", 1)[0], true)
+        p.put(&f.cpu, 0)
+    } else if name.eq("free") {
+        p := cond.pointer(t, arg)
+        if not t.region(p.id).fresh or not m.same(p.offset, zero()) {
+            t.fail("lifetime", "Free a fresh allocation base.")
+            ret
+        }
+        t.access(f, p, zero(), false)
+        f.released = t.slot(f.released, p.id, zero(), 0, arg)
+    } else { t.fail("call_target", "Only explicit malloc and free PLT imports are modeled.") }
+}
+finish :: fn(t &Context, f &Frame) {
+    abi.saved(t, f)
+    if t.spec.output != 0 {
+        v := cond.slice(m.read(&f.cpu, 0), t.spec.output)
+        if t.spec.output == 65 {
+            if v.ptr == null() {
+                if not m.same(v.bits, zero()) {
+                    t.fail("abi_return", "Return a tracked pointer or null.")
+                }
+            } else { t.access(f, v.ptr, zero(), false) }
+        } else if not m.known(v.bits) {
+            t.fail("abi_return", "Initialize all declared return bits.")
+        }
+    }
+    if f.effects != null() and f.effects.fact.op.eq("fill") and
+        (f.effects.prev != null() or f.mem != null()) {
+        t.fail("frame", "Keep summarized fills separate from other effects.")
+        ret
+    }
+    for e in t.spec.post {
+        if cond.effect(e) {
+            expected := cond.fact(t, f, e)
+            hit: u32 = 0
+            item := f.effects
+            while item != null() {
+                actual := item.fact
+                if actual.op.eq(e.op) and actual.left.ptr != null() and
+                    expected.left.ptr != null() and
+                    actual.left.ptr.id == expected.left.ptr.id {
+                    a := t.eq(actual.left, expected.left)
+                    b := if e.op.eq("fill") t.eq(
+                        cond.slice(actual.right, 8)
+                        cond.slice(expected.right, 8)
+                    ) else t.eq(actual.right, expected.right)
+                    hit = t.g.mux(a, t.g.mux(b, t.g.equal(actual.n, expected.n), hit), hit)
+                }
+                item = item.prev
+            }
+            t.check(f.path, "ensures", hit)
+        } else {
+            t.check(f.path, "ensures", postcondition(t, f, e))
+        }
+    }
+}
+
+postcondition :: fn(t &Context, f &Frame, e &ct.Expr) u32 {
+    if cond.store(e) {
+        p := cond.pointer(t, cond.eval(t, f, e.arg(0), true))
+        off := cond.eval(t, f, e.arg(1), true).bits
+        at := m.address(t.a, p.id, p.nil, t.add(p.offset, off, false)).ptr
+        size := cond.size(e.op)
+        t.access(f, at, c.constant(size as u64), false)
+        value := cond.eval(t, f, e.arg(2), true)
+        ret t.eq(t.load(f, at, size, false), cond.slice(value, size * 8))
+    }
+    cond.truth(t, cond.eval(t, f, e, false))
+}

@@ -223,7 +223,52 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             field(&out, "contract", image.contract)
             field(&out, "bytes", image.bytes)
             format(&out, `,"address":{}`, .(image.address))
-            if image.width == 0 { out.push_str(`,"inputs":256`) } else {
+            if image.manifest != null() {
+                rep := image.manifest
+                format(
+                    &out
+                    `,"method":"vcgen","steps":{},"nodes":{},"gates":{}`
+                    .(rep.steps, rep.nodes, rep.gates)
+                )
+                out.push_str(`,"manifest":[`)
+                for i, item in count(), rep.members {
+                    if i != 0 { out.push_char(',') }
+                    out.push_str(`{"symbol":`)
+                    quote(&out, item.name)
+                    format(
+                        &out
+                        `,"address":{},"instructions":{},"checks":{},"loops":{}`
+                        .(item.address, item.steps, item.checks, item.loops)
+                    )
+                    field(&out, "bytes", item.bytes)
+                    out.push_char('}')
+                }
+                out.push_str(`],"calls":[`)
+                for i, edge in count(), rep.edges {
+                    if i != 0 { out.push_char(',') }
+                    out.push_str(`{"kind":`)
+                    quote(&out, edge.kind)
+                    field(&out, "target", edge.name)
+                    format(&out, `,"pc":{},"address":{}`, .(edge.pc, edge.target))
+                    out.push_char('}')
+                }
+                out.push_char(']')
+                if rep.kind.len != 0 {
+                    field(&out, "obligation", rep.kind)
+                    format(&out, `,"pc":{}`, .(rep.pc))
+                }
+                if rep.witness != null() {
+                    out.push_str(`,"counterexample":[`)
+                    for i, input in count(), rep.inputs {
+                        if i != 0 { out.push_char(',') }
+                        out.push_str(`{"name":`)
+                        quote(&out, input.name)
+                        format(&out, `,"value":"{}"`, .(bdd.value(rep.witness, input.bits, 64)))
+                        out.push_char('}')
+                    }
+                    out.push_char(']')
+                }
+            } else if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
                     if transfer "18446744073709551616" else if memory or
@@ -285,7 +330,22 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             )
         }
     }
-    if not json and image.width != 0 {
+    if not json and image.manifest != null() {
+        rep := image.manifest
+        format(
+            &out
+            "{} functions, {} call sites, {} symbolic steps, {} decision nodes\n"
+            .(rep.members.len, rep.edges.len, rep.steps, rep.nodes)
+        )
+        for edge in rep.edges {
+            format(&out, "  {} -> {} at {} ({})\n", .(edge.pc, edge.name, edge.target, edge.kind))
+        }
+        if rep.witness != null() {
+            for input in rep.inputs {
+                format(&out, "  {} = {}\n", .(input.name, bdd.value(rep.witness, input.bits, 64)))
+            }
+        }
+    } else if not json and image.width != 0 {
         format(
             &out
             "{} (2^{} {}, {} gates, {} symbolic steps, {} decision nodes)\n"

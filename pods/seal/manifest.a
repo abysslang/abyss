@@ -1,0 +1,214 @@
+proof :: @import("./proof")
+logic :: @import("./logic")
+ct :: @import("./contract")
+syn :: @import("./syntax")
+cfg :: @import("./cfg")
+m :: @import("./model")
+sh :: @import("./shannon")
+c :: @import("./circuit")
+bdd :: @import("./bdd")
+hol :: @import("./seal")
+induction :: @import("./induction")
+fmt :: @import("std/fmt").fmt
+
+Member :: struct {
+    name Str
+    address, steps, checks, loops u64
+    bytes Str
+}
+Report :: struct {
+    members             AList(Member)
+    edges               AList(cfg.Edge)
+    kind                Str
+    pc                  u64
+    gates, steps, nodes u32
+    inputs              AList(m.Input)
+    witness             &u8
+    new :: fn(a &Arena) &Self {
+        syn.allocate(
+            a
+            Self.{
+                members: .new(a)
+                edges: .new(a)
+                kind: ""
+                pc: 0
+                gates: 0
+                steps: 0
+                nodes: 0
+                inputs: .new(a)
+                witness: null()
+            }
+        )
+    }
+}
+hex :: fn(a &Arena, code Str) Str {
+    text := AString.new(a)
+    digits := "0123456789abcdef"
+    for i in code.len {
+        v := code.ptr[i]
+        text.push_char(digits.ptr[v >> 4])
+        text.push_char(digits.ptr[v & 15])
+    }
+    text.as_str()
+}
+join :: fn(r &sh.Rules, p, q hol.Thm) hol.Thm {
+    k := r.k
+    if not k.is_thm(p) or not k.is_thm(q) { ret .invalid }
+    sub := .[ .(k.concl(p), r.a), .(k.concl(q), r.b) ]
+    r.cut(q, r.cut(p, k.INST(as_slice(&sub), r.intro)))
+}
+
+verify :: fn(s &proof.Session, file Str, report &Report) bool {
+    p := &s.p
+    a := s.a
+    proven := AList(&ct.Spec).new(a)
+    r := sh.Rules.new(&s.g)
+    k := r.k
+    total := hol.Thm.invalid
+    target := hol.Term.invalid
+    while p.tok.len != 0 and not s.e.failed() {
+        spec := ct.Spec.parse(p, file)
+        if s.e.failed() { ret false }
+        for prev in proven {
+            if prev.body.address == spec.body.address {
+                ct.invalid(p, spec.name, "Give each function a single contract.")
+                ret false
+            }
+        }
+        index := c.Index.new(a)
+        g := c.Circuit.{ gates: .new(a), width: 64, cells: 8, index: &index }
+        t := m.Context.new(p, &g, spec)
+        graph := cfg.Graph.init(&t, file, proven.as_slice())
+        graph.run()
+        report.members.push(
+            .{
+                name: spec.name
+                address: spec.body.address
+                steps: graph.steps
+                checks: t.count
+                loops: graph.loops.len
+                bytes: hex(a, spec.body.code)
+            }
+        )
+        for edge in graph.edges { report.edges.push(edge) }
+        if s.e.failed() { report.pc = t.pc, report.kind = t.kind, ret false }
+        claim := c.Claim.{ guard: t.guard, lanes: 1, left: c.constant(1), right: c.constant(1) }
+        for check in t.checks { claim.left[0] = g.mux(check.wire, claim.left[0], 0) }
+        raw := r.raw(&g, claim)
+        if raw == .invalid or claim.left[0] == c.unknown {
+            s.e.fail(
+                spec.name
+                "S010"
+                "Incomplete verification circuit"
+                "Split the contract or reduce independent paths."
+            )
+            ret false
+        }
+        goal := r.goal(raw)
+        orders := AList(&induction.Order).new(a)
+        .(l, b) := k.dest_eq(raw)
+        for loop in graph.loops {
+            if loop.next != null() { cont }
+            start := loop.cursor.bits[0]
+            order := syn.allocate(a, induction.Order.at(&s.g, r, 64, k.type_of(l), start))
+            orders.push(order)
+            goal = k.mk_comb(k.mk_comb(r.both, goal), order.goal(l, b))
+        }
+        cert := bdd.reduce(a, r, &g, claim, 4)
+        report.gates += g.gates.len as u32
+        report.nodes += cert.nodes
+        report.steps += cert.steps
+        if cert.vacuous {
+            s.e.fail(
+                spec.name
+                "S505"
+                "Unsatisfiable precondition"
+                "Check requires and the input layout."
+            )
+            ret false
+        }
+        if not cert.complete {
+            s.e.fail(
+                spec.name
+                "S010"
+                "Incomplete BDD reduction"
+                "Simplify the contract or split the function."
+            )
+            ret false
+        }
+        w := cert.example
+        if w.found {
+            if w.values[t.guard] == 1 and w.actual == 0 and w.expected == 1 {
+                for check in t.checks {
+                    if w.values[check.wire] != 0 { cont }
+                    report.kind = check.kind
+                    report.pc = check.at
+                    report.inputs = t.inputs
+                    report.witness = w.values
+                    s.e.fail(
+                        spec.name
+                        "S402"
+                        fmt(
+                            a
+                            "{} failed in {} at PC {}"
+                            .(check.kind, spec.name, check.at)
+                        ).as_str()
+                        "Replay the reported inputs in this path and check the failing obligation."
+                    )
+                    ret false
+                }
+            }
+            s.e.fail(spec.name, "S504", "Witness mismatch", "Reject this certificate.")
+            ret false
+        }
+        th := cert.theorem
+        if k.concl(cert.equation) != raw {
+            s.e.fail(
+                spec.name
+                "S504"
+                "BDD evidence does not match the generated conditions"
+                "Reject this certificate."
+            )
+            ret false
+        }
+        for order in orders {
+            step := order.prove(order.induction(), cert.equation)
+            th = join(&r, th, step)
+        }
+        if not k.is_thm(th) or k.concl(th) != goal or k.hyp(th).len != 0 {
+            s.e.fail(spec.name, "S504", "Invalid function certificate", "Reject the manifest.")
+            ret false
+        }
+        if total == .invalid { total = th, target = goal } else {
+            total = join(&r, total, th)
+            target = k.mk_comb(k.mk_comb(r.both, target), goal)
+        }
+        if not k.is_thm(total) or k.concl(total) != target or k.hyp(total).len != 0 {
+            s.e.fail(
+                spec.name
+                "S504"
+                "Invalid manifest conjunction"
+                "Reject the combined proof."
+            )
+            ret false
+        }
+        proven.push(spec)
+    }
+    if s.e.failed() or total == .invalid { ret false }
+    labels := AList((logic.Term, Str)).new(a)
+    labels.push(
+        .(
+            target
+            fmt(
+                a
+                "checked verification conditions for {} linked functions"
+                .(proven.len)
+            ).as_str()
+        )
+    )
+    s.g.aliases = labels.as_slice()
+    s.env = s.bind(s.env, "machine", logic.Conversion.{ theorem: total, applied: false })
+    s.env = s.bind(s.env, "bdd", "normalize")
+    s.goals.push(.{ name: "result", target, proved: false })
+    true
+}
