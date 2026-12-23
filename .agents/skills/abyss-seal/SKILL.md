@@ -6,7 +6,7 @@ description: >-
   verify and symbolic BDD verification of linked x86-64 functions against
   independent .spec.seal contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
-  bounds, guarded stores, prefix loop invariants and Seal tactic imports.
+  bounds, guarded stores, CFG cuts, SysV call summaries, object frames and Seal tactic imports.
 ---
 
 # Proving goals with Seal
@@ -20,7 +20,7 @@ description: >-
 
 ## Verify an executable
 
-1. Pin the checker, independent `.spec.seal` and final linked ELF. Use a Linux x86-64 non-PIE executable with a static symbol table. Require a global symbol except that `loop` also accepts a unique local function. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
+1. Pin the checker, independent `.spec.seal` and final linked ELF. Use a Linux x86-64 non-PIE executable with a static symbol table. Require a global symbol except that `loop` and `fn` also accept unique local functions. Check the ABI against the intended signature. A `byte` contract takes `DIL` and returns `AL`. For `pair` the low `w` bits of `RDI` and `RSI` enter and the low `w` bits of `RAX` return. ELF symbol names do not establish widths.
 2. Choose the [contract](../../../pods/seal/README.md#symbolic-word-contracts) independently. `byte flags = one zero x5 n4 x3 n2 x1 n0` lists bits 7 down to 0. `pair u64 sat64 = select(carry(x,y),full,add(x,y))` specifies 64-bit saturation. Widths are `u8` (default), `u16`, `u32` and `u64`. Decimal constants must fit. Use `carry` and `borrow` for unsigned boundaries, `overflow` and `sub_overflow` for signed ones, `lt` for unsigned comparisons and `slt` for signed comparisons. A predicate returns a full-width 0 or 1. Check upper bits when the implementation returns a boolean.
 3. For `pair`, `read`, `buffer` and `loop` write `prove result by bdd(machine)`. For `byte` use `prove result by normalize(machine)`. The latter remains compatible with `pair`. Run `./seal binary ELF SPEC PROOF --json` once per contract. The checker supplies the input and binds the goal. The `goals` command reads logical specifications only.
 4. For `S501` inspect the contract grammar and numeric range. For `S502` inspect the symbol, ELF type and executable mapping. For `S503` inspect the reported offset for unsupported operations and reads of undefined bits. `S010` means reduction is incomplete. Do not lower the width or weaken the contract to force a pass. For `S504` reject the result and retain all three files and the checker version.
@@ -30,6 +30,17 @@ description: >-
 The kernel checks the original circuit equality conditional on three [selector laws](../../../pods/seal/README.md#trust-boundary). It checks the BDD transformations using kernel theorems. Extraction, register semantics, translation of the independent contract and construction of the raw goal remain trusted. Restrict conclusions to the selected return bits and any explicit bounds obligation under the ABI. The caller, loader, compiler and complete program remain outside the result.
 
 Run `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_seal_binary.py) include a contract differing at only one of 2^128 input pairs, a truncated 64-bit instruction, altered branches, malformed files and wrong proofs.
+
+### Verify a manifest of linked functions
+
+Use [function manifests](../../../pods/seal/README.md#function-manifests) for stack frames, direct calls, multiple regions, wide operations and branched loops. Keep one `.spec.seal` file with callees first and the requested entry last. Supply `prove result by bdd(machine)`. Start from the [worked ELF examples](../../../pods/seal/examples/functions/).
+
+1. Inspect actual linked symbols and disassembly. Declare up to six `u8`, `u16`, `u32`, `u64` or `ptr` arguments in SysV order. Verify the low result width in RAX. The symbol table cannot supply the source signature.
+2. Declare separated `region(p,n)` objects and `modifies(p,start,length)` for every permitted write. Use `requires`, `ensures` and `old(load64(p,0))`. Check alignment, nonwrapping lengths, exclusivity, initialized data and stack premises independently. Keep the existing `loop` mode for overlapping `mem_move`.
+3. For each cut write `invariant OFFSET(counter,live...) predicate variant rank`. Obtain the decimal offset from the function entry. Keep every live scratch register. See `passes` for two numeric loops, `mem_eq` for mismatch returns, `mem_zero` for a fill summary and `advance_twice` for sequential memory calls. A chain requires a finite disjoint list. Use `variant tail` for that case.
+4. Require `method` equal to `vcgen`, a proved `result`, the intended manifest members and the correct absolute call addresses. A `summary` target has an earlier certificate. `inline(new)` expands a particular linked constructor. `runtime(libc)` is an explicit external assumption for allocator imports. Report these distinctions.
+5. On rejection inspect `obligation` and absolute `pc`. Preserve decimal strings in the `counterexample` array. `call_pre` needs a valid incoming state, `frame` checks write permissions, `bounds` checks the entire operand and `abi_callee_saved` checks restored registers. An arbitrary loop state may indicate a weak invariant. Keep the required behavior fixed.
+6. State the trust boundary. The kernel checks conditional circuit equations and numeric induction rules. The ELF, instruction and runtime models, CFG traversal, call composition, simplification, range and structural list arguments and VC generation remain trusted.
 
 ### Guard a property
 

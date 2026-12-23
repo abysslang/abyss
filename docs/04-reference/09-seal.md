@@ -312,11 +312,48 @@ loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
 
 `copy` adds a `read` bounds obligation. `move` checks both directions (variant `n - i` forward, `i` backward) and adds an `overlap` obligation proving that earlier stores do not overwrite unread source bytes. `returns dest` additionally requires returning `dest` in `RAX`. See [custom loop invariants and two-region transfers](../../pods/seal/README.md#custom-loop-invariants-and-two-region-transfers) for limits and diagnostics (`S506`).
 
+## Verify calls in one linked image
+
+Build the [function examples](../../pods/seal/examples/functions/) from the repository root on Linux x86-64.
+
+```sh
+./abyss b-seal
+d=pods/seal/examples/functions
+ABYSS_DEV="$PWD" ./tmp/abyssc-current b -O2 --emit-obj --hosted "$d/functions.a" tmp/functions.o
+bash scripts/link_object.sh tmp/functions.o -o tmp/functions
+./seal binary tmp/functions "$d/mem_zero.spec.seal" pods/seal/examples/words/proof.seal --json
+```
+
+The manifest declares the callee first. Its proof covers a symbolic 64-bit length and a byte value. The next function has to provide the same destination, a zero value and the requested count at the call site.
+
+```text
+fn mem_set(d:ptr, value:u8, n:u64)
+region(d,n) modifies(d,0,n)
+invariant 27(r11,r10,r8,r9) fill(d,value,n) variant sub(n,r11)
+ensures fill(d,value,n)
+
+fn mem_zero(d:ptr, n:u64)
+region(d,n) modifies(d,0,n)
+ensures fill(d,0,n)
+```
+
+Use `prove result by bdd(machine)`. Require a successful exit, `ok` true and one proved `result`. Inspect the entries in `manifest` and require a `summary` call to `mem_set` at its verified address. A relink may change offsets and register allocation. Derive the header and live registers again from the exact executable. The two calls in [advance_twice](../../pods/seal/examples/functions/advance_twice.spec.seal) demonstrate a precondition established by the previous call's memory postcondition.
+
+Try [transfer](../../pods/seal/examples/functions/transfer.spec.seal) for six arguments, separate regions, field widths and `old`. [mem_eq](../../pods/seal/examples/functions/mem_eq.spec.seal) proves an early false return at a mismatch. [passes](../../pods/seal/examples/functions/passes.spec.seal) has two sequential loop cuts. Use the [contract reference](../../pods/seal/README.md#function-manifests) for frame rules, supported instructions and budgets.
+
+[alloc](../../pods/seal/examples/functions/alloc.spec.seal) and [reset](../../pods/seal/examples/functions/reset.spec.seal) select the actual allocator methods in this executable. Allocation assumes a valid arena and aligned offset within capacity. The current chunk may be absent. The checker executes the linked chunk constructor via `inline(new)`. `runtime(libc)` explicitly assumes allocation failure or fresh aligned storage and valid deallocation behavior. Reset requires a finite acyclic list of disjoint nodes and follows the next pointer on each step.
+
+For a failure, locate the reported virtual `pc` in the image. `call_pre` points to the caller's state, `frame` to a write permission, `abi_callee_saved` to a lost register and `variant` to a step that can fail to decrease. Parse `counterexample` values as unsigned decimal strings. They describe a symbolic state, which may be an arbitrary loop iteration. Preserve the specification when diagnosing a failing executable.
+
+### Trust boundary for function proofs
+
+The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), CFG and call handling, instruction decoding and semantics, ABI, stack and object modeling, circuit simplifications, ELF mappings and runtime import resolution. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
+
 ## What verification establishes
 
 Seal evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read`, `buffer` or `loop` contract to the selected function in a linked ELF file.
+`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract to the selected function in a linked ELF file.
 
 See the [Seal reference](../../pods/seal/README.md#rules) for the full rule list, file limits and diagnostic fields.
 

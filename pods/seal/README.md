@@ -1,6 +1,6 @@
 # Seal
 
-Seal checks proofs in a small higher-order logic. The language can express typed lambda terms, equality, functions that construct proofs and named theorems. All derivations go through the [HOL Light kernel port](seal.a). The experimental [binary checker](#linked-byte-functions) checks word results, byte accesses, buffer transformations and scalar fill loops in linked x86-64 functions.
+Seal checks proofs in a small higher-order logic. The language can express typed lambda terms, equality, functions that construct proofs and named theorems. All derivations go through the [HOL Light kernel port](seal.a). The experimental [binary checker](#linked-byte-functions) checks word results, memory transformations and [composed function contracts](#function-manifests) on linked x86-64 code.
 
 Start with [Proving with Seal](../../docs/04-reference/09-seal.md) for a worked derivation. The [`$abyss-seal` skill](../../.agents/skills/abyss-seal/SKILL.md) gives agents a rule selection and repair workflow.
 
@@ -300,10 +300,64 @@ loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
 - Adding `returns dest` requires the function to return the original destination pointer in `RAX`.
 - Transfer loops use `input_bits: 64` and `loop.symbolic_bits: 216`. Two-direction `move` contracts allow up to `131072` BDD operations.
 
+### Function manifests
+
+A `.spec.seal` file beginning with `fn` declares functions in proof order. The last function is the entry being reported. The whole manifest has one goal. Keep the executable, manifest and checker fixed independently of the proof script.
+
+```sh
+./abyss b-seal
+mkdir -p tmp
+dir=pods/seal/examples/functions
+ABYSS_DEV="$PWD" ./tmp/abyssc-current b -O2 --hosted --emit-obj "$dir/functions.a" tmp/functions.o
+bash scripts/link_object.sh tmp/functions.o -o tmp/functions
+./seal binary tmp/functions "$dir/mem_zero.spec.seal" pods/seal/examples/words/proof.seal --json
+```
+
+```text
+fn mem_set(d:ptr, value:u8, n:u64)
+region(d,n) modifies(d,0,n)
+invariant 27(r11,r10,r8,r9) fill(d,value,n) variant sub(n,r11)
+ensures fill(d,value,n)
+
+fn mem_zero(d:ptr, n:u64)
+region(d,n) modifies(d,0,n)
+ensures fill(d,0,n)
+```
+
+The [manifest checker](manifest.a) looks up each local or global function and validates its kernel certificate before making a summary available. At a direct `E8` call the [graph walker](cfg.a) resolves the signed displacement in the linked image. [Call handling](calls.a) checks alignment, actual arguments, separated regions, lengths, preconditions and frame permissions. It invalidates caller-saved registers and flags. Exact scalar results can be substituted directly. For a relation, the checker creates independent return and modified values, then constrains them with the proved postconditions. `old` refers to memory on entry to that call. See [two dependent calls](examples/functions/advance_twice.spec.seal). Fixed call frames use slices of one to eight bytes. A single whole-range `fill` can be forwarded without expanding the range. That summary seals the range until return. Use a single fill effect per function.
+
+#### Writing a contract
+
+| Form | Meaning |
+| --- | --- |
+| `fn name(a:u8,b:u16,c:u32,d:u64,p:ptr) -> u64` | Up to six SysV integer arguments in RDI, RSI, RDX, RCX, R8, R9. The low declared bits of RAX hold the result. Omit the arrow for a procedure. |
+| `region(p,n)`, `disjoint(p,q)` | A valid non-null contiguous object of `n` bytes. Distinct names for input pointer objects require pairwise separation, even without the explicit check. Distinct physical addresses are a caller premise. |
+| `modifies(p,start,length)` | Permit writes in this half-open byte range. Every executed store must fit in an allowed range and in the object. Private stack and fresh storage are separate. |
+| `let(name,e)`, `requires e`, `ensures e` | Name an entry expression, restrict inputs or require a postcondition. Repeated conditions conjoin. Truth means the word 1. Unsatisfiable preconditions fail. |
+| `load8(p,i)` through `load64(p,i)`, `old(e)` | Little-endian observations at byte offsets, with widths 8, 16, 32 or 64. Use `old` for the entry state. |
+| `ensures store32(p,i,e)` | Require the selected final bytes to equal the low 32 bits of the entry expression. Other widths follow the same rule. Use `modifies` to restrict all writes. |
+| `add sub and or xor max eq lt le not select implies` | Function syntax, unsigned 64-bit arithmetic, bitwise operations, comparisons and conditionals. For example `eq(result,add(x,1))`. Mask explicitly for narrow wraparound. |
+| `link(a,i,h,n)`, `backing(h,i,b,j)` | A nullable pointer field to an `n`-byte object and a backing pointer with capacity read from byte offset `j`. Absent objects have ghost entry fields. Every executed dereference requires a live object. |
+| `field(a,i)`, `base(p)`, `offset(p)`, `null(p)`, `fresh(p)`, `fits(p,n)`, `aligned(p)` | Inspect a pointer field, object identity, byte displacement, nullness, allocation provenance, remaining capacity or eight-byte alignment. Pointer alignment assumes aligned bases. |
+
+The [machine model](machine.a) tracks all sixteen integer registers, stack-relative frame addresses, saved values, spills, pushes, pops, frame adjustments and `leave`. A return must restore RSP, RBX, RBP and R12–R15. The caller provides enough valid private stack, a protected return address and entry RSP congruent to 8 modulo 16. The checker excludes stack arguments, red-zone accesses, escaping frame pointers, indirect calls, recursion, SIMD and unsupported instruction forms. Partial pointer reads fail. The [memory model](model.a) shares symbolic input bytes for overlapping scalar reads and overlays writes along the current path. [Transfer](examples/functions/transfer.spec.seal) exercises six arguments and three objects.
+
+#### Loop cuts and allocation
+
+Use `invariant OFFSET(counter,live...) predicate variant rank` for each single-entry cut. Read the decimal byte offset from the linked function, then select live registers. Frame and callee-saved registers are retained automatically. Other scratch registers and flags become unknown. Entry must establish the predicate. At an arbitrary counter the graph may branch to a return, another cut or a back edge. A back edge must preserve the live state, re-establish the invariant and decrease the unsigned rank. [Two sequential loops](examples/functions/passes.spec.seal) use separate counters. The current model excludes nested cuts, calls inside a step and changes to live stack slots.
+
+The [range rules](cutpoint.a) check a zero-based prefix and an exact one-byte step for `fill`. For `equal(x,y,n)` a step requires equal input bytes, an early false result requires a mismatch at the cursor and true requires exhaustion. For `chain(a,0,h,32,0)` assume a finite acyclic list of separated 32-byte nodes rooted at offset zero, linked through offset zero. `cleared(h,16,0) variant tail` checks a single zero write to each node's offset field, preservation of links and advancement to the next suffix. The finite-list induction argument is part of the trusted translation.
+
+[Allocator verification](examples/functions/alloc.spec.seal) checks the real local `alloc` symbol. It assumes an aligned current offset within capacity, and valid aligned backing storage when present. It checks the size guard, in-place success, null failure preserving the current pointer and offset, and the fresh chunk's link, capacity, offset and return range. `inline(new)` follows the resolved call into the actual chunk constructor, including its private frame. This permits one level of body expansion. `runtime(libc)` explicitly enables modeled `malloc` and `free` through recognized PLT jump slots. Allocation can fail or provide fresh, aligned, disjoint uninitialized storage of the requested length. Deallocation consumes a fresh base. The loader, runtime implementation, absence of leaks and behavior of other allocator methods are outside this result. [Reset](examples/functions/reset.spec.seal) checks the chain separately.
+
+Expect `method` equal to `vcgen`, the ordered `manifest` with addresses, bytes, instruction visits and check counts, and `calls` labeled `summary`, `inline` or `runtime`. Counts include checks simplified during generation. A symbolic failure provides the absolute `pc`, `obligation` and a `counterexample` array of names and lossless decimal strings. Auxiliary values can denote arbitrary loop states, memory words, allocation outcomes or call results. Structural errors can lack a witness. Inspect the failed member first.
+
+Budgets per function include 65,536 visited instructions, a 1 MiB local frame, 32 symbolic word slots including reserved slots, 16,384 circuit gates and 262,144 selector operations. These are resource limits. Exhaustion leaves the claim unproved.
+
 ### How binary verification works
 
-1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a unique 1–128 byte function in the static symbol table. The symbol must be global except that `loop` also accepts a unique local function. The executable section and a single read-only executable load segment must map its address to the same file offset.
-2. The [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `INC`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, calls and cycles outside the supported loop shape fail verification. Buffer paths can use direct jumps to shared blocks that precede the jump in the file. Only `read`, `buffer` and `loop` permit explicit memory operands. The limits are 96 instruction visits across all paths and 8,192 gates for the function and contract together.
+1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a function of 1–65,536 bytes in the static symbol table. The symbol must be unique and global except that `loop` and `fn` also accept unique local functions. An explicit inline target uses both name and call address. The executable section and a single read-only executable load segment must map its address to the same file offset.
+2. For the original contracts the [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `INC`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, calls and cycles outside the supported loop shape fail verification. Buffer paths can use direct jumps to shared blocks that precede the jump in the file. Only `read`, `buffer` and `loop` permit explicit memory operands. The legacy path decoder budgets 256 visits plus 16 per code byte and limits branch nesting to 64. Ordinary contracts have an 8,192 gate limit.
 3. For `pair` and `read`, the [contract](pair.a) builds its own circuit for arithmetic and comparison. For example, the decoder subtracts using complemented addition and the contract tracks borrow directly. Before running the solver, `Rules.statement` constructs the HOL goal from the raw circuit and the selected output lanes. Each lane uses its own universally free binary function so every bit can be projected independently.
 4. The [BDD conversion](bdd.a) reduces each reachable selector using the variable order `x(w−1), y(w−1), …, x0, y0`. It constructs proofs only for reachable wires, shares equal branches and caches each distinct selector application together with its theorem. The kernel reuses unchanged terms and hypotheses. Its growing tables release obsolete storage while handles retain their owner and index. It stops after 32,768 distinct operations for scalar and read contracts, 65,536 for buffer and single-loop contracts, or 131,072 for two-direction `move` contracts. Some circuits require exponentially many nodes. Reaching the limit leaves the result unproved.
 5. The [Shannon lemmas](shannon.a) justify splitting, merging and eliminating branches. The kernel chains the two conversions per output bit, combines the bit equalities, and checks the closed conclusion against the original goal. A matching pair of BDD handles alone cannot close a goal.
@@ -314,7 +368,9 @@ On disagreement Seal follows a differing branch to a witness and replays that in
 
 ### Trust boundary
 
-For `byte` and `pair` the claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair`, `read` and `buffer` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
+For `fn` the trusted computing base (TCB) includes ELF and PLT resolution, the ABI and new instruction semantics, object and stack modeling, the manifest algorithm, CFG traversal, call substitution, range and list rules, circuit simplification and verification condition generation (VCGen). The kernel checks the resulting conditional circuit equations, the finite induction rule for numeric cuts and their conjunction. The correspondence between machine execution and those conditions remains trusted. A condition reduced to a constant by VCGen depends entirely on that translation. No new kernel axiom or external solver is used. Record any `runtime(libc)` assumption alongside the result.
+
+For `byte` and `pair` the claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair`, `read`, `buffer`, `loop` and `fn` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
 
 ```text
 m T = (λa b. a)
