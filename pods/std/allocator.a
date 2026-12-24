@@ -46,25 +46,21 @@ is_stateless :: fn(A type) bool {
 }
 
 alloc_mem :: fn(A type, alloc &A, size u64) &u8 {
-    #(
-        if not @has_method(A, "alloc") {
-            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
-        } else {
-            "alloc.alloc(size)"
-        }
-    )
+    if @has_method(A, "alloc") {
+        alloc.alloc(size)
+    } else {
+        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    }
 }
 
 alloc_atomic_mem :: fn(A type, alloc &A, size u64) &u8 {
-    #(
-        if not @has_method(A, "alloc") {
-            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
-        } else if @has_method(A, "alloc_atomic") {
-            "alloc.alloc_atomic(size)"
-        } else {
-            "alloc.alloc(size)"
-        }
-    )
+    if not @has_method(A, "alloc") {
+        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if @has_method(A, "alloc_atomic") {
+        alloc.alloc_atomic(size)
+    } else {
+        alloc.alloc(size)
+    }
 }
 
 realloc_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
@@ -87,63 +83,51 @@ realloc_atomic_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_s
 }
 
 realloc_non_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    #(
-        if not @has_method(A, "alloc") {
-            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
-        } else if @has_method(A, "realloc") {
-            "alloc.realloc(old_ptr, old_size, new_size)"
-        } else {
-            "realloc_fallback(A, alloc, old_ptr, old_size, new_size)"
-        }
-    )
+    if not @has_method(A, "alloc") {
+        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if @has_method(A, "realloc") {
+        alloc.realloc(old_ptr, old_size, new_size)
+    } else {
+        realloc_fallback(A, alloc, old_ptr, old_size, new_size)
+    }
 }
 
 realloc_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    #(
-        if not @has_method(A, "alloc") {
-            `@compile_error("allocator type must implement alloc(self &Self, size u64) &u8")`
-        } else if @has_method(A, "realloc_atomic") {
-            "alloc.realloc_atomic(old_ptr, old_size, new_size)"
-        } else if @has_method(A, "alloc_atomic") {
-            "realloc_atomic_fallback(A, alloc, old_ptr, old_size, new_size)"
-        } else if @has_method(A, "realloc") {
-            "alloc.realloc(old_ptr, old_size, new_size)"
-        } else {
-            "realloc_fallback(A, alloc, old_ptr, old_size, new_size)"
-        }
-    )
+    if not @has_method(A, "alloc") {
+        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if @has_method(A, "realloc_atomic") {
+        alloc.realloc_atomic(old_ptr, old_size, new_size)
+    } else if @has_method(A, "alloc_atomic") {
+        realloc_atomic_fallback(A, alloc, old_ptr, old_size, new_size)
+    } else if @has_method(A, "realloc") {
+        alloc.realloc(old_ptr, old_size, new_size)
+    } else {
+        realloc_fallback(A, alloc, old_ptr, old_size, new_size)
+    }
 }
 
 free_mem :: fn(A type, alloc &A, ptr &u8) {
-    #(
-        if @has_method(A, "free") {
-            "if ptr != (0 as &u8) { alloc.free(ptr) }"
-        } else if @has_method(A, "retire") {
-            "if ptr != (0 as &u8) { alloc.retire(ptr) }"
-        } else {
-            "_alloc := alloc, _ptr := ptr"
-        }
-    )
+    if @has_method(A, "free") {
+        if ptr != (0 as &u8) { alloc.free(ptr) }
+    } else if @has_method(A, "retire") {
+        if ptr != (0 as &u8) { alloc.retire(ptr) }
+    }
 }
 
 alloc_typed :: fn(T type, A type, alloc &A, size u64) &u8 {
-    #(
-        if cmpt { info_is_atomic(@type_info(T)) } {
-            "alloc_atomic_mem(A, alloc, size)"
-        } else {
-            "alloc_mem(A, alloc, size)"
-        }
-    )
+    if cmpt { info_is_atomic(@type_info(T)) } {
+        alloc_atomic_mem(A, alloc, size)
+    } else {
+        alloc_mem(A, alloc, size)
+    }
 }
 
 realloc_typed :: fn(T type, A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    #(
-        if cmpt { info_is_atomic(@type_info(T)) } {
-            "realloc_atomic_mem(A, alloc, old_ptr, old_size, new_size)"
-        } else {
-            "realloc_non_atomic_mem(A, alloc, old_ptr, old_size, new_size)"
-        }
-    )
+    if cmpt { info_is_atomic(@type_info(T)) } {
+        realloc_atomic_mem(A, alloc, old_ptr, old_size, new_size)
+    } else {
+        realloc_non_atomic_mem(A, alloc, old_ptr, old_size, new_size)
+    }
 }
 
 HeapAlloc :: struct {

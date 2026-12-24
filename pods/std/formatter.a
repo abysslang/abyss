@@ -10,7 +10,7 @@ Formatter :: fn(S type, cmpt nested bool) type {
         char :: fn(self &Self, byte u8) { self.out.push_char(byte) }
 
         text :: fn(self &Self, text Str) {
-            #(if nested { "convert.write_quoted(self.out, text)" } else "self.out.push_str(text)")
+            if nested { convert.write_quoted(self.out, text) } else { self.out.push_str(text) }
         }
 
         write :: fn(self &Self, cmpt pattern Str, args T: type) {
@@ -50,11 +50,6 @@ write_sequence :: fn(out &S: type, items &T: type, len u64) {
     out.push_char(']')
 }
 
-map_value :: `
-    out.push_str(": ")
-    #convert.nested_code(@type_info(@typeof(*table.values)), "(*(table.values + i))", 1)
-`
-
 write_table :: fn(out &S: type, table &T: type, cmpt map bool) {
     out.push_char('{')
     first := true
@@ -64,7 +59,10 @@ write_table :: fn(out &S: type, table &T: type, cmpt map bool) {
             if not first { out.push_str(", ") }
             first = false
             #convert.nested_code(@type_info(@typeof(*table.keys)), "(*(table.keys + i))", 1)
-            #(if map { map_value } else "")
+            if map {
+                out.push_str(": ")
+                #convert.nested_code(@type_info(@typeof(*table.values)), "(*(table.values + i))", 1)
+            }
         }
         i = i + 1
     }
