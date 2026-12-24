@@ -5,8 +5,177 @@ malloc :: @import("std/allocator").malloc
 fmt :: @import("std/fmt").fmt
 
 hir :: @import("compiler/hir")
+decode_char_lit :: @import("compiler/lexer").decode_char_lit
 Nexus :: @import("compiler/nexus/nexus").Nexus
 type_defs :: @import("compiler/types")
+
+ConstInt :: struct {
+    ok       bool
+    overflow bool
+    negative bool
+    value    u64
+
+    none :: fn() Self {
+        .{ ok: false, overflow: false, negative: false, value: 0 }
+    }
+
+    over :: fn() Self {
+        .{ ok: false, overflow: true, negative: false, value: 0 }
+    }
+
+    of :: fn(negative bool, value u64) Self {
+        .{ ok: true, overflow: false, negative: negative and value != 0, value: value }
+    }
+}
+
+add_const_int :: fn(a, b ConstInt) ConstInt {
+    if a.negative == b.negative {
+        if a.value > (~(0 as u64)) - b.value { ret ConstInt.over() }
+        ret ConstInt.of(a.negative, a.value + b.value)
+    }
+    if a.value >= b.value {
+        ConstInt.of(a.negative, a.value - b.value)
+    } else {
+        ConstInt.of(b.negative, b.value - a.value)
+    }
+}
+
+eval_const_int :: fn(db &Nexus, expr, depth u32) ConstInt {
+    if depth == 0 or expr == hir.hir_none() { ret ConstInt.none() }
+    tbl := &db.hir
+    kind := tbl.kind(expr)
+    k := hir.hir_kind
+    if kind == k.lit_int { ret ConstInt.of(false, tbl.int_value(expr)) }
+    if kind == k.lit_char {
+        ret ConstInt.of(false, decode_char_lit(db.interner.get(tbl.lhs(expr))) as u64)
+    }
+    if kind == k.k_cmpt { ret eval_const_int(db, tbl.lhs(expr), depth - 1) }
+    if kind == k.splice {
+        gen := tbl.extra(expr)
+        if gen != hir.hir_none() { ret eval_const_int(db, gen, depth - 1) }
+        ret ConstInt.none()
+    }
+    if kind == k.block {
+        items := db.get_list(tbl.lhs(expr))
+        if items.len == 1 { ret eval_const_int(db, items.get(0), depth - 1) }
+        ret ConstInt.none()
+    }
+    if kind == k.ident {
+        sym := db.get_hir_symbol(expr)
+        if sym.is_none() { ret ConstInt.none() }
+        real_s := db.resolve_sym(sym)
+        if not db.is_sym_const(real_s) { ret ConstInt.none() }
+        node := db.get_sym_hir(real_s)
+        if node != hir.hir_none() and node != expr {
+            if tbl.kind(node) == k.binding {
+                rhs := tbl.extra(node)
+                if rhs != hir.hir_none() { ret eval_const_int(db, rhs, depth - 1) }
+            }
+            if db.has_const_val(node) {
+                val_ty := db.get_node_type(node)
+                if db.types.kind(val_ty) == type_defs.TyKind.untyped_int {
+                    ret ConstInt.of(false, db.get_const_val(node))
+                }
+            }
+        }
+        ret ConstInt.none()
+    }
+    if kind == k.unary_neg {
+        inner := eval_const_int(db, tbl.lhs(expr), depth - 1)
+        if not inner.ok { ret inner }
+        ret ConstInt.of(not inner.negative, inner.value)
+    }
+    if kind == k.binary_add or kind == k.binary_sub or kind == k.binary_mul or
+        kind == k.binary_div or
+        kind == k.binary_mod or
+        kind == k.binary_shl or
+        kind == k.binary_shr or
+        kind == k.binary_bit_and or
+        kind == k.binary_bit_or or
+        kind == k.binary_bit_xor {
+        lhs := eval_const_int(db, tbl.lhs(expr), depth - 1)
+        if not lhs.ok { ret lhs }
+        rhs := eval_const_int(db, tbl.rhs(expr), depth - 1)
+        if not rhs.ok { ret rhs }
+        if kind == k.binary_add { ret add_const_int(lhs, rhs) }
+        if kind == k.binary_sub { ret add_const_int(lhs, ConstInt.of(not rhs.negative, rhs.value)) }
+        if kind == k.binary_mul {
+            if lhs.value == 0 or rhs.value == 0 { ret ConstInt.of(false, 0) }
+            if lhs.value > (~(0 as u64)) / rhs.value { ret ConstInt.over() }
+            ret ConstInt.of(lhs.negative != rhs.negative, lhs.value * rhs.value)
+        }
+        if kind == k.binary_div {
+            if rhs.value == 0 { ret ConstInt.none() }
+            ret ConstInt.of(lhs.negative != rhs.negative, lhs.value / rhs.value)
+        }
+        if kind == k.binary_mod {
+            if rhs.value == 0 { ret ConstInt.none() }
+            ret ConstInt.of(lhs.negative, lhs.value % rhs.value)
+        }
+        if kind == k.binary_shl {
+            if rhs.negative { ret ConstInt.none() }
+            if lhs.value == 0 { ret ConstInt.of(false, 0) }
+            if rhs.value >= 64 { ret ConstInt.over() }
+            shifted := lhs.value << rhs.value
+            if (shifted >> rhs.value) != lhs.value { ret ConstInt.over() }
+            ret ConstInt.of(lhs.negative, shifted)
+        }
+        if kind == k.binary_shr {
+            if lhs.negative or rhs.negative { ret ConstInt.none() }
+            if rhs.value >= 64 { ret ConstInt.of(false, 0) }
+            ret ConstInt.of(false, lhs.value >> rhs.value)
+        }
+        if lhs.negative or rhs.negative { ret ConstInt.none() }
+        if kind == k.binary_bit_and { ret ConstInt.of(false, lhs.value & rhs.value) }
+        if kind == k.binary_bit_or { ret ConstInt.of(false, lhs.value | rhs.value) }
+        ret ConstInt.of(false, lhs.value ^ rhs.value)
+    }
+    ConstInt.none()
+}
+
+fits_const_int :: fn(val ConstInt, signed bool, bits u16) bool {
+    if not signed {
+        if val.negative { ret false }
+        if bits >= 64 { ret true }
+        ret (val.value >> (bits as u64)) == 0
+    }
+    if bits > 64 { ret true }
+    if bits == 64 {
+        if val.negative { ret val.value <= ((1 as u64) << 63) }
+        ret (val.value >> 63) == 0
+    }
+    limit := (1 as u64) << ((bits - 1) as u64)
+    if val.negative { val.value <= limit } else { val.value < limit }
+}
+
+at_int_max :: fn(val ConstInt, signed bool, bits u16) bool {
+    if val.negative { ret false }
+    if not signed {
+        if bits >= 64 { ret val.value == ~(0 as u64) }
+        ret val.value == (((1 as u64) << (bits as u64)) - 1)
+    }
+    if bits >= 64 { ret val.value == (((1 as u64) << 63) - 1) }
+    val.value == (((1 as u64) << ((bits - 1) as u64)) - 1)
+}
+
+check_int_range :: fn(db &Nexus, expr, expected u32) {
+    if db.type_failed or expected == type_defs.ty_id_none() { ret }
+    expected_kind := db.types.kind(expected)
+    if expected_kind != type_defs.TyKind.int and expected_kind != type_defs.TyKind.uint { ret }
+    val_ty := db.get_node_type(expr)
+    if db.types.kind(val_ty) != type_defs.TyKind.untyped_int { ret }
+    val := eval_const_int(db, expr, 32)
+    if val.overflow {
+        db.type_error(expr, "constant integer overflows target type")
+        ret
+    }
+    if not val.ok { ret }
+    signed := expected_kind == type_defs.TyKind.int
+    bits := db.types.payload(expected) as u16
+    if not fits_const_int(val, signed, bits) {
+        db.type_error(expr, "constant integer is out of range for target type")
+    }
+}
 
 context_base :: fn(tbl &hir.HirTable, node u32) u32 {
     k := hir.hir_kind
@@ -321,6 +490,8 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         unify_ptr.set_slot_type(&db.types, slot, root, expected)
         ret
     }
+    check_int_range(db, expr, expected)
+    if db.type_failed { ret }
     db.bind_type(slot, expected)
 }
 

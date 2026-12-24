@@ -357,16 +357,27 @@ synth_enum :: fn(eng &Engine, id u32) {
         backing_ty = synth_type_node(eng, backing_node)
         if backing_ty == type_defs.ty_id_none() {
             db.type_error(backing_node, "enum backing type is invalid")
+            ret
         }
     } else {
         backing_ty = types_ptr.alloc_uint(32)
     }
+    backing_kind := types_ptr.kind(backing_ty)
+    if backing_kind != type_defs.TyKind.int and backing_kind != type_defs.TyKind.uint {
+        db.type_error(
+            if backing_node != hir.hir_none() { backing_node } else { id }
+            "enum backing type must be an integer"
+        )
+        ret
+    }
+    signed := backing_kind == type_defs.TyKind.int
+    bits := types_ptr.payload(backing_ty) as u16
 
     names := db.get_list(names_list_id)
     vals := db.get_list(vals_list_id)
 
     variants := Vec(u32).new()
-    curr_val: u64 = 0
+    curr := common.ConstInt.of(false, 0)
 
     i: u64 = 0
     while i < names.len {
@@ -375,13 +386,61 @@ synth_enum :: fn(eng &Engine, id u32) {
         val_node := vals.ptr[i]
 
         if val_node != hir.hir_none() {
-            if tbl.kind(val_node) == hir.hir_kind.lit_int {
-                curr_val = tbl.int_value(val_node)
+            tyck.synth_node(eng, val_node)
+            if db.type_failed {
+                variants.destroy()
+                ret
             }
+            val_ty := db.get_node_type(val_node)
+            val_kind := types_ptr.kind(val_ty)
+            is_int := val_kind == type_defs.TyKind.int or val_kind == type_defs.TyKind.uint or
+                val_kind == type_defs.TyKind.untyped_int
+            if not db.is_const(val_node) or not is_int {
+                db.type_error(val_node, "enum discriminant must be a compile-time integer constant")
+                variants.destroy()
+                ret
+            }
+            parsed := common.eval_const_int(db, val_node, 32)
+            if parsed.overflow {
+                db.type_error(val_node, "enum discriminant overflows backing type")
+                variants.destroy()
+                ret
+            }
+            if parsed.ok {
+                if not common.fits_const_int(parsed, signed, bits) {
+                    db.type_error(val_node, "enum discriminant is out of range for backing type")
+                    variants.destroy()
+                    ret
+                }
+                curr = parsed
+            } else {
+                raw := eval_const(db, val_node)
+                if db.type_failed {
+                    variants.destroy()
+                    ret
+                }
+                val_signed := val_kind == type_defs.TyKind.int
+                val_neg := val_signed and (raw as i64) < 0
+                val_mag := if val_neg { (0 as u64) - raw } else { raw }
+                fallback := common.ConstInt.of(val_neg, val_mag)
+                if not common.fits_const_int(fallback, signed, bits) {
+                    db.type_error(val_node, "enum discriminant is out of range for backing type")
+                    variants.destroy()
+                    ret
+                }
+                curr = fallback
+            }
+        } else if i > 0 {
+            if common.at_int_max(curr, signed, bits) {
+                db.type_error(name_node, "enum discriminant overflows backing type")
+                variants.destroy()
+                ret
+            }
+            curr = common.add_const_int(curr, common.ConstInt.of(false, 1))
         }
+        curr_bits := if curr.negative { (0 as u64) - curr.value } else { curr.value }
         variants.push(name_id)
-        variants.push(types_ptr.alloc_const_arg(curr_val))
-        curr_val = curr_val + 1
+        variants.push(types_ptr.alloc_const_arg(curr_bits))
         i = i + 1
     }
 

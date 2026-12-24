@@ -233,6 +233,14 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, com
                 (op == hir.hir_kind.binary_shl) or
                 (op == hir.hir_kind.binary_shr)
             if (not integer_only) or (lhs_int and rhs_int) {
+                if op != hir.hir_kind.binary_shl and op != hir.hir_kind.binary_shr {
+                    if lhs_k == type_defs.TyKind.untyped_int {
+                        type_common.check_int_range(db, lhs, rhs_ty)
+                    } else if rhs_k == type_defs.TyKind.untyped_int {
+                        type_common.check_int_range(db, rhs, lhs_ty)
+                    }
+                    if db.type_failed { ret }
+                }
                 db.union(lhs_slot, rhs_slot)
                 db.union(slot, lhs_slot)
                 if not compound and db.is_const(lhs) and db.is_const(rhs) {
@@ -338,6 +346,14 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
         db.type_error(id, "invalid comparison operands")
         ret
     }
+    lhs_ty := db.get_node_type(lhs)
+    rhs_ty := db.get_node_type(rhs)
+    if db.types.kind(lhs_ty) == type_defs.TyKind.untyped_int {
+        type_common.check_int_range(db, lhs, rhs_ty)
+    } else if db.types.kind(rhs_ty) == type_defs.TyKind.untyped_int {
+        type_common.check_int_range(db, rhs, lhs_ty)
+    }
+    if db.type_failed { ret }
     db.union(left, right)
     k := type_defs.TyKind
     kind := db.types.kind(db.get_node_type(lhs))
