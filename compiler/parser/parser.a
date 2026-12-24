@@ -99,7 +99,7 @@ parse_operand :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bool
         if operator == Token.dot {
             if parser.previous_span().end != parser.span().start { break }
             if not literals {
-                next := parser.peek_at(1)
+                next := parser.peek_next()
                 if next == Token.o_brace or next == Token.o_paren or next == Token.o_bracket {
                     break
                 }
@@ -138,21 +138,17 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bo
         .kw_cont { stmt.parse_cont(parser) }
         .kw_ret { stmt.parse_return(parser) }
         .kw_match { stmt.parse_match(parser) }
-        .kw_struct {
-            if parser.peek_at(1) == Token.o_paren {
-                decl.parse_nominal_tuple(parser, captures)
-            } else {
-                decl.parse_struct(parser)
-            }
-        }
+        .kw_struct { decl.parse_struct_or_tuple(parser, captures) }
         .kw_enum { decl.parse_enum(parser) }
         .kw_fn { decl.parse_fn(parser) }
         .kw_extern { decl.parse_extern(parser) }
         .amp {
-            if parser.peek_at(1) == Token.kw_fn {
-                decl.parse_callable_type(parser, captures)
+            start := parser.span()
+            parser.bump()
+            if parser.peek() == Token.kw_fn {
+                decl.parse_callable_signature(parser, start, captures)
             } else {
-                expressions.parse_unary(parser, kind, captures, literals)
+                expressions.parse_unary_body(parser, kind, start, captures, literals)
             }
         }
         .at { expressions.parse_builtin(parser, captures) }

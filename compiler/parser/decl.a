@@ -2,7 +2,9 @@ SymbolId :: @import("compiler/nexus/id").SymbolId
 parse_integer :: @import("std/io/parse").parse_integer
 
 hir :: @import("compiler/hir")
-span_merge :: @import("compiler/nexus/nexus").span_merge
+nexus :: @import("compiler/nexus/nexus")
+Span :: nexus.Span
+span_merge :: nexus.span_merge
 id_none :: @import("compiler/nexus/id").id_none
 Parser :: @import("compiler/parser/core").Parser
 parser :: @import("./parser")
@@ -141,9 +143,18 @@ push_arg :: fn(p &Parser, name, ty u32) u32 {
     parse_common.set_span(p, arg, span)
 }
 
-reject_ellipsis :: fn(p &Parser) {
-    if p.peek() == Token.dot and p.peek_at(1) == Token.dot {
-        p.error("variadic parameters are not supported; use tuples for type-safe formatting")
+reject_ellipsis :: fn(p &Parser, fallback Str) {
+    if p.peek() == Token.dot {
+        start := p.span()
+        p.bump()
+        if p.peek() == Token.dot {
+            p.error_at(
+                "variadic parameters are not supported; use tuples for type-safe formatting"
+                start
+            )
+        } else {
+            p.error_at(fallback, start)
+        }
     }
 }
 
@@ -159,7 +170,7 @@ type_start :: fn(kind Token) bool {
 parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
     names := Vec(u32).new()
     while p.peek() != Token.c_paren and not p.is_eof() {
-        reject_ellipsis(p)
+        reject_ellipsis(p, "expected parameter")
         comptime := p.consume(Token.kw_cmpt)
         names.push(parse_ident(p))
         while not comptime and p.consume(Token.comma) {
@@ -168,7 +179,7 @@ parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
             }
             names.push(parse_ident(p))
         }
-        reject_ellipsis(p)
+        reject_ellipsis(p, "expected a type after parameter name")
         if not type_start(p.peek()) or p.at_line_break() {
             p.error("expected a type after parameter name")
         }
@@ -191,7 +202,7 @@ parse_named_params :: fn(p &Parser, args, captures &Vec(u32)) {
 
 parse_type_params :: fn(p &Parser, args, captures &Vec(u32)) {
     while p.peek() != Token.c_paren and not p.is_eof() {
-        reject_ellipsis(p)
+        reject_ellipsis(p, "expected parameter type")
         ty := parser.parse_type(p, captures)
         args.push(push_arg(p, hir.hir_none(), ty))
         p.separator(
@@ -227,9 +238,7 @@ finish_signature :: fn(
     parse_common.set_span(p, node, span_merge(start, end))
 }
 
-parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
-    start := p.span()
-    p.bump()
+parse_callable_signature :: fn(p &Parser, start Span, captures &Vec(u32)) u32 {
     p.consume(Token.kw_fn)
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     saved := p.toplv_sym
@@ -240,6 +249,12 @@ parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     node := finish_signature(p, hir.hir_kind.function_type, &args, captures, start, first)
     p.toplv_sym = saved
     node
+}
+
+parse_callable_type :: fn(p &Parser, captures &Vec(u32)) u32 {
+    start := p.span()
+    p.bump()
+    parse_callable_signature(p, start, captures)
 }
 
 parse_named_signature :: fn(p &Parser) u32 {
@@ -447,15 +462,23 @@ parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &Vec(u32)) u32 {
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
-parse_nominal_tuple :: fn(p &Parser, captures &Vec(u32)) u32 {
-    start := p.span()
-    p.bump()
+parse_nominal_tuple_body :: fn(p &Parser, start Span, captures &Vec(u32)) u32 {
     toplv := p.toplv_sym
     p.toplv_sym = SymbolId.none
     node := parse_sequence(p, hir.hir_kind.nominal_tuple, captures)
     p.toplv_sym = toplv
     if toplv.is_some() { p.db.set_hir_symbol(node, toplv) }
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
+}
+
+parse_struct_or_tuple :: fn(p &Parser, captures &Vec(u32)) u32 {
+    start := p.span()
+    p.bump()
+    if p.peek() == Token.o_paren {
+        parse_nominal_tuple_body(p, start, captures)
+    } else {
+        parse_struct_body(p, start)
+    }
 }
 
 PatternUse :: enum {
@@ -593,10 +616,14 @@ parse_type_splice :: fn(cursor &Parser, owner u32, symbol SymbolId) u32 {
 }
 
 parse_struct :: fn(p &Parser) u32 {
-    t := Token
-    k := hir.hir_kind
     sp_start := p.span()
     p.bump()
+    parse_struct_body(p, sp_start)
+}
+
+parse_struct_body :: fn(p &Parser, sp_start Span) u32 {
+    t := Token
+    k := hir.hir_kind
     if not p.consume(t.o_brace) {
         p.error("expected '{' after struct")
     }

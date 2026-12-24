@@ -2,7 +2,9 @@ FileId :: @import("compiler/nexus/id").FileId
 parse_integer :: @import("std/io/parse").parse_integer
 
 hir :: @import("compiler/hir")
-span_merge :: @import("compiler/nexus/nexus").span_merge
+nexus :: @import("compiler/nexus/nexus")
+Span :: nexus.Span
+span_merge :: nexus.span_merge
 id_none :: @import("compiler/nexus/id").id_none
 Parser :: @import("compiler/parser/core").Parser
 parser :: @import("./parser")
@@ -142,10 +144,14 @@ parse_bool :: fn(parser &Parser, value bool) u32 {
     parse_common.set_span(parser, node, span)
 }
 
-parse_unary :: fn(parser &Parser, operator Token, captures &Vec(u32), literals bool) u32 {
+parse_unary_body :: fn(
+    parser &Parser
+    operator Token
+    start Span
+    captures &Vec(u32)
+    literals bool
+) u32 {
     kinds := hir.hir_kind
-    start := parser.span()
-    parser.bump()
     body := parse_operand(parser, Precedence.unary as u8, captures, literals)
     if body == hir.hir_none() { parser.error("expected an operand") }
     end := parse_common.span_of_hir(parser, body)
@@ -159,6 +165,12 @@ parse_unary :: fn(parser &Parser, operator Token, captures &Vec(u32), literals b
     }
     node := parser.hir.push(kind, body, hir.hir_none(), hir.hir_none())
     parse_common.set_span(parser, node, span_merge(start, end))
+}
+
+parse_unary :: fn(parser &Parser, operator Token, captures &Vec(u32), literals bool) u32 {
+    start := parser.span()
+    parser.bump()
+    parse_unary_body(parser, operator, start, captures, literals)
 }
 
 parse_binary :: fn(
