@@ -643,6 +643,20 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
 
     if db.type_failed { db.fail_mono(sym_id) } else { db.finish_mono(sym_id, frame) }
     db.use_body(previous)
+    if struct_ty != type_defs.ty_id_none() and previous != null() and previous.owner.is_some() {
+        outer_struct := db.mono_context(previous.owner)
+        if outer_struct != type_defs.ty_id_none() and outer_struct != struct_ty {
+            outer_origin := db.types.nominal_origin(outer_struct)
+            outer_creator := db.get_fn_node(db.types.get_nominal_creator_sym(outer_origin))
+            if outer_creator != id_none() {
+                specialize.bind_creator_params(
+                    eng
+                    db.get_list(tbl.lhs(outer_creator))
+                    db.types.get_nominal_creator_args(outer_origin)
+                )
+            }
+        }
+    }
     db.type_failed = outer_failed
     db.set_sym_mono_resolving(real_sym, false)
     db.set_sym_resolving(sym_id, false)
