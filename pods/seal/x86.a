@@ -151,8 +151,8 @@ Decoder :: struct {
             if self.code.len - pc < 6 or (p[1] & 0xf0) != 0x80 { ret .none() }
         } else if (p[0] & 0xf0) != 0x70 { ret .none() }
         size := if long { 6 as u64 } else 2
-        cc := p[if long 1 else 0] & 15
-        target := self.direct(pc, size, if long 4 else 1)
+        cc := p[if long { 1 } else 0] & 15
+        target := self.direct(pc, size, if long { 4 } else 1)
         if cc >> 1 == 5 or target < pc + size { ret .none() }
         .some(.{ take: target, skip: pc + size, test: cc as u32 })
     }
@@ -241,7 +241,7 @@ Decoder :: struct {
         region := s.base[base].region
         offset := s.base[base].offset
         if indexed { offset = self.plus(offset, delta) }
-        bytes := if mode == 0 { 0 as u64 } else if mode == 1 1 else 4
+        bytes := if mode == 0 { 0 as u64 } else if mode == 1 { 1 } else 4
         if n + bytes > tail.len { ret 0 }
         if bytes != 0 {
             disp := c.extend(c.constant(word(tail.ptr + n, bytes)), (bytes * 8) as u32, true)
@@ -275,10 +275,10 @@ Decoder :: struct {
         half := p[0] == 0x66
         i := if half { 1 as u64 } else 0
         if tail.len < i + 2 { ret 0 }
-        rex := if (p[i] & 0xf0) == 0x40 p[i] else 0
+        rex := if (p[i] & 0xf0) == 0x40 { p[i] } else 0
         if rex != 0 { i += 1 }
         if tail.len < i + 2 or (half and (rex & 8) != 0) { ret 0 }
-        width := if half { 16 as u32 } else if (rex & 8) != 0 64 else 32
+        width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
         ext := p[i] == 0x0f
         if ext { i += 1 }
         if tail.len < i + 2 { ret 0 }
@@ -348,7 +348,7 @@ Decoder :: struct {
         } else if op == 0x85 and rm == reg {
             if not s.alu(g, rm, 7, c.constant(0), width) { ret 0 }
         } else if op == 0xff and group < 2 {
-            s.alu(g, rm, if group == 0 0 else 5, c.constant(1), width)
+            s.alu(g, rm, if group == 0 { 0 } else 5, c.constant(1), width)
             s.has_flags = false
         } else if op == 0xf7 and group == 2 {
             s.write(rm, g.logic(6, a, c.constant(~(0 as u64)), width), width)
@@ -357,11 +357,11 @@ Decoder :: struct {
             if op == 0xc0 { width = 8 }
             mask := if width == 64 { 63 as u8 } else 31
             amount := (p[n] & mask) as i32
-            s.write(rm, c.shift(a, width, if group == 4 amount else -amount), width)
+            s.write(rm, c.shift(a, width, if group == 4 { amount } else -amount), width)
             s.has_flags = false
             n += 1
         } else if op == 0x81 or op == 0x83 or op == 0xc7 {
-            bytes := if op == 0x83 { 1 as u64 } else if half 2 else 4
+            bytes := if op == 0x83 { 1 as u64 } else if half { 2 } else 4
             if n + bytes > tail.len { ret 0 }
             v := c.extend(c.constant(word(p + n, bytes)), (bytes * 8) as u32, true)
             if op == 0xc7 {
@@ -376,12 +376,12 @@ Decoder :: struct {
                 width = 8
             }
             alu := (op >> 3) & 7
-            dest := if (op & 2) != 0 reg else rm
-            src := if (op & 2) != 0 rm else reg
+            dest := if (op & 2) != 0 { reg } else rm
+            src := if (op & 2) != 0 { rm } else reg
             if self.abi == .buffer and alu == 0 and width == 64 and
                 (s.base[dest] != null() or s.base[src] != null()) {
-                base := if s.base[dest] != null() dest else src
-                index := if base == dest src else dest
+                base := if s.base[dest] != null() { dest } else src
+                index := if base == dest { src } else dest
                 for bit in s.regs[index] { if bit == c.unknown { ret 0 } }
                 self.pointer(
                     s

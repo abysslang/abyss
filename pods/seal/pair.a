@@ -199,7 +199,7 @@ Expr :: struct {
         if self.op == .overflow or self.op == .sub_overflow {
             i := n - 1
             diff := g.xor_bit(a[i], b[i])
-            flag = g.mux(if sub diff else g.inv(diff), g.xor_bit(out[i], a[i]), 0)
+            flag = g.mux(if sub { diff } else g.inv(diff), g.xor_bit(out[i], a[i]), 0)
         }
         match self.op {
             .and_, .or_, .xor_, .add, .sub { out }
@@ -234,13 +234,13 @@ Expr :: struct {
             .overflow, .sub_overflow {
                 a := (l ^ sign) as i128 - sign as i128
                 b := (r ^ sign) as i128 - sign as i128
-                v := if self.op == .overflow a + b else a - b
+                v := if self.op == .overflow { a + b } else a - b
                 (v < -(sign as i128) or v >= sign as i128) as u64
             }
             .and_ { l & r }
             .or_ { l | r }
             .xor_ { l ^ r }
-            .select { if l != 0 r else self.d.eval(x, y, mask, output, offset) }
+            .select { if l != 0 { r } else self.d.eval(x, y, mask, output, offset) }
             else { #fall, ret 0 }
         }
     }
@@ -269,13 +269,13 @@ Contract :: struct {
             } else { length = size.value }
         }
         pre: &Expr = null()
-        if p.eat("requires") { pre = Expr.condition(p, width, if read .index else .inputs) }
+        if p.eat("requires") { pre = Expr.condition(p, width, if read { .index } else .inputs) }
         if buffer { ret .{ pre, body: null(), length, post: true } }
         post := p.eat("ensures")
         body: &Expr = null()
         if post {
             at := p.tok
-            body = Expr.condition(p, width, if read .load else .post)
+            body = Expr.condition(p, width, if read { .load } else .post)
             if not p.error.failed() and not body.observes() {
                 p.error.fail(
                     at

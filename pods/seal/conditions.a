@@ -58,10 +58,10 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
     if op.eq("offset") { ret scalar(pointer(t, a).offset) }
     if op.eq("fresh") {
         if a.ptr == null() { ret bit(0) }
-        ret bit(if t.region(a.ptr.id).fresh g.inv(a.ptr.nil) else 0)
+        ret bit(if t.region(a.ptr.id).fresh { g.inv(a.ptr.nil) } else 0)
     }
     if op.eq("aligned") {
-        w := if a.ptr == null() a.bits else a.ptr.offset
+        w := if a.ptr == null() { a.bits } else a.ptr.offset
         ret bit(g.equal(c.extend(w, 3, false), zero()))
     }
     if e.xs.len < 2 { t.fail("contract", "Expected a value expression."), ret scalar(zero()) }
@@ -124,7 +124,7 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
         "max" { scalar(g.choose(g.less(l, r), r, l, 64)) }
         "add", "sub" { scalar(t.add(l, r, op.eq("sub"))) }
         "and", "or", "xor" {
-            scalar(g.logic(if op.eq("and") 4 else if op.eq("or") 1 else 6, l, r, 64))
+            scalar(g.logic(if op.eq("and") { 4 } else if op.eq("or") { 1 } else 6, l, r, 64))
         }
         else { t.fail("contract", "Expected a scalar expression."), scalar(zero()) }
     }
@@ -150,7 +150,7 @@ store :: fn(e &Expr) bool {
 }
 setup :: fn(t &Context, f &Frame) {
     for i, arg in count(), t.spec.formals {
-        v := if arg.bits == 65 t.object(zero(), 0, false) else scalar(t.input(arg.name, arg.bits))
+        v := if arg.bits == 65 { t.object(zero(), 0, false) } else scalar(t.input(arg.name, arg.bits))
         t.bind(arg.name, v)
         v.put(&f.cpu, ct.args[i])
         if arg.bits < 64 {

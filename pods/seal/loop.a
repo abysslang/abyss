@@ -31,7 +31,7 @@ Invariant :: struct {
             )
         }
         p.need(")")
-        constraint := if p.eat("where") p.name() else ""
+        constraint := if p.eat("where") { p.name() } else ""
         .{ name, constraint, reg }
     }
 }
@@ -43,7 +43,7 @@ Spec :: struct {
         p.need("invariant")
         forward := Invariant.parse(p)
         two := p.eat(",")
-        backward := if two Invariant.parse(p) else forward
+        backward := if two { Invariant.parse(p) } else forward
         p.need("ensures")
         move := p.eat("move")
         copy := move or p.eat("copy")
@@ -152,7 +152,7 @@ Step :: struct {
         pc := if framed { 8 as u64 } else 0
         if framed and not d.mark(0, pc) { ret null() }
         d.abi = .buffer
-        d.g.cells = if spec.copy 3 else 2
+        d.g.cells = if spec.copy { 3 } else 2
         s := x.State.empty()
         d.pointer(&s, 7, .destination, c.constant(0))
         if spec.copy { d.pointer(&s, 6, .source, c.constant(0)) } else {
@@ -181,7 +181,7 @@ Step :: struct {
         p := code.ptr
         head := scan(d, &s, pc, false)
         if head >= code.len { ret null() }
-        inv := if reverse spec.backward else spec.forward
+        inv := if reverse { spec.backward } else spec.forward
         r := inv.reg
         start := s.regs[r]
         for bit in start { if bit == c.unknown { ret null() } }
@@ -217,7 +217,7 @@ Step :: struct {
         if back >= code.len or not stable(&prior, &s, r) { ret null() }
         bytes := if p[back] == 0xe9 { 4 as u64 } else 1
         if head == 0 or d.direct(back, bytes + 1, bytes) != head { ret null() }
-        if d.mem.events.len != (if spec.copy 2 else 1) { ret null() }
+        if d.mem.events.len != (if spec.copy { 2 } else 1) { ret null() }
         first := d.mem.events.get(0)
         if spec.copy and (first.store or first.region != .source) { ret null() }
         event := d.mem.events.get(d.mem.events.len - 1)
@@ -260,7 +260,7 @@ Step :: struct {
     invoke :: fn(self &Self, session &proof.Session, g &c.Circuit, i Word, predicate bool) Word {
         zero := c.constant(0)
         if session.e.failed() { ret zero }
-        name := if predicate self.inv.constraint else self.inv.name
+        name := if predicate { self.inv.constraint } else self.inv.name
         if name.len == 0 { ret c.constant(1) }
         id := session.find(session.env, name)
         if id == 0 {
@@ -293,7 +293,7 @@ Step :: struct {
         expr := (f as logic.Closure).expr
         out := session.call(expr, f, args.as_slice(), 0, false)
         if session.e.failed() { ret zero }
-        if not @is(out, &sym.Word) or (out as &sym.Word).width != (if predicate 1 else 8) {
+        if not @is(out, &sym.Word) or (out as &sym.Word).width != (if predicate { 1 } else 8) {
             session.e.fail(
                 expr.at
                 "S506"
@@ -327,18 +327,18 @@ Step :: struct {
         post := g.choose(g.less(at, n), self.fill, old, 8)
         base := goal.lanes as i32
         goal.lanes += 32
-        goal.left[base] = g.equal(self.start, if self.reverse n else zero)
+        goal.left[base] = g.equal(self.start, if self.reverse { n } else zero)
         goal.left[base + 1] = g.mux(run, g.less(self.offset, n), 1)
         goal.left[base + 2] = g.mux(run, g.inv(g.less(n, self.next)), 1)
-        progress := if self.reverse g.less(self.next, i) else g.less(i, self.next)
+        progress := if self.reverse { g.less(self.next, i) } else g.less(i, self.next)
         goal.left[base + 3] = g.mux(run, progress, 1)
-        goal.left[base + 4] = g.mux(done, g.equal(i, if self.reverse zero else n), 1)
+        goal.left[base + 4] = g.mux(done, g.equal(i, if self.reverse { zero } else n), 1)
         goal.left[base + 5] = self.entered
         goal.left[base + 6] = g.mux(run, self.maintained, 1)
-        goal.left[base + 7] = if self.copy g.mux(run, g.less(self.read, n), 1) else 1
+        goal.left[base + 7] = if self.copy { g.mux(run, g.less(self.read, n), 1) } else 1
         alias: u32 = 0
         if self.move {
-            apart := if self.reverse g.less(self.read, at) else g.less(at, self.read)
+            apart := if self.reverse { g.less(self.read, at) } else g.less(at, self.read)
             alias = g.mux(apart, 0, run)
         }
         for bit in 8 {
@@ -377,30 +377,30 @@ Step :: struct {
         i := bdd.value(bits, self.index, 64)
         at := bdd.value(bits, c.input(c.probe, 64), 64)
         old := bdd.value(bits, old_byte(), 8)
-        if bdd.value(bits, self.start, 64) != (if self.reverse n else 0) or
+        if bdd.value(bits, self.start, 64) != (if self.reverse { n } else 0) or
             bits[self.entered] == 0 or
             bdd.value(bits, self.initial, 8) != old { ret "entry" }
         if i > n or bits[self.active] == 0 { ret "" }
         before := bdd.value(bits, self.before, 8)
         fill := bdd.value(bits, self.fill, 8)
         if bits[self.test] == 0 {
-            if i != (if self.reverse 0 else n) or before != (if at < n fill else old) { ret "exit" }
+            if i != (if self.reverse { 0 } else n) or before != (if at < n { fill } else old) { ret "exit" }
             ret ""
         }
         index := bdd.value(bits, self.offset, 64)
         if index >= n { ret "bounds" }
         next := bdd.value(bits, self.next, 64)
-        if (if self.reverse next >= i else next <= i) { ret "progress" }
+        if (if self.reverse { next >= i } else next <= i) { ret "progress" }
         if next > n { ret "limit" }
         if bits[self.maintained] == 0 { ret "invariant" }
         if self.copy {
             read := bdd.value(bits, self.read, 64)
             if read >= n { ret "read" }
-            if self.move and (if self.reverse at <= read else at >= read) and before != old {
+            if self.move and (if self.reverse { at <= read } else at >= read) and before != old {
                 ret "overlap"
             }
         }
-        after := if at == index bdd.value(bits, self.data, 8) else before
-        if after != bdd.value(bits, self.expected, 8) "preservation" else ""
+        after := if at == index { bdd.value(bits, self.data, 8) } else before
+        if after != bdd.value(bits, self.expected, 8) { "preservation" } else ""
     }
 }

@@ -61,7 +61,7 @@ locate :: fn(a &Arena, src, at Str) Location {
     for i in range(start, src.len) {
         c := src.ptr[i]
         if c == 10 or c == 13 { break }
-        text.push_char(if c >= 32 and c < 127 c else ' ')
+        text.push_char(if c >= 32 and c < 127 { c } else ' ')
     }
     .{ line, column: offset - start + 1, offset, snippet: text.as_str() }
 }
@@ -79,17 +79,17 @@ arm_json :: fn(out &AString, step &loops.Step) {
     field(out, "invariant", step.inv.name)
     if step.inv.constraint.len != 0 { field(out, "where", step.inv.constraint) }
     field(out, "counter", step.counter)
-    field(out, "variant", if step.reverse "i" else "n - i")
+    field(out, "variant", if step.reverse { "i" } else "n - i")
     format(out, `,"head":{},"back":{},"store":{}`, .(step.head, step.back, step.store))
     if step.copy { format(out, `,"load":{}`, .(step.load)) }
 }
 loop_json :: fn(out &AString, step &loops.Step) {
     out.push_str(`,"loop":{"induction":"hol-u64"`)
-    format(out, `,"symbolic_bits":{}`, .(if step.copy 216 else 208))
+    format(out, `,"symbolic_bits":{}`, .(if step.copy { 216 } else 208))
     arm_json(out, step)
     if step.copy {
         out.push_str(`,"regions":["dest","source"]`)
-        field(out, "aliasing", if step.move "overlap" else "disjoint")
+        field(out, "aliasing", if step.move { "overlap" } else "disjoint")
         if step.returns { field(out, "returns", "dest") }
     }
     if step.other != null() {
@@ -105,7 +105,7 @@ loop_json :: fn(out &AString, step &loops.Step) {
 loop_example :: fn(out &AString, step &loops.Step, w bdd.Witness) {
     bits := w.values
     format(out, `"n":{},"i":{}`, .(w.x, bdd.value(bits, step.index, 64)))
-    field(out, "direction", if step.reverse "backward" else "forward")
+    field(out, "direction", if step.reverse { "backward" } else "forward")
     if step.copy {
         format(
             out
@@ -146,7 +146,7 @@ buffer_json :: fn(out &AString, image binary.Image) {
     for i, event in count(), b.events {
         if i != 0 { out.push_char(',') }
         out.push_str(`{"kind":`)
-        quote(out, if event.store "write" else "read")
+        quote(out, if event.store { "write" } else "read")
         format(out, `,"pc":{}`, .(event.pc))
         out.push_str("}")
     }
@@ -187,11 +187,11 @@ buffer_failure :: fn(s &proof.Session, image binary.Image) {
         e.actual = formatting.fmt(s.a, "{}", .(b.actual)).as_str()
         e.hint = "Inspect the initial bytes and the order of writes. Bytes omitted from the contract must retain their initial values."
     } else {
-        source := if b.failure.eq("read") or b.failure.eq("write") formatting.fmt(
+        source := if b.failure.eq("read") or b.failure.eq("write") { formatting.fmt(
             s.a
             "instruction +{}"
             .(b.pc)
-        ).as_str() else "contract"
+        ).as_str() } else "contract"
         e.message = formatting.fmt(
             s.a
             "Out-of-bounds {} in {} for indices ({}, {})"
@@ -207,7 +207,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
     e := s.e
     .(file, source) := s.origin(e.at, path)
     if json {
-        out.push_str(if e.failed() `{"ok":false` else `{"ok":true`)
+        out.push_str(if e.failed() { `{"ok":false` } else `{"ok":true`)
         field(&out, "mode", mode)
         field(&out, "file", file)
     }
@@ -271,8 +271,8 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             } else if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
-                    if transfer "18446744073709551616" else if memory or
-                        looping "4722366482869645213696" else match image.width {
+                    if transfer { "18446744073709551616" } else if memory or
+                        looping { "4722366482869645213696" } else match image.width {
                         8 { "65536" }
                         16 { "4294967296" }
                         32 { "18446744073709551616" }
@@ -352,7 +352,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             .(
                 image.contract
                 input_bits
-                if transfer "lengths" else if looping "length and byte pairs" else if buffer "index pairs" else "inputs"
+                if transfer { "lengths" } else if looping { "length and byte pairs" } else if buffer { "index pairs" } else "inputs"
                 image.gates
                 image.steps
                 image.nodes
@@ -380,7 +380,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             e.expected = match failure {
                 "entry" { "entry counter and original memory satisfy the invariant" }
                 "bounds" { "store offset < n" }
-                "progress" { if step.reverse "next < i" else "i < next" }
+                "progress" { if step.reverse { "next < i" } else "i < next" }
                 "read" { "source offset < n" }
                 "overlap" { "an unread source byte remains unchanged" }
                 "invariant" { "counter constraint holds at the next header" }
@@ -477,9 +477,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                 out.push_str(`{"name":`)
                 quote(&out, g.name)
                 field(&out, "target", target)
-                out.push_str(if g.proved `,"proved":true}` else `,"proved":false}`)
+                out.push_str(if g.proved { `,"proved":true}` } else `,"proved":false}`)
             } else {
-                label := if g.proved "proved" else "goal"
+                label := if g.proved { "proved" } else "goal"
                 format(&out, "{} {}  {}\n", .(label, g.name, target))
             }
         }
@@ -545,10 +545,10 @@ main :: fn() i32 {
             pending = false
         } else if arg.eq("--module") { pending = true } else { args.push(arg) }
     }
-    cmd := if args.len == 0 "help" else args.get(0)
+    cmd := if args.len == 0 { "help" } else args.get(0)
     if not pending and modules.len == 0 and not json and args.len <= 1 and
         (cmd.eq("help") or cmd.eq("-h") or cmd.eq("--help") or cmd.eq("rules")) {
-        print(if cmd.eq("rules") rules else usage)
+        print(if cmd.eq("rules") { rules } else usage)
         a.destroy()
         ret 0
     }
@@ -564,7 +564,7 @@ main :: fn() i32 {
         if e.failed() { break }
         path = module
         base := Path.base(module)
-        name := if base.ends_with(".seal") base.sub(0, base.len - 5) else Str.empty()
+        name := if base.ends_with(".seal") { base.sub(0, base.len - 5) } else Str.empty()
         parser := syn.Parser.new(&a, &e, name)
         if not syn.named(name) or not parser.tok.eq(name) {
             e.fail(name, "S407", "Invalid module name", "Use an identifier followed by .seal.")
@@ -575,7 +575,7 @@ main :: fn() i32 {
     }
     if not e.failed() and args.len == 2 and (cmd.eq("check") or cmd.eq("goals")) {
         path = args.get(1)
-        mode := if cmd.eq("check") proof.Mode.check else proof.Mode.goals
+        mode := if cmd.eq("check") { proof.Mode.check } else proof.Mode.goals
         load(&s, path, mode)
     } else if not e.failed() and args.len == 3 and cmd.eq("verify") {
         path = args.get(1)
@@ -612,7 +612,7 @@ main :: fn() i32 {
             }
             if ready {
                 path = args.get(3)
-                accepted := if looping s.resume(.verify) else load(&s, path, .verify)
+                accepted := if looping { s.resume(.verify) } else load(&s, path, .verify)
                 if accepted and image.example.found {
                     e.fail(
                         s.p.tok
@@ -623,7 +623,7 @@ main :: fn() i32 {
                 }
                 if e.code.eq("S400") {
                     e.hint = if image.width ==
-                        0 "Try prove result by normalize(machine)." else "Try prove result by bdd(machine)."
+                        0 { "Try prove result by normalize(machine)." } else "Try prove result by bdd(machine)."
                 }
                 if image.width == 0 and e.code.eq("S402") {
                     e.hint = "Compare output bits from high to low. Check the symbol, immediates and proof against the fixed contract."
@@ -634,7 +634,7 @@ main :: fn() i32 {
         e.fail("", "S000", "Invalid command", usage)
     }
     report(&s, path, cmd, json, image)
-    status := if e.code.eq("S000") or e.code.eq("S011") { 2 } else if e.failed() 1 else 0
+    status := if e.code.eq("S000") or e.code.eq("S011") { 2 } else if e.failed() { 1 } else 0
     s.destroy()
     a.destroy()
     status

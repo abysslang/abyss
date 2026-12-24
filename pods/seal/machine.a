@@ -111,7 +111,7 @@ operand :: fn(t &Context, f &Frame, tail Str, n u64, rex, op, modrm u8, ext bool
         if idx != 4 { off = c.shift(s.regs[idx], 64, (sib >> 6) as i32) }
     }
     if mode == 0 and (base & 7) == 5 { ret 0 }
-    bytes := if mode == 0 { 0 as u64 } else if mode == 1 1 else 4
+    bytes := if mode == 0 { 0 as u64 } else if mode == 1 { 1 } else 4
     if n + bytes > tail.len { ret 0 }
     if bytes != 0 {
         disp := c.extend(c.constant(word(tail.ptr + n, bytes)), (bytes * 8) as u32, true)
@@ -133,7 +133,7 @@ operand :: fn(t &Context, f &Frame, tail Str, n u64, rex, op, modrm u8, ext bool
     size := width / 8
     if ext {
         if (op & 0xf6) != 0xb6 { ret 0 }
-        size = if (op & 1) == 0 1 else 2
+        size = if (op & 1) == 0 { 1 } else 2
         if width <= size * 8 { ret 0 }
     } else if op == 0x88 or op == 0x8a or op == 0xc6 {
         if rex == 0 and reg >= 4 { ret 0 }
@@ -165,7 +165,7 @@ operand :: fn(t &Context, f &Frame, tail Str, n u64, rex, op, modrm u8, ext bool
             if size != 8 { ret 0 }
             data.put(s, reg)
         } else {
-            bits := if ext c.extend(data.bits, size * 8, (op & 8) != 0) else data.bits
+            bits := if ext { c.extend(data.bits, size * 8, (op & 8) != 0) } else data.bits
             s.write(reg, bits, width)
         }
     } else if op == 0x89 or op == 0x88 {
@@ -195,7 +195,7 @@ step :: fn(t &Context, d &x.Decoder, f &Frame, tail Str) u64 {
     half := p[0] == 0x66
     i := if half { 1 as u64 } else 0
     if i >= tail.len { ret 0 }
-    rex := if p[i] >> 4 == 4 p[i] else 0
+    rex := if p[i] >> 4 == 4 { p[i] } else 0
     if rex != 0 { i += 1 }
     if i >= tail.len or (half and (rex & 8) != 0) { ret 0 }
     if not half and p[i] >> 4 == 5 {
@@ -212,7 +212,7 @@ step :: fn(t &Context, d &x.Decoder, f &Frame, tail Str) u64 {
     if i + 2 > tail.len { ret 0 }
     op := p[i]
     modrm := p[i + 1]
-    width := if half { 16 as u32 } else if (rex & 8) != 0 64 else 32
+    width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
     if not ext and width == 64 and (rex & 1) == 0 and (op == 0x83 or op == 0x81) and
         (modrm == 0xec or modrm == 0xc4) {
         bytes := if op == 0x83 { 1 as u64 } else 4
