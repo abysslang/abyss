@@ -249,6 +249,7 @@ main :: fn() {
 
 - Variants are referenced as `EnumName.variant`.
 - A variant without an explicit value takes the next integer; an explicit value sets the sequence from that point.
+- Backing types must be integer types. Discriminant values must be compile-time integer constants (literals, constant bindings, or constant expressions), and both explicit and auto-incremented values are checked against the backing type range at compile time.
 - Convert between an enum and its backing integer with `as` in either direction. Matching on an enum value is covered in [Control Flow](02-control-flow.md).
 
 Enums can hold methods, which is how to attach behavior to a variant:

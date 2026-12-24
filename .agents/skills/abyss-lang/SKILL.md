@@ -35,6 +35,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 4. **Structs as Namespaces:**
    - A named struct or enum can declare associated constants, types, and functions with `::`. Access them through the type; they do not contribute to instance layout.
+   - Enum backing types must be integer types, and discriminants must be compile-time integer constants (literals, constant bindings, or constant expressions). Both explicit and auto-incremented discriminants, as well as compile-time-known untyped integers bound to fixed-width integer types, are range-checked at compile time and rejected on overflow; use an explicit `as` cast for deliberate narrowing.
    - A struct's fields and associated bindings share one namespace. Reusing a name in the same struct is a compile error, including for members introduced by splices.
    - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 

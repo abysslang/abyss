@@ -152,7 +152,7 @@ line two`
 
 Integer literals may be decimal, hexadecimal (`0x`/`0X`), binary (`0b`/`0B`), or octal (`0o`/`0O`), with `_` allowed between digits. Float literals accept fractional parts and exponents.
 
-Integer literals accept magnitudes through `18446744073709551615` in every supported base. Larger magnitudes produce a diagnostic even in a 128-bit context. Use an explicit cast for deliberate narrowing.
+Integer literals accept magnitudes through `18446744073709551615` in every supported base. Larger magnitudes produce a diagnostic even in a 128-bit context. Compile-time-known untyped integers (literals, constant bindings, and constant integer expressions) are range-checked when bound to fixed-width integer types and never silently truncated. Use an explicit cast (`as`) for deliberate narrowing.
 
 ```abyss
 limit: u64 = 10_000_000_000

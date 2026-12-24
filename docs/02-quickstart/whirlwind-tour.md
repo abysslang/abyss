@@ -187,7 +187,7 @@ main :: fn() {
 Enums can carry methods and an explicit backing type. Tagged unions are written `A | B`, and you check, tag, match, or cast them:
 
 ```abyss
-Status :: enum u8 { ok = 200, not_found = 404 }
+Status :: enum u16 { ok = 200, not_found = 404 }
 
 describe :: fn(value i32 | bool) Str {
     match payload in value {
