@@ -5,6 +5,12 @@ sys :: @import("std/sys")
 terminal :: @import("std/sys/terminal")
 types :: @import("./types")
 
+NOMINAL_NOTE :: "Named structs require the same declaration; only an anonymous struct literal may initialize one."
+GRAY :: "\033[90m"
+RED :: "\033[31m"
+BOLD_RED :: "\033[1;31m"
+RESET :: "\033[0m"
+
 Kind :: enum u8 {
     lexical
     syntax
@@ -23,6 +29,23 @@ Diagnostic :: struct {
 
 Pos :: struct {
     line, col u32
+}
+
+kind_name :: fn(kind Kind) Str {
+    match kind {
+        .lexical { "lex" }
+        .syntax { "syntax" }
+        .import_ { "import" }
+        else { "type" }
+    }
+}
+
+is_nominal_mismatch :: fn(item Diagnostic, store &types.TypeStorage) bool {
+    item.kind == Kind.mismatch and
+        (
+            store.kind(item.expected) == types.TyKind.nominal or
+                store.kind(item.actual) == types.TyKind.nominal
+        )
 }
 
 calc_pos :: fn(source Str, offset u32) Pos {
@@ -55,6 +78,44 @@ line_end :: fn(source Str, offset u64) u64 {
     index
 }
 
+digits_len :: fn(value u32) u64 {
+    width: u64 = 1
+    rem := value
+    while rem >= 10 {
+        rem = rem / 10
+        width = width + 1
+    }
+    width
+}
+
+write_line_no :: fn(out &String(Arena), value u32, width u64) {
+    pad := width - digits_len(value)
+    while pad > 0 {
+        out.push_char(' ')
+        pad = pad - 1
+    }
+    out.append_u32(value)
+    out.append("  ")
+}
+
+write_rail :: fn(out &String(Arena), color bool, active bool) {
+    out.append("  ")
+    if color { out.append(if active { RED } else { GRAY }) }
+    out.append("│")
+    if color and active { out.append(GRAY) }
+    out.push_char(' ')
+}
+
+span_stop :: fn(source Str, item Diagnostic, offset, end u64) u64 {
+    if (item.end as u64) > end {
+        end
+    } else if item.end <= item.start {
+        offset
+    } else {
+        item.end as u64
+    }
+}
+
 source_text :: fn(out &String(Arena), source Str, start, end u64, marker u8, column u32) u32 {
     index := start
     while index < end {
@@ -78,37 +139,71 @@ source_text :: fn(out &String(Arena), source Str, start, end u64, marker u8, col
     column
 }
 
-excerpt :: fn(out &String(Arena), item Diagnostic, source Str, color bool) {
+trimmed_slice :: fn(source Str, start, end u64) Str {
+    stop := end
+    while stop > start and source.ptr[stop - 1] == '\r' { stop = stop - 1 }
+    source.sub(start, stop - start)
+}
+
+excerpt :: fn(out &String(Arena), item Diagnostic, source Str, line u32, color bool) {
     offset := if (item.start as u64) < source.len { item.start as u64 } else { source.len }
     start := line_start(source, offset)
     end := line_end(source, offset)
-    stop := if (item.end as u64) > end { end } else if item.end <= item.start { offset } else {
-        item.end as u64
-    }
-    if start > 0 {
-        out.append("       | ")
+    stop := span_stop(source, item, offset, end)
+    has_prev := start > 0
+    has_next := end + 1 < source.len
+    max_line := if has_next { line + 1 } else { line }
+    width := digits_len(max_line)
+    if has_prev {
+        write_rail(out, color, false)
+        write_line_no(out, line - 1, width)
         source_text(out, source, line_start(source, start - 1), start - 1, 0, 0)
+        if color { out.append(RESET) }
         out.push_char('\n')
     }
-    out.append("       | ")
+    write_rail(out, color, true)
+    write_line_no(out, line, width)
     column := source_text(out, source, start, offset, 0, 0)
-    if color { out.append("\033[1;31m") }
-    after := source_text(out, source, offset, stop, 0, column)
-    if color { out.append("\033[0m") }
-    source_text(out, source, stop, end, 0, after)
-    out.append("\n       | ")
-    source_text(out, source, start, offset, ' ', 0)
-    if color { out.append("\033[1;31m") }
-    out.push_char('^')
-    while after > column + 1 {
-        out.push_char('~')
-        after = after - 1
+    after := column
+    if color {
+        out.append(BOLD_RED)
+        if stop > offset {
+            after = source_text(out, source, offset, stop, 0, column)
+        } else {
+            out.append("▏")
+        }
+        out.append(GRAY)
+    } else {
+        after = source_text(out, source, offset, stop, 0, column)
     }
-    if color { out.append("\033[0m") }
+    source_text(out, source, stop, end, 0, after)
+    if color { out.append(RESET) }
     out.push_char('\n')
-    if end + 1 < source.len {
-        out.append("       | ")
+    if not color {
+        write_rail(out, false, false)
+        pad := width + 2
+        while pad > 0 {
+            out.push_char(' ')
+            pad = pad - 1
+        }
+        source_text(out, source, start, offset, ' ', 0)
+        span_len := if after > column { after - column } else { 1 }
+        if span_len == 1 {
+            out.push_char('^')
+        } else {
+            rem := span_len
+            while rem > 0 {
+                out.append("─")
+                rem = rem - 1
+            }
+        }
+        out.push_char('\n')
+    }
+    if has_next {
+        write_rail(out, color, false)
+        write_line_no(out, line + 1, width)
         source_text(out, source, end + 1, line_end(source, end + 1), 0, 0)
+        if color { out.append(RESET) }
         out.push_char('\n')
     }
 }
@@ -124,6 +219,114 @@ format_message :: fn(out &String(Arena), item Diagnostic, store &types.TypeStora
     }
 }
 
+write_verbose_span :: fn(out &String(Arena), source Str, item Diagnostic, file Str) {
+    offset := if (item.start as u64) < source.len { item.start as u64 } else { source.len }
+    end_offset := if item.end <= item.start {
+        offset
+    } else if (item.end as u64) > source.len {
+        source.len
+    } else {
+        item.end as u64
+    }
+    pos := calc_pos(source, offset as u32)
+    end_pos := calc_pos(source, end_offset as u32)
+    out.push_char(' ')
+    out.append(file)
+    out.push_char(':')
+    out.append_u32(pos.line)
+    out.push_char(':')
+    out.append_u32(pos.col)
+    if end_pos.line != pos.line or end_pos.col != pos.col {
+        out.append("..")
+        out.append_u32(end_pos.line)
+        out.push_char(':')
+        out.append_u32(end_pos.col)
+    }
+    out.append(" @")
+    out.append_u32(offset as u32)
+    if end_offset != offset {
+        out.append("..")
+        out.append_u32(end_offset as u32)
+    }
+}
+
+render_verbose :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.TypeStorage) {
+    if items.len == 0 { ret }
+    arena := Arena.new(4096)
+    out := String(Arena).new(&arena)
+    out.append("errors: ")
+    out.append_u32(items.len as u32)
+    out.push_char('\n')
+    index: u64 = 0
+    while index < items.len {
+        item := items.get(index)
+        out.push_char('\n')
+        out.push_char('[')
+        out.append_u32((index + 1) as u32)
+        out.append("] ")
+        out.append(kind_name(item.kind))
+        if item.kind == Kind.mismatch { out.append("/mismatch") }
+        has_file := (item.file as u64) < paths.len
+        if has_file {
+            write_verbose_span(
+                &out
+                sources.get(item.file as u64)
+                item
+                paths.get(item.file as u64)
+            )
+        }
+        out.push_char('\n')
+        out.append("msg: ")
+        format_message(&out, item, store)
+        out.push_char('\n')
+        if item.detail.len != 0 {
+            out.append("detail: ")
+            out.append(item.detail)
+            out.push_char('\n')
+        }
+        if item.kind == Kind.mismatch {
+            out.append("expected: ")
+            store.format_type(&out, item.expected, false)
+            out.append("\nactual: ")
+            store.format_type(&out, item.actual, false)
+            out.push_char('\n')
+        }
+        if has_file {
+            source := sources.get(item.file as u64)
+            offset := if (item.start as u64) < source.len { item.start as u64 } else { source.len }
+            start := line_start(source, offset)
+            end := line_end(source, offset)
+            stop := span_stop(source, item, offset, end)
+            if start > 0 {
+                out.append("prev: ")
+                out.append(trimmed_slice(source, line_start(source, start - 1), start - 1))
+                out.push_char('\n')
+            }
+            out.append("line: ")
+            out.append(trimmed_slice(source, start, end))
+            out.push_char('\n')
+            if stop > offset {
+                out.append("span: ")
+                out.append(trimmed_slice(source, offset, stop))
+                out.push_char('\n')
+            }
+            if end + 1 < source.len {
+                out.append("next: ")
+                out.append(trimmed_slice(source, end + 1, line_end(source, end + 1)))
+                out.push_char('\n')
+            }
+        }
+        if is_nominal_mismatch(item, store) {
+            out.append("note: ")
+            out.append(NOMINAL_NOTE)
+            out.push_char('\n')
+        }
+        index = index + 1
+    }
+    sys.write_stderr(out.as_str())
+    arena.destroy()
+}
+
 render :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.TypeStorage) {
     if items.len == 0 { ret }
     arena := Arena.new(4096)
@@ -131,33 +334,49 @@ render :: fn(items Slice(Diagnostic), paths, sources Slice(Str), store &types.Ty
     color := terminal.supports_color(2)
     for item in items {
         out.len = 0
-        label := match item.kind {
-            .lexical { "[lex error]" }
-            .syntax { "[syntax error]" }
-            .import_ { "[import error]" }
-            else { "[type error]" }
+        out.append("  ")
+        if color { out.append(BOLD_RED) }
+        out.append("● ")
+        out.append(kind_name(item.kind))
+        if color { out.append(RESET) }
+        has_file := (item.file as u64) < paths.len
+        pos: Pos = .{ line: 1, col: 1 }
+        if has_file {
+            source := sources.get(item.file as u64)
+            pos = calc_pos(source, item.start)
+            if color { out.append(GRAY) }
+            out.append(" · ")
+            out.append(paths.get(item.file as u64))
+            out.push_char(':')
+            out.append_u32(pos.line)
+            out.push_char(':')
+            out.append_u32(pos.col)
+            if color { out.append(RESET) }
         }
-        if color { out.append("\033[1;31m") }
-        out.append(label)
-        if color { out.append("\033[0m") }
-        out.append(" ")
+        out.push_char('\n')
+        write_rail(&out, color, false)
+        if color { out.append(RESET) }
         format_message(&out, item, store)
         out.push_char('\n')
-        if (item.file as u64) < paths.len {
-            source := sources.get(item.file as u64)
-            pos := calc_pos(source, item.start)
-            out.append("       --> ").append(paths.get(item.file as u64)).append(":")
-            out.append_u32(pos.line).append(":").append_u32(pos.col).append("\n")
-            excerpt(&out, item, source, color)
+        if has_file {
+            out.append("  ")
+            if color { out.append(GRAY) }
+            out.append("│")
+            if color { out.append(RESET) }
+            out.push_char('\n')
+            excerpt(&out, item, sources.get(item.file as u64), pos.line, color)
         }
-        if item.kind == Kind.mismatch and
-            (
-                store.kind(item.expected) == types.TyKind.nominal or
-                    store.kind(item.actual) == types.TyKind.nominal
-            ) {
-            out.append(
-                "       Named structs require the same declaration; only an anonymous struct literal may initialize one.\n"
-            )
+        if is_nominal_mismatch(item, store) {
+            out.append("  ")
+            if color { out.append(GRAY) }
+            out.append("│")
+            if color { out.append(RESET) }
+            out.append("\n  ")
+            if color { out.append(GRAY) }
+            out.append("· ")
+            out.append(NOMINAL_NOTE)
+            if color { out.append(RESET) }
+            out.push_char('\n')
         }
         out.push_char('\n')
         sys.write_stderr(out.as_str())

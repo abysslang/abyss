@@ -11,6 +11,7 @@ grep -Fq 'Usage: abyssc [COMMAND] [OPTIONS] [SOURCE]' "$work/help"
 grep -Fxq 'Commands:' "$work/help"
 grep -Eq '^  build, b +Compile source to C99 or an ELF object$' "$work/help"
 grep -Eq '^  run, r +Run an Abyss program on the host$' "$work/help"
+grep -Eq '^  --verbose +Emit compact verbose diagnostics$' "$work/help"
 grep -Eq '^  --help, -h +Show this help$' "$work/help"
 if grep -Fq $'\033' "$work/help"; then
     exit 1

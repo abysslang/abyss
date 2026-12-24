@@ -344,14 +344,37 @@ if [[ -z "${FILTER}" || diagnostics == *"${FILTER}"* ]]; then
         >"${DIAGNOSTICS_OUT}" 2>"${DIAGNOSTICS_LOG}" || DIAGNOSTICS_STATUS=$?
     if [[ ${DIAGNOSTICS_STATUS} -eq 1 && ! -s "${DIAGNOSTICS_OUT}" &&
         ! -e "${WORK_DIR}/diagnostics.c" &&
-        $(rg -c '^\[(lex|syntax|type|import) error\]' "${DIAGNOSTICS_LOG}") -eq 7 ]] &&
-        rg -q '^       \| +\^~+' "${DIAGNOSTICS_LOG}" &&
+        $(rg -c '^  ● (lex|syntax|type|import)( · |$)' "${DIAGNOSTICS_LOG}") -eq 7 ]] &&
+        rg -q '^  │ +(\^|─+)' "${DIAGNOSTICS_LOG}" &&
         ! rg -qF $'\033' "${DIAGNOSTICS_LOG}"; then
         printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_stderr_and_recovery"
         PASSED=$((PASSED + 1))
     else
         printf "  ${RED}✘ FAIL${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_stderr_and_recovery"
         cat "${DIAGNOSTICS_LOG}"
+        FAILED=$((FAILED + 1))
+    fi
+
+    TOTAL=$((TOTAL + 1))
+    DIAG_VERB_LOG="${WORK_DIR}/diagnostics_verbose.log"
+    DIAG_VERB_OUT="${WORK_DIR}/diagnostics_verbose.stdout"
+    DIAG_VERB_STATUS=0
+    timeout 30s "${COMPILER}" b --verbose tests/errors/diagnostics_multiple.a "${WORK_DIR}/diagnostics_verbose.c" \
+        >"${DIAG_VERB_OUT}" 2>"${DIAG_VERB_LOG}" || DIAG_VERB_STATUS=$?
+    if [[ ${DIAG_VERB_STATUS} -eq 1 && ! -s "${DIAG_VERB_OUT}" &&
+        ! -e "${WORK_DIR}/diagnostics_verbose.c" ]] &&
+        rg -qx 'errors: 7' "${DIAG_VERB_LOG}" &&
+        [[ $(rg -c '^\[[0-9]+\] (lex|syntax|type|import)(/mismatch)? ' "${DIAG_VERB_LOG}") -eq 7 ]] &&
+        rg -q '^expected: bool$' "${DIAG_VERB_LOG}" &&
+        rg -q '^actual: i32$' "${DIAG_VERB_LOG}" &&
+        rg -q '^span: ' "${DIAG_VERB_LOG}" &&
+        rg -q '^line: ' "${DIAG_VERB_LOG}" &&
+        ! rg -qF $'\033' "${DIAG_VERB_LOG}"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_verbose"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${DIM}[Diagnostics]${RESET}\n" "diagnostics_verbose"
+        cat "${DIAG_VERB_LOG}"
         FAILED=$((FAILED + 1))
     fi
 fi
