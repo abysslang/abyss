@@ -40,6 +40,21 @@ add_const_int :: fn(a, b ConstInt) ConstInt {
     }
 }
 
+mul_const_int :: fn(a, b ConstInt) ConstInt {
+    if a.value == 0 or b.value == 0 { ret ConstInt.of(false, 0) }
+    a_hi := a.value >> 32
+    b_hi := b.value >> 32
+    if a_hi != 0 and b_hi != 0 { ret ConstInt.over() }
+    a_lo := a.value & 0xffffffff
+    b_lo := b.value & 0xffffffff
+    mid := a_hi * b_lo + b_hi * a_lo
+    if mid > 0xffffffff { ret ConstInt.over() }
+    lo := a_lo * b_lo
+    hi := mid << 32
+    if lo > (~(0 as u64)) - hi { ret ConstInt.over() }
+    ConstInt.of(a.negative != b.negative, lo + hi)
+}
+
 eval_const_int :: fn(db &Nexus, expr, depth u32) ConstInt {
     if depth == 0 or expr == hir.hir_none() { ret ConstInt.none() }
     tbl := &db.hir
@@ -99,11 +114,7 @@ eval_const_int :: fn(db &Nexus, expr, depth u32) ConstInt {
         if not rhs.ok { ret rhs }
         if kind == k.binary_add { ret add_const_int(lhs, rhs) }
         if kind == k.binary_sub { ret add_const_int(lhs, ConstInt.of(not rhs.negative, rhs.value)) }
-        if kind == k.binary_mul {
-            if lhs.value == 0 or rhs.value == 0 { ret ConstInt.of(false, 0) }
-            if lhs.value > (~(0 as u64)) / rhs.value { ret ConstInt.over() }
-            ret ConstInt.of(lhs.negative != rhs.negative, lhs.value * rhs.value)
-        }
+        if kind == k.binary_mul { ret mul_const_int(lhs, rhs) }
         if kind == k.binary_div {
             if rhs.value == 0 { ret ConstInt.none() }
             ret ConstInt.of(lhs.negative != rhs.negative, lhs.value / rhs.value)
