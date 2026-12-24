@@ -176,8 +176,8 @@ main :: fn() {
 ```
 
 - Use `.(values)` for tuple literals, `.[values]` for arrays, and `.{ name: value }` for structs.
-- Use `(T,)` for a one-element structural type (`(T)` is ordinary grouping), and `()` for the empty tuple type (literal `.()`). Nominal tuples use `struct(T)` and `struct()` directly without a trailing comma.
-- Access elements by zero-based position: `.0`, `.1`, and so on. Reflection reports both tuple forms as `TypeKind.tuple`, with element types in position order.
+- Use `(T,)` for a one-element structural type (`(T)` is ordinary grouping). Empty structural `()` and anonymous non-`extern` `struct {}` both unify to `unit` (values `.()`, `.{}`, or `{}`). Named empty types such as `Tag :: struct {}` and `UnitNom :: struct()` remain distinct nominal marker types, while `extern struct {}` stays an opaque C type.
+- Access elements by zero-based position: `.0`, `.1`, and so on. Reflection reports non-empty tuples as `TypeKind.tuple`, with element types in position order.
 - A tuple literal can initialize a nominal tuple where the expected type is known. Once created, a nominal tuple value cannot be assigned to a structural tuple or a different nominal tuple with the same elements.
 
 ### Destructuring
