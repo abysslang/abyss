@@ -200,4 +200,28 @@ for mode in "${modes[@]}"; do
     rg -q '^Passed 1 test suite' "$work/test"
     index=$((index + 1))
 done
+mkdir -p "$work/scaffold"
+cd "$work/scaffold"
+"$sonar" new demo-app > "$work/stdout" 2> "$work/new"
+test -f demo-app/pod.json
+test -f demo-app/main.a
+rg -q '"name": "demo-app"' demo-app/pod.json
+if "$sonar" new demo-app > "$work/stdout" 2> "$work/error"; then exit 1; fi
+rg -q 'path already exists' "$work/error"
+if "$sonar" new ../escape > "$work/stdout" 2> "$work/error"; then exit 1; fi
+rg -q 'invalid pod name' "$work/error"
+mkdir -p "$work/scaffold-init"
+cd "$work/scaffold-init"
+"$sonar" init local-app > "$work/stdout" 2> "$work/init"
+test -f pod.json
+test -f main.a
+printf 'custom\n' > main.a
+"$sonar" init local-app > "$work/stdout" 2> "$work/init"
+test "$(cat main.a)" = custom
+cd "$work/scaffold/demo-app"
+"$sonar" run --backend vm > "$work/stdout" 2> "$work/run"
+test "$(cat "$work/stdout")" = "hello from abyss"
+test -f .abyss/CACHEDIR.TAG
+rg -Fxq 'Signature: 8a477f597d28d172789f06886806bc55' .abyss/CACHEDIR.TAG
+
 printf '%s\n' '  PASS  Sonar CLI, backend selection, program arguments, and shared Git cache'

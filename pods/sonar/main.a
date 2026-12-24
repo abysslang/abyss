@@ -27,20 +27,40 @@ resolver_mod :: @import("./resolver")
 Resolver :: resolver_mod.Resolver
 VendorManager :: @import("./vendor").VendorManager
 
-cmd_init :: fn(arena &Arena, name Str) {
-    pod_name := if name.len > 0 {
-        name
-    } else {
-        "my-pod"
-    }
+STARTER_MAIN :: "main :: fn() {\n    print(\"hello from abyss\")\n}\n"
+
+write_starter :: fn(arena &Arena, dir, pod_name Str) bool {
     manifest_buf := String(Arena).new(arena)
     manifest_buf.push_str("{\n  \"name\": \"")
     manifest_buf.push_str(pod_name)
     manifest_buf.push_str(
         "\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"main.a\",\n  \"dependencies\": {},\n  \"c_build\": {\n    \"sources\": [],\n    \"include_dirs\": [],\n    \"c_flags\": [],\n    \"ld_flags\": []\n  }\n}\n"
     )
-    File.write_string("pod.json", manifest_buf.as_str())
-    status.done("Initialized", "pod.json")
+    manifest_path := if dir.len == 0 { "pod.json" } else { Path.join(arena, dir, "pod.json") }
+    File.write_string(manifest_path, manifest_buf.as_str())
+    main_path := if dir.len == 0 { "main.a" } else { Path.join(arena, dir, "main.a") }
+    if File.exists(main_path) { ret false }
+    File.write_string(main_path, STARTER_MAIN)
+    true
+}
+
+cmd_init :: fn(arena &Arena, name Str) {
+    pod_name := if name.len > 0 { name } else { "my-pod" }
+    created_main := write_starter(arena, "", pod_name)
+    status.done("Initialized", if created_main { "pod.json, main.a" } else { "pod.json" })
+}
+
+cmd_new :: fn(arena &Arena, name Str) {
+    if not shell.valid_name(name) { fail("invalid pod name") }
+    c_name := to_cstr(arena, name)
+    if Dir.exists(c_name) or File.exists(name) {
+        fail(fmt(arena, "path already exists: {}", .(name)).as_str())
+    }
+    if not shell.ensure_dir_all(arena, name) {
+        fail(fmt(arena, "cannot create directory: {}", .(name)).as_str())
+    }
+    write_starter(arena, name, name)
+    status.done("Created", fmt(arena, "{} (pod.json, main.a)", .(name)).as_str())
 }
 
 find_index_dir :: fn(arena &Arena) Str {
@@ -451,6 +471,8 @@ RUN :: 6 as u32
 TEST :: 7 as u32
 HELP :: 8 as u32
 
+NEW :: 9 as u32
+
 Options :: struct {
     name, version, source, output, test cli.Token
     backend Backend
@@ -459,8 +481,9 @@ Options :: struct {
 
 main :: fn() {
     arena := Arena.new(8 * 1024 * 1024)
-    commands: [8]cli.Command = .[
-        cli.Command.new(INIT, "init", "", "Write a starter pod.json")
+    commands: [9]cli.Command = .[
+        cli.Command.new(NEW, "new", "", "Create a new pod directory with pod.json and main.a")
+        cli.Command.new(INIT, "init", "", "Write a starter pod.json and main.a")
         cli.Command.new(ADD, "add", "", "Add a pod from the package index")
         cli.Command.new(UPDATE, "update", "", "Update the package index")
         cli.Command.new(VENDOR, "vendor", "", "Vendor dependencies into .abyss/sonar/vendor")
@@ -475,7 +498,8 @@ main :: fn() {
         cli.Command.new(HELP, "help", "", "Show help for a command: sonar help <command>")
     ]
     Option :: cli.Option(Options)
-    positional: [8]Option = .[
+    positional: [9]Option = .[
+        cli.arg(Options, "name", "NAME", "Directory and pod name").in_command(NEW).require()
         cli.arg(Options, "name", "NAME", "Pod name (default: my-pod)").in_command(INIT)
         cli.arg(Options, "name", "POD", "Pod name in the package index").in_command(ADD).require()
         cli.arg(
@@ -528,7 +552,7 @@ main :: fn() {
         "sonar"
         "The Abyss package manager"
         ""
-        Slice(cli.Command).new(&commands[0], 8)
+        Slice(cli.Command).new(&commands[0], 9)
         options.as_slice()
     )
     empty := cli.Token.defaulted("")
@@ -558,7 +582,9 @@ main :: fn() {
         (target.target_os != target.Os.linux or target.target_arch != target.Arch.x86_64) {
         fail("ELF and JIT require a Linux x86_64 host")
     }
-    if command == INIT { cmd_init(&arena, config.name.text) } else if command == ADD {
+    if command == NEW { cmd_new(&arena, config.name.text) } else if command == INIT {
+        cmd_init(&arena, config.name.text)
+    } else if command == ADD {
         cmd_add(&arena, config.name.text, config.version.text)
     } else if command == UPDATE { cmd_update(&arena) } else if command == VENDOR {
         cmd_vendor(&arena)
