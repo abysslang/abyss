@@ -54,6 +54,13 @@ if ! "${COMPILER}" "${WORK_DIR}/probe_has_method.a" "${WORK_DIR}/probe_has_metho
     build_bridge 1dfa74584bc148f47fc3bc15f33149c22d1afb39 reflection
 fi
 
+printf '%s\n' 'f :: fn(x unit) unit { ret .() }' 'main :: fn() i32 { f(.()), 0 }' > "${WORK_DIR}/probe_unit.a"
+if ! "${COMPILER}" "${WORK_DIR}/probe_unit.a" "${WORK_DIR}/probe_unit.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    build_bridge 14f6eda97dcda9c943556c5f07dd27087704b82b unit
+    export ABYSS_DEV="${ROOT_DIR}"
+    cd "${ROOT_DIR}"
+fi
+
 printf '%s\n' 'main :: fn() i32 { .(a, b) := .(1, 2), a + b }' > "${WORK_DIR}/probe.a"
 if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then stage_sources; fi
