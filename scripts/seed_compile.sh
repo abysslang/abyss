@@ -61,6 +61,13 @@ if ! "${COMPILER}" "${WORK_DIR}/probe_unit.a" "${WORK_DIR}/probe_unit.c" > "${WO
     cd "${ROOT_DIR}"
 fi
 
+printf '%s\n' 'main :: fn() i32 { if false { undefined_name } else { 0 } }' > "${WORK_DIR}/probe_prune.a"
+if ! "${COMPILER}" "${WORK_DIR}/probe_prune.a" "${WORK_DIR}/probe_prune.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    build_bridge 1b1d8371c9a094ea12cd3b6a9715a9fc8a828f7d pruning
+    export ABYSS_DEV="${ROOT_DIR}"
+    cd "${ROOT_DIR}"
+fi
+
 printf '%s\n' 'main :: fn() i32 { .(a, b) := .(1, 2), a + b }' > "${WORK_DIR}/probe.a"
 if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then stage_sources; fi
