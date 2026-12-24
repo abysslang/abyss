@@ -27,19 +27,19 @@ main :: fn() {
 
 ## 1. `if` and `else`
 
-An `if` condition does not need parentheses. Each branch can be a single expression or a braced block:
+An `if` condition does not need parentheses. Its body always requires braces, which cleanly separates the condition from the body with zero whitespace rules. An `else` branch has no header condition and accepts a single expression, an `else if`, or a braced block:
 
 ```abyss
 status :: fn(ready bool) Str {
-    if ready "ok" else "not ready"
+    if ready { "ok" } else "not ready"
 }
 ```
 
-Use braces for multiple expressions or to separate a body that could otherwise be read as part of the condition. For example, use `if ready { -1 } else 0` because a same-line `-` can extend the condition. Parentheses group expressions normally. An `else` belongs to the nearest open `if`, `while`, or `for`. Brace an inner expression to attach an `else` to the outer one:
+Parentheses group expressions normally. An `else` belongs to the nearest open `if`, `while`, or `for`. Because every `if`, `while`, and `for` body is braced, nesting is unambiguous:
 
 ```abyss
 report :: fn(ready, detailed bool) {
-    if ready { if detailed print("ready") } else print("waiting")
+    if ready { if detailed { print("ready") } } else print("waiting")
 }
 ```
 
@@ -137,17 +137,17 @@ Use `cont` to skip to the next iteration.
 
 ### Loop Results and `else`
 
-Like `if`, both `while` and `for` accept a single expression or a braced block for the body and the optional `else` branch. The body result is discarded. When the condition becomes false or iteration is exhausted, the loop evaluates `else`, even if the body never ran. The last expression of that branch supplies the loop result. A `break value` supplies the result immediately and skips `else`.
+Like `if`, both `while` and `for` require braces for their body, while the optional `else` branch accepts a single expression or a braced block. The body result is discarded. When the condition becomes false or iteration is exhausted, the loop evaluates `else`, even if the body never ran. The last expression of that branch supplies the loop result. A `break value` supplies the result immediately and skips `else`.
 
 ```abyss
 first_even :: fn(values []i32) i32 {
     for value in values {
-        if value % 2 == 0 break value
+        if value % 2 == 0 { break value }
     } else -1
 }
 
 answer :: fn() i32 {
-    while true break 42
+    while true { break 42 }
 }
 ```
 

@@ -138,7 +138,7 @@ Use `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=` to update a
 
 ### Contextual Dots
 
-Use `p := Person.{ name: "John" }` or `p: Person = .{ name: "John" }`. The same rule covers `Pair.(.hot, .empty())`, `[2]Mode.[.cold, .hot]` and specialized types such as `Box(Mode).{ item: .hot }`. Keep the receiver adjacent to the dot. A space before the dot starts a new expression, as in `if ready .hot else .cold`. An array literal attaches to the complete type, so `[2]&Mode.[&a, &b]` and `([2]&Mode).[&a, &b]` are equivalent.
+Use `p := Person.{ name: "John" }` or `p: Person = .{ name: "John" }`. The same rule covers `Pair.(.hot, .empty())`, `[2]Mode.[.cold, .hot]` and specialized types such as `Box(Mode).{ item: .hot }`. An array literal attaches to the complete type, so `[2]&Mode.[&a, &b]` and `([2]&Mode).[&a, &b]` are equivalent. Dot member/literal syntax does not depend on horizontal spacing; newline boundaries are still respected.
 
 `s: Str = .empty()` resolves to `Str.empty()` at compile time. An annotation, assignment, parameter, return, field, element or comparison can supply the expected type. In a generic call supply enough information to determine the receiver. Qualify an ambiguous member or a member without context. Use `mode := Mode.hot` when inferring the variable's type. Both `.hot == mode` and `mode == .hot` work. A free `.test()` never falls back to a global function.
 
@@ -192,14 +192,14 @@ Point :: struct {
 
 `match` evaluates its subject once and selects the first matching arm. Write `.variant` or `Enum.variant` for enums. Bare variant names are invalid. Unions use member types and optionally bind the payload with `match x in value`. In a union fallback `x` keeps the union type. Cover every enum variant, union member or boolean value, or use a final `else`. For every other type, including numbers, strings and aggregates, `else` is mandatory. Patterns and arm results have independent contexts. Pattern arms require braces. The final `else` accepts a single expression or a braced block.
 
-`if`, `while`, and `for` accept a single expression or a braced block as the body or `else` branch. Use braces to separate a body that could continue the header (for example, unary minus after a condition), or to choose which expression a dangling `else` attaches to. Otherwise `else` attaches to the nearest open control expression.
+`if`, `while`, and `for` always require a braced `{ ... }` body to separate their header from the body without whitespace ambiguity. Their optional `else` branch (and `match`'s final `else`) accepts a single expression, an `else if`, or a braced block.
 
 `while` and `for` discard their body values. Natural completion evaluates the optional `else` and yields its value, or yields unit if absent. `break value` exits the inner loop with that value and skips `else`; bare `break` yields unit. Result types must agree. A literal `while true` can yield a value without an `else`. The loop is no longer active in its `else` branch, and `for` variables are local to its body.
 
 ```abyss
 -- If-else (can be an expression)
 val := if cond { 10 } else { 20 }
-label := if cond "ready" else "waiting"
+label := if cond { "ready" } else "waiting"
 answer := while true break 42
 
 -- While loop

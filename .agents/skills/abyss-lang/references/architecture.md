@@ -16,7 +16,7 @@ abyss/
 │   ├── lexer.a         # Lexical analysis and byte lookahead
 │   ├── modules.a       # Cached module resolution and source loading
 │   ├── hir.a           # High-Level Intermediate Representation (HIR) nodes
-│   ├── parser/         # Recursive-descent parser producing HIR
+│   ├── parser/         # Single-pass LL(1)/LL(2) + Pratt parser producing HIR
 │   ├── typer/          # Type synthesis, unification, comptime & reflection
 │   └── air/            # HIR lowering, ABI metadata, comptime, and host bindings
 ├── pods/               # Standard, library, and tool pods (managed by Sonar & toolchain)
@@ -64,7 +64,13 @@ On-demand module loading, type checking, unification, comptime and splices
 
 ## 3. Core Subsystems
 
-### 1. `Nexus` (`compiler/nexus/nexus.a`)
+### 1. `Parser` (`compiler/parser/`)
+- Hand-written recursive-descent + Pratt parser: single-pass `O(n)`, zero backtracking, no module-level global state.
+- Lookahead is hard-locked to `k <= 2` via `peek_next` (no `peek_at`, zero 3-token lookahead). ~97% of decisions use `peek()` alone (`LL(1)`); only two `peek_next` sites remain: `begins_declaration` (`ident` followed by `:` / `::`) and `.` in type position (checking for `.{` / `.(` / `.[`).
+- Declarations, destructuring, and `match x in value` use cover-grammar left-factoring over Pratt operands; newlines act as implicit statement separators (`at_line_break`).
+- No Go/Rust `no_struct_literal` flag is needed because literals use `.{}`. `if`, `while`, and `for` require braced `{ ... }` bodies, eliminating horizontal whitespace sensitivity on `.`; `else` accepts `else expr`, `else if cond { ... }`, or `else { ... }`.
+
+### 2. `Nexus` (`compiler/nexus/nexus.a`)
 The single source of truth for the compilation session:
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
 - **Tokens**: Global token arrays indexed by `u32` token handles.
