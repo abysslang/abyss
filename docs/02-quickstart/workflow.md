@@ -114,11 +114,17 @@ A package is called a **pod** and is described by a `pod.json` manifest.
 ### Creating a pod
 
 ```sh
-sonar init my-app
+sonar new my-app
 cd my-app
 ```
 
-This writes a manifest:
+Or initialize inside an existing directory:
+
+```sh
+sonar init my-app
+```
+
+`sonar new` creates the `my-app/` directory and writes both `pod.json` and a starter `main.a`. `sonar init` writes `pod.json` in the current directory and creates `main.a` only if it does not already exist. The starter manifest looks like this:
 
 ```json
 {
@@ -149,7 +155,7 @@ sonar run --backend jit -O2 -- "an argument"
 
 `sonar run --backend vm` interprets AIR, and `sonar run --backend jit` executes generated machine code on Linux x86-64. These modes do not produce a binary or link native C dependencies. Pass program arguments after `--`, even when using the entry file from the manifest. Sonar preserves the program's stdout and exit status.
 
-By default, Sonar writes the binary to `.abyss/sonar/bin/<pod>` and keeps its dependencies and build files under `.abyss/sonar/`. Use `sonar build SOURCE OUTPUT` to choose a different binary path, and `sonar build --help` for available arguments. Add `.abyss/` to your project's ignore file.
+By default, Sonar writes the binary to `.abyss/sonar/bin/<pod>` and keeps its dependencies and build files under `.abyss/sonar/`. It also writes a standard `.abyss/CACHEDIR.TAG` marker inside the cache directory so backup and search tools recognize it as generated cache. Use `sonar build SOURCE OUTPUT` to choose a different binary path, and `sonar build --help` for available arguments. Add `.abyss/` to your project's ignore file.
 
 ### Dependencies
 

@@ -308,7 +308,9 @@ Sonar is the official package manager, registry client, and polyglot build orche
 - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/jhosein58/abyss/main/scripts/install.ps1 | iex`
 
 ### CLI Subcommands
-- `sonar init [name]`: Initialize a standard `pod.json` manifest.
+- `sonar new <name>`: Create a `<name>/` directory with a starter `pod.json` and `main.a`.
+- `sonar init [name]`: Initialize a standard `pod.json` manifest and create `main.a` if missing.
+- `sonar` writes `.abyss/CACHEDIR.TAG` automatically when creating the project cache directory.
 - `sonar add <pod> [ver]`: Query the `abyss-index` registry, add the pod to `dependencies`, clone Git repo, and vendor dependencies.
 - `sonar update`: Pull latest pod definitions from the central `abyss-index` repository.
 - `sonar vendor`: Resolve dependencies and vendor them into `.abyss/sonar/vendor/`.
