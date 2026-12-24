@@ -141,7 +141,7 @@ Provide valid ranges for the entire count. Zero-length operations touch no memor
 | :--- | :--- | :--- |
 | Phase, request, or pass | `Arena` | Near-constant allocation, single-point cleanup. |
 | Per-frame work | `Arena` with `reset()` | No new allocations after warmup. |
-| A growing list or map | `Vec` / `HashMap` / `HashSet` | They reuse `realloc` and own their storage. |
+| A growing list or map | `Vec` / `List` / `Map` / `Set` | Allocator-backed or heap-owned storage (`Set` wraps `Map(T, unit, A)`). |
 | One long-lived object | `malloc` / a dedicated `Arena` | Match the object's lifetime. |
 | Text building | `String` over an arena | Reuses one arena for many fragments. |
 | Graphs with cycles and independent lifetimes | `GC` | Reclaims unreachable objects without moving survivors. |
@@ -177,7 +177,7 @@ Small objects up to 8 KiB share spans of equal-sized slots. Larger objects get d
 
 Use an arena by default when allocations share a lifetime. Keep ownership explicit for every allocation strategy.
 
-- Every `Arena.new`, `String`, `Vec`, `HashMap`, and `HashSet` has an owner, and the owner calls `destroy`.
+- Every `Arena.new`, `String`, `Vec`, and `HeapAlloc`-backed `List`, `Map`, and `Set` has an owner, and the owner calls `destroy`.
 - Slices and `Worklist` are views; they are never freed.
 - Free in reverse order of creation when lifetimes are nested.
 - Prefer one arena per phase over many small allocations, then destroy it once.

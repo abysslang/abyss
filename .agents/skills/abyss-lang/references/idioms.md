@@ -163,7 +163,7 @@ Symbol | Source | Purpose
 `Maybe(T)` | `core/prelude` | Optional value container (`some`, `none`, `unwrap_or`, `unwrap`).
 `Str` | `core/prelude` | Native UTF-8 string slice struct.
 `Vec(T)` | `std/prelude` | Dynamically growing heap array.
-`HashSet(T)` / `HashMap(K, V)` | `std/prelude` | High-performance hash collections.
+`Set(T, A)` / `Map(K, V, A)` | `std/prelude` | Allocator-backed hash collections (`Set` wraps `Map(T, unit, A)`).
 `printf` / `print` | `std/prelude` | Standard I/O output functions.
 `Range`, `Slice` | `core/prelude` | Range iterators and memory slice views.
 
@@ -263,9 +263,9 @@ result := compute_heavy(
     configuration_flags
 )
 
-maps :: @import("std/collections/hash_map")
-HashMap :: maps.HashMap
-MapEntry :: maps.MapEntry
+maps :: @import("std/collections/map")
+Map :: maps.Map
+allocator :: @import("std/allocator")
 ```
 Omit commas across newlines to produce clean, vertical, modern Abyss code.
 

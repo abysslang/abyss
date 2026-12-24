@@ -189,7 +189,7 @@ Every book chapter in `docs/` must follow this uniform structure:
   - Always use `Str` for strings; use `c"..."` only when demonstrating low-level C FFI.
   - Struct definitions must use `name Type` without colons between field names and types.
   - Struct instances must use anonymous literal syntax: `.{ x: 10, y: 20 }`.
-  - Rely on the zero-import prelude for `Str`, `Maybe`, `Vec`, `HashMap`, `print`, `printf`.
+  - Rely on the zero-import prelude for `Str`, `Maybe`, `Vec`, `Map`, `Set`, `print`, `printf`.
   - Respect `print` semantics: `print(x)` appends an automatic newline `\n`. Never write `print("...\n")`.
   - Comments in code examples must use `--` (single-line only). Never use `//`.
   - Omit semicolons everywhere (they cause syntax errors in Abyss).

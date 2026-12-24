@@ -1,15 +1,17 @@
 # Collections
 
-The collections in `std/collections` are flat and cache-friendly: contiguous storage, no node chaining, and explicit ownership. `Vec`, `HashMap`, `HashSet`, and `Worklist` are injected by `std/prelude` and need no import.
+The collections in `std/collections` are flat and cache-friendly: contiguous storage, no node chaining, and explicit ownership. `Vec`, `Map`, `Set`, `List`, and `Worklist` are injected by `std/prelude` and need no import.
 
 ```abyss
+allocator :: @import("std/allocator")
+
 main :: fn() {
     scores := Vec(i32).new()
     scores.push(95)
     scores.push(100)
     print(scores.get(0))
 
-    lookup := HashMap(i32, i32).new()
+    lookup := Map(i32, i32, allocator.HeapAlloc).new(allocator.heap())
     lookup.insert(7, 8080)
     print(*(lookup.get(7)))
 
@@ -61,13 +63,15 @@ main :: fn() {
 
 Fields are `ptr &T`, `len u64`, `cap u64`. Iterate values with `for item in v`, or pointers with `for ref in &v`.
 
-## 2. `HashMap(K, V)`
+## 2. `Map(K, V, A)`
 
-`HashMap(K, V)` is an open-addressing, linear-probing table with parallel key, value, and occupancy arrays. Keys are hashed with FNV-1a over `@sizeof(K)` raw bytes and compared byte-for-byte.
+`Map(K, V, A)` is an allocator-backed, open-addressing, linear-probing table with parallel key, value, and occupancy arrays. Keys are hashed with FNV-1a over `@sizeof(K)` raw bytes and compared byte-for-byte. When `@sizeof(V) == 0` (for example `unit`), `Map` skips allocating, freeing, zeroing, reading, and writing the `values` array at compile time.
 
 ```abyss
+allocator :: @import("std/allocator")
+
 main :: fn() {
-    ages := HashMap(i32, u32).new()
+    ages := Map(i32, u32, allocator.HeapAlloc).new(allocator.heap())
     ages.insert(1, 36)
     ages.insert(2, 41)
 
@@ -83,9 +87,10 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn() Self` | Capacity 16. |
-| `with_cap` | `fn(initial_cap u64) Self` | Minimum 16. |
-| `destroy` | `fn(self &Self)` | Free all three arrays. |
+| `new` | `fn(alloc &A) Self` | Capacity 16. |
+| `empty` | `fn(alloc &A) Self` | No initial allocation. |
+| `with_cap` | `fn(alloc &A, initial_cap u64) Self` | Minimum 16. |
+| `destroy` | `fn(self &Self)` | Free backing arrays. |
 | `insert` | `fn(self &Self, key K, val V) bool` | `true` if the key was new, `false` if it updated. |
 | `get` | `fn(self &Self, key K) &V` | Pointer to the value, or a null pointer if absent. |
 | `contains_key` | `fn(self &Self, key K) bool` | Membership. |
@@ -93,16 +98,17 @@ main :: fn() {
 | `is_empty` | `fn(self &Self) bool` | No entries. |
 | `clear` | `fn(self &Self)` | Drop all entries, keep capacity. |
 
-`get` returns `&V` so you can read or mutate the stored value in place; a missing key yields `0 as &V`. Check with `contains_key`, or compare the pointer against `0 as &V` before dereferencing. Fields are `keys`, `values`, `occupied`, `len`, and `cap`.
+`get` returns `&V` so you can read or mutate the stored value in place; a missing key yields `0 as &V`. Check with `contains_key`, or compare the pointer against `0 as &V` before dereferencing. Fields are `alloc`, `keys`, `values`, `occupied`, `len`, and `cap`.
 
 Use scalar key types. Each key is written into the key array with a whole-value assignment, which currently round-trips only for register-sized scalars, so `i32`, `u32`, `u64`, `f64`, and similar keys work while struct and pointer keys — including `Str` — do not. Map an interned id for string keys:
 
 ```abyss
+allocator :: @import("std/allocator")
 Interner :: @import("std/interner").Interner
 
 main :: fn() {
     names := Interner.new()
-    ports := HashMap(u32, i32).new()
+    ports := Map(u32, i32, allocator.HeapAlloc).new(allocator.heap())
     ports.insert(names.intern("http"), 80)
     ports.insert(names.intern("https"), 443)
     print(*(ports.get(names.intern("https"))))
@@ -111,32 +117,35 @@ main :: fn() {
 }
 ```
 
-## 3. `HashSet(T)`
+## 3. `Set(T, A)`
 
-`HashSet(T)` stores unique elements with the same open-addressing design and a single key array.
+`Set(T, A)` is a thin wrapper over `Map(T, unit, A)`. Because `unit` is zero-sized, `Map` allocates no `values` buffer.
 
 ```abyss
+allocator :: @import("std/allocator")
+
 main :: fn() {
-    seen := HashSet(i32).new()
+    seen := Set(i32, allocator.HeapAlloc).new(allocator.heap())
     print(seen.insert(42))
     print(seen.insert(42))
     print(seen.contains(42))
     seen.remove(42)
-    print(seen.len)
+    print(seen.len())
     seen.destroy()
 }
 ```
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` / `with_cap` | `fn() Self` / `fn(initial_cap u64) Self` | Capacity 16 minimum. |
+| `new` / `empty` / `with_cap` | `fn(alloc &A) Self` / `fn(alloc &A) Self` / `fn(alloc &A, initial_cap u64) Self` | Capacity 16 minimum. |
 | `insert` | `fn(self &Self, val T) bool` | `true` if newly added. |
 | `contains` | `fn(self &Self, val T) bool` | Membership. |
 | `remove` | `fn(self &Self, val T) bool` | `true` if present. |
+| `len` | `fn(self &Self) u64` | Number of elements. |
 | `is_empty` / `clear` | — | Length checks and reset. |
 | `destroy` | `fn(self &Self)` | Free backing storage. |
 
-Fields are `keys &T`, `occupied &bool`, `len u64`, `cap u64`.
+The single field is `inner Map(T, unit, A)`. Use `AMap`/`ASet` with `Arena`, `GMap`/`GSet` with `GC`, or `Map(K, V, HeapAlloc)`/`Set(T, HeapAlloc)` with `allocator.heap()`.
 
 ## 4. `Worklist(T)`
 

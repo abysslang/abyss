@@ -247,7 +247,7 @@ Pass `&arena` to functions that build dynamic values. A single `destroy` at the 
 
 ## 6. Heap Collections
 
-`Vec(T)`, `HashMap(K, V)`, and `HashSet(T)` allocate their backing storage from the system heap and own it. Free that storage with `.destroy()` when the value's lifetime ends:
+`Vec(T)` allocates its backing storage from the system heap and owns it. Free that storage with `.destroy()` when the value's lifetime ends (or use `Map(K, V, HeapAlloc)` and `Set(T, HeapAlloc)` with `allocator.heap()`):
 
 ```abyss
 main :: fn() {
