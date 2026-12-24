@@ -370,6 +370,98 @@ finish_pending :: fn(eng &Engine, slot SlotId) {
     }
 }
 
+try_prune_if :: fn(eng &Engine, cond, owner u32) bool {
+    db := &eng.nexus
+    tbl := &db.hir
+    if db.type_failed or not db.is_const(cond) { ret false }
+    if db.get_node_type(cond) != type_defs.ty_id_bool() { ret false }
+    if db.taken_branch(owner) != 0 { ret false }
+    val := eval_const(db, cond)
+    if db.type_failed { ret false }
+    thenb := tbl.rhs(owner)
+    elseb := tbl.extra(owner)
+    if val != 0 {
+        db.set_taken_branch(owner, thenb + 2)
+        synth_range(eng, cond + 1, thenb + 1)
+    } else if elseb != hir.hir_none() {
+        db.set_taken_branch(owner, elseb + 2)
+        synth_range(eng, thenb + 1, elseb + 1)
+    } else {
+        db.set_taken_branch(owner, 1)
+    }
+    if not db.type_failed {
+        control.synth_if(eng, tbl, owner)
+    }
+    true
+}
+
+try_prune_match :: fn(eng &Engine, value, owner u32) bool {
+    db := &eng.nexus
+    tbl := &db.hir
+    if db.type_failed or not db.is_const(value) { ret false }
+    if tbl.extra(owner) != hir.hir_none() { ret false }
+    if db.taken_branch(owner) != 0 { ret false }
+    ty := db.get_node_type(value)
+    if ty == type_defs.ty_id_none() { ret false }
+    tk := db.types.kind(ty)
+    if tk != type_defs.TyKind.bool and tk != type_defs.TyKind.int and
+        tk != type_defs.TyKind.uint and tk != type_defs.TyKind.untyped_int and
+        tk != type_defs.TyKind.enum_ and tk != type_defs.TyKind.type_ {
+        ret false
+    }
+    scrutinee := if tk == type_defs.TyKind.type_ {
+        db.get_const_type(value) as u64
+    } else {
+        eval_const(db, value)
+    }
+    if db.type_failed { ret false }
+    arms := db.get_list(tbl.rhs(owner))
+    taken_body := hir.hir_none()
+    arm_start := value + 1
+    for index in arms.len {
+        arm := arms.get(index)
+        patterns := db.get_list(tbl.lhs(arm))
+        matched := patterns.len == 0
+        if patterns.len > 0 {
+            last_pat := patterns.get(patterns.len - 1)
+            synth_range(eng, arm_start, last_pat + 1)
+            if db.type_failed { ret true }
+            for pi in patterns.len {
+                pat := patterns.get(pi)
+                if tk == type_defs.TyKind.enum_ {
+                    control.pattern_key(eng, ty, pat)
+                } else if tk != type_defs.TyKind.type_ {
+                    common.check_value(eng, pat, ty)
+                }
+                if db.type_failed { ret true }
+                if taken_body == hir.hir_none() {
+                    pval := if tk == type_defs.TyKind.type_ {
+                        db.get_const_type(pat) as u64
+                    } else {
+                        eval_const(db, pat)
+                    }
+                    if db.type_failed { ret true }
+                    if pval == scrutinee { matched = true }
+                }
+            }
+        }
+        if matched and taken_body == hir.hir_none() {
+            taken_body = tbl.rhs(arm)
+            body_start := if patterns.len == 0 { arm_start } else {
+                patterns.get(patterns.len - 1) + 1
+            }
+            synth_range(eng, body_start, taken_body + 1)
+            if db.type_failed { ret true }
+        }
+        arm_start = arm + 1
+    }
+    if taken_body != hir.hir_none() {
+        db.set_taken_branch(owner, taken_body + 2)
+    }
+    control.synth_match(eng, owner)
+    true
+}
+
 synth_range :: fn(eng &Engine, start u32, len u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -386,6 +478,23 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
                 body := tbl.extra(i)
                 if (body != hir.hir_none()) and (body >= i) {
                     i = body + 1
+                    cont
+                }
+            }
+        }
+        if not db.type_failed {
+            owner := db.branch_owner(i)
+            if owner != hir.hir_none() and owner < len {
+                owner_kind := tbl.kind(owner)
+                pruned := if owner_kind == k.k_if {
+                    try_prune_if(eng, i, owner)
+                } else if owner_kind == k.k_match {
+                    try_prune_match(eng, i, owner)
+                } else {
+                    false
+                }
+                if pruned {
+                    i = owner + 1
                     cont
                 }
             }

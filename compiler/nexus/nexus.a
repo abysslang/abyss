@@ -118,6 +118,8 @@ Nexus :: struct {
     type_specialization_depth u32
     result_site               u32
     active_struct             u32
+    branch_owners             Map(u32, u32, HeapAlloc)
+    taken_branches            SideTable(ids.HirId, u32)
     specialized_results       Map(u64, u32, HeapAlloc)
     associated_bodies         Map(u64, &ir.TypedBody, HeapAlloc)
     mono_funcs                Vec(MonoFunc)
@@ -185,6 +187,8 @@ Nexus :: struct {
             type_specialization_depth: 0
             result_site: ids.id_none()
             active_struct: type_defs.ty_id_none()
+            branch_owners: Map(u32, u32, HeapAlloc).new(allocator.heap())
+            taken_branches: SideTable(ids.HirId, u32).new()
             specialized_results: Map(u64, u32, HeapAlloc).new(allocator.heap())
             associated_bodies: Map(u64, &ir.TypedBody, HeapAlloc).new(allocator.heap())
             mono_funcs: Vec(MonoFunc).new()
@@ -251,6 +255,8 @@ Nexus :: struct {
         self.extern_structs.destroy()
         self.const_status.destroy()
         self.const_vals.destroy()
+        self.branch_owners.destroy()
+        self.taken_branches.destroy()
         self.comptime_arena.destroy()
     }
 
@@ -652,6 +658,31 @@ Nexus :: struct {
         node := self.hir.body.find(hir_id)
         if node != null() { ret node.symbol }
         self.hir_to_symbol.get_or(ids.HirId.new(hir_id), ids.SymbolId.none)
+    }
+
+    set_branch_owner :: fn(self &Self, cond, owner u32) {
+        self.branch_owners.insert(cond, owner)
+    }
+
+    branch_owner :: fn(self &Self, cond u32) u32 {
+        found := self.branch_owners.get(cond)
+        if found == null() { ret ir.hir_none() }
+        *found
+    }
+
+    set_taken_branch :: fn(self &Self, hir_id, value u32) {
+        node := self.hir.body.find(hir_id)
+        if node != null() {
+            node.taken = value
+        } else if self.taken_branches.contains(hir_id as ids.HirId) or value != 0 {
+            self.taken_branches.set(hir_id as ids.HirId, value, 0)
+        }
+    }
+
+    taken_branch :: fn(self &Self, hir_id u32) u32 {
+        node := self.hir.body.find(hir_id)
+        if node != null() { ret node.taken }
+        self.taken_branches.get_or(ids.HirId.new(hir_id), 0)
     }
 
     set_const_type :: fn(self &Self, hir_id u32, ty_id u32) {
@@ -1602,6 +1633,7 @@ Nexus :: struct {
                 symbol: symbol
                 const_type: ids.TypeId.new(annotation)
                 const_state: 0
+                taken: 0
                 rhs: self.hir.rhs(id)
                 extra: self.hir.extra(id)
                 deref: 0

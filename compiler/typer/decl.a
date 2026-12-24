@@ -614,6 +614,25 @@ synth_member :: fn(eng &Engine, id u32) {
             } else {
                 db.bind_type(slot, field)
             }
+            if tbl.kind(lhs_id) == hir.hir_kind.builtin_call and
+                db.interner.get(tbl.lhs(lhs_id)).eq("type_info") {
+                target := db.get_const_type(lhs_id)
+                if target != type_defs.ty_id_none() {
+                    member_name := db.interner.get(name_id)
+                    if member_name.eq("kind") {
+                        db.set_const_val(id, storage.reflection_kind(db, target))
+                        db.set_is_const(id, true)
+                    } else if member_name.eq("bits") {
+                        tk := types_ptr.kind(target)
+                        bits := if tk == type_defs.TyKind.int or tk == type_defs.TyKind.uint or
+                            tk == type_defs.TyKind.float {
+                            types_ptr.payload(target) as u64
+                        } else { 0 }
+                        db.set_const_val(id, bits)
+                        db.set_is_const(id, true)
+                    }
+                }
+            }
             ret
         }
     }

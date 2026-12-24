@@ -721,6 +721,16 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
 }
 
 conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
+    taken := ctx.db.taken_branch(node)
+    if taken == 1 { ret Val.none }
+    if taken >= 2 {
+        chosen := taken - 2
+        if extra == none() {
+            expr(ctx, chosen)
+            ret Val.none
+        }
+        ret expr_into(ctx, chosen, dest)
+    }
     result_ty := ctx.db.get_node_type(node)
     has_else := extra != none() and result_ty != types.ty_id_none()
     is_agg := has_else and storage.aggregate(ctx.db, result_ty)
@@ -1514,17 +1524,36 @@ returning :: fn(ctx &Context, node u32) {
                 returning(ctx, xs.get(last))
                 ret
             }
-        } else if kind == k.k_if and table.extra(node) != none() {
-            test := expr(ctx, table.lhs(node))
-            if not ctx.open() { ret }
-            yes := ctx.out.block()
-            no := ctx.out.block()
-            ctx.out.branch(test, yes, no)
-            ctx.out.begin(yes)
-            returning(ctx, table.rhs(node))
-            ctx.out.begin(no)
-            returning(ctx, table.extra(node))
-            ret
+        } else if kind == k.k_if {
+            taken := db.taken_branch(node)
+            if taken == 1 { ctx.finish(Val.none, node), ret }
+            if taken >= 2 {
+                if table.extra(node) == none() {
+                    expr(ctx, taken - 2)
+                    ctx.finish(Val.none, node)
+                } else {
+                    returning(ctx, taken - 2)
+                }
+                ret
+            }
+            if table.extra(node) != none() {
+                test := expr(ctx, table.lhs(node))
+                if not ctx.open() { ret }
+                yes := ctx.out.block()
+                no := ctx.out.block()
+                ctx.out.branch(test, yes, no)
+                ctx.out.begin(yes)
+                returning(ctx, table.rhs(node))
+                ctx.out.begin(no)
+                returning(ctx, table.extra(node))
+                ret
+            }
+        } else if kind == k.k_match {
+            taken := db.taken_branch(node)
+            if taken >= 2 {
+                returning(ctx, taken - 2)
+                ret
+            }
         }
     }
     if ctx.return_slot != Val.none and quiet(ctx, node, SymbolId.none) {
@@ -2296,6 +2325,8 @@ compare_scalar :: fn(ctx &Context, a, b Val, fail Block) {
 
 match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     db := ctx.db
+    taken := db.taken_branch(node)
+    if taken >= 2 { ret expr_into(ctx, taken - 2, dest) }
     table := &db.hir
     source := table.lhs(node)
     ty := db.get_node_type(source)

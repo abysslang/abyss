@@ -77,6 +77,7 @@ synth_match :: fn(eng &Engine, id u32) {
         ret
     }
     arms := tbl.rhs(id)
+    taken := db.taken_branch(id)
     covered := Set(u32, HeapAlloc).new(allocator.heap())
     result := type_defs.ty_id_none()
     fallback := false
@@ -102,6 +103,7 @@ synth_match :: fn(eng &Engine, id u32) {
             }
         }
         if db.type_failed { break }
+        if taken >= 2 { cont }
         body := tbl.rhs(arm)
         actual := db.get_node_type(body)
         if actual == type_defs.ty_id_never() or mixed { cont }
@@ -135,6 +137,25 @@ synth_match :: fn(eng &Engine, id u32) {
     covered.destroy()
     if db.type_failed { ret }
     slot := db.ensure_slot(id)
+    if taken >= 2 {
+        chosen := taken - 2
+        chosen_slot := db.unify.get_slot(chosen)
+        if chosen_slot != SlotId.none { db.union(slot, chosen_slot) }
+        chosen_ty := db.get_node_type(chosen)
+        if chosen_ty != type_defs.ty_id_none() { db.bind_type(slot, chosen_ty) }
+        if db.is_const(chosen) {
+            db.set_is_const(id, true)
+            if db.has_const_val(chosen) { db.set_const_val(id, db.get_const_val(chosen)) }
+        }
+        if chosen_ty == type_defs.ty_id_type() {
+            c_ty := db.get_const_type(chosen)
+            if c_ty != type_defs.ty_id_none() {
+                db.set_const_type(id, c_ty)
+                db.bind_type(slot, type_defs.ty_id_type())
+            }
+        }
+        ret
+    }
     if mixed {
         eng.pending.push(slot)
         ret
@@ -370,6 +391,30 @@ synth_if :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     thenb := tbl.rhs(id)
     elseb := tbl.extra(id)
     type_common.check_bool_operand(eng, cond, c"'if' condition")
+    taken := db.taken_branch(id)
+    if taken != 0 {
+        if taken == 1 or elseb == hir.hir_none() {
+            db.bind_type(slot, type_defs.ty_id_unit())
+            ret
+        }
+        chosen := taken - 2
+        chosen_slot := unify_ptr.get_slot(chosen)
+        if chosen_slot != SlotId.none { db.union(slot, chosen_slot) }
+        chosen_ty := db.get_node_type(chosen)
+        if chosen_ty != type_defs.ty_id_none() { db.bind_type(slot, chosen_ty) }
+        if db.is_const(chosen) {
+            db.set_is_const(id, true)
+            if db.has_const_val(chosen) { db.set_const_val(id, db.get_const_val(chosen)) }
+        }
+        if chosen_ty == type_defs.ty_id_type() {
+            chosen_ty_val := db.get_const_type(chosen)
+            if chosen_ty_val != type_defs.ty_id_none() {
+                db.set_const_type(id, chosen_ty_val)
+                db.bind_type(slot, type_defs.ty_id_type())
+            }
+        }
+        ret
+    }
 
     if elseb != hir.hir_none() {
         then_ty := db.get_node_type(thenb)
