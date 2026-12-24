@@ -505,6 +505,19 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
     profile.leave(apply)
 }
 
+restore_creator_params :: fn(eng &Engine, struct_ty u32) {
+    db := &eng.nexus
+    if struct_ty == type_defs.ty_id_none() { ret }
+    origin := db.types.nominal_origin(struct_ty)
+    creator := db.get_fn_node(db.types.get_nominal_creator_sym(origin))
+    if creator == id_none() { ret }
+    specialize.bind_creator_params(
+        eng
+        db.get_list(db.hir.lhs(creator))
+        db.types.get_nominal_creator_args(origin)
+    )
+}
+
 tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     db := &eng.nexus
     tbl := &db.hir
@@ -553,8 +566,10 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     frame := db.new_body(db.signature_start(func_id), func_id, end, sym_id, parent)
     db.use_body(frame)
     struct_ty := db.mono_context(sym_id)
+    saved_struct := db.active_struct
     mono_params := db.types.func_params(mono_func_ty)
     if struct_ty != type_defs.ty_id_none() {
+        db.active_struct = struct_ty
         s_origin := db.types.nominal_origin(struct_ty)
         creator_sym := db.types.get_nominal_creator_sym(s_origin)
         creator_args := db.types.get_nominal_creator_args(s_origin)
@@ -643,19 +658,9 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
 
     if db.type_failed { db.fail_mono(sym_id) } else { db.finish_mono(sym_id, frame) }
     db.use_body(previous)
-    if struct_ty != type_defs.ty_id_none() and previous != null() and previous.owner.is_some() {
-        outer_struct := db.mono_context(previous.owner)
-        if outer_struct != type_defs.ty_id_none() and outer_struct != struct_ty {
-            outer_origin := db.types.nominal_origin(outer_struct)
-            outer_creator := db.get_fn_node(db.types.get_nominal_creator_sym(outer_origin))
-            if outer_creator != id_none() {
-                specialize.bind_creator_params(
-                    eng
-                    db.get_list(tbl.lhs(outer_creator))
-                    db.types.get_nominal_creator_args(outer_origin)
-                )
-            }
-        }
+    if struct_ty != type_defs.ty_id_none() {
+        db.active_struct = saved_struct
+        if saved_struct != struct_ty { restore_creator_params(eng, saved_struct) }
     }
     db.type_failed = outer_failed
     db.set_sym_mono_resolving(real_sym, false)

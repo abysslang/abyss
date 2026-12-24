@@ -8,7 +8,8 @@ Precedence :: @import("compiler/parser/prec").Precedence
 Token :: @import("compiler/token").Token
 parse_common :: @import("./common")
 decl :: @import("./decl")
-HashSet :: @import("std/collections/hash_set").HashSet
+allocator :: @import("std/allocator")
+HeapAlloc :: allocator.HeapAlloc
 
 parse_arm :: fn(p &Parser) u32 {
     if p.peek() == Token.o_brace { ret parse_block(p) }
@@ -116,7 +117,7 @@ parse_for :: fn(p &Parser) u32 {
     }
     vars_id := parse_common.add_list(p, &vars)
     iters_id := parse_common.add_list(p, &iters)
-    seen := HashSet(u32).new()
+    seen := Set(u32, HeapAlloc).new(allocator.heap())
     for pattern in vars { decl.prepare_pattern(p, pattern, &seen, decl.PatternUse.local) }
     seen.destroy()
     vars.destroy()
@@ -234,7 +235,7 @@ parse_match :: fn(p &Parser) u32 {
     binder := hir.hir_none()
     if p.consume(t.kw_in) {
         value = parse_expr(p, 0)
-        seen := HashSet(u32).new()
+        seen := Set(u32, HeapAlloc).new(allocator.heap())
         decl.prepare_pattern(p, first, &seen, decl.PatternUse.arm)
         seen.destroy()
         binder = first
