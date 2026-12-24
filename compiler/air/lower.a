@@ -423,7 +423,7 @@ template_params :: fn(db &Nexus, sym SymbolId) Slice(u32) {
 }
 
 runtime_arg :: fn(db &Nexus, template Slice(u32), func u32, position u64, ty u32) bool {
-    if ty == types.ty_id_type() { ret false }
+    if ty == types.ty_id_type() or ty == types.ty_id_unit() { ret false }
     if position < template.len and template.get(position) == types.ty_id_type() { ret false }
     if func == none() { ret true }
     args := items(db, db.hir.lhs(func))
@@ -603,14 +603,18 @@ Context :: struct {
             self.copy(ty, node, value, address)
             ret value
         }
-        self.out.load(storage.scalar(self.db, ty, node), address)
+        scalar := storage.scalar(self.db, ty, node)
+        if scalar == Ty.void_ { ret Val.none }
+        self.out.load(scalar, address)
     }
 
     write :: fn(self &Self, ty, node u32, address, value Val) {
         if storage.aggregate(self.db, ty) {
             self.copy(ty, node, address, value)
         } else {
-            self.out.store(address, self.out.cast(storage.scalar(self.db, ty, node), value))
+            scalar := storage.scalar(self.db, ty, node)
+            if scalar == Ty.void_ { ret }
+            self.out.store(address, self.out.cast(scalar, value))
         }
     }
 
@@ -1171,6 +1175,7 @@ literal_text :: fn(ctx &Context, node u32, c_string bool, dest Val) Val {
 }
 
 record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
+    if ty == types.ty_id_unit() { ret Val.none }
     db := ctx.db
     target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
     if db.hir.kind(node) == k.array_init {
@@ -1257,6 +1262,7 @@ constant_value :: fn(ctx &Context, node, ty u32, bits u64, dest Val) Val {
 }
 
 convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) Val {
+    if ty == types.ty_id_unit() { ret Val.none }
     db := ctx.db
     if ty == db.str_type {
         if bits == 0 { ret string_value(ctx, Str.empty(), false, node, dest) }
@@ -1346,6 +1352,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if not ctx.open() { ret Val.none }
         }
     }
+    if ty == types.ty_id_unit() { ret Val.none }
     direct := ctx.find_val(sym)
     if direct != Val.none { ret ctx.out.cast(storage.scalar(db, ty, node), direct) }
     address := find_address(ctx, sym, node)
@@ -2414,15 +2421,17 @@ emit_call :: fn(
         if not db.is_const_call_arg(node, index) and ty != types.ty_id_type() {
             value := expr(ctx, arg)
             if not ctx.open() { ret Val.none }
-            if target != Symbol.none {
-                decl := ctx.module.air.get(target)
-                if arg_count < decl.count as u64 {
-                    want := ctx.module.air.types.get(decl.params as u64 + arg_count)
-                    value = ctx.out.cast(want, value)
+            if ty != types.ty_id_unit() {
+                if target != Symbol.none {
+                    decl := ctx.module.air.get(target)
+                    if arg_count < decl.count as u64 {
+                        want := ctx.module.air.types.get(decl.params as u64 + arg_count)
+                        value = ctx.out.cast(want, value)
+                    }
                 }
+                args[arg_count] = value
+                arg_count = arg_count + 1
             }
-            args[arg_count] = value
-            arg_count = arg_count + 1
         }
         index = index + 1
     }

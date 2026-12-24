@@ -287,6 +287,7 @@ literal_fits :: fn(db &Nexus, expr, ty u32) bool {
         ret target == type_defs.TyKind.array and
             db.types.get_array_len(ty) as u64 == db.get_list(db.hir.rhs(expr)).len
     }
+    if db.get_list(db.hir.rhs(expr)).len == 0 and db.types.is_empty_record(ty) { ret true }
     if target != type_defs.TyKind.struct_ and target != type_defs.TyKind.nominal { ret false }
     if db.types.is_tuple(ty) != (kind == k.tuple_init) { ret false }
     if db.types.get_struct_fields(ty).len != db.get_list(db.hir.rhs(expr)).len * 2 { ret false }
@@ -298,8 +299,7 @@ literal_fits :: fn(db &Nexus, expr, ty u32) bool {
 }
 
 check_tuple_element :: fn(db &Nexus, node, ty u32) {
-    if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_type() or
-        ty == type_defs.ty_id_unit() {
+    if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_type() {
         db.type_error(
             node
             "tuple element requires a runtime value type. Use '.(...)' for a tuple value"
@@ -466,12 +466,27 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         ret
     }
     if (kind == hir.hir_kind.struct_init or kind == hir.hir_kind.tuple_init) and
-        (expected_kind == type_defs.TyKind.nominal or expected_kind == type_defs.TyKind.struct_) {
+        (expected_kind == type_defs.TyKind.nominal or expected_kind == type_defs.TyKind.struct_ or
+            expected_kind == type_defs.TyKind.unit) {
+        count := db.get_list(tbl.rhs(expr)).len
+        if count == 0 and types.is_empty_record(expected) {
+            root := unify_ptr.find(slot)
+            existing := unify_ptr.resolve_type(slot)
+            if types.kind(existing) == type_defs.TyKind.nominal {
+                db.bind_type(slot, expected)
+                ret
+            }
+            unify_ptr.set_slot_type(&db.types, slot, root, expected)
+            ret
+        }
+        if expected_kind == type_defs.TyKind.unit {
+            db.type_error(expr, "struct literal has wrong number of fields")
+            ret
+        }
         if (kind == hir.hir_kind.tuple_init) != types.is_tuple(expected) {
             db.type_error(expr, "tuple and struct literals require matching types")
             ret
         }
-        count := db.get_list(tbl.rhs(expr)).len
         if count != types.get_struct_fields_len(expected) as u64 {
             db.type_error(expr, "struct literal has wrong number of fields")
             ret

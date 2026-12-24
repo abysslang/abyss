@@ -382,6 +382,9 @@ TypeStorage :: struct {
     }
 
     alloc_record :: fn(self &Self, fields Slice(u32), flags u32) u32 {
+        if fields.len == 0 and flags != 1 {
+            ret ty_id_unit()
+        }
         if flags == 0 {
             sorting.sort_chunks(u32, fields, 2)
         }
@@ -419,6 +422,13 @@ TypeStorage :: struct {
 
     is_tuple :: fn(self &Self, id u32) bool {
         self.record_flags(id) == 2
+    }
+
+    is_empty_record :: fn(self &Self, id u32) bool {
+        if id == ty_id_unit() {
+            ret true
+        }
+        self.kind(id) == TyKind.nominal and self.nominal_base(id) == ty_id_unit()
     }
 
     alloc_enum :: fn(self &Self, backing_ty u32, name Str, origin u32, variants Slice(u32)) u32 {
@@ -625,6 +635,9 @@ TypeStorage :: struct {
         if self.kind(id) == TyKind.nominal {
             ret self.get_struct_fields_len(self.nominal_base(id))
         }
+        if self.kind(id) != TyKind.struct_ {
+            ret 0
+        }
         self.extra(id, 0) >> 2
     }
 
@@ -638,6 +651,9 @@ TypeStorage :: struct {
         }
         if self.kind(id) == TyKind.nominal {
             ret self.get_struct_fields(self.nominal_base(id))
+        }
+        if self.kind(id) != TyKind.struct_ {
+            ret Slice(u32).empty()
         }
         self.items(id, 1, self.get_struct_fields_len(id) as u64 * 2)
     }
