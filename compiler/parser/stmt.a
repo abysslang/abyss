@@ -27,6 +27,14 @@ parse_arm :: fn(p &Parser) u32 {
     body
 }
 
+parse_body :: fn(p &Parser, message Str) u32 {
+    if p.peek() != Token.o_brace {
+        p.error(message)
+        ret hir.hir_none()
+    }
+    parse_block(p)
+}
+
 parse_else :: fn(p &Parser) u32 {
     if p.consume(Token.kw_else) { parse_arm(p) } else { hir.hir_none() }
 }
@@ -35,7 +43,7 @@ parse_if :: fn(p &Parser) u32 {
     start := p.span()
     p.bump()
     cond := parse_expr(p, 0)
-    body := parse_arm(p)
+    body := parse_body(p, "expected '{' after if condition")
     fallback := parse_else(p)
     node := p.hir.push(hir.hir_kind.k_if, cond, body, fallback)
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
@@ -61,7 +69,7 @@ parse_while :: fn(p &Parser) u32 {
         node = node + 1
     }
     parse_common.set_span(p, header, span_merge(start, p.previous_span()))
-    body := parse_arm(p)
+    body := parse_body(p, "expected '{' after while condition")
     p.loop = saved
     end_loop(p, header, body, scope.last_break)
 }
@@ -120,7 +128,7 @@ parse_for :: fn(p &Parser) u32 {
     saved := p.loop
     scope: LoopScope = .{ header: header, last_break: hir.hir_none() }
     p.loop = &scope
-    body := parse_arm(p)
+    body := parse_body(p, "expected '{' after for header")
     p.loop = saved
     p.env.reset(env_mark)
     end_loop(p, header, body, scope.last_break)
