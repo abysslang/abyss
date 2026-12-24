@@ -156,7 +156,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bo
             parse_dot(parser, hir.hir_none())
         }
         .kw_cmpt { parse_cmpt(parser, min_bp, literals) }
-        .hash { parse_splice(parser, min_bp, literals) }
+        .hash { parse_splice(parser, literals) }
         .minus, .kw_not, .tilde, .star { expressions.parse_unary(parser, kind, captures, literals) }
         else { unexpected_prefix(parser) }
     }
@@ -181,21 +181,14 @@ parse_cmpt :: fn(parser &Parser, min_bp u8, literals bool) u32 {
     parse_common.set_span(parser, node, span_merge(start, parse_common.span_of_hir(parser, body)))
 }
 
-parse_splice_operand :: fn(parser &Parser, min_bp u8, literals bool, missing_close Str) u32 {
+parse_splice_operand :: fn(parser &Parser, literals bool) u32 {
     parser.bump()
-    parenthesized := parser.consume(Token.o_paren)
-    body := if parenthesized { parse_expr(parser, 0) } else {
-        parse_operand(parser, comptime_bp(min_bp), null(), literals)
-    }
-    if parenthesized and not parser.consume(Token.c_paren) {
-        parser.error(missing_close)
-    }
-    body
+    parse_operand(parser, Precedence.unary as u8, null(), literals)
 }
 
-parse_splice :: fn(parser &Parser, min_bp u8, literals bool) u32 {
+parse_splice :: fn(parser &Parser, literals bool) u32 {
     start := parser.span()
-    body := parse_splice_operand(parser, min_bp, literals, "expected ')' after '#' expression")
+    body := parse_splice_operand(parser, literals)
     end := parse_common.span_of_hir(parser, body)
     node := parser.hir.push(hir.hir_kind.splice, body, hir.hir_none(), hir.hir_none())
     parser.capture_splice_scope(node)
