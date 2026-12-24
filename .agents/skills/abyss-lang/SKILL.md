@@ -282,6 +282,7 @@ Command | Purpose
 :--- | :---
 `./abyss r <file.a>` | Run `.a` file directly on the AIR interpreter.
 `./abyss b <file.a>` | Compile `.a` file to optimized native binary via C backend.
+`abyssc b --verbose <file.a>` | Emit compact, color-free, high-signal diagnostics on stderr optimized for scripts and AI agents (also works with `r`).
 `./abyss br <file.a>` | Build and immediately execute native binary.
 `./abyss test [filter]` | Run the compiler test suite across C and AIR interpretation.
 `./abyss bench [--elf] [source]` | Measure compile time, phase time and heap requests, throughput, peak RSS, and changes from daily records. Hosted ELF builds report link time separately.

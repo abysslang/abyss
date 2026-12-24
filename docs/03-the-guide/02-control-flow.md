@@ -441,7 +441,8 @@ An ordinary value pattern is an expression checked against the subject type. Exp
 The expected result type flows into each arm, independently of the subject type. Without an expected type the arms must infer a common result. For enums, unions and booleans, omitting a case without `else` yields this diagnostic.
 
 ```
-[type error] non-exhaustive match; add the missing cases or else
+  ● type · main.a:4:12
+  │ non-exhaustive match; add the missing cases or else
 ```
 
 ## 5. Early Return
