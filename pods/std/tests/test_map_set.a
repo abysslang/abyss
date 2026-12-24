@@ -1,6 +1,8 @@
-Arena :: @import("std/allocator").Arena
-HashMap :: @import("std/collections/hash_map").HashMap
-HashSet :: @import("std/collections/hash_set").HashSet
+allocator :: @import("std/allocator")
+Arena :: allocator.Arena
+HeapAlloc :: allocator.HeapAlloc
+Map :: @import("std/collections/map").Map
+Set :: @import("std/collections/set").Set
 Vec :: @import("std/collections/vec").Vec
 Worklist :: @import("std/collections/worklist").Worklist
 
@@ -12,8 +14,8 @@ assert_ne :: @import("test").assert_ne
 assert_str_eq :: @import("test").assert_str_eq
 assert_true :: @import("test").assert_true
 
-test_hash_map_crud :: fn(t &Test) {
-    m := HashMap(i32, i32).new()
+test_map_crud :: fn(t &Test) {
+    m := Map(i32, i32, HeapAlloc).new(allocator.heap())
     t.assert_eq(u64, m.len, 0, "")
     t.assert_false(m.contains_key(10), "")
 
@@ -42,8 +44,8 @@ test_hash_map_crud :: fn(t &Test) {
     m.destroy()
 }
 
-test_hash_map_growth :: fn(t &Test) {
-    m := HashMap(i32, i32).new()
+test_map_growth :: fn(t &Test) {
+    m := Map(i32, i32, HeapAlloc).new(allocator.heap())
     i: i32 = 0
     while i < 120 {
         m.insert(i, i * 10)
@@ -62,23 +64,44 @@ test_hash_map_growth :: fn(t &Test) {
     m.destroy()
 }
 
-test_hash_set_operations :: fn(t &Test) {
-    s := HashSet(i32).new()
-    t.assert_eq(u64, s.len, 0, "")
+test_map_unit_values :: fn(t &Test) {
+    m := Map(i32, unit, HeapAlloc).new(allocator.heap())
+    t.assert_true((m.values as &u8) == (0 as &u8), "")
+    t.assert_true(m.insert(1, .()), "")
+    t.assert_false(m.insert(1, .()), "")
+    t.assert_true(m.contains_key(1), "")
+    i: i32 = 2
+    while i < 64 {
+        t.assert_true(m.insert(i, .()), "")
+        i = i + 1
+    }
+    t.assert_eq(u64, m.len, 63, "")
+    t.assert_true((m.values as &u8) == (0 as &u8), "")
+    t.assert_true(m.remove(1), "")
+    t.assert_false(m.contains_key(1), "")
+    m.clear()
+    t.assert_true(m.is_empty(), "")
+    m.destroy()
+}
+
+test_set_operations :: fn(t &Test) {
+    s := Set(i32, HeapAlloc).new(allocator.heap())
+    t.assert_eq(u64, s.len(), 0, "")
     t.assert_false(s.contains(42), "")
+    t.assert_true((s.inner.values as &u8) == (0 as &u8), "")
 
     t.assert_true(s.insert(42), "")
-    t.assert_eq(u64, s.len, 1, "")
+    t.assert_eq(u64, s.len(), 1, "")
     t.assert_true(s.contains(42), "")
 
     t.assert_false(s.insert(42), "")
-    t.assert_eq(u64, s.len, 1, "")
+    t.assert_eq(u64, s.len(), 1, "")
 
     t.assert_true(s.insert(100), "")
-    t.assert_eq(u64, s.len, 2, "")
+    t.assert_eq(u64, s.len(), 2, "")
 
     t.assert_true(s.remove(42), "")
-    t.assert_eq(u64, s.len, 1, "")
+    t.assert_eq(u64, s.len(), 1, "")
     t.assert_false(s.contains(42), "")
     t.assert_true(s.contains(100), "")
 
@@ -108,10 +131,11 @@ test_worklist_queue :: fn(t &Test) {
 
 main :: fn() {
     arena := Arena.new(4096)
-    suite := Suite.new(&arena, "Std HashMap, HashSet, and Worklist Test Suite")
-    suite.add("hash_map_crud", test_hash_map_crud)
-    suite.add("hash_map_growth", test_hash_map_growth)
-    suite.add("hash_set_operations", test_hash_set_operations)
+    suite := Suite.new(&arena, "Std Map, Set, and Worklist Test Suite")
+    suite.add("map_crud", test_map_crud)
+    suite.add("map_growth", test_map_growth)
+    suite.add("map_unit_values", test_map_unit_values)
+    suite.add("set_operations", test_set_operations)
     suite.add("worklist_queue", test_worklist_queue)
     suite.run_and_exit()
     arena.destroy()

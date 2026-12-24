@@ -1,0 +1,48 @@
+allocator :: @import("std/allocator")
+HeapAlloc :: allocator.HeapAlloc
+
+Box :: fn(K type, V type, A type) type {
+    struct {
+        alloc  &A
+        keys   &K
+        values &V
+
+        new :: fn(alloc &A) Self {
+            k_mem := 0 as &K
+            if cmpt { @sizeof(K) > 0 } {
+                k_mem = allocator.alloc_typed(K, A, alloc, 16 * @sizeof(K)) as &K
+            }
+            v_mem := 0 as &V
+            if cmpt { @sizeof(V) > 0 } {
+                v_mem = allocator.alloc_typed(V, A, alloc, 16 * @sizeof(V)) as &V
+            }
+            .{ alloc: alloc, keys: k_mem, values: v_mem }
+        }
+
+        destroy :: fn(self &Self) {
+            if cmpt { @sizeof(K) > 0 } {
+                allocator.free_mem(A, self.alloc, self.keys as &u8)
+            }
+            if cmpt { @sizeof(V) > 0 } {
+                allocator.free_mem(A, self.alloc, self.values as &u8)
+            }
+            self.keys = 0 as &K
+            self.values = 0 as &V
+        }
+    }
+}
+
+TagId :: enum u32 {
+    first
+}
+
+main :: fn() {
+    a := Box(u32, u64, HeapAlloc).new(allocator.heap())
+    b := Box(TagId, unit, HeapAlloc).new(allocator.heap())
+    print((a.values as &u8) != (0 as &u8))
+    print((b.values as &u8) == (0 as &u8))
+    a.destroy()
+    b.destroy()
+    print((a.keys as &u8) == (0 as &u8))
+    print((b.keys as &u8) == (0 as &u8))
+}
