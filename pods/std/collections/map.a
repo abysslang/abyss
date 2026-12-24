@@ -1,6 +1,83 @@
 allocator :: @import("std/allocator")
-hm :: @import("./hash_map")
 mem_set :: @import("std/mem").mem_set
+
+next_pow2_min16 :: fn(initial_cap u64) u64 {
+    cap: u64 = 16
+    while cap < initial_cap {
+        if cap > (~(0 as u64) >> 1) { ret cap }
+        cap = cap * 2
+    }
+    cap
+}
+
+hash_bytes :: fn(T type, val &T) u64 {
+    bytes := val as &u8
+    h: u64 = 14695981039346656037
+    i: u64 = 0
+    while i < @sizeof(T) {
+        byte := *(bytes + i) as u64
+        h = (h ^ byte) * 1099511628211
+        i = i + 1
+    }
+    h
+}
+
+bytes_equal :: fn(T type, a &T, b &T) bool {
+    pa := a as &u8
+    pb := b as &u8
+    i: u64 = 0
+    while i < @sizeof(T) {
+        if *(pa + i) != *(pb + i) {
+            ret false
+        }
+        i = i + 1
+    }
+    true
+}
+
+hm_find_slot :: fn(K type, keys &K, occupied &bool, cap u64, key &K) u64 {
+    mask := cap - 1
+    idx := hash_bytes(K, key) & mask
+    while *(occupied + idx) {
+        if bytes_equal(K, keys + idx, key) { ret idx }
+        idx = (idx + 1) & mask
+    }
+    idx
+}
+
+hm_rehash :: fn(
+    K type
+    V type
+    old_keys &K
+    old_values &V
+    old_occ &bool
+    old_cap u64
+    new_keys &K
+    new_values &V
+    new_occ &bool
+    new_cap u64
+) u64 {
+    mask := new_cap - 1
+    count: u64 = 0
+    i: u64 = 0
+    while i < old_cap {
+        if *(old_occ + i) {
+            k := *(old_keys + i)
+            idx := hash_bytes(K, &k) & mask
+            while *(new_occ + idx) { idx = (idx + 1) & mask }
+            if cmpt { @sizeof(K) > 0 } {
+                *(new_keys + idx) = k
+            }
+            if cmpt { @sizeof(V) > 0 } {
+                *(new_values + idx) = *(old_values + i)
+            }
+            *(new_occ + idx) = true
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
 
 Map :: fn(K type, V type, A type) type {
     struct {
@@ -19,23 +96,35 @@ Map :: fn(K type, V type, A type) type {
         empty :: fn(alloc &A) Self {
             .{ alloc: alloc, keys: 0 as &K, values: 0 as &V, occupied: 0 as &bool, len: 0, cap: 0 }
         }
-        hash_key :: fn(val &K) u64 { hm.hash_bytes(K, val) }
-        keys_equal :: fn(a &K, b &K) bool { hm.bytes_equal(K, a, b) }
+        hash_key :: fn(val &K) u64 { hash_bytes(K, val) }
+        keys_equal :: fn(a &K, b &K) bool { bytes_equal(K, a, b) }
 
         with_cap :: fn(alloc &A, initial_cap u64) Self {
-            cap := hm.next_pow2_min16(initial_cap)
-            k_mem := allocator.alloc_typed(K, A, alloc, cap * @sizeof(K)) as &K
-            v_mem := allocator.alloc_typed(V, A, alloc, cap * @sizeof(V)) as &V
+            cap := next_pow2_min16(initial_cap)
+            k_mem := 0 as &K
+            if cmpt { @sizeof(K) > 0 } {
+                k_mem = allocator.alloc_typed(K, A, alloc, cap * @sizeof(K)) as &K
+                if k_mem == (0 as &K) { @trap() }
+            }
+            v_mem := 0 as &V
+            if cmpt { @sizeof(V) > 0 } {
+                v_mem = allocator.alloc_typed(V, A, alloc, cap * @sizeof(V)) as &V
+                if v_mem == (0 as &V) { @trap() }
+            }
             o_mem := allocator.alloc_atomic_mem(A, alloc, cap * @sizeof(bool)) as &bool
-            if k_mem == (0 as &K) or v_mem == (0 as &V) or o_mem == (0 as &bool) { @trap() }
+            if o_mem == (0 as &bool) { @trap() }
             mem_set(o_mem as &u8, 0 as u8, cap * @sizeof(bool))
             .{ alloc: alloc, keys: k_mem, values: v_mem, occupied: o_mem, len: 0, cap: cap }
         }
 
         destroy :: fn(self &Self) {
             if self.cap != 0 {
-                allocator.free_mem(A, self.alloc, self.keys as &u8)
-                allocator.free_mem(A, self.alloc, self.values as &u8)
+                if cmpt { @sizeof(K) > 0 } {
+                    allocator.free_mem(A, self.alloc, self.keys as &u8)
+                }
+                if cmpt { @sizeof(V) > 0 } {
+                    allocator.free_mem(A, self.alloc, self.values as &u8)
+                }
                 allocator.free_mem(A, self.alloc, self.occupied as &u8)
             }
             self.keys = 0 as &K
@@ -47,24 +136,30 @@ Map :: fn(K type, V type, A type) type {
 
         contains_key :: fn(self &Self, key K) bool {
             if self.cap == 0 { ret false }
-            *(self.occupied + hm.hm_find_slot(K, self.keys, self.occupied, self.cap, &key))
+            *(self.occupied + hm_find_slot(K, self.keys, self.occupied, self.cap, &key))
         }
 
         get :: fn(self &Self, key K) &V {
             if self.cap == 0 { ret 0 as &V }
-            idx := hm.hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
+            idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
             if *(self.occupied + idx) { self.values + idx } else { 0 as &V }
         }
 
         insert :: fn(self &Self, key K, val V) bool {
             if self.cap == 0 or (self.len + 1) * 2 >= self.cap { self.grow() }
-            idx := hm.hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
+            idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
             if *(self.occupied + idx) {
-                *(self.values + idx) = val
+                if cmpt { @sizeof(V) > 0 } {
+                    *(self.values + idx) = val
+                }
                 ret false
             }
-            *(self.keys + idx) = key
-            *(self.values + idx) = val
+            if cmpt { @sizeof(K) > 0 } {
+                *(self.keys + idx) = key
+            }
+            if cmpt { @sizeof(V) > 0 } {
+                *(self.values + idx) = val
+            }
             *(self.occupied + idx) = true
             self.len = self.len + 1
             true
@@ -72,13 +167,19 @@ Map :: fn(K type, V type, A type) type {
 
         remove :: fn(self &Self, key K) bool {
             if self.cap == 0 { ret false }
-            idx := hm.hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
+            idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
             if not *(self.occupied + idx) { ret false }
             *(self.occupied + idx) = false
-            if cmpt { not allocator.info_is_atomic(@type_info(K)) and @has_method(A, "retire") } {
+            if cmpt {
+                @sizeof(K) > 0 and not allocator.info_is_atomic(@type_info(K)) and
+                    @has_method(A, "retire")
+            } {
                 mem_set((self.keys + idx) as &u8, 0, @sizeof(K))
             }
-            if cmpt { not allocator.info_is_atomic(@type_info(V)) and @has_method(A, "retire") } {
+            if cmpt {
+                @sizeof(V) > 0 and not allocator.info_is_atomic(@type_info(V)) and
+                    @has_method(A, "retire")
+            } {
                 mem_set((self.values + idx) as &u8, 0, @sizeof(V))
             }
             self.len = self.len - 1
@@ -91,12 +192,14 @@ Map :: fn(K type, V type, A type) type {
             if self.cap > 0 {
                 mem_set(self.occupied as &u8, 0 as u8, self.cap * @sizeof(bool))
                 if cmpt {
-                    not allocator.info_is_atomic(@type_info(K)) and @has_method(A, "retire")
+                    @sizeof(K) > 0 and not allocator.info_is_atomic(@type_info(K)) and
+                        @has_method(A, "retire")
                 } {
                     mem_set(self.keys as &u8, 0, self.cap * @sizeof(K))
                 }
                 if cmpt {
-                    not allocator.info_is_atomic(@type_info(V)) and @has_method(A, "retire")
+                    @sizeof(V) > 0 and not allocator.info_is_atomic(@type_info(V)) and
+                        @has_method(A, "retire")
                 } {
                     mem_set(self.values as &u8, 0, self.cap * @sizeof(V))
                 }
@@ -110,16 +213,24 @@ Map :: fn(K type, V type, A type) type {
             old_occ := self.occupied
             old_cap := self.cap
             new_cap := if old_cap == 0 { 16 as u64 } else { old_cap * 2 }
-            k_mem := allocator.alloc_typed(K, A, self.alloc, new_cap * @sizeof(K)) as &K
-            v_mem := allocator.alloc_typed(V, A, self.alloc, new_cap * @sizeof(V)) as &V
+            k_mem := 0 as &K
+            if cmpt { @sizeof(K) > 0 } {
+                k_mem = allocator.alloc_typed(K, A, self.alloc, new_cap * @sizeof(K)) as &K
+                if k_mem == (0 as &K) { @trap() }
+            }
+            v_mem := 0 as &V
+            if cmpt { @sizeof(V) > 0 } {
+                v_mem = allocator.alloc_typed(V, A, self.alloc, new_cap * @sizeof(V)) as &V
+                if v_mem == (0 as &V) { @trap() }
+            }
             o_mem := allocator.alloc_atomic_mem(A, self.alloc, new_cap * @sizeof(bool)) as &bool
-            if k_mem == (0 as &K) or v_mem == (0 as &V) or o_mem == (0 as &bool) { @trap() }
+            if o_mem == (0 as &bool) { @trap() }
             mem_set(o_mem as &u8, 0 as u8, new_cap * @sizeof(bool))
             self.keys = k_mem
             self.values = v_mem
             self.occupied = o_mem
             self.cap = new_cap
-            self.len = hm.hm_rehash(
+            self.len = hm_rehash(
                 K
                 V
                 old_keys
@@ -132,8 +243,12 @@ Map :: fn(K type, V type, A type) type {
                 new_cap
             )
             if old_cap != 0 {
-                allocator.free_mem(A, self.alloc, old_keys as &u8)
-                allocator.free_mem(A, self.alloc, old_values as &u8)
+                if cmpt { @sizeof(K) > 0 } {
+                    allocator.free_mem(A, self.alloc, old_keys as &u8)
+                }
+                if cmpt { @sizeof(V) > 0 } {
+                    allocator.free_mem(A, self.alloc, old_values as &u8)
+                }
                 allocator.free_mem(A, self.alloc, old_occ as &u8)
             }
         }
