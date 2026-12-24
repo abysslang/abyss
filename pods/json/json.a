@@ -1,6 +1,7 @@
 Maybe :: @import("core/maybe").Maybe
 Arena :: @import("std/allocator").Arena
 Vec :: @import("std/collections/vec").Vec
+convert :: @import("std/convert")
 Str :: @import("std/string").Str
 String :: @import("std/string").String
 
@@ -138,6 +139,14 @@ JsonVal :: struct {
             }
         }
         Maybe(Vec(JsonVal)).none()
+    }
+
+    render :: fn(self &Self, out &S: type) {
+        write_value(out, self)
+    }
+
+    display :: fn(self &Self, F type, f &F) {
+        write_value(f.out, self)
     }
 }
 
@@ -408,15 +417,21 @@ is_digit :: fn(byte u8) bool {
     byte >= '0' and byte <= '9'
 }
 
-write_string :: fn(out &String(Arena), value Str) {
+write_string :: fn(out &S: type, value Str) {
     digits := "0123456789abcdef"
     out.push_char('"')
     for byte in Slice(u8).new(value.ptr, value.len) {
         if byte == '"' or byte == '\\' {
             out.push_char('\\')
             out.push_char(byte)
+        } else if byte == '\n' {
+            out.push_str("\\n")
+        } else if byte == '\r' {
+            out.push_str("\\r")
+        } else if byte == '\t' {
+            out.push_str("\\t")
         } else if byte < 32 {
-            out.append("\\u00")
+            out.push_str("\\u00")
             out.push_char(digits.ptr[(byte >> 4) as u64])
             out.push_char(digits.ptr[(byte & 15) as u64])
         } else {
@@ -424,4 +439,41 @@ write_string :: fn(out &String(Arena), value Str) {
         }
     }
     out.push_char('"')
+}
+
+write_value :: fn(out &S: type, value &JsonVal) {
+    match value.kind {
+        .null_val { out.push_str("null") }
+        .bool_val { out.push_str(if value.bool_val { "true" } else { "false" }) }
+        .num_val {
+            if value.str_val.len != 0 {
+                out.push_str(value.str_val)
+            } else {
+                convert.write_signed64(out, value.int_val)
+            }
+        }
+        .str_val { write_string(out, value.str_val) }
+        .arr_val {
+            out.push_char('[')
+            i: u64 = 0
+            while i < value.vals.len {
+                if i != 0 { out.push_char(',') }
+                write_value(out, value.vals.ptr + i)
+                i = i + 1
+            }
+            out.push_char(']')
+        }
+        .obj_val {
+            out.push_char('{')
+            i: u64 = 0
+            while i < value.keys.len and i < value.vals.len {
+                if i != 0 { out.push_char(',') }
+                write_string(out, value.keys.get(i))
+                out.push_char(':')
+                write_value(out, value.vals.ptr + i)
+                i = i + 1
+            }
+            out.push_char('}')
+        }
+    }
 }

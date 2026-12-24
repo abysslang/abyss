@@ -1,4 +1,6 @@
 Arena :: @import("std/allocator").Arena
+fmt_into :: @import("std/fmt").fmt_into
+String :: @import("std/string").String
 
 JsonKind :: @import("json").JsonKind
 JsonVal :: @import("json").JsonVal
@@ -32,11 +34,32 @@ test_parse_array :: fn(t &Test) {
     arena.destroy()
 }
 
+test_render_and_display :: fn(t &Test) {
+    arena := Arena.new(4096)
+    src := "{\"name\":\"a\\\"b\\nc\",\"n\":-42,\"f\":3.5,\"ok\":true,\"off\":false,\"none\":null,\"arr\":[1,2]}"
+    res := parse_json(&arena, src)
+    t.assert_true(res.is_some(), "json must parse")
+    val := res.unwrap()
+    rendered := String(Arena).new(&arena)
+    val.render(&rendered)
+    t.assert_str_eq(rendered.as_str(), src, "")
+    displayed := String(Arena).new(&arena)
+    fmt_into(&displayed, "{}", .(val))
+    t.assert_str_eq(displayed.as_str(), src, "")
+    num := JsonVal.from_num(-17)
+    num_out := String(Arena).new(&arena)
+    num.render(&num_out)
+    t.assert_str_eq(num_out.as_str(), "-17", "")
+    val.destroy()
+    arena.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "JSON Parser Test Suite")
     suite.add("parse_object", test_parse_object)
     suite.add("parse_array", test_parse_array)
+    suite.add("render_and_display", test_render_and_display)
     suite.run_and_exit()
     arena.destroy()
 }
