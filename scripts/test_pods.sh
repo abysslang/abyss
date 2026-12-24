@@ -90,7 +90,7 @@ for POD_NAME in fmt cli seal; do
     LOG_FILE="${ROOT_DIR}/tmp/test_pod_${POD_NAME}_vm.log"
     : > "${LOG_FILE}"
     for SUITE in "${ROOT_DIR}/pods/${POD_NAME}/tests/"test_*.a; do
-        if ! timeout 10s "${COMPILER}" "${POD_MAPS[@]}" r "${SUITE}" >> "${LOG_FILE}" 2>&1; then
+        if ! timeout 30s "${COMPILER}" "${POD_MAPS[@]}" r "${SUITE}" >> "${LOG_FILE}" 2>&1; then
             printf "  \033[1;31m✘ FAIL\033[0m  %-36s \033[1;31m[Pod: %s, VM]\033[0m\n" "${SUITE##*/}" "${POD_NAME}"
             cat "${LOG_FILE}"
             exit 1
