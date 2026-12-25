@@ -119,12 +119,39 @@ test_extract_ascii :: fn(t &Test) {
     arena.destroy()
 }
 
+test_extract_package :: fn(t &Test) {
+    arena := Arena.new(65536)
+    options: doc.ExtractOptions = .{
+        title: "std"
+        imports: Slice(Str).empty()
+        maps: Slice((Str, Str)).empty()
+    }
+    res := doc.extract_package(&arena, "pods/std/std.a", options)
+    t.assert_true(res.is_some(), "extract_package succeeds on std.a")
+    pkg := res.unwrap()
+    t.assert_true(pkg.modules.len >= 10, "std submodules extracted")
+    found_ascii := false
+    found_io := false
+    for mod in pkg.modules.iter_ref() {
+        if mod.name.eq("std.ascii") { found_ascii = true }
+        if mod.name.eq("std.io") { found_io = true }
+    }
+    t.assert_true(found_ascii, "std.ascii submodule included")
+    t.assert_true(found_io, "std.io submodule included")
+    md := doc.render_package_markdown(&arena, &pkg)
+    t.assert_true(contains(md, "## Modules"), "package markdown has Modules table")
+    t.assert_true(contains(md, "## `std.ascii`"), "package markdown includes std.ascii section")
+    pkg.destroy()
+    arena.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(65536)
     suite := Suite.new(&arena, "AbyssDoc Test Suite")
     suite.add("comment extraction", test_comment_extraction)
     suite.add("markdown and html rendering", test_markdown_and_html)
     suite.add("type-checked extraction", test_extract_ascii)
+    suite.add("whole-package extraction", test_extract_package)
     suite.run_and_exit()
     arena.destroy()
 }

@@ -17,6 +17,8 @@ DocKind :: model.DocKind
 DocMember :: model.DocMember
 DocItem :: model.DocItem
 DocModule :: model.DocModule
+DocPackage :: model.DocPackage
+json :: @import("../json")
 
 ExtractOptions :: struct {
     title   Str
@@ -179,10 +181,12 @@ build_module_doc :: fn(arena &Arena, db &Nexus, fid FileId, title Str) DocModule
         func := db.get_fn_node(target)
         ty := db.get_node_type(node)
         const_ty := db.get_const_type(node)
+        mod_fid := db.module_file(ty)
+        if mod_fid.is_none() { mod_fid = db.module_file(const_ty) }
         if func != hir.hir_none() {
             sig := presentation.signature(arena, db, func, types.ty_id_none(), name)
             mod.items.push(DocItem.new(DocKind.function, name, sig, doc))
-        } else if ty == types.ty_id_type() and db.module_file(const_ty).is_some() {
+        } else if mod_fid.is_some() {
             out := String(Arena).new(arena)
             out.append(name).append(" :: module")
             mod.items.push(DocItem.new(DocKind.module_, name, out.as_str(), doc))
@@ -221,6 +225,58 @@ default_title :: fn(arena &Arena, file_path Str) Str {
     copy(arena, base)
 }
 
+resolve_input :: fn(arena &Arena, raw_path Str) (Str, Str, bool) {
+    abs := Path.normalize(arena, raw_path)
+    if fs.Dir.exists(fs.to_cstr(arena, abs)) {
+        manifest_path := Path.join(arena, abs, "pod.json")
+        text := fs.File.read_to_string(arena, manifest_path)
+        name := copy(arena, Path.base(abs))
+        entry_rel := Str.empty()
+        if text.is_some() {
+            parsed := json.parse_json(arena, text.unwrap())
+            if parsed.is_some() {
+                root := parsed.unwrap()
+                if root.kind == json.JsonKind.obj_val {
+                    name = copy(arena, root.get_str("name").unwrap_or(name))
+                    entry_rel = copy(arena, root.get_str("entry").unwrap_or(Str.empty()))
+                }
+                root.destroy()
+            }
+        }
+        entry := if entry_rel.len > 0 {
+            Path.normalize(arena, Path.join(arena, abs, entry_rel))
+        } else {
+            named := Path.join(arena, abs, Path.ensure_ext(arena, name, ".a"))
+            if fs.File.exists(named) { named } else { Path.join(arena, abs, "main.a") }
+        }
+        ret .(entry, name, true)
+    }
+    .(abs, default_title(arena, abs), false)
+}
+
+logical_entry_path :: fn(abs Str) Str {
+    if abs.ends_with("/pods/std/std.a") or abs.eq("pods/std/std.a") {
+        ret "std/std.a"
+    }
+    if abs.ends_with("/pods/core/core.a") or abs.eq("pods/core/core.a") {
+        ret "core/core.a"
+    }
+    abs
+}
+
+resolve_file_symbols :: fn(engine &compiler.Engine, fid FileId) {
+    db := &engine.nexus
+    symbol: u32 = 0
+    count := db.sym_count()
+    while symbol < count {
+        sym := symbol as SymbolId
+        symbol = symbol + 1
+        if db.sym_file(sym) == fid and db.sym_tok_start(sym) != hir.hir_none() {
+            engine.ensure_resolved(sym)
+        }
+    }
+}
+
 extract_file :: fn(
     arena &Arena
     file_path Str
@@ -249,11 +305,98 @@ extract_file :: fn(
         engine.nexus.map_values.push(copy(&engine_arena, mapping.1))
     }
     discovered.destroy()
-    fid := engine.add_file(abs, source_opt.unwrap())
+    logical := logical_entry_path(abs)
+    fid := engine.add_file(logical, source_opt.unwrap())
     engine.build_entry(fid, false)
+    resolve_file_symbols(&engine, fid)
     title := if options.title.len > 0 { options.title } else { default_title(arena, abs) }
     result := build_module_doc(arena, &engine.nexus, fid, title)
     engine.destroy()
     engine_arena.destroy()
     Maybe(DocModule).some(result)
+}
+
+has_file_id :: fn(seen &Vec(FileId), fid FileId) bool {
+    for item in seen {
+        if item == fid { ret true }
+    }
+    false
+}
+
+extract_package :: fn(
+    arena &Arena
+    input_path Str
+    options ExtractOptions
+) Maybe(DocPackage) {
+    resolved := resolve_input(arena, input_path)
+    abs := resolved.0
+    source_opt := fs.File.read_to_string(arena, abs)
+    if source_opt.is_none() { ret Maybe(DocPackage).none() }
+    engine_arena := Arena.new(65536)
+    engine := compiler.Engine.new(&engine_arena)
+    engine.nexus.native_output = true
+    for dir in options.imports {
+        engine.nexus.import_dirs.push(copy(&engine_arena, dir))
+    }
+    discovered := Vec((Str, Str)).new()
+    pods.discover_maps_for_source(
+        &engine_arena
+        Path.dir(abs)
+        abs
+        source_opt.unwrap()
+        options.maps
+        &discovered
+    )
+    for mapping in discovered {
+        engine.nexus.map_keys.push(copy(&engine_arena, mapping.0))
+        engine.nexus.map_values.push(copy(&engine_arena, mapping.1))
+    }
+    discovered.destroy()
+    logical := logical_entry_path(abs)
+    fid := engine.add_file(logical, source_opt.unwrap())
+    engine.build_entry(fid, false)
+    resolve_file_symbols(&engine, fid)
+    title := if options.title.len > 0 { options.title } else { resolved.1 }
+    db := &engine.nexus
+    root_doc := build_module_doc(arena, db, fid, title)
+    pkg := DocPackage.new(copy(arena, title), root_doc)
+
+    seen := Vec(FileId).new()
+    seen.push(fid)
+    sub_fids := Vec(FileId).new()
+    sub_names := Vec(Str).new()
+    total_syms := db.sym_count()
+    symbol: u32 = 0
+    while symbol < total_syms {
+        current := symbol as SymbolId
+        symbol = symbol + 1
+        if db.sym_file(current) != fid or db.sym_tok_start(current) == hir.hir_none() { cont }
+        target := db.resolve_sym(current)
+        node := db.get_sym_hir(target)
+        if node == hir.hir_none() { cont }
+        ty := db.get_node_type(node)
+        const_ty := db.get_const_type(node)
+        mod_fid := db.module_file(ty)
+        if mod_fid.is_none() { mod_fid = db.module_file(const_ty) }
+        if mod_fid.is_none() or has_file_id(&seen, mod_fid) { cont }
+        target_root := visibility.file_root(db, mod_fid)
+        entry_root := visibility.file_root(db, fid)
+        if target_root != entry_root { cont }
+        seen.push(mod_fid)
+        sub_name := String(Arena).new(arena)
+        sub_name.append(title).append(".").append(db.interner.get(db.sym_name(current)))
+        sub_fids.push(mod_fid)
+        sub_names.push(sub_name.as_str())
+    }
+    for i in sub_fids.len {
+        sub_fid := sub_fids.get(i)
+        resolve_file_symbols(&engine, sub_fid)
+        pkg.modules.push(build_module_doc(arena, &engine.nexus, sub_fid, sub_names.get(i)))
+    }
+    seen.destroy()
+    sub_fids.destroy()
+    sub_names.destroy()
+    engine.destroy()
+    engine_arena.destroy()
+    Maybe(DocPackage).some(pkg)
 }

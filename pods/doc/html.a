@@ -265,12 +265,20 @@ write_markdown_body :: fn(
             text := trim_line(trimmed.sub((lvl as u64) + 1, trimmed.len - (lvl as u64) - 1))
             plain := strip_ticks(arena, text)
             id := slugify(arena, plain)
-            if lvl == 2 or lvl == 3 {
-                headings.push(.{ level: lvl, id: id, text: plain })
+            if lvl == 2 or lvl == 3 or lvl == 4 {
+                if not plain.eq("Overview") and not plain.eq("Fields") and
+                    not plain.eq("Variants") and
+                    not plain.eq("Methods") and
+                    not plain.eq("Structs") and
+                    not plain.eq("Enums") and
+                    not plain.eq("Functions") and
+                    not plain.eq("Constants") {
+                    headings.push(.{ level: lvl, id: id, text: plain })
+                }
             }
             out.append("<h").append_u32(lvl as u32).append(" id=\"").append(id).append("\">")
             render_inline(out, text)
-            if lvl == 2 or lvl == 3 {
+            if lvl == 2 or lvl == 3 or lvl == 4 {
                 out.append("<a class=\"anchor\" href=\"#").append(id).append("\">#</a>")
             }
             out.append("</h").append_u32(lvl as u32).append(">\n")
@@ -362,18 +370,24 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:"Recursive",syste
 .sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:28px 20px;border-right:1px solid var(--bd);background:var(--s0)}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--fg-strong);font-family:"Syne",sans-serif;font-weight:700;letter-spacing:0.08em;font-size:14px;margin-bottom:28px}
 .brand svg{width:24px;height:24px;flex-shrink:0}
-.nav-label{font-family:"Syne",sans-serif;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--fg-dim);margin:0 0 12px 8px}
-.nav a{display:block;padding:6px 10px;border-radius:6px;text-decoration:none;font-size:13px;color:var(--fg-muted);transition:background 120ms ease-out,color 120ms ease-out}
+.nav-label{font-family:"Syne",sans-serif;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--fg-dim);margin:0 0 10px 8px}
+.search{width:100%;margin:0 0 14px;padding:8px 11px;border-radius:8px;border:1px solid var(--bd);background:var(--s1);color:var(--fg-strong);font-family:"Source Code Pro",ui-monospace,monospace;font-size:12.5px;outline:none;transition:border-color 120ms ease-out}
+.search:focus{border-color:#525252}
+.search::placeholder{color:var(--fg-dim)}
+.nav a{display:block;padding:5px 10px;border-radius:6px;text-decoration:none;font-size:13px;color:var(--fg-muted);transition:background 120ms ease-out,color 120ms ease-out}
+.nav a.hidden{display:none}
 .nav a:hover{background:var(--s2);color:var(--fg-strong)}
 .nav a.lvl-2{margin-top:10px;font-family:"Syne",sans-serif;font-weight:600;color:var(--fg)}
 .nav a.lvl-3{padding-left:20px;font-family:"Source Code Pro",ui-monospace,monospace;font-size:12.5px}
-.main{padding:48px clamp(24px,5vw,72px) 96px;max-width:920px;width:100%}
-h1,h2,h3,h4{font-family:"Syne",system-ui,sans-serif;color:var(--fg-strong);margin-top:2em;margin-bottom:.6em;line-height:1.25}
+.nav a.lvl-4{padding-left:30px;font-family:"Source Code Pro",ui-monospace,monospace;font-size:12px;color:var(--fg-dim)}
+.main{padding:48px clamp(24px,5vw,72px) 96px;max-width:960px;width:100%}
+h1,h2,h3,h4,h5{font-family:"Syne",system-ui,sans-serif;color:var(--fg-strong);margin-top:2em;margin-bottom:.6em;line-height:1.25}
 h1{font-size:clamp(32px,4vw,44px);font-weight:700;letter-spacing:-0.025em;margin-top:0}
 h2{font-size:24px;font-weight:600;letter-spacing:-0.015em;padding-bottom:10px;border-bottom:1px solid var(--bd)}
-h3{font-size:18px;font-weight:600;margin-top:2.2em}
-h4{font-size:14px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--fg-muted)}
-h3 code,h4 code{font-size:0.95em;background:none;border:none;padding:0;color:var(--fg-strong)}
+h3{font-size:18px;font-weight:600;margin-top:2em}
+h4{font-size:14.5px;font-weight:600;letter-spacing:0.03em;color:var(--fg)}
+h5{font-size:13.5px;font-weight:600;color:var(--fg-muted);margin-top:1.4em}
+h2 code,h3 code,h4 code,h5 code{font-size:0.95em;background:none;border:none;padding:0;color:var(--fg-strong)}
 .anchor{margin-left:8px;color:var(--fg-dim);text-decoration:none;opacity:0;transition:opacity 120ms ease-out;font-weight:400}
 h2:hover .anchor,h3:hover .anchor{opacity:1}
 p{margin:0 0 1em;color:var(--fg)}
@@ -417,7 +431,7 @@ render_html :: fn(arena &Arena, title, markdown Str) Str {
     out.append("<a class=\"brand\" href=\"#\">").append(LOGO_SVG).append("<span>ABYSS DOCS</span></a>\n")
     out.append("<div class=\"nav-label\">")
     escape_html(&out, title)
-    out.append("</div>\n<nav class=\"nav\">\n")
+    out.append("</div>\n<input class=\"search\" id=\"doc-search\" type=\"search\" placeholder=\"Filter symbols...\" />\n<nav class=\"nav\" id=\"doc-nav\">\n")
     for h in headings {
         out.append("<a class=\"lvl-").append_u32(h.level as u32).append("\" href=\"#").append(
             h.id
@@ -429,7 +443,9 @@ render_html :: fn(arena &Arena, title, markdown Str) Str {
     out.append(body.as_str())
     out.append("<footer><span>Generated by abyssdoc</span><span>")
     escape_html(&out, title)
-    out.append("</span></footer>\n</main>\n</div>\n</body>\n</html>\n")
+    out.append("</span></footer>\n</main>\n</div>\n")
+    out.append("<script>const q=document.getElementById('doc-search'),links=[...document.querySelectorAll('#doc-nav a')];q&&q.addEventListener('input',()=>{const v=q.value.trim().toLowerCase();for(const a of links){a.classList.toggle('hidden',v&&!a.textContent.toLowerCase().includes(v));}});</script>\n")
+    out.append("</body>\n</html>\n")
     headings.destroy()
     out.as_str()
 }

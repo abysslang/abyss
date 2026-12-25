@@ -7,7 +7,7 @@ String :: @import("std").string.String
 doc :: @import("./doc")
 
 usage :: fn() {
-    print("usage: abyssdoc [--format md|html|both] [--out DIR|-] [--title NAME] [-I DIR] [--map K=V] <entry.a>")
+    print("usage: abyssdoc [--all] [--format md|html|both] [--out DIR|-] [--title NAME] [-I DIR] [--map K=V] <entry.a|pod-dir>")
 }
 
 split_map :: fn(text Str) Maybe((Str, Str)) {
@@ -38,6 +38,7 @@ main :: fn() i32 {
     out_dir := "docs/api"
     title := Str.empty()
     input := Str.empty()
+    all_modules := false
     imports := Vec(Str).new()
     maps := Vec((Str, Str)).new()
     argc := Env.args_len()
@@ -50,6 +51,8 @@ main :: fn() i32 {
             maps.destroy()
             arena.destroy()
             ret 0
+        } else if arg.eq("--all") or arg.eq("--package") {
+            all_modules = true
         } else if arg.eq("--format") and i + 1 < argc {
             i = i + 1
             format = Str.of(Env.arg(i))
@@ -100,24 +103,44 @@ main :: fn() i32 {
         arena.destroy()
         ret 1
     }
+    is_dir := fs.Dir.exists(fs.to_cstr(&arena, input))
     options: doc.ExtractOptions = .{
         title: title
         imports: imports.as_slice()
         maps: maps.as_slice()
     }
-    extracted := doc.extract_file(&arena, input, options)
-    if extracted.is_none() {
-        sys.write_stderr("abyssdoc: cannot read input file\n")
-        imports.destroy()
-        maps.destroy()
-        arena.destroy()
-        ret 1
+    doc_name := Str.empty()
+    md := Str.empty()
+    if all_modules or is_dir {
+        extracted := doc.extract_package(&arena, input, options)
+        if extracted.is_none() {
+            sys.write_stderr("abyssdoc: cannot read package entry file\n")
+            imports.destroy()
+            maps.destroy()
+            arena.destroy()
+            ret 1
+        }
+        pkg := extracted.unwrap()
+        doc_name = pkg.name
+        md = doc.render_package_markdown(&arena, &pkg)
+        pkg.destroy()
+    } else {
+        extracted := doc.extract_file(&arena, input, options)
+        if extracted.is_none() {
+            sys.write_stderr("abyssdoc: cannot read input file\n")
+            imports.destroy()
+            maps.destroy()
+            arena.destroy()
+            ret 1
+        }
+        mod := extracted.unwrap()
+        doc_name = mod.name
+        md = doc.render_markdown(&arena, &mod)
+        mod.destroy()
     }
-    mod := extracted.unwrap()
-    md := doc.render_markdown(&arena, &mod)
     if out_dir.eq("-") {
         if format.eq("html") {
-            page := doc.render_html(&arena, mod.name, md)
+            page := doc.render_html(&arena, doc_name, md)
             sys.write_console(page)
         } else {
             sys.write_console(md)
@@ -125,7 +148,6 @@ main :: fn() i32 {
     } else {
         if not ensure_dir(&arena, out_dir) {
             sys.write_stderr("abyssdoc: cannot create output directory\n")
-            mod.destroy()
             imports.destroy()
             maps.destroy()
             arena.destroy()
@@ -138,7 +160,6 @@ main :: fn() i32 {
             md_path := Path.join(&arena, out_dir, md_name)
             if not fs.File.write_string(md_path, md) {
                 sys.write_stderr("abyssdoc: failed to write markdown output\n")
-                mod.destroy()
                 imports.destroy()
                 maps.destroy()
                 arena.destroy()
@@ -149,10 +170,9 @@ main :: fn() i32 {
         if want_html {
             html_name := String(Arena).new(&arena).append(stem).append(".html").as_str()
             html_path := Path.join(&arena, out_dir, html_name)
-            page := doc.render_html(&arena, mod.name, md)
+            page := doc.render_html(&arena, doc_name, md)
             if not fs.File.write_string(html_path, page) {
                 sys.write_stderr("abyssdoc: failed to write html output\n")
-                mod.destroy()
                 imports.destroy()
                 maps.destroy()
                 arena.destroy()
@@ -161,7 +181,6 @@ main :: fn() i32 {
             printf("wrote {}\n", .(html_path))
         }
     }
-    mod.destroy()
     imports.destroy()
     maps.destroy()
     arena.destroy()

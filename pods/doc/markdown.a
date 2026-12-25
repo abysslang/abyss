@@ -5,6 +5,7 @@ model :: @import("./model")
 DocKind :: model.DocKind
 DocItem :: model.DocItem
 DocModule :: model.DocModule
+DocPackage :: model.DocPackage
 
 has_kind :: fn(mod &DocModule, kind DocKind) bool {
     for item in mod.items {
@@ -22,12 +23,20 @@ render_summary_row :: fn(out &String(Arena), item &DocItem) {
     out.append(" |\n")
 }
 
-render_section_items :: fn(out &String(Arena), mod &DocModule, heading Str, kind DocKind) {
+render_section_items_at :: fn(
+    out &String(Arena)
+    mod &DocModule
+    heading Str
+    kind DocKind
+    nested bool
+) {
     if not has_kind(mod, kind) { ret }
-    out.append("## ").append(heading).append("\n\n")
+    h_sec := if nested { "### " } else { "## " }
+    h_item := if nested { "#### `" } else { "### `" }
+    out.append(h_sec).append(heading).append("\n\n")
     for item in mod.items.iter_ref() {
         if item.kind != kind { cont }
-        out.append("### `").append(item.name).append("`\n\n")
+        out.append(h_item).append(item.name).append("`\n\n")
         if item.signature.len > 0 {
             out.append("```abyss\n").append(item.signature).append("\n```\n\n")
         }
@@ -59,7 +68,7 @@ render_section_items :: fn(out &String(Arena), mod &DocModule, heading Str, kind
         if item.methods.len > 0 {
             out.append("#### Methods\n\n")
             for method in item.methods {
-                out.append("#### `").append(item.name).append(".").append(method.name).append(
+                out.append("##### `").append(item.name).append(".").append(method.name).append(
                     "`\n\n"
                 )
                 if method.signature.len > 0 {
@@ -74,31 +83,67 @@ render_section_items :: fn(out &String(Arena), mod &DocModule, heading Str, kind
     }
 }
 
-render_markdown :: fn(arena &Arena, mod &DocModule) Str {
-    out := String(Arena).new(arena)
-    out.append("# ").append(mod.name).append("\n\n")
+render_overview :: fn(out &String(Arena), mod &DocModule, nested bool) {
+    if mod.items.len == 0 { ret }
+    out.append(if nested { "### Overview\n\n" } else { "## Overview\n\n" })
+    out.append("| Symbol | Kind | Summary |\n| --- | --- | --- |\n")
+    for kind in .[
+        DocKind.struct_
+        DocKind.enum_
+        DocKind.function
+        DocKind.constant
+        DocKind.module_
+    ] {
+        for item in mod.items.iter_ref() {
+            if item.kind == kind { render_summary_row(out, item) }
+        }
+    }
+    out.push_char('\n')
+}
+
+render_module_body :: fn(out &String(Arena), mod &DocModule, nested bool) {
     if mod.doc.len > 0 {
         out.append(mod.doc).append("\n\n")
     }
-    if mod.items.len > 0 {
-        out.append("## Overview\n\n| Symbol | Kind | Summary |\n| --- | --- | --- |\n")
-        for kind in .[
-            DocKind.struct_
-            DocKind.enum_
-            DocKind.function
-            DocKind.constant
-            DocKind.module_
-        ] {
-            for item in mod.items.iter_ref() {
-                if item.kind == kind { render_summary_row(&out, item) }
-            }
+    render_overview(out, mod, nested)
+    render_section_items_at(out, mod, "Structs", DocKind.struct_, nested)
+    render_section_items_at(out, mod, "Enums", DocKind.enum_, nested)
+    render_section_items_at(out, mod, "Functions", DocKind.function, nested)
+    render_section_items_at(out, mod, "Constants", DocKind.constant, nested)
+    render_section_items_at(out, mod, "Modules", DocKind.module_, nested)
+}
+
+render_markdown :: fn(arena &Arena, mod &DocModule) Str {
+    out := String(Arena).new(arena)
+    out.append("# ").append(mod.name).append("\n\n")
+    render_module_body(&out, mod, false)
+    out.as_str()
+}
+
+render_package_markdown :: fn(arena &Arena, pkg &DocPackage) Str {
+    out := String(Arena).new(arena)
+    out.append("# ").append(pkg.name).append("\n\n")
+    if pkg.root.doc.len > 0 {
+        out.append(pkg.root.doc).append("\n\n")
+    }
+    if pkg.modules.len > 0 {
+        out.append("## Modules\n\n| Module | Summary |\n| --- | --- |\n")
+        for mod in pkg.modules.iter_ref() {
+            out.append("| `").append(mod.name).append("` | ")
+            summary := comment.first_line(mod.doc)
+            if summary.len > 0 { out.append(summary) }
+            out.append(" |\n")
         }
         out.push_char('\n')
     }
-    render_section_items(&out, mod, "Structs", DocKind.struct_)
-    render_section_items(&out, mod, "Enums", DocKind.enum_)
-    render_section_items(&out, mod, "Functions", DocKind.function)
-    render_section_items(&out, mod, "Constants", DocKind.constant)
-    render_section_items(&out, mod, "Modules", DocKind.module_)
+    render_overview(&out, &pkg.root, false)
+    render_section_items_at(&out, &pkg.root, "Structs", DocKind.struct_, false)
+    render_section_items_at(&out, &pkg.root, "Enums", DocKind.enum_, false)
+    render_section_items_at(&out, &pkg.root, "Functions", DocKind.function, false)
+    render_section_items_at(&out, &pkg.root, "Constants", DocKind.constant, false)
+    for mod in pkg.modules.iter_ref() {
+        out.append("## `").append(mod.name).append("`\n\n")
+        render_module_body(&out, mod, true)
+    }
     out.as_str()
 }
