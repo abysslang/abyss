@@ -129,12 +129,7 @@ Formatter :: struct {
             }
             .struct_init { self.format_list(node.children, ".{", "}", 1, level, node.multiline) }
             .struct_init_field {
-                if node.text.len > 0 {
-                    self.layout.push_str(node.text)
-                    self.layout.push_str(":")
-                    self.layout.spaces(1)
-                }
-                self.format_node(node.child(0), level)
+                self.format_init_field(node, level, 0)
             }
             .array_lit { self.format_list(node.children, ".[", "]", 1, level, node.multiline) }
             .paren_expr {
@@ -144,7 +139,7 @@ Formatter :: struct {
                     self.format_list(node.children, node.text, ")", 0, level, node.multiline)
                 }
             }
-            .ret_expr, .break_expr {
+            .ret_expr, .defer_expr, .break_expr {
                 self.layout.push_str(node.text)
                 if node.child_count() > 0 {
                     self.layout.spaces(1)
@@ -245,6 +240,51 @@ Formatter :: struct {
         }
     }
 
+    format_init_field :: fn(self &Self, node &CstNode, level u32, align u64) {
+        if node.text.len > 0 {
+            self.layout.push_str(node.text)
+            self.layout.push_str(":")
+            self.layout.soft_spaces(
+                if align > node.text.len { align - node.text.len + 1 } else { 1 as u64 }
+            )
+        }
+        self.format_node(node.child(0), level)
+    }
+
+    init_alignment :: fn(self &Self, nodes Slice(&CstNode)) u64 {
+        shortest: u64 = 0
+        longest: u64 = 0
+        for node in nodes {
+            if node.kind == CstKind.inline_comment { cont }
+            if node.kind != CstKind.struct_init_field or node.text.len == 0 { break }
+            width := node.text.len
+            if shortest == 0 or width < shortest { shortest = width }
+            if width > longest { longest = width }
+        }
+        if longest - shortest <= 24 { ret longest }
+        0
+    }
+
+    param_width :: fn(self &Self, node &CstNode) u64 {
+        if node.child_count() <= 1 { ret 0 }
+        base := if node.text.eq("cmpt") { 5 as u64 } else { 0 as u64 }
+        base + self.name_width(node.children.sub(0, node.child_count() - 1))
+    }
+
+    param_alignment :: fn(self &Self, nodes Slice(&CstNode)) u64 {
+        shortest: u64 = 0
+        longest: u64 = 0
+        for node in nodes {
+            if node.kind == CstKind.inline_comment { cont }
+            if node.kind != CstKind.fn_param or node.child_count() <= 1 { break }
+            width := self.param_width(node)
+            if shortest == 0 or width < shortest { shortest = width }
+            if width > longest { longest = width }
+        }
+        if longest - shortest <= 24 { ret longest }
+        0
+    }
+
     format_list :: fn(
         self &Self
         nodes Slice(&CstNode)
@@ -267,7 +307,7 @@ Formatter :: struct {
     format_entries :: fn(self &Self, nodes Slice(&CstNode), pad u64, level u32) {
         first := true
         align: u64 = 0
-        in_fields := false
+        align_kind: u8 = 0
         i: u64 = 0
         while i < nodes.len {
             node := nodes.get(i)
@@ -276,7 +316,7 @@ Formatter :: struct {
                 first = false
             } else if node.kind == CstKind.empty_line {
                 if not first { self.layout.line(0) }
-                in_fields = false
+                align_kind = 0
             } else {
                 if first {
                     self.layout.soft_pad(pad, level)
@@ -284,11 +324,19 @@ Formatter :: struct {
                     self.layout.soft_line(", ", level)
                 }
                 if node.kind == CstKind.struct_field {
-                    if not in_fields { align = self.field_alignment(nodes.sub(i, nodes.len - i)) }
-                    in_fields = true
+                    if align_kind != 1 { align = self.field_alignment(nodes.sub(i, nodes.len - i)) }
+                    align_kind = 1
+                    self.format_typed_names(node, level, align)
+                } else if node.kind == CstKind.struct_init_field and node.text.len > 0 {
+                    if align_kind != 2 { align = self.init_alignment(nodes.sub(i, nodes.len - i)) }
+                    align_kind = 2
+                    self.format_init_field(node, level, align)
+                } else if node.kind == CstKind.fn_param and node.child_count() > 1 {
+                    if align_kind != 3 { align = self.param_alignment(nodes.sub(i, nodes.len - i)) }
+                    align_kind = 3
                     self.format_typed_names(node, level, align)
                 } else {
-                    in_fields = false
+                    align_kind = 0
                     self.format_node(node, level)
                 }
                 first = false
@@ -339,13 +387,17 @@ Formatter :: struct {
     }
 
     format_typed_names :: fn(self &Self, node &CstNode, level u32, align u64) {
-        if node.text.eq("cmpt") { self.layout.push_str("cmpt ") }
+        prefix: u64 = 0
+        if node.text.eq("cmpt") {
+            self.layout.push_str("cmpt ")
+            prefix = 5
+        }
         last := node.child_count() - 1
         if last > 0 {
             names := node.children.sub(0, last)
             self.format_joined(names, level)
-            width := self.name_width(names)
-            self.layout.spaces(if align > width { align - width + 1 } else { 1 as u64 })
+            width := prefix + self.name_width(names)
+            self.layout.soft_spaces(if align > width { align - width + 1 } else { 1 as u64 })
         }
         self.format_node(node.child(last), level)
     }

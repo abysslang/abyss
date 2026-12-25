@@ -4,6 +4,7 @@ String :: @import("std").string.String
 LayoutKind :: enum u8 {
     text
     spaces
+    soft_spaces
     comment
     hard_line
     soft_line
@@ -61,6 +62,15 @@ Layout :: struct {
         self.width = self.width + count
     }
 
+    soft_spaces :: fn(self &Self, count u64) {
+        if count <= 1 {
+            self.spaces(count)
+            ret
+        }
+        self.add(LayoutKind.soft_spaces, "", count, 0)
+        self.width = self.width + 1
+    }
+
     space_and_text :: fn(self &Self, text Str) {
         self.spaces(1)
         self.push_str(text)
@@ -116,6 +126,8 @@ Layout :: struct {
                 self.parts.set(part.value, start)
             } else if kind == LayoutKind.spaces {
                 tail = tail + part.value
+            } else if kind == LayoutKind.soft_spaces {
+                tail = tail + 1
             } else if kind == LayoutKind.text and part.value == part.text.len {
                 tail = tail + part.text.len
             } else if kind != LayoutKind.group_start {
@@ -144,6 +156,10 @@ Layout :: struct {
             }
             if part.kind == LayoutKind.spaces {
                 pending = pending + part.value
+                cont
+            }
+            if part.kind == LayoutKind.soft_spaces {
+                pending = pending + (if groups.last() { part.value } else { 1 as u64 })
                 cont
             }
             soft := part.kind == LayoutKind.soft_line

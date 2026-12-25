@@ -483,15 +483,28 @@ CstParser :: struct {
         }
     }
 
-    control_else :: fn(self &Self, node &CstNode) {
+    control_else :: fn(self &Self, node &CstNode, wrap_newline bool) {
         if self.peek_trivia_free(0).kind == TokenKind.kw_else {
             self.read_trivia(node, TokenKind.kw_else)
             self.expect(TokenKind.kw_else)
+            else_newline := wrap_newline and self.has_newline_immediately_after()
             self.skip_ws_and_nl()
             if self.peek() == TokenKind.o_brace {
                 node.add_child(self.parse_block())
             } else {
-                node.add_child(self.parse_expr(0))
+                body := self.parse_expr(0)
+                if else_newline and
+                    body.kind != CstKind.if_expr and
+                    body.kind != CstKind.while_expr and
+                    body.kind != CstKind.for_expr and
+                    body.kind != CstKind.match_expr {
+                    wrapped := cst_new(self.arena, CstKind.block_expr, "")
+                    wrapped.multiline = true
+                    wrapped.add_child(body)
+                    node.add_child(wrapped)
+                } else {
+                    node.add_child(body)
+                }
             }
         }
     }
@@ -501,7 +514,7 @@ CstParser :: struct {
         node := cst_new(self.arena, kind, Str.empty())
         node.add_child(self.parse_expr(0))
         self.control_body(node)
-        self.control_else(node)
+        self.control_else(node, true)
         node
     }
 
@@ -539,7 +552,7 @@ CstParser :: struct {
         for_node.add_child(vars_node)
         for_node.add_child(iters_node)
         self.control_body(for_node)
-        self.control_else(for_node)
+        self.control_else(for_node, true)
         for_node
     }
 
@@ -581,7 +594,7 @@ CstParser :: struct {
 
             if self.peek() == TokenKind.kw_else {
                 arm_node.text = Str.of("else")
-                self.control_else(arm_node)
+                self.control_else(arm_node, false)
             } else {
                 pat := self.parse_expr(0 as u8)
                 arm_node.add_child(pat)
@@ -881,6 +894,9 @@ CstParser :: struct {
         }
         if k == TokenKind.kw_ret {
             ret self.parse_jump(CstKind.ret_expr, "ret")
+        }
+        if k == TokenKind.kw_defer {
+            ret self.parse_jump(CstKind.defer_expr, "defer")
         }
         if k == TokenKind.kw_break {
             ret self.parse_jump(CstKind.break_expr, "break")
