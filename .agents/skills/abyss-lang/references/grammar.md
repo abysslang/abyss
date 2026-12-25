@@ -7,7 +7,9 @@ This reference details the grammar, tokenization, type system, and AST/HIR rules
 ## 1. Keywords & Tokens
 
 ### Keywords
-`fn`, `struct`, `enum`, `union`, `as`, `if`, `else`, `while`, `for`, `in`, `match`, `ret`, `break`, `cont`, `cmpt`, `Self`, `true`, `false`.
+`fn`, `struct`, `enum`, `union`, `as`, `if`, `else`, `while`, `for`, `in`, `match`, `ret`, `defer`, `break`, `cont`, `cmpt`, `Self`, `true`, `false`.
+
+`defer expr` schedules `expr` to run when its enclosing block or branch exits (normal end, `ret`, `break`, or `cont`) in LIFO order. `defer` has type `unit`, is disallowed at top-level file scope, and forbids `ret`, `break`, or `cont` exiting the deferred body (nested functions and loops inside `defer` keep their own scopes). Block return values and `ret`/`break` values are evaluated before deferred expressions run.
 
 After an `if` or `while` condition, or the source list of a `for`, parse one body expression. A braced body ends at its closing brace. The iterator count is set by the number of `for` bindings. An optional `else` takes another body expression and attaches to the nearest open control expression. A `break` may take a value on the same line, like `ret`. The parser links breaks to their own loop, including breaks in a `while` condition. A nested function starts a fresh loop scope.
 

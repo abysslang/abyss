@@ -46,7 +46,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Use `Vec(T)` for standalone manual `malloc`/`realloc`/`free` vectors with no allocator dependency, and call `.destroy()` when its lifecycle ends.
    - Use `List(T, A)`, `Map(K, V, A)`, `Set(T, A)` (built on `Map(T, unit, A)` with zero `values` allocation), `String(A)`, and `Fmt(A)` with `Arena`, `HeapAlloc` (`allocator.heap()`), `FixedBufferAlloc(N)`, `GC` (alias for `std/gc.Heap`), or custom duck-typed allocators (`@has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
    - Use the convenience aliases `AList(T)` / `GList(T)`, `AMap(K, V)` / `GMap(K, V)`, `ASet(T)` / `GSet(T)`, `AString` / `GString`, or helper functions (`list_in`, `map_in`, `set_in`, `string_in`, `fmt`, `fmt_into`).
-   - Call `.destroy()` on manual/heap objects (`Vec`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends.
+   - Call `.destroy()` on manual/heap objects (`Vec`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends, or schedule cleanup right after creation with block-scoped `defer expr` (LIFO on normal exit, `ret`, `break`, and `cont`). `defer` has type `unit`, cannot appear at file scope, and forbids `ret`/`break`/`cont` exiting its body.
 
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:

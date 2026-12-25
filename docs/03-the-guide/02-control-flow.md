@@ -470,7 +470,30 @@ main :: fn() {
 }
 ```
 
-## 6. Source Locations and Fatal Errors
+## 6. Deferred Cleanup (`defer`)
+
+`defer expr` schedules an expression to run when the enclosing block or branch exits — whether by reaching `}`, `ret`, `break`, or `cont`. Multiple defers in the same scope execute in LIFO (last-in, first-out) order:
+
+```abyss
+sum_temp :: fn(flag bool) i32 {
+    tmp := Vec(i32).new()
+    defer tmp.destroy()
+    tmp.push(3)
+    tmp.push(4)
+    if flag { ret tmp.get(0) + tmp.get(1) }
+    0
+}
+```
+
+Key rules:
+
+- **Block-scoped**: A `defer` inside an `if` branch, `match` arm, inner `{ ... }`, or loop body runs when that scope exits, not at the end of the function. Inside loops, `cont` and `break` unwind only the defers up to the loop boundary.
+- **Value preservation**: A block's tail value, `ret value`, and `break value` are evaluated (and copied when returning an aggregate) before deferred expressions run.
+- **Static scoping**: Names inside `defer` resolve where `defer` is written, so later shadowing does not change which binding runs. Mutations through live references remain visible when the deferred expression executes.
+- **Single-check semantics**: The deferred expression has type `unit`, is parsed and type-checked once, and is pruned naturally when inside an eliminated `if cmpt` or `match` branch.
+- **Control boundaries**: `defer` is not allowed at top-level file scope. `ret`, `break`, and `cont` cannot exit a `defer` body, though a nested `fn` or loop inside `defer` keeps its own scope.
+
+## 7. Source Locations and Fatal Errors
 
 `@source_location()` is a compile-time `SourceLocation` with the current file, line, and one-based byte column:
 
@@ -508,6 +531,7 @@ main :: fn() {
 | **Loop continuation** | `cont` | `continue` |
 | **Iteration** | `for item in collection` | Manual index loops |
 | **Matching** | `.variant`, union types, or values with exhaustive coverage | Bare enum variants or missing `else` on open domains |
+| **Scope cleanup** | `defer res.destroy()` | Duplicating cleanup before every `ret`/`break` |
 | **Catch-all arm** | `else value` or `else { ... }` | `_` or `default` |
 
 ---
