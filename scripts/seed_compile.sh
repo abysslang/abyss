@@ -68,6 +68,15 @@ if ! "${COMPILER}" "${WORK_DIR}/probe_prune.a" "${WORK_DIR}/probe_prune.c" > "${
     cd "${ROOT_DIR}"
 fi
 
+printf '%s\n' 'realpath :: extern fn(path &u8, resolved &u8) &u8' 'main :: fn() i32 { buf: [4096]u8, if realpath(c".", &buf[0]) != (0 as &u8) { 0 } else { 1 } }' > "${WORK_DIR}/probe_realpath.a"
+if "${COMPILER}" "${WORK_DIR}/probe_realpath.a" "${WORK_DIR}/probe_realpath.c" > "${WORK_DIR}/probe.log" 2>&1; then
+    if grep -qE '^uint8_t\* realpath\(' "${WORK_DIR}/probe_realpath.c"; then
+        build_bridge cf2af6bfc375398a77fa09360f32dc0cf7cf393d realpath
+        export ABYSS_DEV="${ROOT_DIR}"
+        cd "${ROOT_DIR}"
+    fi
+fi
+
 printf '%s\n' 'main :: fn() i32 { .(a, b) := .(1, 2), a + b }' > "${WORK_DIR}/probe.a"
 if ! "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then stage_sources; fi

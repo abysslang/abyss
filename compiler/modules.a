@@ -4,6 +4,7 @@ Arena :: @import("std/allocator").Arena
 Env :: @import("std/env").Env
 fs :: @import("std/fs")
 Path :: @import("std/path").Path
+canonical_path :: @import("std/sys/canonical_path").canonical_path
 String :: @import("std/string").String
 diagnostics :: @import("./diagnostics")
 
@@ -152,11 +153,16 @@ remap_module :: fn(db &nexus.Nexus, arena &Arena, path Str) Str {
 }
 
 file_key :: fn(db &nexus.Nexus, arena &Arena, path Str) u32 {
-    if is_embedded_path(path) or Path.is_absolute(path) or db.cwd.len == 0 {
+    if is_embedded_path(path) {
         ret db.interner.intern(path)
     }
-    full := Path.join(arena, db.cwd, path)
-    db.interner.intern(if path.starts_with("../") { Path.normalize(arena, full) } else { full })
+    full := if Path.is_absolute(path) or db.cwd.len == 0 {
+        path
+    } else {
+        Path.join(arena, db.cwd, path)
+    }
+    normalized := Path.normalize(arena, full)
+    db.interner.intern(canonical_path(arena, normalized))
 }
 
 load_candidate :: fn(

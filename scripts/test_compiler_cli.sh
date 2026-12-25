@@ -62,3 +62,32 @@ reject 'missing value for -I' b -I --library
 reject 'invalid value for --map (expected PREFIX=PATH)' --map=missing
 reject 'invalid value for -O (expected 0..3)' -O9
 reject 'invalid value for --profile' b --profile=wat
+
+mkdir -p "$work/real/sub"
+ln -sfn "$work/real" "$work/link"
+cat > "$work/real/types.a" <<'EOF'
+Marker :: struct {
+    v i32
+}
+EOF
+cat > "$work/real/via_link.a" <<EOF
+t :: @import("$work/link/types")
+make :: fn(x i32) t.Marker { .{ v: x } }
+EOF
+cat > "$work/real/via_parent.a" <<EOF
+t :: @import("$work/real/sub/../types")
+read :: fn(m t.Marker) i32 { m.v }
+EOF
+cat > "$work/symlink_main.a" <<EOF
+t :: @import("$work/real/types")
+a :: @import("$work/real/via_link")
+b :: @import("$work/real/via_parent")
+main :: fn() {
+    m: t.Marker = a.make(42)
+    print(b.read(m))
+}
+EOF
+"$compiler" r "$work/symlink_main.a" > "$work/symlink.out"
+printf '42\n' | diff -u - "$work/symlink.out"
+"$compiler" b "$work/symlink_main.a" "$work/symlink_main.c"
+test -s "$work/symlink_main.c"
