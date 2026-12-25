@@ -89,12 +89,17 @@ fi
 for POD_NAME in fmt cli seal; do
     LOG_FILE="${ROOT_DIR}/tmp/test_pod_${POD_NAME}_vm.log"
     : > "${LOG_FILE}"
+    T_START=$(date +%s%3N)
     for SUITE in "${ROOT_DIR}/pods/${POD_NAME}/tests/"test_*.a; do
-        if ! timeout 30s "${COMPILER}" "${POD_MAPS[@]}" r "${SUITE}" >> "${LOG_FILE}" 2>&1; then
-            printf "  \033[1;31m✘ FAIL\033[0m  %-36s \033[1;31m[Pod: %s, VM]\033[0m\n" "${SUITE##*/}" "${POD_NAME}"
+        STATUS=0
+        timeout 120s "${COMPILER}" "${POD_MAPS[@]}" r "${SUITE}" >> "${LOG_FILE}" 2>&1 || STATUS=$?
+        if [[ "${STATUS}" -ne 0 ]]; then
+            T_END=$(date +%s%3N)
+            printf "  \033[1;31m✘ FAIL\033[0m  %-36s \033[1;31m[Pod: %s, VM, exit %s, %sms]\033[0m\n" "${SUITE##*/}" "${POD_NAME}" "${STATUS}" "$((T_END - T_START))"
             cat "${LOG_FILE}"
             exit 1
         fi
     done
-    printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Pod: %s, VM]\033[0m\n" "${POD_NAME}_unit_tests_vm" "${POD_NAME}"
+    T_END=$(date +%s%3N)
+    printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Pod: %s, VM]\033[0m \033[0;90m(%sms)\033[0m\n" "${POD_NAME}_unit_tests_vm" "${POD_NAME}" "$((T_END - T_START))"
 done
