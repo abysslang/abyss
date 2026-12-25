@@ -1,7 +1,7 @@
 expressions :: @import("./expr")
 SlotId :: @import("compiler/nexus/id").SlotId
 SymbolId :: @import("compiler/nexus/id").SymbolId
-fmt :: @import("std/fmt").fmt
+fmt :: @import("std").fmt.fmt
 
 Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
@@ -18,6 +18,7 @@ specialize :: @import("compiler/typer/specialize")
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
 common :: @import("./common")
+visibility :: @import("compiler/visibility")
 unescape_splice_str :: common.unescape_splice_str
 functions :: @import("./fn")
 synth_type_node :: @import("./var").synth_type_node
@@ -495,6 +496,10 @@ synth_literal :: fn(eng &Engine, id u32) {
             ret
         }
         db.ensure_slot(id)
+        if kind == type_defs.TyKind.nominal and
+            not visibility.check_record_access(db, id, db.get_hir_file(id), expected, "construct") {
+            ret
+        }
         common.check_value(eng, id, expected)
         ret
     }
@@ -586,6 +591,16 @@ synth_member :: fn(eng &Engine, id u32) {
                 }
             }
         }
+        if not visibility.check_module_member_access(
+            db
+            id
+            db.get_hir_file(id)
+            target_fid
+            target
+            name
+        ) {
+            ret
+        }
         ret
     }
     kind := types_ptr.kind(lhs_ty)
@@ -609,6 +624,16 @@ synth_member :: fn(eng &Engine, id u32) {
     } else if not is_type and kind != type_defs.TyKind.enum_ {
         field := types_ptr.field_type(lhs_ty, name_id)
         if field != type_defs.ty_id_none() {
+            if not visibility.check_field_access(
+                db
+                id
+                db.get_hir_file(id)
+                lhs_ty
+                field
+                name_id
+            ) {
+                ret
+            }
             if types_ptr.kind(field) == type_defs.TyKind.infer {
                 db.union(slot, types_ptr.infer_slot(field))
             } else {
@@ -659,6 +684,16 @@ synth_member :: fn(eng &Engine, id u32) {
             db.bind_type(slot, ty)
             if not types_ptr.has_infer(ty) and not types_ptr.func_has_type_param(ty) and
                 types_ptr.func_return(ty) != type_defs.ty_id_type() {
+                if not visibility.check_method_signature(
+                    db
+                    id
+                    db.get_hir_file(id)
+                    lhs_ty
+                    db.interner.get(name_id)
+                    ty
+                ) {
+                    ret
+                }
                 db.specialize_target(id, id, ty)
             }
         } else {
@@ -666,6 +701,18 @@ synth_member :: fn(eng &Engine, id u32) {
                 associated_body(eng, lhs_ty, origin, creator, binding)
             }
             bind_associated(eng, id, binding, slot, is_type, frame)
+            bound_ty := db.get_node_type(id)
+            if is_function and not types_ptr.has_infer(bound_ty) and
+                not types_ptr.func_has_type_param(bound_ty) {
+                visibility.check_method_signature(
+                    db
+                    id
+                    db.get_hir_file(id)
+                    lhs_ty
+                    db.interner.get(name_id)
+                    bound_ty
+                )
+            }
         }
         ret
     }

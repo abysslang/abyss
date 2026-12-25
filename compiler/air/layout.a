@@ -1,10 +1,11 @@
-mem :: @import("std/mem")
+mem :: @import("std").mem
 keel :: @import("pods/keel")
 types :: @import("compiler/types")
+visibility :: @import("compiler/visibility")
 Nexus :: @import("compiler/nexus/nexus").Nexus
 Ty :: keel.Ty
 Kind :: types.TyKind
-Arch :: @import("core/target").Arch
+Arch :: @import("core").target.Arch
 topo :: @import("compiler/topo_sort")
 
 Shape :: struct {
@@ -435,7 +436,15 @@ reflection_kind :: fn(db &Nexus, ty u32) u64 {
     reflected_kind
 }
 
-reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u32), pointers &Vec(u64)) u64 {
+reflection_build :: fn(
+    db &Nexus
+    ty u32
+    caller_fid @import("compiler/nexus/id").FileId
+    info_ty u32
+    field_ty u32
+    seen &Vec(u32)
+    pointers &Vec(u64)
+) u64 {
     i: u64 = 0
     while i < seen.len {
         if seen.get(i) == ty {
@@ -450,8 +459,18 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
     reflected_kind := reflection_kind(db, ty)
     fields := Vec(u32).new()
     if (kind == Kind.struct_) or (kind == Kind.nominal) {
-        fields.destroy()
-        fields = db.reflection_fields(ty)
+        raw_fields := db.reflection_fields(ty)
+        i = 0
+        while i < raw_fields.len / 2 {
+            fname := raw_fields.ptr[i * 2]
+            ftype := raw_fields.ptr[i * 2 + 1]
+            if not visibility.is_field_private(db, ty, ftype, caller_fid) {
+                fields.push(fname)
+                fields.push(ftype)
+            }
+            i = i + 1
+        }
+        raw_fields.destroy()
     }
     reflection_set(db, ptr, info_ty, "id", ty as u64)
     reflection_set(db, ptr, info_ty, "kind", reflected_kind)
@@ -468,7 +487,7 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
             field_type := fields.get(i * 2 + 1)
             field := reflection_alloc(db, field_ty)
             reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(field_name)))
-            child := reflection_build(db, field_type, info_ty, field_ty, seen, pointers)
+            child := reflection_build(db, field_type, caller_fid, info_ty, field_ty, seen, pointers)
             reflection_set(db, field, field_ty, "type_info", child)
             items[i] = field
             i = i + 1
@@ -486,7 +505,7 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
         if kind == Kind.enum_ {
             child_ty = db.types.enum_backing(ty)
         }
-        child := reflection_build(db, child_ty, info_ty, field_ty, seen, pointers)
+        child := reflection_build(db, child_ty, caller_fid, info_ty, field_ty, seen, pointers)
         reflection_set(db, ptr, info_ty, "element", child)
     }
     if kind == Kind.enum_ {
@@ -498,7 +517,15 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
             field := reflection_alloc(db, field_ty)
             reflection_set(db, field, field_ty, "name", reflection_string(db, db.interner.get(variants.ptr[i * 2])))
             reflection_set(db, field, field_ty, "value", db.types.const_arg_value(variants.ptr[i * 2 + 1]))
-            backing := reflection_build(db, db.types.enum_backing(ty), info_ty, field_ty, seen, pointers)
+            backing := reflection_build(
+                db
+                db.types.enum_backing(ty)
+                caller_fid
+                info_ty
+                field_ty
+                seen
+                pointers
+            )
             reflection_set(db, field, field_ty, "type_info", backing)
             items[i] = field
             i = i + 1
@@ -514,7 +541,15 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
         } else {
             ps := db.types.func_params(ty)
             children.extend(ps.ptr, ps.len)
-            result := reflection_build(db, db.types.func_return(ty), info_ty, field_ty, seen, pointers)
+            result := reflection_build(
+                db
+                db.types.func_return(ty)
+                caller_fid
+                info_ty
+                field_ty
+                seen
+                pointers
+            )
             reflection_set(db, ptr, info_ty, "result", result)
             if db.types.func_is_extern(ty) {
                 reflection_set(db, ptr, info_ty, "is_extern", 1)
@@ -524,7 +559,15 @@ reflection_build :: fn(db &Nexus, ty u32, info_ty u32, field_ty u32, seen &Vec(u
             items := db.comptime_arena.alloc(children.len * @sizeof(&u8)) as &&u8
             i = 0
             while i < children.len {
-                child := reflection_build(db, children.get(i), info_ty, field_ty, seen, pointers)
+                child := reflection_build(
+                    db
+                    children.get(i)
+                    caller_fid
+                    info_ty
+                    field_ty
+                    seen
+                    pointers
+                )
                 items[i] = child as &u8
                 i = i + 1
             }
@@ -554,7 +597,15 @@ reflection_value :: fn(db &Nexus, id u32) u64 {
     }
     seen := Vec(u32).new()
     pointers := Vec(u64).new()
-    result := reflection_build(db, db.get_const_type(id), info_ty, field_ty, &seen, &pointers)
+    result := reflection_build(
+        db
+        db.get_const_type(id)
+        db.get_hir_file(id)
+        info_ty
+        field_ty
+        &seen
+        &pointers
+    )
     seen.destroy()
     pointers.destroy()
     result

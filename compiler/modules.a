@@ -1,14 +1,15 @@
 FileId :: @import("compiler/nexus/id").FileId
-target :: @import("core/target")
-Arena :: @import("std/allocator").Arena
-Env :: @import("std/env").Env
-fs :: @import("std/fs")
-Path :: @import("std/path").Path
-canonical_path :: @import("std/sys/canonical_path").canonical_path
-String :: @import("std/string").String
+target :: @import("core").target
+Arena :: @import("std").allocator.Arena
+Env :: @import("std").env.Env
+fs :: @import("std").fs
+Path :: @import("std").path.Path
+canonical_path :: @import("std").sys.canonical_path
+String :: @import("std").string.String
 diagnostics :: @import("./diagnostics")
 
 nexus :: @import("./nexus/nexus")
+visibility :: @import("./visibility")
 
 make_embedded_fn :: fn() Str {
     if target.target_os == target.Os.wasi {
@@ -189,6 +190,19 @@ resolve_module :: fn(
     loader SourceLoader
     context &u8
 ) FileId {
+    resolve_module_ex(db, arena, fid, site, base, request, loader, context, false)
+}
+
+resolve_module_ex :: fn(
+    db &nexus.Nexus
+    arena &Arena
+    fid FileId
+    site nexus.Span
+    base, request Str
+    loader SourceLoader
+    context &u8
+    internal bool
+) FileId {
     if request.len == 0 {
         ret import_error(db, fid, site, "empty module path", request)
     }
@@ -201,12 +215,22 @@ resolve_module :: fn(
     relative := request.starts_with("./") or request.starts_with("../") or
         request.starts_with(".\\") or
         request.starts_with("..\\")
+    caller_root := visibility.file_root(db, fid)
     stem := if relative {
         Path.resolve(arena, base, request)
     } else {
         logical := Path.normalize(arena, request)
         if is_embedded_path(request) and not is_embedded_path(logical) {
             ret import_error(db, fid, site, "embedded import escapes library root", request)
+        }
+        if not internal {
+            is_subpath := false
+            req_root := visibility.request_root(db, arena, request, &is_subpath)
+            if req_root != visibility.ids.id_none() and is_subpath and caller_root != req_root {
+                rname := visibility.root_name(db, req_root)
+                message := fmt_import_error(arena, "cannot import internal path of root '", rname)
+                ret import_error(db, fid, site, message, request)
+            }
         }
         path := remap_module(db, arena, logical)
         if is_embedded_path(base) and not is_embedded_path(path) {
@@ -226,7 +250,13 @@ resolve_module :: fn(
     direct := Path.ensure_ext(arena, stem, ".a")
     key := (db.interner.intern(stem) as u64) * 2 + (if relative { 1 } else { 0 })
     cached := db.module_paths.get(key)
-    if cached != null() { ret *cached }
+    if cached != null() {
+        resolved := *cached
+        if not internal and not check_target_boundary(db, arena, fid, caller_root, resolved, site, request) {
+            ret FileId.none
+        }
+        ret resolved
+    }
     folder := if stem.ends_with(".a") { Str.empty() } else {
         Path.join(arena, stem, Path.ensure_ext(arena, Path.base(stem), ".a"))
     }
@@ -247,6 +277,10 @@ resolve_module :: fn(
             }
         }
         if loaded != FileId.none {
+            if not internal and
+                not check_target_boundary(db, arena, fid, caller_root, loaded, site, request) {
+                ret FileId.none
+            }
             db.module_paths.insert(key, loaded)
             ret loaded
         }
@@ -255,4 +289,37 @@ resolve_module :: fn(
         "cannot open module"
     }
     import_error(db, fid, site, message, request)
+}
+
+fmt_import_error :: fn(arena &Arena, prefix, name Str) Str {
+    out := String(Arena).new(arena)
+    out.push_str(prefix)
+    out.push_str(name)
+    out.push_str("'; import '")
+    out.push_str(name)
+    out.push_str("' instead")
+    out.as_str()
+}
+
+check_target_boundary :: fn(
+    db &nexus.Nexus
+    arena &Arena
+    fid FileId
+    caller_root u32
+    target FileId
+    site nexus.Span
+    request Str
+) bool {
+    target_root := visibility.file_root(db, target)
+    if target_root == visibility.ids.id_none() or caller_root == target_root {
+        ret true
+    }
+    target_key := db.interner.get(db.get_file_key(target))
+    if visibility.is_root_entry_path(db, target_root, target_key) {
+        ret true
+    }
+    rname := visibility.root_name(db, target_root)
+    message := fmt_import_error(arena, "module is private to root '", rname)
+    import_error(db, fid, site, message, request)
+    false
 }

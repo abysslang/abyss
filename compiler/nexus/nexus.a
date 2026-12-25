@@ -1,10 +1,10 @@
-target_info :: @import("core/target")
-allocator :: @import("std/allocator")
+target_info :: @import("core").target
+allocator :: @import("std").allocator
 Arena :: allocator.Arena
 HeapAlloc :: allocator.HeapAlloc
-Interner :: @import("std/interner").Interner
-Convert :: @import("std/convert").Convert
-String :: @import("std/string").String
+Interner :: @import("std").interner.Interner
+Convert :: @import("std").convert.Convert
+String :: @import("std").string.String
 diagnostics :: @import("compiler/diagnostics")
 
 ir :: @import("compiler/hir")
@@ -111,6 +111,12 @@ Nexus :: struct {
     std_prelude               ids.FileId
     file_sources              Vec(Str)
     file_paths                Vec(Str)
+    file_keys                 Vec(u32)
+    roots_ready               bool
+    root_names                Vec(Str)
+    root_dirs                 Vec(Str)
+    root_entries              Vec(Str)
+    root_entry_keys           Vec(u32)
     node_locs                 Vec(NodeLoc)
     splice_scopes             Map(u32, u32, HeapAlloc)
     splice_loops              Map(u32, u32, HeapAlloc)
@@ -180,6 +186,12 @@ Nexus :: struct {
             std_prelude: ids.FileId.none
             file_sources: Vec(Str).new()
             file_paths: Vec(Str).new()
+            file_keys: Vec(u32).new()
+            roots_ready: false
+            root_names: Vec(Str).new()
+            root_dirs: Vec(Str).new()
+            root_entries: Vec(Str).new()
+            root_entry_keys: Vec(u32).new()
             node_locs: Vec(NodeLoc).new()
             splice_scopes: Map(u32, u32, HeapAlloc).new(allocator.heap())
             splice_loops: Map(u32, u32, HeapAlloc).new(allocator.heap())
@@ -236,6 +248,11 @@ Nexus :: struct {
         self.file_symbols.destroy()
         self.file_sources.destroy()
         self.file_paths.destroy()
+        self.file_keys.destroy()
+        self.root_names.destroy()
+        self.root_dirs.destroy()
+        self.root_entries.destroy()
+        self.root_entry_keys.destroy()
         self.node_locs.destroy()
         self.specialized_results.destroy()
         self.associated_bodies.destroy()
@@ -1097,7 +1114,15 @@ Nexus :: struct {
         self.files_by_path.insert(key, id)
         self.file_paths.push(path)
         self.file_sources.push(source)
+        self.file_keys.push(key)
         id
+    }
+
+    get_file_key :: fn(self &Self, file_id ids.FileId) u32 {
+        if (file_id as u64) >= self.file_keys.len {
+            ret ids.id_none()
+        }
+        self.file_keys.get(file_id as u64)
     }
 
     get_file_path :: fn(self &Self, file_id ids.FileId) Str {

@@ -3,13 +3,13 @@ SymbolId :: @import("compiler/nexus/id").SymbolId
 FileId :: @import("compiler/nexus/id").FileId
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
-Os :: @import("core/target").Os
-allocator :: @import("std/allocator")
+Os :: @import("core").target.Os
+allocator :: @import("std").allocator
 Arena :: allocator.Arena
 HeapAlloc :: allocator.HeapAlloc
-Path :: @import("std/path").Path
+Path :: @import("std").path.Path
 diagnostics :: @import("./diagnostics")
-current_dir :: @import("std/sys/current_dir").current_dir
+current_dir :: @import("std").sys.current_dir
 
 hir :: @import("./hir")
 modules :: @import("./modules")
@@ -100,9 +100,17 @@ Engine :: struct {
     }
 
     load_module :: fn(self &Self, fid FileId, site Span, base, path Str) FileId {
+        self.load_module_ex(fid, site, base, path, false)
+    }
+
+    load_internal_module :: fn(self &Self, fid FileId, site Span, base, path Str) FileId {
+        self.load_module_ex(fid, site, base, path, true)
+    }
+
+    load_module_ex :: fn(self &Self, fid FileId, site Span, base, path Str, internal bool) FileId {
         count := self.nexus.file_paths.len as FileId
         span := profile.enter(Phase.frontend_modules)
-        module := modules.resolve_module(
+        module := modules.resolve_module_ex(
             &self.nexus
             self.arena
             fid
@@ -111,6 +119,7 @@ Engine :: struct {
             path
             self.load_source
             self.source_context
+            internal
         )
         profile.leave(span)
         if module == count {
@@ -133,17 +142,17 @@ Engine :: struct {
         fid := db.add_file(normalized, source, key)
         self.parse_module(fid)
         site: Span = .{ start: 0, end: 0 }
-        db.core_prelude = self.load_module(fid, site, Str.empty(), "core/prelude")
-        db.std_prelude = self.load_module(fid, site, Str.empty(), "std/prelude")
+        db.core_prelude = self.load_internal_module(fid, site, Str.empty(), "core/prelude")
+        db.std_prelude = self.load_internal_module(fid, site, Str.empty(), "std/prelude")
         if db.native_output and c_runtime {
             wasi := db.target_os == Os.wasi
             if wasi {
-                self.load_module(fid, site, Str.empty(), "std/sys/memory")
+                self.load_internal_module(fid, site, Str.empty(), "std/sys/memory")
             }
             runtime := if wasi and db.native_executable { "std/sys/start" } else {
                 "std/sys/process"
             }
-            self.load_module(fid, site, Str.empty(), runtime)
+            self.load_internal_module(fid, site, Str.empty(), runtime)
         }
         fid
     }

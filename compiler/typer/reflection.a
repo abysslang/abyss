@@ -1,8 +1,8 @@
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 SymbolId :: @import("compiler/nexus/id").SymbolId
 profile :: @import("pods/keel/profile")
 Phase :: profile.Phase
-String :: @import("std/string").String
+String :: @import("std").string.String
 
 Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
@@ -10,6 +10,7 @@ eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
 type_defs :: @import("compiler/types")
 tyck :: @import("./tyck")
+visibility :: @import("compiler/visibility")
 synth_type_node :: @import("./var").synth_type_node
 
 reflection_core_type :: fn(eng &Engine, name Str) u32 {
@@ -191,11 +192,13 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
         tyck.synth_node(eng, key)
         ordered_fields := db.reflection_fields(target)
         fields := ordered_fields.as_slice()
+        found_name: u32 = 0
         if db.hir.kind(key) == hir.hir_kind.lit_str {
             key_name := db.interner.get(db.hir.lhs(key)).trim_quotes()
             i: u64 = 0
             while i < fields.len / 2 {
                 if db.interner.get(fields.ptr[i * 2]).eq(key_name) {
+                    found_name = fields.ptr[i * 2]
                     result = fields.ptr[i * 2 + 1]
                 }
                 i = i + 1
@@ -213,12 +216,23 @@ synth_reflection_builtin_impl :: fn(eng &Engine, id u32, name Str, args Slice(u3
             }
             index := eval_const(db, key)
             if index < fields.len / 2 {
+                found_name = fields.ptr[index * 2]
                 result = fields.ptr[index * 2 + 1]
             }
         }
         ordered_fields.destroy()
         if result == type_defs.ty_id_none() {
             db.type_error(id, "reflection field does not exist")
+            ret true
+        }
+        if not visibility.check_field_access(
+            db
+            id
+            db.get_hir_file(id)
+            target
+            result
+            found_name
+        ) {
             ret true
         }
     }
