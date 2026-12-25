@@ -32,7 +32,7 @@ Abyss is built upon five inviolable design principles:
   - Start with an imperative action verb (e.g., `Implement host syscall dispatch in VM`, `Inline embedded lookup into indexer`).
   - High-frequency, atomic commits.
 - **Grammar Sync**:
-  - Whenever language grammar or keywords change, also update `docs/`, `.agents/skills/abyss-lang/`, `~/.vscode/extensions/abyss-lang/syntaxes/abyss.tmLanguage.json`, and `tools/tree-sitter-abyss`.
+  - Whenever language grammar or keywords change, also update `docs/`, `.agents/skills/abyss-lang/`, `abyss-editors` (`vscode/syntaxes/abyss.tmLanguage.json`, `helix/runtime/queries/abyss/`, `neovim/queries/abyss/`, `zed/languages/abyss/`), and `tools/tree-sitter-abyss`.
 - **Verification Gates**:
   - Every release must pass `100%` of test suites (all unit, compiler, diagnostic, and pod tests).
   - Multi-round fixed-point bootstrap verification (`./abyss promote 3` or `./abyss release 3`) must produce matching cryptographic hashes across generations.
