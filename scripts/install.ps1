@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $Repo = "abysslang/abyss"
 $Version = if ($env:ABYSS_VERSION) { $env:ABYSS_VERSION } else { "latest" }
@@ -56,6 +56,9 @@ $env:PATH = "$BinDir;$env:PATH"
 
 Write-Host ""
 Write-Host "✔ Abyss, Sonar & Abyssfmt installed successfully to $InstallDir!"
+if (Test-Path (Join-Path $BinDir "abyssdoc.exe")) {
+    Write-Host "Abyss doc generator installed: $BinDir\abyssdoc.exe"
+}
 if (Test-Path (Join-Path $BinDir "abyssls.exe")) {
     Write-Host "Abyss language server installed: $BinDir\abyssls.exe"
 }

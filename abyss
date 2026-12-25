@@ -95,30 +95,8 @@ build_wasi() {
     echo "Built ${dist_dir}/abyssc.wasm"
 }
 
-install_vscode() {
-    local prefix="$1" work="$2" vscode="$ROOT_DIR/pods/abyssls/vscode" tool
-    if ! command -v code >/dev/null 2>&1; then
-        printf 'Skipped VS Code setup: add the code command to PATH, then rerun ./abyss install.\n'
-        return
-    fi
-    for tool in npm python3; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            printf 'Skipped VS Code setup: install %s, then rerun ./abyss install.\n' "$tool" >&2
-            return
-        fi
-    done
-    if cp "$vscode/package.json" "$vscode/package-lock.json" "$vscode/extension.js" "$work/" &&
-        npm --prefix "$work" ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline &&
-        python3 "$ROOT_DIR/scripts/package_vscode.py" "$work" "$prefix/bin/abyssls" &&
-        code --install-extension "$work/abyssls.vsix" --force; then
-        printf 'Set up the Abyss Language Server in VS Code. Open an .a file in a trusted workspace.\n'
-    else
-        printf 'VS Code setup failed. The toolchain is installed; rerun ./abyss install to retry.\n' >&2
-    fi
-}
-
 install_local() (
-    local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work with_vscode="$1"
+    local prefix="${ABYSS_INSTALL_DIR:-${HOME}/.abyss}" work
     [[ "${prefix}" = /* ]] || prefix="${ORIG_PWD}/${prefix}"
     prepare_compiler
     work="$(mktemp -d "${ROOT_DIR}/tmp/install.XXXXXX")"
@@ -127,21 +105,21 @@ install_local() (
     build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/compiler/main.a" "${work}/abyssc" -O3
     build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/sonar/main.a" "${work}/sonar" -O3 --map "json=${ROOT_DIR}/pods/json/json"
     build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/fmt/main.a" "${work}/abyssfmt" -O3
+    build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/doc/main.a" "${work}/abyssdoc" -O3
     build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/abyssls/main.a" "${work}/abyssls" -O3
     build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/seal/main.a" "${work}/seal" -O3
     tar --exclude=.abyss --exclude=.vendor --exclude=node_modules -cf "${work}/pods.tar" pods
 
     mkdir -p -- "${prefix}/bin"
     tar -xf "${work}/pods.tar" -C "${prefix}"
-    install -m 755 -- "${work}/abyssc" "${work}/sonar" "${work}/abyssfmt" "${work}/abyssls" "${work}/seal" "${prefix}/bin/"
-    printf 'Installed abyssc, sonar, abyssfmt, abyssls, and seal in %s/bin\n' "${prefix}"
+    install -m 755 -- "${work}/abyssc" "${work}/sonar" "${work}/abyssfmt" "${work}/abyssdoc" "${work}/abyssls" "${work}/seal" "${prefix}/bin/"
+    printf 'Installed abyssc, sonar, abyssfmt, abyssdoc, abyssls, and seal in %s/bin\n' "${prefix}"
     case ":${PATH}:" in
         *":${prefix}/bin:"*) ;;
         *) printf 'For this shell: export PATH=%q:"$PATH"\n' "${prefix}/bin" ;;
     esac
-    if "${with_vscode}"; then
-        mkdir -p -- "${work}/vscode"
-        install_vscode "${prefix}" "${work}/vscode"
+    if "${1:-true}"; then
+        printf 'Editor extensions (VS Code, Helix, Neovim, Zed): https://github.com/abysslang/abyss-editors\n'
     fi
 )
 
@@ -149,7 +127,7 @@ case "${CMD}" in
     install)
         case "${1:-}" in
             -h|--help)
-                printf 'Usage: ./abyss install [--no-vscode]\nBuild abyssc, sonar, abyssfmt, abyssls, and seal at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\nSet up the Abyss Language Server in VS Code when code, npm, and python3 are available.\n'
+                printf 'Usage: ./abyss install [--no-vscode]\nBuild abyssc, sonar, abyssfmt, abyssdoc, abyssls, and seal at -O3 and install to ABYSS_INSTALL_DIR (default: ~/.abyss).\nEditor extensions are maintained separately in https://github.com/abysslang/abyss-editors.\n'
                 ;;
             --no-vscode)
                 if [ "$#" -ne 1 ]; then
@@ -319,6 +297,9 @@ EOF
         gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/fmt_bootstrap.c" -o "${DIST_DIR}/abyssfmt-linux-x86_64"
         cp "${DIST_DIR}/abyssfmt-linux-x86_64" "${ROOT_DIR}/abyssfmt"
 
+        echo "Building Linux Abyssdoc documentation generator..."
+        build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/doc/main.a" "${DIST_DIR}/abyssdoc-linux-x86_64" -O3
+
         echo "Building Linux Abyss language server..."
         build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/abyssls/main.a" "${DIST_DIR}/abyssls-linux-x86_64" -O3
 
@@ -329,10 +310,11 @@ EOF
         bash "${ROOT_DIR}/scripts/test_sonar.sh" "${DIST_DIR}/abyssc-linux-x86_64"
         "${DIST_DIR}/sonar-linux-x86_64" help >/dev/null 2>&1
         "${DIST_DIR}/abyssfmt-linux-x86_64" --help >/dev/null 2>&1
+        "${DIST_DIR}/abyssdoc-linux-x86_64" --help >/dev/null 2>&1
         "${DIST_DIR}/seal-linux-x86_64" rules >/dev/null 2>&1
         bash "${ROOT_DIR}/scripts/test_pods.sh" "${DIST_DIR}/abyssc-linux-x86_64"
         python3 "${ROOT_DIR}/scripts/test_abyssls.py" "${DIST_DIR}/abyssls-linux-x86_64" "${DIST_DIR}/abyssc-linux-x86_64"
-        echo "✔ Linux x86_64 tools (abyssc, sonar, abyssfmt, abyssls, seal) and pods verified!"
+        echo "✔ Linux x86_64 tools (abyssc, sonar, abyssfmt, abyssdoc, abyssls, seal) and pods verified!"
 
         MINGW_CC="${MINGW_CC:-x86_64-w64-mingw32-gcc}"
         if command -v "${MINGW_CC}" >/dev/null 2>&1; then
@@ -340,11 +322,13 @@ EOF
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/compiler/main.a" "${DIST_DIR}/windows_bootstrap.c"
             "${COMPILER_BIN}" --map json="${ROOT_DIR}/pods/json/json" b --target windows --arch x86_64 "${ROOT_DIR}/pods/sonar/main.a" "${DIST_DIR}/sonar_windows.c"
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/pods/fmt/main.a" "${DIST_DIR}/fmt_windows.c"
+            "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/pods/doc/main.a" "${DIST_DIR}/doc_windows.c"
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/pods/abyssls/main.a" "${DIST_DIR}/abyssls_windows.c"
             "${COMPILER_BIN}" b --target windows --arch x86_64 "${ROOT_DIR}/pods/seal/main.a" "${DIST_DIR}/seal_windows.c"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer "${DIST_DIR}/windows_bootstrap.c" -o "${DIST_DIR}/abyssc-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch -Wno-error=builtin-declaration-mismatch "${DIST_DIR}/sonar_windows.c" -o "${DIST_DIR}/sonar-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/fmt_windows.c" -o "${DIST_DIR}/abyssfmt-windows-x86_64.exe"
+            "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer -Wno-error=incompatible-pointer-types -Wno-implicit-function-declaration "${DIST_DIR}/doc_windows.c" -o "${DIST_DIR}/abyssdoc-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer "${DIST_DIR}/abyssls_windows.c" -o "${DIST_DIR}/abyssls-windows-x86_64.exe"
             "${MINGW_CC}" -std=gnu99 -O3 -fomit-frame-pointer "${DIST_DIR}/seal_windows.c" -o "${DIST_DIR}/seal-windows-x86_64.exe"
             if command -v wine >/dev/null 2>&1; then
@@ -353,9 +337,10 @@ EOF
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssc-windows-x86_64.exe" b "${ROOT_DIR}/tests/01_literals.a" "${ROOT_DIR}/tmp/win_verify.c" >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/sonar-windows-x86_64.exe" help >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssfmt-windows-x86_64.exe" --help >/dev/null 2>&1
+                WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssdoc-windows-x86_64.exe" --help >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/abyssls-windows-x86_64.exe" --help >/dev/null 2>&1
                 WINEDEBUG=-all WINEPREFIX="${ROOT_DIR}/tmp/.wine" wine "${DIST_DIR}/seal-windows-x86_64.exe" rules >/dev/null 2>&1
-                echo "✔ Windows x86_64 tools (abyssc, sonar, abyssfmt, abyssls, seal) verified via Wine!"
+                echo "✔ Windows x86_64 tools (abyssc, sonar, abyssfmt, abyssdoc, abyssls, seal) verified via Wine!"
             fi
         fi
 
@@ -370,6 +355,7 @@ EOF
         cp "${DIST_DIR}/abyssc-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssc"
         cp "${DIST_DIR}/sonar-linux-x86_64" "${LINUX_BUNDLE}/bin/sonar"
         cp "${DIST_DIR}/abyssfmt-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssfmt"
+        cp "${DIST_DIR}/abyssdoc-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssdoc"
         cp "${DIST_DIR}/abyssls-linux-x86_64" "${LINUX_BUNDLE}/bin/abyssls"
         cp "${DIST_DIR}/seal-linux-x86_64" "${LINUX_BUNDLE}/bin/seal"
         ln -sf abyssfmt "${LINUX_BUNDLE}/bin/abyss-fmt"
@@ -379,7 +365,7 @@ EOF
         tar -czf "${DIST_DIR}/abyss-linux-x86_64.tar.gz" -C "${ROOT_DIR}/tmp" "abyss"
         rm -rf "${LINUX_BUNDLE}"
 
-        if [ -f "${DIST_DIR}/abyssc-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/sonar-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssfmt-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssls-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/seal-windows-x86_64.exe" ]; then
+        if [ -f "${DIST_DIR}/abyssc-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/sonar-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssfmt-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssdoc-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/abyssls-windows-x86_64.exe" ] && [ -f "${DIST_DIR}/seal-windows-x86_64.exe" ]; then
             WIN_BUNDLE="${ROOT_DIR}/tmp/abyss"
             rm -rf "${WIN_BUNDLE}"
             mkdir -p "${WIN_BUNDLE}/bin"
@@ -387,6 +373,7 @@ EOF
             cp "${DIST_DIR}/sonar-windows-x86_64.exe" "${WIN_BUNDLE}/bin/sonar.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyssfmt.exe"
             cp "${DIST_DIR}/abyssfmt-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyss-fmt.exe"
+            cp "${DIST_DIR}/abyssdoc-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyssdoc.exe"
             cp "${DIST_DIR}/abyssls-windows-x86_64.exe" "${WIN_BUNDLE}/bin/abyssls.exe"
             cp "${DIST_DIR}/seal-windows-x86_64.exe" "${WIN_BUNDLE}/bin/seal.exe"
             tar --exclude=.vendor --exclude=.abyss --exclude=node_modules -C "${ROOT_DIR}" -cf - pods | tar -xf - -C "${WIN_BUNDLE}"
@@ -465,6 +452,22 @@ EOF
         mv "${ROOT_DIR}/tmp/abyssfmt" "${ROOT_DIR}/abyssfmt"
         echo "Built ${ROOT_DIR}/abyssfmt"
         ;;
+    doc|b-doc)
+        prepare_compiler
+        DOC_BIN="${ROOT_DIR}/abyssdoc"
+        if [ "${CMD}" == b-doc ] || [ ! -x "${DOC_BIN}" ] || [ "${COMPILER_BIN}" -nt "${DOC_BIN}" ]; then
+            DOC_BUILD=$(mktemp -d "${ROOT_DIR}/tmp/doc_build.XXXXXX")
+            trap 'rm -rf -- "${DOC_BUILD}"' EXIT
+            build_host_tool "${COMPILER_BIN}" "${ROOT_DIR}/pods/doc/main.a" "${DOC_BUILD}/abyssdoc" -O3
+            mv "${DOC_BUILD}/abyssdoc" "${DOC_BIN}"
+        fi
+        if [ "${CMD}" == b-doc ]; then
+            echo "Built ${DOC_BIN}"
+        else
+            cd "${ORIG_PWD}"
+            "${DOC_BIN}" "$@"
+        fi
+        ;;
     seal|b-seal)
         prepare_compiler
         SEAL_BIN="${ROOT_DIR}/seal"
@@ -525,9 +528,11 @@ EOF
         echo "  b [file]          Build in release mode (auto-rebuilds compiler if sources changed)"
         echo "  br [file]         Build and run in release mode"
         echo "  emit [args]       Run the compiler directly (supports --target, --arch and --library)"
-        echo "  install           Install the local toolchain and VS Code client"
+        echo "  install           Install the local toolchain (abyssc, sonar, abyssfmt, abyssdoc, abyssls, seal)"
         echo "  fmt [--width N] [path]...  Format Abyss files or directories"
         echo "  b-fmt             Build standalone native abyssfmt binary"
+        echo "  doc [options] <file.a>     Generate Markdown and HTML documentation"
+        echo "  b-doc             Build standalone native abyssdoc binary"
         echo "  b-seal            Build the standalone Seal proof checker"
         echo "  seal <command>    Check a theorem or verify proofs against a goal file"
         echo "  b-abyssls         Build the Abyss language server in tmp/"

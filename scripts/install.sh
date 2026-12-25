@@ -45,6 +45,7 @@ tar -xzf "${TMP_DIR}/abyss.tar.gz" -C "${INSTALL_DIR}" --strip-components=1
 chmod +x "${BIN_DIR}/abyssc" 2>/dev/null || true
 chmod +x "${BIN_DIR}/sonar" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyssfmt" 2>/dev/null || true
+chmod +x "${BIN_DIR}/abyssdoc" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyssls" 2>/dev/null || true
 chmod +x "${BIN_DIR}/seal" 2>/dev/null || true
 chmod +x "${BIN_DIR}/abyss-fmt" 2>/dev/null || true
@@ -65,6 +66,7 @@ add_to_profile "${HOME}/.profile"
 
 echo ""
 echo "✔ Abyss, Sonar & Abyssfmt installed successfully to ${INSTALL_DIR}!"
+if [ -x "${BIN_DIR}/abyssdoc" ]; then echo "Abyss doc generator installed: ${BIN_DIR}/abyssdoc"; fi
 if [ -x "${BIN_DIR}/abyssls" ]; then echo "Abyss language server installed: ${BIN_DIR}/abyssls"; fi
 if [ -x "${BIN_DIR}/seal" ]; then echo "Seal proof checker installed: ${BIN_DIR}/seal"; fi
 echo "Binaries available in: ${BIN_DIR}"
