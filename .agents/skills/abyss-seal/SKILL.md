@@ -119,6 +119,10 @@ Use the trusted executable specified by the user. For local work in an Abyss che
 - Write `goal name : statement` in the specification and `prove name by proof` in the proof. Only a boolean term can be a goal. Enclose nested equalities in parentheses. Declare the binder of `lam(x, body)` before use.
 - A term `x = y` is a proposition. A rule such as `refl(x)` produces a proof. `lam(x, body)` forms a logical term. `fn(arg) expression` constructs a script closure. Keep reusable steps inside the proof file. There is no proof import mechanism.
 
+## Editor sync
+
+When Seal keywords, proof rules, word ops, or contract syntax change, update `abysslang/abyss-editors` (`vscode/syntaxes/seal.tmLanguage.json` and `neovim/syntax/seal.vim`, plus `helix/languages.toml` or `zed/languages/seal/config.toml` if file settings change).
+
 ## Work backwards from the statement
 
 | Goal shape or need | Proof step |

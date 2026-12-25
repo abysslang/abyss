@@ -25,14 +25,19 @@ Abyss is built upon five inviolable design principles:
 
 ## 2. Repository & Development Standards
 
-- **Source Code Cleanliness**:
-  - Strictly **NO comments** (`//` or `--`) in any `.a` files. Code must be self-documenting, clean, and unambiguous.
+- **Source Code Cleanliness & Documentation**:
+  - Keep code self-documenting, clean, and unambiguous. Short **English implementation comments (`--`)** are allowed only where genuinely necessary to clarify non-obvious logic or invariants — avoid noisy, redundant, or cluttered comments.
+  - **Public API doc comments (`---`)** are encouraged and expected when developing or updating libraries with public APIs (such as `core`, `std`, and published pods): write concise, clean **English Markdown** directly above public declarations (module docs at the top of the file separated by a blank line; symbol/field/variant/method docs immediately above the item with no blank line). Include short ```` ```abyss ```` examples where helpful. Do not use `----` (4+ dashes) for doc comments.
+  - Both `abyssdoc` (`pods/doc`) and `abyssls` hover consume these `---` comments directly.
 - **Git Commit Discipline**:
   - Single-line English commit messages.
   - Start with an imperative action verb (e.g., `Implement host syscall dispatch in VM`, `Inline embedded lookup into indexer`).
   - High-frequency, atomic commits.
-- **Grammar Sync**:
-  - Whenever language grammar or keywords change, also update `docs/`, `.agents/skills/abyss-lang/`, `abyss-editors` (`vscode/syntaxes/abyss.tmLanguage.json`, `helix/runtime/queries/abyss/`, `neovim/queries/abyss/`, `zed/languages/abyss/`), and `tools/tree-sitter-abyss`.
+- **Grammar & Editor Sync**:
+  - Whenever language grammar or keywords change, also update `docs/`, `.agents/skills/abyss-lang/`, `tools/tree-sitter-abyss`, and `abyss-editors` (`vscode/syntaxes/abyss.tmLanguage.json`, `helix/runtime/queries/abyss/`, `neovim/queries/abyss/`, `zed/languages/abyss/`).
+  - Whenever `abyssls` capabilities, configuration options, CLI flags, or watched files change, update `abyss-editors` (`vscode/`, `helix/languages.toml`, `neovim/lua/abyss/init.lua`, `zed/src/lib.rs`, `README.md`) as needed.
+  - Whenever Seal syntax, keywords, or builtins change, update `abyss-editors` (`vscode/syntaxes/seal.tmLanguage.json`, `neovim/syntax/seal.vim`, `helix/languages.toml`, `zed/languages/seal/config.toml`).
+  - After pushing a new grammar commit to `abysslang/tree-sitter-abyss`, bump the pinned `rev` in `abyss-editors` (`helix/languages.toml`, `zed/extension.toml`).
 - **Verification Gates**:
   - Every release must pass `100%` of test suites (all unit, compiler, diagnostic, and pod tests).
   - Multi-round fixed-point bootstrap verification (`./abyss promote 3` or `./abyss release 3`) must produce matching cryptographic hashes across generations.

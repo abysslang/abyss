@@ -294,8 +294,11 @@ Command | Purpose
 `./abyss promote [n]` | Verify and promote compiler binary to `./abyssc`.
 `./abyss fmt [--width N] <path> ...` | Format files or directories in place. The default target is 100 columns.
 `./abyss b-fmt` | Rebuild the native formatter after changing `pods/fmt`.
+`./abyss doc [--format md|html|both] [--out DIR|-] [--title NAME] <entry.a>` | Generate Markdown and Abyss-styled HTML API documentation from `---` doc comments.
+`./abyss b-doc` | Rebuild the native `abyssdoc` binary after changing `pods/doc`.
 `./abyss b-abyssls` | Build the language server in `tmp/abyssls`. `./abyss install` installs it with the toolchain.
 `./abyss test-abyssls` | Test editor diagnostics, navigation, and standard I/O framing against the shared compiler.
+`abysslang/abyss-editors` | Separate repository holding unified Abyss & Seal editor integrations (VS Code, Helix, Neovim, Zed) and cross-platform installers (`install.sh`, `install.ps1`). Keep it in sync when grammar, `abyssls`, or Seal syntax changes.
 `./abyss sonar <cmd>` | Sonar package manager (or invoke `./sonar` directly): `init`, `add`, `update`, `vendor`, `build`, `run`.
 `./abyss sonar-test` | Run Sonar automated unit and integration test suite.
 `./abyss wasm` | Build the WebAssembly compiler with embedded core and std pods (`dist/abyssc.wasm`).
