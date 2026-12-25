@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "$work"
 
 cat > "$work/run.a" <<'ABYSS'
-Env :: @import("std/env").Env
+Env :: @import("std").env.Env
 Cmp :: &fn(&u8, &u8) i32
 AbiHook :: &fn(i32, &u8)
 qsort :: extern fn(base &i32, count, stride u64, compare Cmp)
@@ -86,10 +86,10 @@ keel :: @import("pods/keel")
 jit :: @import("pods/keel/target/jit")
 host :: @import("compiler/air/host")
 abi :: @import("pods/keel/abi_types")
-fs :: @import("std/fs")
-io :: @import("std/io")
-Arena :: @import("std/allocator").Arena
-fall :: @import("std/sys").fall
+fs :: @import("std").fs
+io :: @import("std").io
+Arena :: @import("std").allocator.Arena
+fall :: @import("std").sys.fall
 Ty :: keel.Ty
 Val :: keel.Val
 Operation :: &fn(i32) i32

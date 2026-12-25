@@ -134,10 +134,10 @@ keel :: @import("./keel")
 c99 :: @import("./keel/target/c99")
 interp :: @import("./keel/target/interp")
 mem2reg :: @import("./keel/opt/mem2reg")
-fall :: @import("std/sys").fall
+fall :: @import("std").sys.fall
 abi :: @import("./keel/abi_types")
-Arena :: @import("std/allocator").Arena
-Os :: @import("core/target").Os
+Arena :: @import("std").allocator.Arena
+Os :: @import("core").target.Os
 Ty :: keel.Ty
 Val :: keel.Val
 Symbol :: keel.Symbol
@@ -214,7 +214,7 @@ main :: fn() {
     air.abi_types.push(signature)
     air.declarations.ptr_at(0).abi_signature = 2
     arena := Arena.new(4096)
-    @import("std/io").write_str(c99.emit(&arena, &air, Os.linux, false))
+    @import("std").io.write_str(c99.emit(&arena, &air, Os.linux, false))
     air.destroy()
     arena.destroy()
 }

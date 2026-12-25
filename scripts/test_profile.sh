@@ -62,7 +62,7 @@ fi
 rg -qF -- 'invalid value for -O (expected 0..3)' "$work/invalid.txt"
 
 cat > "$work/clock.a" <<'ABYSS'
-time :: @import("std/time")
+time :: @import("std").time
 
 main :: fn() i32 {
     if not time.supported() { ret 1 }

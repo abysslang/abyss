@@ -74,7 +74,7 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null; then
 fi
 
 cat > "${WORK_DIR}/unsupported.a" <<'ABYSS'
-thread :: @import("std/thread")
+thread :: @import("std").thread
 answer :: fn() i32 { 42 }
 start :: extern fn() { thread.spawn(answer) }
 main :: fn() { start() }
@@ -98,7 +98,7 @@ reject b --target freestanding "${WORK_DIR}/unsupported.a" "${WORK_DIR}/free.c"
 [[ ! -e "${WORK_DIR}/wasi.c" && ! -e "${WORK_DIR}/free.c" ]]
 
 cat > "${WORK_DIR}/sleep.a" <<'ABYSS'
-thread :: @import("std/thread")
+thread :: @import("std").thread
 main :: fn() { thread.sleep(1).unwrap() }
 ABYSS
 
@@ -116,7 +116,7 @@ if [[ "${HOST}" == Linux ]]; then
 fi
 
 cat > "${WORK_DIR}/availability.a" <<'ABYSS'
-thread :: @import("std/thread")
+thread :: @import("std").thread
 main :: fn() { print(thread.supported) }
 ABYSS
 

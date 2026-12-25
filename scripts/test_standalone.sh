@@ -52,7 +52,7 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
         env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit main.a > shadow.out
         diff -u "${ROOT_DIR}/tests/23_embedded_core.out" shadow.out
     fi
-    printf 'main :: fn() { @import("std/missing").Missing() }\n' > missing.a
+    printf 'main :: fn() { @import("std").missing.Missing() }\n' > missing.a
     printf 'Missing :: fn() u32 { 99 }\n' > std/missing.a
     if timeout 30s ./abyssc missing.a missing.c > missing.log 2>&1; then
         echo 'FAIL standalone: missing embedded module loaded from disk'
@@ -61,12 +61,12 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
         STATUS=$?
     fi
     [[ ${STATUS} -eq 1 && ! -e missing.c ]]
-    grep -q 'embedded module not found' missing.log
+    grep -q "module has no member 'missing'" missing.log
     if [[ "${ABYSS_TEST_JIT}" == true ]]; then
         STATUS=0
         env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit missing.a > missing-jit.log 2>&1 || STATUS=$?
         [[ ${STATUS} -eq 1 ]]
-        grep -q 'embedded module not found' missing-jit.log
+        grep -q "module has no member 'missing'" missing-jit.log
     fi
 )
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Isolation]\033[0m\n" "standalone_compiler_isolation"

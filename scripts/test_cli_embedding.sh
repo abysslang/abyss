@@ -13,7 +13,7 @@ cp "${ROOT_DIR}/abyss" "${WORK_DIR}/"
 cp "${COMPILER}" "${WORK_DIR}/abyssc"
 (
     cd "${WORK_DIR}"
-    printf 'print :: @import("std/io").write\nembedding_probe :: @import("std/io").embedding_probe\nmain :: fn() { print("automatic embedding\\n"), print(embedding_probe()), print(" "), print(true), print("\\n") }\n' > program.a
+    printf 'print :: @import("std").io.write\nembedding_probe :: @import("std").io.embedding_probe\nmain :: fn() { print("automatic embedding\\n"), print(embedding_probe()), print(" "), print(true), print("\\n") }\n' > program.a
     printf '\nembedding_probe :: fn() i32 { 7 }\n' >> pods/std/io.a
     printf 'invalid user program\n' > main.a
     timeout 120s ./abyss b program.a

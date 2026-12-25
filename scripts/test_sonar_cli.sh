@@ -149,7 +149,7 @@ cd "$work/runner"
 printf '{"name":"runner","dependencies":{"first":{"path":"%s/offline/pods/first"}}}\n' "$work" > pod.json
 cat > main.a <<'EOF'
 first :: @import("first")
-Env :: @import("std/env").Env
+Env :: @import("std").env.Env
 main :: fn() i32 {
     print(first.value())
     print(Env.args_len())

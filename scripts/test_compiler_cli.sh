@@ -24,7 +24,7 @@ grep -Fq '[SOURCE] [OUTPUT]' "$work/build-help"
 grep -Fxq 'abyssc target-aware' "$work/version"
 
 cat > "$work/source with spaces.a" <<'EOF'
-Env :: @import("std/env").Env
+Env :: @import("std").env.Env
 main :: fn() {
     print(Env.args_len())
     print(Str.of(Env.arg(1)))
