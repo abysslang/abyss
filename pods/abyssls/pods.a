@@ -1,0 +1,278 @@
+allocator :: @import("std").allocator
+Arena :: allocator.Arena
+HeapAlloc :: allocator.HeapAlloc
+Interner :: @import("std").interner.Interner
+fs :: @import("std").fs
+Path :: @import("std").path.Path
+String :: @import("std").string.String
+json :: @import("../json")
+Json :: json.JsonVal
+
+PodInfo :: struct {
+    found bool
+    name  Str
+    dir   Str
+    entry Str
+}
+
+copy :: fn(arena &Arena, value Str) Str {
+    String(Arena).of(Str, arena, value).as_str()
+}
+
+strip_ext :: fn(path Str) Str {
+    if path.ends_with(".a") { path.sub(0, path.len - 2) } else { path }
+}
+
+is_reserved :: fn(name Str) bool {
+    name.eq("core") or name.eq("std")
+}
+
+is_manifest_path :: fn(path Str) bool {
+    base := Path.base(path)
+    base.eq("pod.json") or base.eq("vendor.json")
+}
+
+dir_contains :: fn(dir, path Str) bool {
+    if dir.len == 0 or path.len == 0 { ret false }
+    if path.eq(dir) { ret true }
+    if not path.starts_with(dir) { ret false }
+    last := dir.ptr[dir.len - 1]
+    if last == '/' or last == '\\' { ret true }
+    next := path.ptr[dir.len]
+    next == '/' or next == '\\'
+}
+
+read_manifest :: fn(arena &Arena, dir Str) Maybe(Json) {
+    manifest_path := Path.join(arena, dir, "pod.json")
+    text := fs.File.read_to_string(arena, manifest_path)
+    if text.is_none() { ret Maybe(Json).none() }
+    parsed := json.parse_json(arena, text.unwrap())
+    if parsed.is_none() { ret Maybe(Json).none() }
+    val := parsed.unwrap()
+    if val.kind != json.JsonKind.obj_val {
+        val.destroy()
+        ret Maybe(Json).none()
+    }
+    Maybe(Json).some(val)
+}
+
+resolve_entry :: fn(arena &Arena, dir, name, declared Str) Str {
+    if declared.len != 0 {
+        stem := strip_ext(declared)
+        full := Path.normalize(arena, Path.join(arena, dir, stem))
+        if fs.File.exists(Path.ensure_ext(arena, full, ".a")) { ret full }
+    }
+    if name.len != 0 {
+        named := Path.normalize(arena, Path.join(arena, dir, name))
+        if fs.File.exists(Path.ensure_ext(arena, named, ".a")) { ret named }
+    }
+    base := Path.base(dir)
+    if base.len != 0 {
+        folder := Path.normalize(arena, Path.join(arena, dir, base))
+        if fs.File.exists(Path.ensure_ext(arena, folder, ".a")) { ret folder }
+    }
+    main := Path.normalize(arena, Path.join(arena, dir, "main"))
+    if fs.File.exists(Path.ensure_ext(arena, main, ".a")) { ret main }
+    Str.empty()
+}
+
+enclosing_pod :: fn(arena &Arena, path Str) PodInfo {
+    if path.len == 0 { ret .{ found: false, name: "", dir: "", entry: "" } }
+    cur := Path.normalize(arena, if fs.Dir.exists(fs.to_cstr(arena, path)) { path } else { Path.dir(path) })
+    depth: u32 = 0
+    while cur.len != 0 and depth < 16 {
+        manifest := read_manifest(arena, cur)
+        if manifest.is_some() {
+            root := manifest.unwrap()
+            raw_name := root.get_str("name").unwrap_or(Path.base(cur))
+            declared := root.get_str("entry").unwrap_or(Str.empty())
+            name := copy(arena, raw_name)
+            entry := resolve_entry(arena, cur, name, declared)
+            root.destroy()
+            ret .{ found: true, name: name, dir: copy(arena, cur), entry: entry }
+        }
+        parent := Path.dir(cur)
+        if parent.eq(cur) { break }
+        cur = parent
+        depth = depth + 1
+    }
+    .{ found: false, name: "", dir: "", entry: "" }
+}
+
+is_file_exposed_to :: fn(arena &Arena, target_file, caller_file Str) bool {
+    norm_target := Path.normalize(arena, target_file)
+    norm_caller := Path.normalize(arena, caller_file)
+    target_pod := enclosing_pod(arena, norm_target)
+    if not target_pod.found { ret true }
+    if dir_contains(target_pod.dir, norm_caller) { ret true }
+    target_pod.entry.len != 0 and norm_target.eq(Path.ensure_ext(arena, target_pod.entry, ".a"))
+}
+
+Collector :: struct {
+    arena   &Arena
+    maps    Vec((Str, Str))
+    keys    Interner
+    seen    Set(u32, HeapAlloc)
+    visited Set(u32, HeapAlloc)
+
+    new :: fn(arena &Arena) Self {
+        keys := Interner.new()
+        seen := Set(u32, HeapAlloc).new(allocator.heap())
+        seen.insert(keys.intern("core"))
+        seen.insert(keys.intern("std"))
+        .{
+            arena: arena
+            maps: Vec((Str, Str)).new()
+            keys: keys
+            seen: seen
+            visited: Set(u32, HeapAlloc).new(allocator.heap())
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        self.seen.destroy()
+        self.visited.destroy()
+        self.keys.destroy()
+    }
+
+    add_mapping :: fn(self &Self, name, target Str) {
+        if name.len == 0 or target.len == 0 { ret }
+        if not self.seen.insert(self.keys.intern(name)) { ret }
+        self.maps.push(.(copy(self.arena, name), copy(self.arena, target)))
+    }
+
+    add_pod :: fn(self &Self, dir, fallback_name Str, depth u32, register_self bool) {
+        if depth >= 16 or dir.len == 0 { ret }
+        norm := Path.normalize(self.arena, dir)
+        if not fs.Dir.exists(fs.to_cstr(self.arena, norm)) { ret }
+        if not self.visited.insert(self.keys.intern(norm)) { ret }
+        manifest := read_manifest(self.arena, norm)
+        pod_name := fallback_name
+        declared := Str.empty()
+        if manifest.is_some() {
+            root := manifest.unwrap()
+            pod_name = copy(self.arena, root.get_str("name").unwrap_or(fallback_name))
+            declared = copy(self.arena, root.get_str("entry").unwrap_or(Str.empty()))
+            if register_self and not is_reserved(pod_name) {
+                entry := resolve_entry(self.arena, norm, pod_name, declared)
+                if entry.len != 0 { self.add_mapping(pod_name, entry) }
+            }
+            vendor_dir := Path.join(self.arena, norm, ".abyss/sonar/vendor")
+            deps_opt := root.get_obj("dependencies")
+            if deps_opt.is_some() {
+                deps := deps_opt.unwrap()
+                index: u64 = 0
+                while index < deps.keys.len {
+                    dep_name := copy(self.arena, deps.keys.get(index))
+                    dep_val := deps.vals.get(index)
+                    index = index + 1
+                    if is_reserved(dep_name) { cont }
+                    dep_path := if dep_val.kind == json.JsonKind.obj_val {
+                        dep_val.get_str("path").unwrap_or(Str.empty())
+                    } else {
+                        Str.empty()
+                    }
+                    if dep_path.len != 0 {
+                        resolved := Path.normalize(self.arena, Path.join(self.arena, norm, dep_path))
+                        self.add_pod(resolved, dep_name, depth + 1, true)
+                    } else {
+                        vendored := Path.join(self.arena, vendor_dir, dep_name)
+                        if fs.Dir.exists(fs.to_cstr(self.arena, vendored)) {
+                            self.add_pod(vendored, dep_name, depth + 1, true)
+                        }
+                    }
+                }
+            }
+            root.destroy()
+            self.scan_vendor(vendor_dir, depth + 1)
+            ret
+        }
+        if register_self and not is_reserved(pod_name) {
+            entry := resolve_entry(self.arena, norm, pod_name, declared)
+            if entry.len != 0 { self.add_mapping(pod_name, entry) }
+        }
+        self.scan_vendor(Path.join(self.arena, norm, ".abyss/sonar/vendor"), depth + 1)
+    }
+
+    scan_vendor :: fn(self &Self, vendor_dir Str, depth u32) {
+        if depth >= 16 { ret }
+        vendor_json := Path.join(self.arena, vendor_dir, "vendor.json")
+        text := fs.File.read_to_string(self.arena, vendor_json)
+        if text.is_none() { ret }
+        parsed := json.parse_json(self.arena, text.unwrap())
+        if parsed.is_none() { ret }
+        root := parsed.unwrap()
+        if root.kind == json.JsonKind.obj_val {
+            pods_opt := root.get_arr("pods")
+            if pods_opt.is_some() {
+                for item in pods_opt.unwrap() {
+                    if item.kind != json.JsonKind.obj_val { cont }
+                    name := copy(self.arena, item.get_str("name").unwrap_or(Str.empty()))
+                    if name.len == 0 or is_reserved(name) { cont }
+                    self.add_pod(Path.join(self.arena, vendor_dir, name), name, depth + 1, true)
+                }
+            }
+        }
+        root.destroy()
+    }
+
+    scan_pods_dir :: fn(self &Self, pods_dir Str, depth u32) {
+        if depth >= 16 { ret }
+        opened := fs.Dir.open(fs.to_cstr(self.arena, pods_dir))
+        if opened.is_none() { ret }
+        entries := opened.unwrap()
+        for entry in entries {
+            name := entry.name
+            if name.starts_with(".") or not entry.is_dir() or is_reserved(name) { cont }
+            sub := Path.join(self.arena, pods_dir, name)
+            if fs.File.exists(Path.join(self.arena, sub, "pod.json")) {
+                self.add_pod(sub, copy(self.arena, name), depth + 1, true)
+            }
+        }
+        entries.close()
+    }
+}
+
+discover_maps :: fn(
+    arena &Arena
+    root, file_path Str
+    explicit Slice((Str, Str))
+    out &Vec((Str, Str))
+) {
+    collector := Collector.new(arena)
+    for mapping in explicit {
+        collector.maps.push(.(copy(arena, mapping.0), copy(arena, mapping.1)))
+        collector.seen.insert(collector.keys.intern(mapping.0))
+    }
+    found_enclosing := false
+    if file_path.len != 0 {
+        cur := Path.normalize(arena, Path.dir(file_path))
+        depth: u32 = 0
+        while cur.len != 0 and depth < 16 {
+            if not found_enclosing and fs.File.exists(Path.join(arena, cur, "pod.json")) {
+                collector.add_pod(cur, Path.base(cur), 0, false)
+                found_enclosing = true
+            }
+            if Path.base(cur).eq("pods") {
+                collector.scan_pods_dir(cur, 0)
+            }
+            parent := Path.dir(cur)
+            if parent.eq(cur) { break }
+            cur = parent
+            depth = depth + 1
+        }
+    }
+    if root.len != 0 {
+        norm_root := Path.normalize(arena, root)
+        if fs.File.exists(Path.join(arena, norm_root, "pod.json")) {
+            collector.add_pod(norm_root, Path.base(norm_root), 0, false)
+        }
+        pods_dir := Path.join(arena, norm_root, "pods")
+        if fs.Dir.exists(fs.to_cstr(arena, pods_dir)) {
+            collector.scan_pods_dir(pods_dir, 0)
+        }
+    }
+    for entry in collector.maps { out.push(entry) }
+    collector.maps.destroy()
+    collector.destroy()
+}

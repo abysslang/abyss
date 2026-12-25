@@ -232,6 +232,10 @@ parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
     sp_start := p.span()
     p.bump()
 
+    probe := p.db.scope_probe
+    at_probe := probe != null() and p.file_id == FileId.first and p.expansion == id_none() and
+        p.span().start == probe.offset
+
     if p.peek() != t.ident {
         p.error("expected identifier after '@'")
     }
@@ -274,6 +278,11 @@ parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
 
     node := p.hir.push(k.builtin_call, name_id, args_list, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
+    if at_probe {
+        probe.node = node
+        probe.scope = p.db.add_list(p.env.words())
+    }
+    node
 }
 
 parse_array_type :: fn(p &Parser, captures &Vec(u32)) u32 {

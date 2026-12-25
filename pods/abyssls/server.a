@@ -13,6 +13,7 @@ SourceOverlay :: @import("./inputs").SourceOverlay
 analysis :: @import("./analysis")
 completion :: @import("./completion")
 catalog :: @import("./catalog")
+pods :: @import("./pods")
 source :: @import("./source")
 transport :: @import("./transport")
 json :: @import("../json")
@@ -89,6 +90,8 @@ Server :: struct {
     maps        Vec((Str, Str))
     root        Str
     catalog     catalog.Catalog
+    catalog_key Str
+    catalog_mem Arena
     documents   Vec(Document)
     published   Vec(Str)
     publication Arena
@@ -105,6 +108,8 @@ Server :: struct {
             maps: Vec((Str, Str)).new()
             root: Str.empty()
             catalog: catalog.Catalog.new()
+            catalog_key: Str.empty()
+            catalog_mem: Arena.new(1024)
             documents: Vec(Document).new()
             published: Vec(Str).new()
             publication: Arena.new(4096)
@@ -119,6 +124,7 @@ Server :: struct {
         self.imports.destroy()
         self.maps.destroy()
         self.catalog.destroy()
+        self.catalog_mem.destroy()
         self.published.destroy()
         self.publication.destroy()
         self.settings.destroy()
@@ -141,24 +147,28 @@ Server :: struct {
         files
     }
 
-    options :: fn(self &Self) analysis.Options {
-        .{ imports: self.imports.as_slice(), maps: self.maps.as_slice() }
-    }
-
     snapshot :: fn(
         self &Self
+        arena &Arena
         doc &Document
         files Slice(SourceOverlay)
     ) &analysis.Snapshot {
         if doc.snapshot == null() {
+            discovered := Vec((Str, Str)).new()
+            pods.discover_maps(arena, self.root, doc.file.path, self.maps.as_slice(), &discovered)
+            options: analysis.Options = .{
+                imports: self.imports.as_slice()
+                maps: discovered.as_slice()
+            }
             doc.snapshot = analysis.Snapshot.new(
                 &self.syntax
                 &self.sources
                 files
                 doc.file
-                self.options()
+                options
                 null()
             )
+            discovered.destroy()
         }
         doc.snapshot
     }
@@ -179,8 +189,13 @@ Server :: struct {
         path := source.uri_path(arena, uri)
         if path.len == 0 { ret }
         self.sources.invalidate(path)
-        self.invalidate(path, true)
+        if pods.is_manifest_path(path) {
+            for doc in self.documents.iter_ref() { doc.invalidate() }
+        } else {
+            self.invalidate(path, true)
+        }
         self.catalog.clear()
+        self.catalog_key = Str.empty()
         for doc in self.documents.iter_ref() { doc.exports.clear() }
     }
 
@@ -247,7 +262,7 @@ Server :: struct {
             batches.push(.{ uri: doc.uri, version: doc.version, items: Vec(Str).new() })
         }
         for doc in self.documents.iter_ref() {
-            snapshot := self.snapshot(doc, files.as_slice())
+            snapshot := self.snapshot(arena, doc, files.as_slice())
             fid := snapshot.file
             db := &snapshot.engine.nexus
             for item in db.diagnostics {
@@ -360,14 +375,27 @@ Server :: struct {
                 doc.completion_end = cursor.last
                 input := doc.file
                 input.source = cursor.probe_text(arena, input.source)
+                discovered := Vec((Str, Str)).new()
+                pods.discover_maps(
+                    arena
+                    self.root
+                    doc.file.path
+                    self.maps.as_slice()
+                    &discovered
+                )
+                options: analysis.Options = .{
+                    imports: self.imports.as_slice()
+                    maps: discovered.as_slice()
+                }
                 doc.completion_snapshot = analysis.Snapshot.new(
                     &self.syntax
                     &self.sources
                     files.as_slice()
                     input
-                    self.options()
+                    options
                     &doc.probe
                 )
+                discovered.destroy()
             }
             snapshot := doc.completion_snapshot
             self.complete(
@@ -381,7 +409,7 @@ Server :: struct {
                 files.as_slice()
             )
         } else {
-            snapshot := self.snapshot(doc, files.as_slice())
+            snapshot := self.snapshot(arena, doc, files.as_slice())
             db := &snapshot.engine.nexus
             if outline {
                 analysis.symbols(out, db, snapshot.file)
@@ -406,14 +434,20 @@ Server :: struct {
         files Slice(SourceOverlay)
     ) {
         out.append("{\"isIncomplete\":").append(
-            if cursor.member { "false" } else { "true" }
+            if cursor.member or cursor.builtin { "false" } else { "true" }
         ).append(",\"items\":")
         items := completion.Items.start(out, doc.file.source, cursor)
         if probe.node != hir_none() {
+            if cursor.builtin {
+                completion.builtins(&items)
+                items.finish()
+                out.push_char('}')
+                ret
+            }
             namespace := Str.empty()
             if cursor.member {
                 node := completion.receiver(db, fid, probe.node)
-                completion.members(&items, db, node)
+                completion.members(&items, db, fid, node)
                 if node != hir_none() and db.hir.kind(node) == hir.hir_kind.ident and
                     db.get_hir_symbol(node).is_none() {
                     name := db.hir.lhs(node)
@@ -426,13 +460,30 @@ Server :: struct {
             }
             if namespace.len != 0 or
                 (not cursor.member and cursor.prefix.len != 0 and cursor.first != 0) {
+                pod_info := pods.enclosing_pod(arena, doc.file.path)
+                active_key := if pod_info.found { pod_info.dir } else { Path.dir(doc.file.path) }
+                if not self.catalog_key.eq(active_key) {
+                    self.catalog.clear()
+                    self.catalog_mem.destroy()
+                    self.catalog_mem = Arena.new(1024)
+                    self.catalog_key = copy(&self.catalog_mem, active_key)
+                }
+                discovered := Vec((Str, Str)).new()
+                pods.discover_maps(
+                    arena
+                    self.root
+                    doc.file.path
+                    self.maps.as_slice()
+                    &discovered
+                )
                 self.catalog.index(
                     &self.syntax
                     self.root
                     db.cwd
                     self.imports.as_slice()
-                    self.maps.as_slice()
+                    discovered.as_slice()
                 )
+                discovered.destroy()
                 catalog.offer(
                     &items
                     arena
@@ -443,6 +494,7 @@ Server :: struct {
                 )
                 for opened in self.documents.iter_ref() {
                     if opened.file.path.eq(doc.file.path) { cont }
+                    if not pods.is_file_exposed_to(arena, opened.file.path, doc.file.path) { cont }
                     catalog.open_file(&opened.exports, &self.syntax, opened.file, self.root)
                     catalog.offer(
                         &items
@@ -501,7 +553,7 @@ Server :: struct {
             self.configure(params)
             self.state = 1
             body.append(
-                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"abyssls\"}}"
+                "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]}},\"serverInfo\":{\"name\":\"abyssls\"}}"
             )
         } else if self.state == 0 {
             self.error(arena, id, -32002, "Server not initialized")

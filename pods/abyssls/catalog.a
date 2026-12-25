@@ -70,15 +70,22 @@ Catalog :: struct {
                     Path.ensure_ext(&scratch, Path.base(mapping.1), ".a")
                 )
                 if fs.File.exists(nested) { self.disk(&engine, nested, mapping.0, false) }
-                self.walk(&engine, mapping.1, mapping.0, false, 0)
             }
         }
         for library in .[ "std", "core" ] {
             for base in .[ Str.of(Env.get(c"ABYSS_DEV")), cwd, Env.abyss_home(&scratch) ] {
                 if base.len == 0 { cont }
-                path := Path.join(&scratch, base, Path.join(&scratch, "pods", library))
-                if fs.Dir.exists(fs.to_cstr(&scratch, path)) {
-                    self.walk(&engine, path, library, true, 0)
+                entry := Path.join(
+                    &scratch
+                    base
+                    Path.join(
+                        &scratch
+                        "pods"
+                        Path.join(&scratch, library, Path.ensure_ext(&scratch, library, ".a"))
+                    )
+                )
+                if fs.File.exists(entry) {
+                    self.disk(&engine, entry, library, true)
                     break
                 }
             }
@@ -145,7 +152,10 @@ Catalog :: struct {
                 if excluded(name) { cont }
                 full := Path.join(&scratch, dir, name)
                 if entry.is_dir() {
-                    if not library and prefix.eq("pods") and (name.eq("std") or name.eq("core")) {
+                    if not library and prefix.len == 0 and name.eq("pods") {
+                        cont
+                    }
+                    if not library and fs.File.exists(Path.join(&scratch, full, "pod.json")) {
                         cont
                     }
                     self.walk(engine, full, Path.join(&scratch, prefix, name), library, depth + 1)
@@ -247,12 +257,28 @@ open_file :: fn(result &Catalog, syntax &Syntax, file SourceOverlay, root Str) {
         String(Arena).new(&scratch).append(root).append("/").as_str()
     }
     if file.path.starts_with(prefix) {
+        rel := file.path.sub(prefix.len, file.path.len - prefix.len)
+        library := rel.starts_with("pods/std/") or rel.starts_with("pods/core/")
+        if library and not rel.eq("pods/std/std.a") and not rel.eq("pods/core/core.a") {
+            scratch.destroy()
+            ret
+        }
+        pods_mod :: @import("./pods")
+        info := pods_mod.enclosing_pod(&scratch, file.path)
+        if info.found and
+            (info.entry.len == 0 or
+                not Path.normalize(&scratch, file.path).eq(
+                    Path.ensure_ext(&scratch, info.entry, ".a")
+                )) {
+            scratch.destroy()
+            ret
+        }
         engine := compiler.Engine.new(&scratch)
         engine.tokenize = tokens.tokenize
         engine.token_context = syntax as &u8
-        rel := file.path.sub(prefix.len, file.path.len - prefix.len)
-        library := rel.starts_with("pods/std/") or rel.starts_with("pods/core/")
-        path := if library {
+        path := if info.found {
+            info.name
+        } else if library {
             rel.sub(5, rel.len - 5)
         } else {
             rel
@@ -260,7 +286,11 @@ open_file :: fn(result &Catalog, syntax &Syntax, file SourceOverlay, root Str) {
         result.add(
             &engine
             file.path
-            module_path(&scratch, Path.dir(path), Path.base(path), Path.dir(file.path))
+            if info.found {
+                info.name
+            } else {
+                module_path(&scratch, Path.dir(path), Path.base(path), Path.dir(file.path))
+            }
             file.source
             library
         )

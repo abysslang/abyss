@@ -322,6 +322,247 @@ run :: fn(parameter i32) i32 {
         assert result.returncode == 0, (expected, result.stderr)
 
 
+def pods_and_visibility(server, root):
+    repo_root = Path(__file__).resolve().parent.parent
+    core_test = repo_root / "pods" / "core" / "tests" / "test_math.a"
+    core_text = core_test.read_text(encoding="utf-8")
+    core_uri = core_test.as_uri()
+    suite_line = next(i for i, line in enumerate(core_text.splitlines()) if "Suite ::" in line)
+    suite_col = core_text.splitlines()[suite_line].index("Suite")
+    for ws_root in (repo_root, repo_root / "pods" / "core"):
+        events, _ = run(server, ws_root, [
+            message("initialize", {"rootUri": ws_root.as_uri()}, 0),
+            message("initialized"),
+            opened(core_uri, core_text),
+            lookup("definition", core_uri, 1, suite_line, suite_col),
+            message("shutdown", request=2),
+            message("exit"),
+        ])
+        diags = [
+            item["params"]["diagnostics"]
+            for item in events
+            if item.get("method") == "textDocument/publishDiagnostics"
+            and item["params"]["uri"] == core_uri
+        ]
+        assert diags and not diags[-1], (ws_root, diags)
+        defn = next(event["result"] for event in events if event.get("id") == 1)
+        assert defn and defn["uri"].endswith("/pods/test/suite.a"), defn
+
+    project = root / "pod_project"
+    app_dir = project / "app"
+    dep_dir = project / "deps" / "mylib"
+    vendor_dir = app_dir / ".abyss" / "sonar" / "vendor"
+    vendored_dir = vendor_dir / "vpod"
+    for d in (app_dir, dep_dir, vendored_dir):
+        d.mkdir(parents=True)
+
+    (dep_dir / "pod.json").write_text(json.dumps({
+        "name": "mylib",
+        "version": "0.1.0",
+        "entry": "lib.a",
+        "dependencies": {},
+    }), encoding="utf-8")
+    (dep_dir / "internal.a").write_text(
+        "Secret :: struct { hidden i32 }\n"
+        "secret_helper :: fn() i32 { 7 }\n",
+        encoding="utf-8",
+    )
+    (dep_dir / "box.a").write_text(
+        'internal :: @import("./internal")\n'
+        "Box :: struct {\n"
+        "    visible i32\n"
+        "    secret internal.Secret\n"
+        "    make :: fn(v i32) Self { .{ visible: v, secret: .{ hidden: 0 } } }\n"
+        "    get :: fn(self &Self) i32 { self.visible }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (dep_dir / "lib.a").write_text(
+        'Box :: @import("./box").Box\n'
+        "public_fn :: fn() i32 { 1 }\n",
+        encoding="utf-8",
+    )
+    (vendored_dir / "pod.json").write_text(json.dumps({
+        "name": "vpod",
+        "version": "0.1.0",
+        "entry": "entry.a",
+        "dependencies": {},
+    }), encoding="utf-8")
+    (vendored_dir / "entry.a").write_text("vendored_val :: 9\n", encoding="utf-8")
+    (vendor_dir / "vendor.json").write_text(json.dumps({
+        "pods": [{"name": "vpod", "version": "0.1.0"}],
+    }), encoding="utf-8")
+    (app_dir / "pod.json").write_text(json.dumps({
+        "name": "app",
+        "version": "0.1.0",
+        "entry": "main.a",
+        "dependencies": {
+            "mylib": {"path": "../deps/mylib"},
+            "vpod": {"version": "0.1.0"},
+        },
+    }), encoding="utf-8")
+
+    app_file = app_dir / "main.a"
+    app_uri = app_file.as_uri()
+    secret_file = dep_dir / "internal.a"
+    base = (
+        'mylib :: @import("mylib")\n'
+        'vpod :: @import("vpod")\n'
+        "main :: fn() i32 {\n"
+        "    box := mylib.Box.make(1)\n"
+        "    FRAGMENT\n"
+        "}\n"
+    )
+    cases = [
+        ("box.|", "box_members"),
+        ("mylib.|", "mylib_members"),
+        ("secret_h|", "no_private_catalog"),
+        ("internal.|", "no_private_namespace"),
+        ("collections|", "no_std_internal"),
+        ("math_bits|", "no_core_internal"),
+        ("vpod.|", "vendored_members"),
+    ]
+    requests = [
+        message("initialize", {"rootUri": app_dir.as_uri()}, 0),
+        message("initialized"),
+        opened(secret_file.as_uri(), secret_file.read_text(encoding="utf-8")),
+        opened(app_uri, base.replace("FRAGMENT", "0")),
+    ]
+    for index, (fragment, name) in enumerate(cases, 2):
+        line = next(i for i, row in enumerate(base.splitlines()) if "FRAGMENT" in row)
+        col = base.splitlines()[line].index("FRAGMENT") + fragment.index("|")
+        requests.extend([
+            changed(app_uri, index, base.replace("FRAGMENT", fragment.replace("|", ""))),
+            lookup("completion", app_uri, name, line, col),
+        ])
+    requests.extend([
+        changed(app_uri, 20, base.replace("FRAGMENT", "box.visible + vpod.vendored_val + mylib.public_fn()")),
+        message("shutdown", request=1),
+        message("exit"),
+    ])
+    events, _ = run(server, app_dir, requests)
+    diags = [
+        item["params"]["diagnostics"]
+        for item in events
+        if item.get("method") == "textDocument/publishDiagnostics"
+        and item["params"]["uri"] == app_uri
+    ]
+    assert diags and not diags[-1], diags
+    replies = {event["id"]: event["result"] for event in events if isinstance(event.get("id"), str)}
+    labels = {name: {item["label"] for item in value["items"]} for name, value in replies.items()}
+    assert labels["box_members"] == {"visible", "get"}, labels["box_members"]
+    assert "public_fn" in labels["mylib_members"] and "Box" in labels["mylib_members"], labels["mylib_members"]
+    assert "internal" not in labels["mylib_members"], labels["mylib_members"]
+    assert "secret_helper" not in labels["no_private_catalog"], labels["no_private_catalog"]
+    assert "secret_helper" not in labels["no_private_namespace"], labels["no_private_namespace"]
+    assert "collections" not in labels["no_std_internal"], labels["no_std_internal"]
+    assert "vendored_val" in labels["vendored_members"], labels["vendored_members"]
+
+    clean_app = app_dir / "clean.a"
+    clean_uri = clean_app.as_uri()
+    std_case = "main :: fn() i32 {\n    FRAGMENT\n}\n"
+    std_cases = [
+        ("std.|", "std_entry"),
+        ("map_in|", "no_std_map_internal"),
+    ]
+    std_reqs = [
+        message("initialize", {"rootUri": app_dir.as_uri()}, 0),
+        message("initialized"),
+        opened(clean_uri, std_case.replace("FRAGMENT", "0")),
+    ]
+    for index, (fragment, name) in enumerate(std_cases, 2):
+        line = 1
+        col = 4 + fragment.index("|")
+        std_reqs.extend([
+            changed(clean_uri, index, std_case.replace("FRAGMENT", fragment.replace("|", ""))),
+            lookup("completion", clean_uri, name, line, col),
+        ])
+    std_reqs.extend([message("shutdown", request=1), message("exit")])
+    std_events, _ = run(server, app_dir, std_reqs)
+    std_replies = {event["id"]: event["result"] for event in std_events if isinstance(event.get("id"), str)}
+    for name, value in std_replies.items():
+        for item in value["items"]:
+            assert not item["detail"].startswith("std/"), (name, item)
+            assert not item["detail"].startswith("core/"), (name, item)
+
+
+def builtin_completions(server, root):
+    app = root / "builtins.a"
+    uri = app.as_uri()
+    base = "main :: fn() i32 {\n    FRAGMENT\n}\n"
+    cases = [
+        ("@|", "all_builtins"),
+        ("@si|", "sizeof_prefix"),
+        ("@type_|", "type_prefix"),
+        ('"@si|"', "in_string"),
+        ("0 -- @si|", "in_comment"),
+    ]
+    requests = [
+        message("initialize", {"rootUri": root.as_uri()}, 0),
+        message("initialized"),
+        opened(uri, base.replace("FRAGMENT", "0")),
+    ]
+    for index, (fragment, name) in enumerate(cases, 2):
+        col = 4 + fragment.index("|")
+        requests.extend([
+            changed(uri, index, base.replace("FRAGMENT", fragment.replace("|", ""))),
+            lookup("completion", uri, name, 1, col),
+        ])
+    requests.extend([message("shutdown", request=1), message("exit")])
+    events, _ = run(server, root, requests)
+    init = next(event for event in events if event.get("id") == 0)["result"]
+    assert "@" in init["capabilities"]["completionProvider"]["triggerCharacters"], init
+    replies = {event["id"]: event["result"] for event in events if isinstance(event.get("id"), str)}
+    labels = {name: {item["label"] for item in value["items"]} for name, value in replies.items()}
+    assert {"import", "sizeof", "typeof", "type_info", "type_name", "memcpy", "trap", "source_location"} <= labels["all_builtins"], labels["all_builtins"]
+    assert labels["sizeof_prefix"] == {"sizeof"}, labels["sizeof_prefix"]
+    assert labels["type_prefix"] == {"type_info", "type_name", "type_from_id"}, labels["type_prefix"]
+    assert not labels["in_string"] and not labels["in_comment"], replies
+
+
+def hover_doc_comments(server, root):
+    app = root / "docs_hover.a"
+    uri = app.as_uri()
+    text = (
+        'ascii :: @import("std").ascii\n'
+        "--- Adds two integers together.\n"
+        "---\n"
+        "--- Returns `a + b`.\n"
+        "add :: fn(a, b i32) i32 { a + b }\n"
+        "main :: fn() {\n"
+        "    x := add(1, 2)\n"
+        "    y := ascii.is_digit('5')\n"
+        "    print(x)\n"
+        "    print(y)\n"
+        "}\n"
+    )
+    app.write_text(text, encoding="utf-8")
+    lines = text.splitlines()
+    add_line = next(i for i, row in enumerate(lines) if "x := add(" in row)
+    digit_line = next(i for i, row in enumerate(lines) if "ascii.is_digit(" in row)
+    events, _ = run(server, root, [
+        message("initialize", {
+            "rootUri": root.as_uri(),
+            "capabilities": {"textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}}},
+        }, 0),
+        message("initialized"),
+        opened(uri, text),
+        lookup("hover", uri, "add", add_line, lines[add_line].index("add")),
+        lookup("hover", uri, "is_digit", digit_line, lines[digit_line].index("is_digit")),
+        message("shutdown", request=1),
+        message("exit"),
+    ])
+    replies = {event["id"]: event["result"] for event in events if isinstance(event.get("id"), str)}
+    add_hover = replies["add"]["contents"]
+    assert add_hover["kind"] == "markdown", add_hover
+    assert "```abyss" in add_hover["value"], add_hover
+    assert "Adds two integers together." in add_hover["value"], add_hover
+    assert "Returns `a + b`." in add_hover["value"], add_hover
+    digit_hover = replies["is_digit"]["contents"]
+    assert digit_hover["kind"] == "markdown", digit_hover
+    assert "decimal digit" in digit_hover["value"], digit_hover
+
+
 def main(server, compiler):
     with tempfile.TemporaryDirectory(prefix="abyssls ") as tmp:
         root = Path(tmp)
@@ -395,6 +636,9 @@ def main(server, compiler):
         completions(server, compiler, root)
         incremental(server, root)
         import_overlay(server, root)
+        builtin_completions(server, root)
+        pods_and_visibility(server, root)
+        hover_doc_comments(server, root)
 
 
 if __name__ == "__main__":

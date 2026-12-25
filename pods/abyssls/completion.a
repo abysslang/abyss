@@ -9,6 +9,7 @@ Interner :: @import("std").interner.Interner
 nexus :: @import("../../compiler/nexus/nexus")
 hir :: @import("../../compiler/hir")
 types :: @import("../../compiler/types")
+visibility :: @import("../../compiler/visibility")
 source :: @import("./source")
 presentation :: @import("./presentation")
 json :: @import("../json")
@@ -17,6 +18,7 @@ Cursor :: struct {
     first, last u64
     prefix      Str
     member      bool
+    builtin     bool
 
     at :: fn(text Str, offset u64) Self {
         first := offset
@@ -25,11 +27,13 @@ Cursor :: struct {
         while last < text.len and Ascii.is_alphanumeric(text.ptr[last]) { last += 1 }
         dot := first
         while dot > 0 and Ascii.is_whitespace(text.ptr[dot - 1]) { dot -= 1 }
+        builtin := first > 0 and text.ptr[first - 1] == '@'
         .{
             first: first
             last: last
             prefix: text.sub(first, offset - first)
-            member: dot > 0 and text.ptr[dot - 1] == '.'
+            member: not builtin and dot > 0 and text.ptr[dot - 1] == '.'
+            builtin: builtin
         }
     }
 
@@ -176,10 +180,76 @@ receiver :: fn(db &nexus.Nexus, file FileId, probe u32) u32 {
     hir.hir_none()
 }
 
-members :: fn(items &Items, db &nexus.Nexus, node u32) {
+builtins :: fn(items &Items) {
+    items.local("import", 3, "(path Str)")
+    items.local("sizeof", 3, "(Type) u64")
+    items.local("typeof", 3, "(value) type")
+    items.local("type_info", 3, "(Type) &TypeInfo")
+    items.local("type_name", 3, "(Type) Str")
+    items.local("type_from_id", 3, "(id u64) type")
+    items.local("field_type", 3, "(Type, field Str) type")
+    items.local("element_type", 3, "(Type) type")
+    items.local("array_length", 3, "(Type) u64")
+    items.local("has_method", 3, "(Type, method Str) bool")
+    items.local("is", 3, "(value, Type) bool")
+    items.local("tag", 3, "(value) u32")
+    items.local("int", 3, "(bits u16) type")
+    items.local("uint", 3, "(bits u16) type")
+    items.local("float", 3, "(bits u16) type")
+    items.local("memcpy", 3, "(dst &u8, src &u8, len u64)")
+    items.local("trap", 3, "()")
+    items.local("source_location", 3, "() SourceLocation")
+    items.local("compile_error", 3, "(message Str)")
+    items.local("c_value", 3, "(header Str, symbol Str, Type)")
+}
+
+module_symbols :: fn(items &Items, db &nexus.Nexus, caller_fid, module FileId) {
+    if module.is_none() { ret }
+    target_root := visibility.file_root(db, module)
+    cross := target_root != visibility.ids.id_none() and
+        visibility.file_root(db, caller_fid) != target_root
+    if cross and not visibility.is_file_exported(db, target_root, module) { ret }
+    for index in Range.new(0, db.sym_count() as i32) {
+        id := index as SymbolId
+        if db.sym_tok_start(id) == hir.hir_none() or db.sym_file(id) != module { cont }
+        if cross {
+            target := db.resolve_sym(id)
+            decl := db.get_sym_hir(target)
+            if decl != hir.hir_none() {
+                slot := db.unify.get_slot(decl)
+                if slot != visibility.ids.SlotId.none {
+                    target_ty := db.unify.resolve_type(slot)
+                    mod_fid := db.module_file(target_ty)
+                    if mod_fid.is_some() {
+                        if visibility.file_root(db, mod_fid) == target_root and
+                            not visibility.is_file_exported(db, target_root, mod_fid) {
+                            cont
+                        }
+                    } else if target_ty == types.ty_id_type() {
+                        const_ty := db.get_const_type(decl)
+                        if const_ty != types.ty_id_none() and
+                            not db.types.has_infer(const_ty) and
+                            visibility.private_type_in(db, target_root, const_ty) !=
+                                types.ty_id_none() {
+                            cont
+                        }
+                    } else if target_ty != types.ty_id_none() and
+                        not db.types.has_infer(target_ty) and
+                        visibility.private_type_in(db, target_root, target_ty) !=
+                            types.ty_id_none() {
+                        cont
+                    }
+                }
+            }
+        }
+        symbol(items, db, id)
+    }
+}
+
+members :: fn(items &Items, db &nexus.Nexus, caller_fid FileId, node u32) {
     if node == hir.hir_none() { ret }
     module := db.module_receiver(node)
-    if module.is_some() { file_symbols(items, db, module), ret }
+    if module.is_some() { module_symbols(items, db, caller_fid, module), ret }
     value_type := db.get_node_type(node)
     is_type := value_type == types.ty_id_type()
     ty := if is_type { db.get_const_type(node) } else { db.types.unwrap_ptr(value_type) }
@@ -187,9 +257,11 @@ members :: fn(items &Items, db &nexus.Nexus, node u32) {
     if (kind == types.TyKind.struct_ or kind == types.TyKind.nominal) and not is_type {
         fields := db.types.get_struct_fields(ty)
         for field in fields.chunks(2) {
+            field_ty := field.get(1)
+            if visibility.is_field_private(db, ty, field_ty, caller_fid) { cont }
             name := db.interner.get(field.get(0))
             if name.starts_with(items.cursor.prefix) {
-                items.local(name, 5, presentation.type_text(items.out.alloc, db, field.get(1)))
+                items.local(name, 5, presentation.type_text(items.out.alloc, db, field_ty))
             }
         }
     }
@@ -198,10 +270,26 @@ members :: fn(items &Items, db &nexus.Nexus, node u32) {
             items.local(db.interner.get(variant.get(0)), 20, "")
         }
     }
+    same_root := visibility.same_type_root(db, caller_fid, ty)
+    owner_root := if same_root { visibility.ids.id_none() } else { visibility.type_root(db, ty) }
+    allowed := if not same_root and kind == types.TyKind.nominal {
+        db.types.get_nominal_creator_args(db.types.nominal_origin(ty))
+    } else {
+        Slice(u32).empty()
+    }
     for binding in db.type_members(ty) {
         value := db.hir.extra(binding)
         method := db.hir.kind(value) == hir.hir_kind.function
         if not is_type and (not method or not db.func_has_self(value)) { cont }
+        if not same_root {
+            member_ty := db.get_node_type(value)
+            if member_ty != types.ty_id_none() and member_ty != types.ty_id_error() and
+                not db.types.has_infer(member_ty) and
+                visibility.private_type_in_with(db, owner_root, member_ty, allowed) !=
+                    types.ty_id_none() {
+                cont
+            }
+        }
         name := db.interner.get(db.hir.lhs(db.hir.lhs(binding)))
         if not name.starts_with(items.cursor.prefix) { cont }
         detail := if method {

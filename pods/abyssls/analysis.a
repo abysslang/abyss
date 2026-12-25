@@ -20,6 +20,7 @@ hir :: @import("../../compiler/hir")
 types :: @import("../../compiler/types")
 source :: @import("./source")
 presentation :: @import("./presentation")
+doc_comment :: @import("../doc/comment")
 json :: @import("../json")
 
 Options :: struct {
@@ -144,10 +145,12 @@ analyze :: fn(
     options Options
 ) FileId {
     engine.nexus.native_output = true
-    for path in options.imports { engine.nexus.import_dirs.push(path) }
+    for path in options.imports {
+        engine.nexus.import_dirs.push(String(Arena).of(Str, engine.arena, path).as_str())
+    }
     for map in options.maps {
-        engine.nexus.map_keys.push(map.0)
-        engine.nexus.map_values.push(map.1)
+        engine.nexus.map_keys.push(String(Arena).of(Str, engine.arena, map.0).as_str())
+        engine.nexus.map_values.push(String(Arena).of(Str, engine.arena, map.1).as_str())
     }
     fid := engine.add_file(file.path, file.source)
     main := engine.nexus.interner.intern("main")
@@ -245,25 +248,65 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
     text.as_str()
 }
 
+symbol_doc :: fn(arena &Arena, db &Nexus, site u32) Str {
+    if site == hir.hir_none() { ret Str.empty() }
+    node := name_target(db, site)
+    raw := db.get_hir_symbol(node)
+    if raw.is_some() {
+        decl := declaration_name(db, raw)
+        decl_file := db.get_hir_file(decl)
+        if decl_file.is_some() {
+            text := db.get_file_source(decl_file)
+            span := db.get_hir_span(decl)
+            doc := doc_comment.doc_before(arena, text, span.start)
+            if doc.len > 0 { ret doc }
+        }
+        resolved := db.resolve_sym(raw)
+        if resolved != raw {
+            target_decl := declaration_name(db, resolved)
+            target_file := db.get_hir_file(target_decl)
+            if target_file.is_some() {
+                text := db.get_file_source(target_file)
+                span := db.get_hir_span(target_decl)
+                ret doc_comment.doc_before(arena, text, span.start)
+            }
+        }
+    }
+    Str.empty()
+}
+
 hover :: fn(out &String(Arena), snapshot &Snapshot, site u32, markdown bool) {
     text := hover_text(out.alloc, snapshot, site, markdown)
-    if text.len == 0 { out.append("null"), ret }
+    doc := symbol_doc(out.alloc, &snapshot.engine.nexus, site)
+    if text.len == 0 and doc.len == 0 { out.append("null"), ret }
     if markdown {
         block := AString.new(out.alloc)
-        fence: u64 = 3
-        run: u64 = 0
-        for byte in Slice(u8).new(text.ptr, text.len) {
-            if byte == 96 { run += 1 } else { run = 0 }
-            if run >= fence { fence = run + 1 }
+        if text.len > 0 {
+            fence: u64 = 3
+            run: u64 = 0
+            for byte in Slice(u8).new(text.ptr, text.len) {
+                if byte == 96 { run += 1 } else { run = 0 }
+                if run >= fence { fence = run + 1 }
+            }
+            for _ in fence { block.push_char(96) }
+            block.append("abyss\n").append(text).append("\n")
+            for _ in fence { block.push_char(96) }
         }
-        for _ in fence { block.push_char(96) }
-        block.append("abyss\n").append(text).append("\n")
-        for _ in fence { block.push_char(96) }
+        if doc.len > 0 {
+            if block.len > 0 { block.append("\n\n") }
+            block.append(doc)
+        }
         out.append("{\"contents\":{\"kind\":\"markdown\",\"value\":")
         json.write_string(out, block.as_str())
     } else {
+        block := AString.new(out.alloc)
+        if text.len > 0 { block.append(text) }
+        if doc.len > 0 {
+            if block.len > 0 { block.append("\n\n") }
+            block.append(doc)
+        }
         out.append("{\"contents\":{\"kind\":\"plaintext\",\"value\":")
-        json.write_string(out, text)
+        json.write_string(out, block.as_str())
     }
     out.append("}}")
 }
