@@ -1,0 +1,58 @@
+--! Non-zero integer wrapper (`NonZero`).
+--!
+--! ```abyss
+--! nz := NonZero(u32).new(42).unwrap()
+--! raw := nz.get()
+--! ```
+
+Maybe :: @import("core/maybe").Maybe
+TypeKind :: @import("core/reflection").TypeKind
+
+is_int_type :: fn(T type) bool {
+    k := @type_info(T).kind
+    k == TypeKind.int or k == TypeKind.uint
+}
+
+assert_int_type :: fn(T type) {
+    if cmpt { not is_int_type(T) } {
+        @compile_error("NonZero requires a signed or unsigned integer type")
+    }
+}
+
+--- Zero-cost wrapper guaranteeing the stored integer value is never `0`.
+---
+--- `T` must be a signed or unsigned integer type (`i8`–`i128` or `u8`–`u128`).
+NonZero :: fn(T type) type {
+    struct {
+        --- Underlying non-zero integer value.
+        value T
+
+        --- Wraps `value` in `NonZero`, returning `none()` if `value` is `0`.
+        new :: fn(value T) Maybe(Self) {
+            assert_int_type(T)
+            if value == 0 {
+                Maybe(Self).none()
+            } else {
+                Maybe(Self).some(.{ value: value })
+            }
+        }
+
+        --- Wraps `value` without checking for `0`.
+        ---
+        --- Passing `0` violates the non-zero invariant.
+        new_unchecked :: fn(value T) Self {
+            assert_int_type(T)
+            .{ value: value }
+        }
+
+        --- Returns the stored non-zero integer value.
+        get :: fn(self &Self) T {
+            self.value
+        }
+
+        --- Returns `true` if both `NonZero` values are equal.
+        eq :: fn(self &Self, other Self) bool {
+            self.value == other.value
+        }
+    }
+}

@@ -1,0 +1,78 @@
+Arena :: @import("std").allocator.Arena
+
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+
+PrivateBox :: struct {
+    secret i32
+}
+
+test_nonnull_basic :: fn(t &Test) {
+    ptr_size := @sizeof(&i32)
+    t.assert_eq(u64, @sizeof(NonNull(i32)), ptr_size, "NonNull size matches raw pointer")
+
+    empty := NonNull(i32).new(null())
+    t.assert_true(empty.is_none(), "NonNull.new(null) returns none")
+    t.assert_false(empty.is_some(), "NonNull.new(null) is not some")
+
+    x: i32 = 123
+    valid := NonNull(i32).new(&x)
+    t.assert_true(valid.is_some(), "NonNull.new(&x) returns some")
+    t.assert_false(valid.is_none(), "NonNull.new(&x) is not none")
+    nn := valid.unwrap()
+    t.assert_true(nn.as_ptr() == &x, "as_ptr returns original address")
+    t.assert_eq(i32, *nn.get(), 123, "get dereferences stored value")
+    t.assert_true(nn.eq(NonNull(i32).new_unchecked(&x)), "eq matches same pointer")
+
+    other: i32 = 456
+    t.assert_false(nn.eq(NonNull(i32).new_unchecked(&other)), "eq rejects different pointer")
+    t.assert_true(empty.unwrap_or(NonNull(i32).new_unchecked(&other)).as_ptr() == &other, "unwrap_or uses fallback")
+
+    pb := PrivateBox.{ secret: 77 }
+    pb_some := NonNull(PrivateBox).new(&pb)
+    t.assert_true(pb_some.is_some(), "NonNull(PrivateBox) accepts non-null")
+    t.assert_eq(i32, pb_some.unwrap().get().secret, 77, "NonNull(PrivateBox) preserves value")
+    t.assert_true(NonNull(PrivateBox).new(null()).is_none(), "NonNull(PrivateBox) rejects null")
+}
+
+test_nonzero_basic :: fn(t &Test) {
+    t.assert_eq(u64, @sizeof(NonZero(u8)), 1, "NonZero(u8) == 1")
+    t.assert_eq(u64, @sizeof(NonZero(i8)), 1, "NonZero(i8) == 1")
+    t.assert_eq(u64, @sizeof(NonZero(u16)), 2, "NonZero(u16) == 2")
+    t.assert_eq(u64, @sizeof(NonZero(i16)), 2, "NonZero(i16) == 2")
+    t.assert_eq(u64, @sizeof(NonZero(u32)), 4, "NonZero(u32) == 4")
+    t.assert_eq(u64, @sizeof(NonZero(i32)), 4, "NonZero(i32) == 4")
+    t.assert_eq(u64, @sizeof(NonZero(u64)), 8, "NonZero(u64) == 8")
+    t.assert_eq(u64, @sizeof(NonZero(i64)), 8, "NonZero(i64) == 8")
+    t.assert_eq(u64, @sizeof(NonZero(u128)), 16, "NonZero(u128) == 16")
+    t.assert_eq(u64, @sizeof(NonZero(i128)), 16, "NonZero(i128) == 16")
+
+    t.assert_true(NonZero(u8).new(0).is_none(), "u8 zero is none")
+    t.assert_eq(u8, NonZero(u8).new(255).unwrap().get(), 255, "u8 255 get")
+
+    t.assert_true(NonZero(i8).new(0).is_none(), "i8 zero is none")
+    t.assert_eq(i8, NonZero(i8).new(-128).unwrap().get(), -128, "i8 -128 get")
+
+    t.assert_true(NonZero(u32).new(0).is_none(), "u32 zero is none")
+    nz32 := NonZero(u32).new(42)
+    t.assert_true(nz32.is_some(), "u32 42 is some")
+    t.assert_eq(u32, nz32.unwrap().get(), 42, "u32 42 get")
+    t.assert_true(nz32.unwrap().eq(NonZero(u32).new_unchecked(42)), "u32 eq matches")
+    t.assert_false(nz32.unwrap().eq(NonZero(u32).new_unchecked(7)), "u32 eq rejects mismatch")
+
+    t.assert_eq(i64, NonZero(i64).new(-1).unwrap().get(), -1, "i64 -1 get")
+
+    high_only: u128 = (1 as u128) << 100
+    t.assert_true(NonZero(u128).new(0).is_none(), "u128 zero is none")
+    t.assert_eq(u128, NonZero(u128).new(high_only).unwrap().get(), high_only, "u128 high-bit get")
+    t.assert_eq(i128, NonZero(i128).new(-1).unwrap().get(), -1, "i128 -1 get")
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Core NonNull and NonZero Test Suite")
+    suite.add("nonnull_basic", test_nonnull_basic)
+    suite.add("nonzero_basic", test_nonzero_basic)
+    suite.run_and_exit()
+    arena.destroy()
+}

@@ -1,4 +1,52 @@
---! Pointer utility helpers.
+--! Pointer utility helpers and non-null pointer wrapper (`NonNull`).
+--!
+--! ```abyss
+--! x: i32 = 42
+--! nn := NonNull(i32).new(&x).unwrap()
+--! val := *nn.as_ptr()
+--! ```
+
+Maybe :: @import("core/maybe").Maybe
 
 --- Returns a null pointer of the inferred or specified target type `&T`.
 null :: fn() &T: type { 0 as &T }
+
+--- Zero-cost pointer wrapper guaranteeing the stored address is never null.
+NonNull :: fn(T type) type {
+    struct {
+        --- Underlying non-null pointer.
+        ptr &T
+
+        --- Wraps `ptr` in `NonNull`, returning `none()` if `ptr` is null.
+        new :: fn(ptr &T) Maybe(Self) {
+            if ptr == null() {
+                Maybe(Self).none()
+            } else {
+                Maybe(Self).some(.{ ptr: ptr })
+            }
+        }
+
+        --- Wraps `ptr` without checking for null.
+        ---
+        --- Passing a null pointer violates the non-null invariant and makes
+        --- `Maybe(NonNull(T))` treat the value as `none()`.
+        new_unchecked :: fn(ptr &T) Self {
+            .{ ptr: ptr }
+        }
+
+        --- Returns the underlying raw pointer `&T`.
+        as_ptr :: fn(self &Self) &T {
+            self.ptr
+        }
+
+        --- Returns the underlying pointer `&T`.
+        get :: fn(self &Self) &T {
+            self.ptr
+        }
+
+        --- Returns `true` if both `NonNull` values point to the same address.
+        eq :: fn(self &Self, other Self) bool {
+            self.ptr == other.ptr
+        }
+    }
+}
