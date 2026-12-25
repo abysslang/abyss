@@ -80,12 +80,20 @@ Kernel :: {
         out.as_slice()
     }
 
+    hash_str :: fn(s Str) u64 {
+        h: u64 = 14695981039346656037
+        for b in s { h = (h ^ b as u64) * 1099511628211 }
+        h
+    }
+
     Store :: struct {
         arena               Arena
         types               AList((Str, i64))
         constants           AList((Str, Ty))
         tys                 Vec(TypeNode)
         terms               Vec(Node)
+        atom_next           Vec(u64)
+        atoms               Map((u64, u64, u64), u64, HeapAlloc)
         compounds           Map((u64, u64, u64), u64, HeapAlloc)
         proofs              Vec(Sequent)
         axioms, definitions AList(Thm)
@@ -115,6 +123,8 @@ Kernel :: {
         }
         term :: fn(self &Self, k Kind, name Str, ty Ty, a, b Term) Term {
             if not owns(&self.tys, ty) { ret .invalid }
+            none_idx := ~(0 as u64)
+            next_idx := none_idx
             if k == .comb or k == .abs {
                 pair := .(k as u64, (a as u128) as u64, (b as u128) as u64)
                 cached := self.compounds.get(pair)
@@ -125,13 +135,21 @@ Kernel :: {
                 }
                 self.compounds.insert(pair, self.terms.len)
             } else {
-                for i, n in count(), self.terms {
+                atom_key := .(k as u64, (ty as u128) as u64, hash_str(name))
+                head := self.atoms.get(atom_key)
+                cur := if head != null() { *head } else { none_idx }
+                while cur != none_idx {
+                    n := self.terms.get(cur)
                     if n.kind == k and ty == n.ty and a == n.a and b == n.b and n.name.eq(name) {
-                        ret key(&self.terms, i) as Term
+                        ret key(&self.terms, cur) as Term
                     }
+                    cur = self.atom_next.get(cur)
                 }
+                next_idx = if head != null() { *head } else { none_idx }
+                self.atoms.insert(atom_key, self.terms.len)
             }
             self.terms.push(.{ kind: k, name: self.text(name), ty, a, b })
+            self.atom_next.push(next_idx)
             key(&self.terms, self.terms.len - 1) as Term
         }
         atom :: fn(self &Self, k Kind, name Str, ty Ty) Term {
@@ -438,6 +456,8 @@ Kernel :: {
             s.constants = .new(&s.arena)
             s.tys = .new()
             s.terms = .new()
+            s.atom_next = .new()
+            s.atoms = .new(allocator.heap())
             s.compounds = .new(allocator.heap())
             s.proofs = .new()
             s.axioms = .empty(&s.arena)
@@ -454,6 +474,8 @@ Kernel :: {
             s := state(*self)
             s.tys.destroy()
             s.terms.destroy()
+            s.atom_next.destroy()
+            s.atoms.destroy()
             s.proofs.destroy()
             s.compounds.destroy()
             arena := s.arena
