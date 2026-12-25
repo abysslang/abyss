@@ -216,7 +216,7 @@ Collector :: struct {
         root.destroy()
     }
 
-    scan_pods_dir :: fn(self &Self, pods_dir Str, depth u32) {
+    scan_pods_dir :: fn(self &Self, pods_dir, source Str, depth u32) {
         if depth >= 16 { ret }
         opened := fs.Dir.open(fs.to_cstr(self.arena, pods_dir))
         if opened.is_none() { ret }
@@ -224,6 +224,7 @@ Collector :: struct {
         for entry in entries {
             name := entry.name
             if name.starts_with(".") or not entry.is_dir() or is_reserved(name) { cont }
+            if not source_imports_pod(source, name) { cont }
             sub := Path.join(self.arena, pods_dir, name)
             if fs.File.exists(Path.join(self.arena, sub, "pod.json")) {
                 self.add_pod(sub, copy(self.arena, name), depth + 1, true)
@@ -233,9 +234,44 @@ Collector :: struct {
     }
 }
 
+contains_text :: fn(haystack, needle Str) bool {
+    if needle.len == 0 { ret true }
+    if needle.len > haystack.len { ret false }
+    i: u64 = 0
+    while i + needle.len <= haystack.len {
+        if haystack.sub(i, needle.len).eq(needle) { ret true }
+        i = i + 1
+    }
+    false
+}
+
+source_imports_pod :: fn(source, name Str) bool {
+    if source.len == 0 or name.len == 0 { ret false }
+    scratch := Arena.new(256)
+    pattern := String(Arena).new(&scratch)
+    pattern.append("@import(\"").append(name).append("\")")
+    found := contains_text(source, pattern.as_str())
+    scratch.destroy()
+    found
+}
+
 discover_maps :: fn(
     arena &Arena
     root, file_path Str
+    explicit Slice((Str, Str))
+    out &Vec((Str, Str))
+) {
+    source := if file_path.len != 0 {
+        fs.File.read_to_string(arena, file_path).unwrap_or(Str.empty())
+    } else {
+        Str.empty()
+    }
+    discover_maps_for_source(arena, root, file_path, source, explicit, out)
+}
+
+discover_maps_for_source :: fn(
+    arena &Arena
+    root, file_path, source Str
     explicit Slice((Str, Str))
     out &Vec((Str, Str))
 ) {
@@ -254,7 +290,7 @@ discover_maps :: fn(
                 found_enclosing = true
             }
             if Path.base(cur).eq("pods") {
-                collector.scan_pods_dir(cur, 0)
+                collector.scan_pods_dir(cur, source, 0)
             }
             parent := Path.dir(cur)
             if parent.eq(cur) { break }
@@ -269,7 +305,7 @@ discover_maps :: fn(
         }
         pods_dir := Path.join(arena, norm_root, "pods")
         if fs.Dir.exists(fs.to_cstr(arena, pods_dir)) {
-            collector.scan_pods_dir(pods_dir, 0)
+            collector.scan_pods_dir(pods_dir, source, 0)
         }
     }
     for entry in collector.maps { out.push(entry) }

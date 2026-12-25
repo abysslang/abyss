@@ -348,6 +348,24 @@ def pods_and_visibility(server, root):
         defn = next(event["result"] for event in events if event.get("id") == 1)
         assert defn and defn["uri"].endswith("/pods/test/suite.a"), defn
 
+    lexer_file = repo_root / "compiler" / "lexer.a"
+    lexer_text = lexer_file.read_text(encoding="utf-8")
+    lexer_uri = lexer_file.as_uri()
+    lex_events, _ = run(server, repo_root, [
+        message("initialize", {"rootUri": repo_root.as_uri()}, 0),
+        message("initialized"),
+        opened(lexer_uri, lexer_text),
+        message("shutdown", request=1),
+        message("exit"),
+    ])
+    lex_diags = [
+        item["params"]["diagnostics"]
+        for item in lex_events
+        if item.get("method") == "textDocument/publishDiagnostics"
+        and item["params"]["uri"] == lexer_uri
+    ]
+    assert lex_diags and not lex_diags[-1], lex_diags
+
     project = root / "pod_project"
     app_dir = project / "app"
     dep_dir = project / "deps" / "mylib"
