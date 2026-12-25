@@ -1,0 +1,233 @@
+Pair :: struct {
+    a i32
+    b i32
+}
+
+log_item :: fn(out &Vec(i32), v i32) {
+    out.push(v)
+}
+
+test_lifo_and_scope :: fn(out &Vec(i32)) {
+    defer out.push(1)
+    defer out.push(2)
+    {
+        defer out.push(10)
+        defer out.push(11)
+        out.push(9)
+    }
+    out.push(3)
+    defer out.push(4)
+}
+
+test_conditional_and_match :: fn(out &Vec(i32), flag bool, k i32) {
+    if false {
+        defer out.push(999)
+    }
+    if flag {
+        defer out.push(20)
+        out.push(19)
+    } else defer out.push(21)
+    out.push(22)
+    v := match k {
+        1 {
+            defer out.push(31)
+            30
+        }
+        2 {
+            defer out.push(32)
+            20
+        }
+        else {
+            defer out.push(33)
+            0
+        }
+    }
+    out.push(v)
+}
+
+test_block_and_ret_values :: fn(out &Vec(i32)) i32 {
+    x := 10
+    got := {
+        defer out.push(x)
+        x = 55
+        defer out.push(x)
+        x + 1
+    }
+    out.push(got)
+    y := 7
+    defer {
+        out.push(y)
+        y = 99
+    }
+    ret y
+}
+
+test_aggregate_return :: fn(out &Vec(i32)) Pair {
+    p: Pair = .{ a: 5, b: 6 }
+    defer {
+        out.push(p.a)
+        p.a = 77
+        out.push(p.a)
+    }
+    ret p
+}
+
+test_ret_block_and_branches :: fn(out &Vec(i32), early bool) i32 {
+    defer out.push(100)
+    if early {
+        defer out.push(101)
+        ret {
+            defer out.push(102)
+            out.push(103)
+            42
+        }
+    }
+    defer out.push(104)
+    99
+}
+
+test_loops :: fn(out &Vec(i32)) i32 {
+    defer out.push(200)
+    i := 0
+    while i < 4 {
+        defer out.push(300 + i)
+        i = i + 1
+        if i == 2 { cont }
+        out.push(400 + i)
+    }
+    res := for j in Range.new(0, 5) {
+        defer out.push(500 + j)
+        {
+            defer out.push(600 + j)
+            if j == 1 { cont }
+            if j == 2 { break j + 10 }
+        }
+        out.push(700 + j)
+    } else -1
+    out.push(res)
+    outer := 0
+    while outer < 2 {
+        defer out.push(800 + outer)
+        inner := 0
+        while inner < 3 {
+            defer out.push(900 + inner)
+            if inner == 1 { break }
+            inner = inner + 1
+        }
+        outer = outer + 1
+    }
+    res
+}
+
+test_nested_in_defer :: fn(out &Vec(i32), do_ret bool) i32 {
+    defer {
+        defer out.push(1101)
+        for i in Range.new(0, 3) {
+            if i == 1 { cont }
+            if i == 2 { break }
+            out.push(1102 + i)
+        }
+        helper :: fn() i32 {
+            ret 1103
+        }
+        out.push(helper())
+    }
+    if do_ret {
+        defer {
+            defer out.push(1104)
+            out.push(1105)
+        }
+        ret 11
+    }
+    12
+}
+
+test_shadowing_and_cmpt :: fn(out &Vec(i32)) {
+    x := 1
+    defer out.push(x)
+    x := 2
+    out.push(x)
+    if cmpt false {
+        defer out.push(9999)
+    }
+    if cmpt true {
+        defer out.push(1200)
+        out.push(1201)
+    }
+}
+
+test_defer_with_vec_cleanup :: fn(flag bool) i32 {
+    tmp := Vec(i32).new()
+    defer tmp.destroy()
+    tmp.push(3)
+    tmp.push(4)
+    if flag { ret tmp.get(0) + tmp.get(1) }
+    0
+}
+
+compute_cmpt :: fn() i32 {
+    acc := 0
+    {
+        defer { acc = acc + 10 }
+        acc = 5
+    }
+    acc
+}
+
+print_vec :: fn(label Str, v &Vec(i32)) {
+    printf("{}:", .(label))
+    for item in v.as_slice() {
+        printf(" {}", .(item))
+    }
+    printf("\n", .())
+}
+
+main :: fn() {
+    out := Vec(i32).new()
+    defer out.destroy()
+
+    test_lifo_and_scope(&out)
+    print_vec("lifo", &out)
+    out.clear()
+
+    test_conditional_and_match(&out, true, 1)
+    test_conditional_and_match(&out, false, 2)
+    print_vec("cond", &out)
+    out.clear()
+
+    r1 := test_block_and_ret_values(&out)
+    out.push(r1)
+    print_vec("val", &out)
+    out.clear()
+
+    p := test_aggregate_return(&out)
+    out.push(p.a)
+    out.push(p.b)
+    print_vec("agg", &out)
+    out.clear()
+
+    e1 := test_ret_block_and_branches(&out, true)
+    out.push(e1)
+    e2 := test_ret_block_and_branches(&out, false)
+    out.push(e2)
+    print_vec("retb", &out)
+    out.clear()
+
+    lr := test_loops(&out)
+    out.push(lr)
+    print_vec("loop", &out)
+    out.clear()
+
+    nr := test_nested_in_defer(&out, true)
+    out.push(nr)
+    print_vec("nest", &out)
+    out.clear()
+
+    test_shadowing_and_cmpt(&out)
+    print_vec("shad", &out)
+
+    printf("vec: {}\n", .(test_defer_with_vec_cleanup(true)))
+
+    cv :: cmpt compute_cmpt()
+    printf("cmpt: {}\n", .(cv))
+}
