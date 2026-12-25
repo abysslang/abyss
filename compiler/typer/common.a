@@ -373,6 +373,18 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         }
     }
     if kind == hir.hir_kind.k_match {
+        taken := db.taken_branch(expr)
+        if taken >= 2 {
+            check_value(eng, taken - 2, expected)
+            db.bind_type(unify_ptr.new_slot(expr), expected)
+            ret
+        }
+        if taken == 1 {
+            if expected == type_defs.ty_id_never() {
+                db.type_error(expr, "expression of type 'never' must diverge")
+            }
+            ret
+        }
         list := tbl.rhs(expr)
         for i in db.get_list(list).len {
             check_value(eng, tbl.rhs(db.get_list(list).get(i)), expected)
@@ -387,11 +399,18 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
             if not db.type_failed { tyck.synth_cmpt(eng, expr) }
             ret
         }
-        if kind == hir.hir_kind.k_if {
+        if kind == hir.hir_kind.k_if and db.taken_branch(expr) == 0 {
             alternative := tbl.extra(expr)
-            if alternative != hir.hir_none() { check_value(eng, alternative, expected) }
+            if alternative != hir.hir_none() {
+                check_value(eng, alternative, expected)
+            } else if expected == type_defs.ty_id_never() {
+                db.type_error(expr, "missing else branch in expression of type 'never'")
+                ret
+            }
         }
-        db.bind_type(unify_ptr.new_slot(expr), expected)
+        if not db.type_failed {
+            db.bind_type(unify_ptr.new_slot(expr), expected)
+        }
         ret
     }
 
@@ -399,19 +418,48 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
     if kind == hir.hir_kind.k_loop {
         header := tbl.lhs(expr)
         fallback := tbl.extra(expr)
+        if expected == type_defs.ty_id_never() and db.loop_can_finish(header) and
+            fallback == hir.hir_none() {
+            db.type_error(expr, "loop of type 'never' can exit normally")
+            ret
+        }
         if fallback != hir.hir_none() and db.get_node_type(fallback) != type_defs.ty_id_never() {
             check_value(eng, fallback, expected)
         }
         jump := tbl.extra(header)
         while jump != hir.hir_none() {
             value := tbl.lhs(jump)
+            if value == hir.hir_none() and expected == type_defs.ty_id_never() {
+                db.type_error(jump, "cannot break with no value in expression of type 'never'")
+                ret
+            }
             if value != hir.hir_none() and db.get_node_type(value) != type_defs.ty_id_never() {
                 check_value(eng, value, expected)
             }
             jump = tbl.rhs(jump)
         }
-        db.bind_type(unify_ptr.new_slot(expr), expected)
+        if not db.type_failed {
+            db.bind_type(unify_ptr.new_slot(expr), expected)
+        }
         ret
+    }
+
+    if expected == type_defs.ty_id_never() {
+        actual := unify_ptr.resolve_type_deep(types, slot)
+        if actual != type_defs.ty_id_never() and actual != type_defs.ty_id_error() {
+            db.type_error(expr, "expression of type 'never' must diverge")
+        }
+        ret
+    }
+
+    if expected_kind == type_defs.TyKind.func {
+        val_ty := unify_ptr.resolve_type_deep(types, slot)
+        if types.kind(val_ty) == type_defs.TyKind.func and
+            types.func_return(expected) == type_defs.ty_id_never() and
+            types.func_return(val_ty) != type_defs.ty_id_never() {
+            db.type_error(expr, "function returning a value cannot be used as returning 'never'")
+            ret
+        }
     }
 
     if expected_kind == type_defs.TyKind.union_ {
