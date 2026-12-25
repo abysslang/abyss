@@ -1,0 +1,217 @@
+TypeKind :: @import("core").TypeKind
+
+PI :: 3.14159265358979323846
+TAU :: 6.28318530717958647692
+FRAC_PI_2 :: 1.57079632679489661923
+FRAC_PI_4 :: 0.78539816339744830962
+FRAC_1_PI :: 0.31830988618379067154
+FRAC_2_PI :: 0.63661977236758134308
+E :: 2.71828182845904523536
+LN2 :: 0.69314718055994530942
+LN10 :: 2.30258509299404568402
+LOG2_E :: 1.44269504088896340736
+LOG10_E :: 0.43429448190325182765
+SQRT2 :: 1.41421356237309504880
+FRAC_1_SQRT2 :: 0.70710678118654752440
+EPSILON :: 2.22044604925031308085e-16
+EPSILON_F32 :: 1.1920928955078125e-7 as f32
+
+F64_SIGN_MASK :: 0x8000000000000000 as u64
+F64_EXP_MASK :: 0x7ff0000000000000 as u64
+F64_MANT_MASK :: 0x000fffffffffffff as u64
+F64_MAG_MASK :: 0x7fffffffffffffff as u64
+F32_SIGN_MASK :: 0x80000000 as u32
+F32_EXP_MASK :: 0x7f800000 as u32
+F32_MANT_MASK :: 0x007fffff as u32
+F32_MAG_MASK :: 0x7fffffff as u32
+
+is_float :: fn(T type) bool {
+    @type_info(T).kind == TypeKind.float
+}
+
+is_f32 :: fn(T type) bool {
+    @type_info(T).kind == TypeKind.float and @type_info(T).bits == 32
+}
+
+is_f64 :: fn(T type) bool {
+    @type_info(T).kind == TypeKind.float and @type_info(T).bits == 64
+}
+
+is_signed_int :: fn(T type) bool {
+    @type_info(T).kind == TypeKind.int
+}
+
+is_unsigned_int :: fn(T type) bool {
+    @type_info(T).kind == TypeKind.uint
+}
+
+is_int :: fn(T type) bool {
+    k := @type_info(T).kind
+    k == TypeKind.int or k == TypeKind.uint
+}
+
+is_number :: fn(T type) bool {
+    is_float(T) or is_int(T)
+}
+
+f64_to_bits :: fn(x f64) u64 {
+    bits: u64 = 0
+    @memcpy(&bits as &u8, &x as &u8, 8)
+    bits
+}
+
+f64_from_bits :: fn(bits u64) f64 {
+    value: f64 = 0.0
+    @memcpy(&value as &u8, &bits as &u8, 8)
+    value
+}
+
+f32_to_bits :: fn(x f32) u32 {
+    bits: u32 = 0
+    @memcpy(&bits as &u8, &x as &u8, 4)
+    bits
+}
+
+f32_from_bits :: fn(bits u32) f32 {
+    value: f32 = 0.0 as f32
+    @memcpy(&value as &u8, &bits as &u8, 4)
+    value
+}
+
+inf_f64 :: fn() f64 {
+    f64_from_bits(F64_EXP_MASK)
+}
+
+neg_inf_f64 :: fn() f64 {
+    f64_from_bits(F64_SIGN_MASK | F64_EXP_MASK)
+}
+
+nan_f64 :: fn() f64 {
+    f64_from_bits(0x7ff8000000000000 as u64)
+}
+
+inf :: fn(T type) T {
+    if cmpt { is_f32(T) } {
+        f32_from_bits(F32_EXP_MASK)
+    } else if cmpt { is_f64(T) } {
+        inf_f64()
+    } else {
+        @compile_error("math.inf expects f32 or f64")
+    }
+}
+
+neg_inf :: fn(T type) T {
+    if cmpt { is_f32(T) } {
+        f32_from_bits(F32_SIGN_MASK | F32_EXP_MASK)
+    } else if cmpt { is_f64(T) } {
+        neg_inf_f64()
+    } else {
+        @compile_error("math.neg_inf expects f32 or f64")
+    }
+}
+
+nan :: fn(T type) T {
+    if cmpt { is_f32(T) } {
+        f32_from_bits(0x7fc00000 as u32)
+    } else if cmpt { is_f64(T) } {
+        nan_f64()
+    } else {
+        @compile_error("math.nan expects f32 or f64")
+    }
+}
+
+is_nan_f64 :: fn(x f64) bool {
+    bits := f64_to_bits(x)
+    (bits & F64_EXP_MASK) == F64_EXP_MASK and (bits & F64_MANT_MASK) != 0
+}
+
+is_inf_f64 :: fn(x f64) bool {
+    (f64_to_bits(x) & F64_MAG_MASK) == F64_EXP_MASK
+}
+
+is_finite_f64 :: fn(x f64) bool {
+    (f64_to_bits(x) & F64_EXP_MASK) != F64_EXP_MASK
+}
+
+is_sign_negative_f64 :: fn(x f64) bool {
+    (f64_to_bits(x) & F64_SIGN_MASK) != 0
+}
+
+copysign_f64 :: fn(mag, sign_src f64) f64 {
+    f64_from_bits((f64_to_bits(mag) & F64_MAG_MASK) | (f64_to_bits(sign_src) & F64_SIGN_MASK))
+}
+
+is_nan :: fn(x T: type) bool {
+    if cmpt { is_f32(T) } {
+        bits := f32_to_bits(x)
+        (bits & F32_EXP_MASK) == F32_EXP_MASK and (bits & F32_MANT_MASK) != 0
+    } else if cmpt { is_f64(T) } {
+        is_nan_f64(x)
+    } else {
+        @compile_error("math.is_nan expects f32 or f64")
+    }
+}
+
+is_inf :: fn(x T: type) bool {
+    if cmpt { is_f32(T) } {
+        (f32_to_bits(x) & F32_MAG_MASK) == F32_EXP_MASK
+    } else if cmpt { is_f64(T) } {
+        is_inf_f64(x)
+    } else {
+        @compile_error("math.is_inf expects f32 or f64")
+    }
+}
+
+is_finite :: fn(x T: type) bool {
+    if cmpt { is_f32(T) } {
+        (f32_to_bits(x) & F32_EXP_MASK) != F32_EXP_MASK
+    } else if cmpt { is_f64(T) } {
+        is_finite_f64(x)
+    } else {
+        @compile_error("math.is_finite expects f32 or f64")
+    }
+}
+
+is_sign_negative :: fn(x T: type) bool {
+    if cmpt { is_f32(T) } {
+        (f32_to_bits(x) & F32_SIGN_MASK) != 0
+    } else if cmpt { is_f64(T) } {
+        is_sign_negative_f64(x)
+    } else if cmpt { is_signed_int(T) } {
+        x < (0 as T)
+    } else if cmpt { is_unsigned_int(T) } {
+        false
+    } else {
+        @compile_error("math.is_sign_negative expects a numeric type")
+    }
+}
+
+is_sign_positive :: fn(x T: type) bool {
+    not is_sign_negative(x)
+}
+
+copysign :: fn(mag, sign_src T: type) T {
+    if cmpt { is_f32(T) } {
+        f32_from_bits((f32_to_bits(mag) & F32_MAG_MASK) | (f32_to_bits(sign_src) & F32_SIGN_MASK))
+    } else if cmpt { is_f64(T) } {
+        copysign_f64(mag, sign_src)
+    } else {
+        @compile_error("math.copysign expects f32 or f64")
+    }
+}
+
+sign :: fn(x T: type) T {
+    if cmpt { is_float(T) } {
+        if is_nan(x) { ret x }
+        if x == (0.0 as T) { ret x }
+        if is_sign_negative(x) { -1.0 as T } else { 1.0 as T }
+    } else if cmpt { is_signed_int(T) } {
+        if x < (0 as T) { ret -1 as T }
+        if x > (0 as T) { ret 1 as T }
+        0 as T
+    } else if cmpt { is_unsigned_int(T) } {
+        if x > (0 as T) { 1 as T } else { 0 as T }
+    } else {
+        @compile_error("math.sign expects a numeric type")
+    }
+}

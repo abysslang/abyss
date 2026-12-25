@@ -1,0 +1,252 @@
+b :: @import("./bits")
+
+abs_f64 :: fn(x f64) f64 {
+    b.f64_from_bits(b.f64_to_bits(x) & b.F64_MAG_MASK)
+}
+
+abs :: fn(x T: type) T {
+    if cmpt { b.is_f32(T) } {
+        b.f32_from_bits(b.f32_to_bits(x) & b.F32_MAG_MASK)
+    } else if cmpt { b.is_f64(T) } {
+        abs_f64(x)
+    } else if cmpt { b.is_signed_int(T) } {
+        if x < (0 as T) { -x } else { x }
+    } else if cmpt { b.is_unsigned_int(T) } {
+        x
+    } else {
+        @compile_error("math.abs expects a numeric type")
+    }
+}
+
+min :: fn(a, c T: type) T {
+    if cmpt { b.is_float(T) } {
+        if b.is_nan(a) { ret c }
+        if b.is_nan(c) { ret a }
+        if a < c { a } else { c }
+    } else if cmpt { b.is_int(T) } {
+        if a < c { a } else { c }
+    } else {
+        @compile_error("math.min expects a numeric type")
+    }
+}
+
+max :: fn(a, c T: type) T {
+    if cmpt { b.is_float(T) } {
+        if b.is_nan(a) { ret c }
+        if b.is_nan(c) { ret a }
+        if a > c { a } else { c }
+    } else if cmpt { b.is_int(T) } {
+        if a > c { a } else { c }
+    } else {
+        @compile_error("math.max expects a numeric type")
+    }
+}
+
+clamp :: fn(x, lo, hi T: type) T {
+    if cmpt { b.is_float(T) } {
+        if b.is_nan(x) { ret x }
+        if x < lo { ret lo }
+        if x > hi { ret hi }
+        x
+    } else if cmpt { b.is_int(T) } {
+        if x < lo { ret lo }
+        if x > hi { ret hi }
+        x
+    } else {
+        @compile_error("math.clamp expects a numeric type")
+    }
+}
+
+trunc_f64 :: fn(x f64) f64 {
+    bits := b.f64_to_bits(x)
+    exp := ((bits >> 52) & 0x7ff) as i32 - 1023
+    if exp < 0 {
+        ret b.f64_from_bits(bits & b.F64_SIGN_MASK)
+    }
+    if exp >= 52 {
+        ret x
+    }
+    mask := b.F64_MANT_MASK >> (exp as u64)
+    b.f64_from_bits(bits & ~mask)
+}
+
+floor_f64 :: fn(x f64) f64 {
+    bits := b.f64_to_bits(x)
+    exp := ((bits >> 52) & 0x7ff) as i32 - 1023
+    if exp >= 52 {
+        ret x
+    }
+    neg := (bits & b.F64_SIGN_MASK) != 0
+    if exp < 0 {
+        if (bits & b.F64_MAG_MASK) == 0 { ret x }
+        ret if neg { -1.0 } else { 0.0 }
+    }
+    mask := b.F64_MANT_MASK >> (exp as u64)
+    if (bits & mask) == 0 {
+        ret x
+    }
+    t := b.f64_from_bits(bits & ~mask)
+    if neg { t - 1.0 } else { t }
+}
+
+ceil_f64 :: fn(x f64) f64 {
+    bits := b.f64_to_bits(x)
+    exp := ((bits >> 52) & 0x7ff) as i32 - 1023
+    if exp >= 52 {
+        ret x
+    }
+    neg := (bits & b.F64_SIGN_MASK) != 0
+    if exp < 0 {
+        if (bits & b.F64_MAG_MASK) == 0 { ret x }
+        ret if neg { b.f64_from_bits(b.F64_SIGN_MASK) } else { 1.0 }
+    }
+    mask := b.F64_MANT_MASK >> (exp as u64)
+    if (bits & mask) == 0 {
+        ret x
+    }
+    t := b.f64_from_bits(bits & ~mask)
+    if neg { t } else { t + 1.0 }
+}
+
+round_f64 :: fn(x f64) f64 {
+    bits := b.f64_to_bits(x)
+    exp := ((bits >> 52) & 0x7ff) as i32 - 1023
+    if exp >= 52 {
+        ret x
+    }
+    sign_bit := bits & b.F64_SIGN_MASK
+    if exp < -1 {
+        ret b.f64_from_bits(sign_bit)
+    }
+    if exp == -1 {
+        ret b.f64_from_bits(sign_bit | ((1023 as u64) << 52))
+    }
+    mask := b.F64_MANT_MASK >> (exp as u64)
+    half := (1 as u64) << (51 - exp as u64)
+    if (bits & mask) >= half {
+        t := b.f64_from_bits(bits & ~mask)
+        ret if sign_bit != 0 { t - 1.0 } else { t + 1.0 }
+    }
+    b.f64_from_bits(bits & ~mask)
+}
+
+trunc :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        trunc_f64(x as f64) as T
+    } else {
+        @compile_error("math.trunc expects f32 or f64")
+    }
+}
+
+floor :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        floor_f64(x as f64) as T
+    } else {
+        @compile_error("math.floor expects f32 or f64")
+    }
+}
+
+ceil :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        ceil_f64(x as f64) as T
+    } else {
+        @compile_error("math.ceil expects f32 or f64")
+    }
+}
+
+round :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        round_f64(x as f64) as T
+    } else {
+        @compile_error("math.round expects f32 or f64")
+    }
+}
+
+fract :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        if b.is_nan(x) or b.is_inf(x) { ret b.nan(T) }
+        x - trunc(x)
+    } else {
+        @compile_error("math.fract expects f32 or f64")
+    }
+}
+
+rem_euclid :: fn(a, m T: type) T {
+    if cmpt { b.is_float(T) } {
+        if m == (0.0 as T) or b.is_nan(a) or b.is_nan(m) or b.is_inf(a) {
+            ret b.nan(T)
+        }
+        am := abs(m)
+        q := trunc(a / am)
+        r := a - q * am
+        if r < (0.0 as T) { r = r + am }
+        r
+    } else if cmpt { b.is_int(T) } {
+        r := a % m
+        if cmpt { b.is_signed_int(T) } {
+            if r < (0 as T) {
+                am := if m < (0 as T) { -m } else { m }
+                r = r + am
+            }
+        }
+        r
+    } else {
+        @compile_error("math.rem_euclid expects a numeric type")
+    }
+}
+
+lerp :: fn(a, c, t T: type) T {
+    if cmpt { b.is_float(T) } {
+        a + (c - a) * t
+    } else {
+        @compile_error("math.lerp expects f32 or f64")
+    }
+}
+
+to_radians :: fn(deg T: type) T {
+    if cmpt { b.is_float(T) } {
+        ((deg as f64) * (b.PI / 180.0)) as T
+    } else {
+        @compile_error("math.to_radians expects f32 or f64")
+    }
+}
+
+to_degrees :: fn(rad T: type) T {
+    if cmpt { b.is_float(T) } {
+        ((rad as f64) * (180.0 / b.PI)) as T
+    } else {
+        @compile_error("math.to_degrees expects f32 or f64")
+    }
+}
+
+gcd :: fn(a, c T: type) T {
+    if cmpt { b.is_unsigned_int(T) } {
+        x := a
+        y := c
+        while y != (0 as T) {
+            t := x % y
+            x = y
+            y = t
+        }
+        x
+    } else {
+        @compile_error("math.gcd expects an unsigned integer type")
+    }
+}
+
+lcm :: fn(a, c T: type) T {
+    if cmpt { b.is_unsigned_int(T) } {
+        if a == (0 as T) or c == (0 as T) { ret 0 as T }
+        (a / gcd(a, c)) * c
+    } else {
+        @compile_error("math.lcm expects an unsigned integer type")
+    }
+}
+
+is_pow2 :: fn(x T: type) bool {
+    if cmpt { b.is_unsigned_int(T) } {
+        x != (0 as T) and (x & (x - (1 as T))) == (0 as T)
+    } else {
+        @compile_error("math.is_pow2 expects an unsigned integer type")
+    }
+}

@@ -1,0 +1,222 @@
+math :: @import("core").math
+Arena :: @import("std").allocator.Arena
+
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+assert_eq :: @import("test").assert_eq
+assert_false :: @import("test").assert_false
+assert_true :: @import("test").assert_true
+
+approx :: fn(a, c, tol f64) bool {
+    if math.is_nan(a) or math.is_nan(c) { ret false }
+    math.abs(a - c) <= tol
+}
+
+test_classification_and_bits :: fn(t &Test) {
+    t.assert_true(math.is_nan(math.nan(f64)), "nan f64")
+    t.assert_false(math.is_nan(1.0), "1.0 not nan")
+    t.assert_true(math.is_inf(math.inf(f64)), "inf f64")
+    t.assert_true(math.is_inf(math.neg_inf(f64)), "neg_inf f64")
+    t.assert_false(math.is_finite(math.inf(f64)), "inf not finite")
+    t.assert_false(math.is_finite(math.nan(f64)), "nan not finite")
+    t.assert_true(math.is_finite(0.0), "0 finite")
+
+    t.assert_true(math.is_nan(math.nan(f32)), "nan f32")
+    t.assert_true(math.is_inf(math.inf(f32)), "inf f32")
+    t.assert_true(math.is_inf(math.neg_inf(f32)), "neg_inf f32")
+    t.assert_true(math.is_finite(1.5 as f32), "1.5 f32 finite")
+
+    neg_zero := math.copysign(0.0, -1.0)
+    t.assert_true(math.is_sign_negative(neg_zero), "neg_zero sign")
+    t.assert_true(math.is_sign_positive(0.0), "pos_zero sign")
+    t.assert_true(math.is_sign_negative(-5 as i32), "neg i32 sign")
+    t.assert_true(math.is_sign_positive(5 as u32), "pos u32 sign")
+    t.assert_eq(f64, math.copysign(3.5, -2.0), -3.5, "copysign f64 neg")
+    t.assert_eq(f64, math.copysign(-3.5, 2.0), 3.5, "copysign f64 pos")
+    t.assert_eq(f32, math.copysign(3.5 as f32, -2.0 as f32), -3.5 as f32, "copysign f32 neg")
+    t.assert_eq(f64, math.sign(-42.0), -1.0, "sign f64 neg")
+    t.assert_eq(f64, math.sign(42.0), 1.0, "sign f64 pos")
+    t.assert_eq(f32, math.sign(-4.0 as f32), -1.0 as f32, "sign f32 neg")
+    t.assert_eq(i32, math.sign(-42 as i32), -1 as i32, "sign i32 neg")
+    t.assert_eq(i32, math.sign(0 as i32), 0 as i32, "sign i32 zero")
+    t.assert_eq(u32, math.sign(9 as u32), 1 as u32, "sign u32 pos")
+    t.assert_true(math.is_nan(math.sign(math.nan(f64))), "sign nan")
+
+    bits := math.f64_to_bits(1.0)
+    t.assert_eq(u64, bits, 0x3ff0000000000000 as u64, "1.0 bits")
+    t.assert_eq(f64, math.f64_from_bits(bits), 1.0, "from_bits 1.0")
+}
+
+test_basic_and_rounding :: fn(t &Test) {
+    t.assert_eq(f64, math.abs(-5.25), 5.25, "abs f64 neg")
+    t.assert_eq(f64, math.abs(5.25), 5.25, "abs f64 pos")
+    t.assert_eq(f32, math.abs(-2.5 as f32), 2.5 as f32, "abs f32")
+    t.assert_eq(i32, math.abs(-7 as i32), 7 as i32, "abs i32")
+    t.assert_eq(i64, math.abs(-10000000000 as i64), 10000000000 as i64, "abs i64")
+    t.assert_eq(u32, math.abs(9 as u32), 9 as u32, "abs u32")
+
+    t.assert_eq(f64, math.min(2.0, 5.0), 2.0, "min f64")
+    t.assert_eq(f64, math.max(2.0, 5.0), 5.0, "max f64")
+    t.assert_eq(f32, math.min(2.0 as f32, 5.0 as f32), 2.0 as f32, "min f32")
+    t.assert_eq(f64, math.min(math.nan(f64), 3.0), 3.0, "min nan")
+    t.assert_eq(f64, math.max(3.0, math.nan(f64)), 3.0, "max nan")
+    t.assert_eq(i64, math.min(-3 as i64, 5 as i64), -3 as i64, "min i64")
+    t.assert_eq(i64, math.max(-3 as i64, 5 as i64), 5 as i64, "max i64")
+    t.assert_eq(f64, math.clamp(-1.0, 0.0, 10.0), 0.0, "clamp f64 lo")
+    t.assert_eq(f64, math.clamp(15.0, 0.0, 10.0), 10.0, "clamp f64 hi")
+    t.assert_eq(f64, math.clamp(4.0, 0.0, 10.0), 4.0, "clamp f64 mid")
+    t.assert_eq(i64, math.clamp(20 as i64, 0 as i64, 10 as i64), 10 as i64, "clamp i64")
+
+    t.assert_eq(f64, math.floor(2.9), 2.0, "floor pos")
+    t.assert_eq(f64, math.floor(-2.1), -3.0, "floor neg")
+    t.assert_eq(f64, math.floor(-0.5), -1.0, "floor -0.5")
+    t.assert_eq(f64, math.floor(0.5), 0.0, "floor 0.5")
+    t.assert_eq(f64, math.floor(3.0), 3.0, "floor exact")
+    t.assert_eq(f64, math.floor(1.0e20), 1.0e20, "floor huge")
+    t.assert_eq(f32, math.floor(-2.1 as f32), -3.0 as f32, "floor f32")
+
+    t.assert_eq(f64, math.ceil(2.1), 3.0, "ceil pos")
+    t.assert_eq(f64, math.ceil(-2.9), -2.0, "ceil neg")
+    t.assert_eq(f64, math.ceil(-0.5), 0.0, "ceil -0.5")
+    t.assert_true(math.is_sign_negative(math.ceil(-0.5)), "ceil -0.5 sign")
+    t.assert_eq(f64, math.ceil(0.1), 1.0, "ceil 0.1")
+    t.assert_eq(f32, math.ceil(2.1 as f32), 3.0 as f32, "ceil f32")
+
+    t.assert_eq(f64, math.trunc(2.9), 2.0, "trunc pos")
+    t.assert_eq(f64, math.trunc(-2.9), -2.0, "trunc neg")
+    t.assert_eq(f64, math.trunc(0.9), 0.0, "trunc 0.9")
+
+    t.assert_eq(f64, math.round(2.4), 2.0, "round 2.4")
+    t.assert_eq(f64, math.round(2.5), 3.0, "round 2.5")
+    t.assert_eq(f64, math.round(-2.5), -3.0, "round -2.5")
+    t.assert_eq(f64, math.round(0.5), 1.0, "round 0.5")
+    t.assert_eq(f64, math.round(-0.5), -1.0, "round -0.5")
+    t.assert_eq(f64, math.round(0.49), 0.0, "round 0.49")
+
+    t.assert_true(approx(math.fract(3.25), 0.25, 1.0e-15), "fract pos")
+    t.assert_true(approx(math.fract(-3.25), -0.25, 1.0e-15), "fract neg")
+    t.assert_true(approx(math.rem_euclid(-1.0, 5.0), 4.0, 1.0e-15), "rem_euclid f64 neg")
+    t.assert_eq(i32, math.rem_euclid(-1 as i32, 5 as i32), 4 as i32, "rem_euclid i32 neg")
+    t.assert_true(approx(math.lerp(10.0, 20.0, 0.25), 12.5, 1.0e-15), "lerp f64")
+    t.assert_true(approx(math.lerp(10.0 as f32, 20.0 as f32, 0.25 as f32) as f64, 12.5, 1.0e-6), "lerp f32")
+    t.assert_true(approx(math.to_degrees(math.to_radians(123.45)), 123.45, 1.0e-12), "deg/rad")
+}
+
+test_integer_helpers :: fn(t &Test) {
+    t.assert_eq(u64, math.gcd(48 as u64, 18 as u64), 6 as u64, "gcd u64")
+    t.assert_eq(u32, math.gcd(48 as u32, 18 as u32), 6 as u32, "gcd u32")
+    t.assert_eq(u64, math.gcd(0 as u64, 12 as u64), 12 as u64, "gcd zero")
+    t.assert_eq(u64, math.lcm(12 as u64, 18 as u64), 36 as u64, "lcm u64")
+    t.assert_eq(u64, math.lcm(0 as u64, 5 as u64), 0 as u64, "lcm zero")
+    t.assert_true(math.is_pow2(1 as u64), "pow2 1")
+    t.assert_true(math.is_pow2(64 as u32), "pow2 64 u32")
+    t.assert_false(math.is_pow2(0 as u64), "pow2 0")
+    t.assert_false(math.is_pow2(6 as u32), "pow2 6")
+    t.assert_eq(i32, math.powi(3 as i32, 4), 81 as i32, "powi i32")
+}
+
+test_roots_exp_log_pow :: fn(t &Test) {
+    t.assert_eq(f64, math.sqrt(0.0), 0.0, "sqrt 0")
+    t.assert_true(math.is_nan(math.sqrt(-1.0)), "sqrt -1")
+    t.assert_true(math.is_inf(math.sqrt(math.inf(f64))), "sqrt inf")
+    t.assert_true(approx(math.sqrt(2.0), math.SQRT2, 1.0e-15), "sqrt 2")
+    t.assert_true(approx(math.sqrt(144.0), 12.0, 1.0e-14), "sqrt 144")
+    t.assert_true(approx(math.sqrt(9.0 as f32) as f64, 3.0, 1.0e-6), "sqrt f32")
+
+    t.assert_true(approx(math.cbrt(27.0), 3.0, 1.0e-14), "cbrt 27")
+    t.assert_true(approx(math.cbrt(-8.0), -2.0, 1.0e-14), "cbrt -8")
+    t.assert_true(approx(math.hypot(3.0, 4.0), 5.0, 1.0e-14), "hypot 3 4")
+    t.assert_true(approx(math.hypot(3.0 as f32, 4.0 as f32) as f64, 5.0, 1.0e-6), "hypot f32")
+    t.assert_true(approx(math.hypot(1.0e200, 1.0e200), 1.0e200 * math.SQRT2, 1.0e186), "hypot huge")
+
+    t.assert_eq(f64, math.ldexp(1.5, 3), 12.0, "ldexp pos")
+    t.assert_eq(f64, math.ldexp(8.0, -2), 2.0, "ldexp neg")
+    t.assert_eq(f64, math.powi(2.0, 10), 1024.0, "powi pos")
+    t.assert_eq(f64, math.powi(2.0, -3), 0.125, "powi neg")
+    t.assert_eq(f64, math.powi(5.0, 0), 1.0, "powi zero")
+
+    t.assert_eq(f64, math.exp(0.0), 1.0, "exp 0")
+    t.assert_true(approx(math.exp(1.0), math.E, 1.0e-15), "exp 1")
+    t.assert_true(approx(math.exp(-1.0), 1.0 / math.E, 1.0e-15), "exp -1")
+    t.assert_true(math.is_inf(math.exp(1000.0)), "exp overflow")
+    t.assert_eq(f64, math.exp(-1000.0), 0.0, "exp underflow")
+    t.assert_true(approx(math.exp2(10.0), 1024.0, 1.0e-12), "exp2 10")
+    t.assert_true(approx(math.exp(1.0 as f32) as f64, math.E, 1.0e-6), "exp f32")
+
+    t.assert_eq(f64, math.ln(1.0), 0.0, "ln 1")
+    t.assert_true(math.is_inf(math.ln(0.0)) and math.ln(0.0) < 0.0, "ln 0")
+    t.assert_true(math.is_nan(math.ln(-2.0)), "ln neg")
+    t.assert_true(approx(math.ln(math.E), 1.0, 1.0e-15), "ln e")
+    t.assert_true(approx(math.ln(2.0), math.LN2, 1.0e-15), "ln 2")
+    t.assert_true(approx(math.ln(10.0), math.LN10, 1.0e-14), "ln 10")
+    t.assert_true(approx(math.log2(1024.0), 10.0, 1.0e-13), "log2 1024")
+    t.assert_true(approx(math.log10(1000.0), 3.0, 1.0e-13), "log10 1000")
+
+    t.assert_true(approx(math.pow(2.0, 0.5), math.SQRT2, 1.0e-14), "pow sqrt2")
+    t.assert_eq(f64, math.pow(-2.0, 3.0), -8.0, "pow neg odd")
+    t.assert_eq(f64, math.pow(-2.0, 4.0), 16.0, "pow neg even")
+    t.assert_true(math.is_nan(math.pow(-2.0, 0.5)), "pow neg frac")
+    t.assert_eq(f64, math.pow(0.0, 0.0), 1.0, "pow 0^0")
+    t.assert_true(approx(math.pow(9.0, 1.5), 27.0, 1.0e-13), "pow 9^1.5")
+    t.assert_true(approx(math.pow(9.0 as f32, 1.5 as f32) as f64, 27.0, 1.0e-5), "pow f32")
+}
+
+test_trig_and_hyperbolic :: fn(t &Test) {
+    t.assert_eq(f64, math.sin(0.0), 0.0, "sin 0")
+    t.assert_eq(f64, math.cos(0.0), 1.0, "cos 0")
+    t.assert_true(approx(math.sin(math.FRAC_PI_2), 1.0, 1.0e-15), "sin pi/2")
+    t.assert_true(approx(math.cos(math.FRAC_PI_2), 0.0, 1.0e-15), "cos pi/2")
+    t.assert_true(approx(math.sin(math.PI), 0.0, 1.0e-15), "sin pi")
+    t.assert_true(approx(math.cos(math.PI), -1.0, 1.0e-15), "cos pi")
+    t.assert_true(approx(math.sin(math.FRAC_PI_4), math.FRAC_1_SQRT2, 1.0e-15), "sin pi/4")
+    t.assert_true(approx(math.tan(math.FRAC_PI_4), 1.0, 1.0e-15), "tan pi/4")
+    t.assert_true(math.is_nan(math.sin(math.inf(f64))), "sin inf")
+    t.assert_true(approx(math.sin(math.FRAC_PI_2 as f32) as f64, 1.0, 1.0e-6), "sin f32")
+
+    xs: [5]f64 = .[ -12.34, -1.23, 0.37, 2.71, 100.5 ]
+    for x in xs {
+        s := math.sin(x)
+        c := math.cos(x)
+        t.assert_true(approx(s * s + c * c, 1.0, 1.0e-13), "pythagorean")
+    }
+
+    t.assert_true(approx(math.atan(0.0), 0.0, 1.0e-15), "atan 0")
+    t.assert_true(approx(math.atan(1.0), math.FRAC_PI_4, 1.0e-15), "atan 1")
+    t.assert_true(approx(math.atan(-1.0), -math.FRAC_PI_4, 1.0e-15), "atan -1")
+    t.assert_true(approx(math.atan(1000.0), math.FRAC_PI_2 - 0.000999999666667, 1.0e-14), "atan 1000")
+    t.assert_true(approx(math.atan(math.inf(f64)), math.FRAC_PI_2, 1.0e-15), "atan inf")
+
+    t.assert_true(approx(math.atan2(1.0, 1.0), math.FRAC_PI_4, 1.0e-15), "atan2 q1")
+    t.assert_true(approx(math.atan2(1.0, -1.0), 3.0 * math.FRAC_PI_4, 1.0e-15), "atan2 q2")
+    t.assert_true(approx(math.atan2(-1.0, -1.0), -3.0 * math.FRAC_PI_4, 1.0e-15), "atan2 q3")
+    t.assert_true(approx(math.atan2(-1.0, 1.0), -math.FRAC_PI_4, 1.0e-15), "atan2 q4")
+    t.assert_true(approx(math.atan2(1.0, 0.0), math.FRAC_PI_2, 1.0e-15), "atan2 +y")
+    t.assert_true(approx(math.atan2(-1.0, 0.0), -math.FRAC_PI_2, 1.0e-15), "atan2 -y")
+
+    t.assert_true(approx(math.asin(0.5), math.PI / 6.0, 1.0e-15), "asin 0.5")
+    t.assert_true(approx(math.acos(0.5), math.PI / 3.0, 1.0e-15), "acos 0.5")
+    t.assert_true(math.is_nan(math.asin(1.1)), "asin >1")
+    t.assert_true(math.is_nan(math.acos(-1.1)), "acos <-1")
+
+    t.assert_eq(f64, math.sinh(0.0), 0.0, "sinh 0")
+    t.assert_eq(f64, math.cosh(0.0), 1.0, "cosh 0")
+    t.assert_eq(f64, math.tanh(0.0), 0.0, "tanh 0")
+    sh := math.sinh(1.5)
+    ch := math.cosh(1.5)
+    t.assert_true(approx(ch * ch - sh * sh, 1.0, 1.0e-14), "cosh^2 - sinh^2")
+    t.assert_true(approx(math.tanh(1.5), sh / ch, 1.0e-14), "tanh")
+    t.assert_true(approx(math.tanh(1.0e-8), 1.0e-8, 1.0e-15), "tanh tiny")
+    t.assert_eq(f64, math.tanh(50.0), 1.0, "tanh sat")
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Core Math Test Suite")
+    suite.add("classification_and_bits", test_classification_and_bits)
+    suite.add("basic_and_rounding", test_basic_and_rounding)
+    suite.add("integer_helpers", test_integer_helpers)
+    suite.add("roots_exp_log_pow", test_roots_exp_log_pow)
+    suite.add("trig_and_hyperbolic", test_trig_and_hyperbolic)
+    suite.run_and_exit()
+    arena.destroy()
+}

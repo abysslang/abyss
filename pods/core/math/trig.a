@@ -1,0 +1,264 @@
+b :: @import("./bits")
+basic :: @import("./basic")
+exp_mod :: @import("./exp")
+
+PI_2_HI :: 1.57079632673412561417
+PI_2_LO :: 6.07710050650619224932e-11
+FRAC_PI_6 :: 0.52359877559829887308
+SQRT3 :: 1.73205080756887729353
+TAN_PI_12 :: 0.26794919243112270647
+
+sin_kernel :: fn(r f64) f64 {
+    z := r * r
+    p := 1.0 / 355687428096000.0
+    p = -1.0 / 1307674368000.0 + z * p
+    p = 1.0 / 6227020800.0 + z * p
+    p = -1.0 / 39916800.0 + z * p
+    p = 1.0 / 362880.0 + z * p
+    p = -1.0 / 5040.0 + z * p
+    p = 1.0 / 120.0 + z * p
+    p = -1.0 / 6.0 + z * p
+    p = 1.0 + z * p
+    r * p
+}
+
+cos_kernel :: fn(r f64) f64 {
+    z := r * r
+    p := 1.0 / 20922789888000.0
+    p = -1.0 / 87178291200.0 + z * p
+    p = 1.0 / 479001600.0 + z * p
+    p = -1.0 / 3628800.0 + z * p
+    p = 1.0 / 40320.0 + z * p
+    p = -1.0 / 720.0 + z * p
+    p = 1.0 / 24.0 + z * p
+    p = -0.5 + z * p
+    p = 1.0 + z * p
+    p
+}
+
+reduce_quadrant :: fn(x f64, rem &f64) i32 {
+    v := x
+    if basic.abs_f64(v) > 1.0e6 {
+        v = v - basic.trunc_f64(v * (0.5 * b.FRAC_1_PI)) * b.TAU
+    }
+    kf := basic.round_f64(v * b.FRAC_2_PI)
+    *rem = (v - kf * PI_2_HI) - kf * PI_2_LO
+    (kf as i64 & 3) as i32
+}
+
+sin_f64 :: fn(x f64) f64 {
+    if not b.is_finite_f64(x) { ret b.nan_f64() }
+    if x == 0.0 { ret x }
+    r := 0.0
+    q := reduce_quadrant(x, &r)
+    if q == 0 { ret sin_kernel(r) }
+    if q == 1 { ret cos_kernel(r) }
+    if q == 2 { ret -sin_kernel(r) }
+    -cos_kernel(r)
+}
+
+cos_f64 :: fn(x f64) f64 {
+    if not b.is_finite_f64(x) { ret b.nan_f64() }
+    r := 0.0
+    q := reduce_quadrant(x, &r)
+    if q == 0 { ret cos_kernel(r) }
+    if q == 1 { ret -sin_kernel(r) }
+    if q == 2 { ret -cos_kernel(r) }
+    sin_kernel(r)
+}
+
+tan_f64 :: fn(x f64) f64 {
+    if not b.is_finite_f64(x) { ret b.nan_f64() }
+    r := 0.0
+    q := reduce_quadrant(x, &r)
+    if q == 0 or q == 2 {
+        ret sin_kernel(r) / cos_kernel(r)
+    }
+    -cos_kernel(r) / sin_kernel(r)
+}
+
+atan_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) { ret x }
+    neg := b.is_sign_negative_f64(x)
+    ax := basic.abs_f64(x)
+    if b.is_inf_f64(ax) {
+        ret if neg { -b.FRAC_PI_2 } else { b.FRAC_PI_2 }
+    }
+    inv := false
+    if ax > 1.0 {
+        ax = 1.0 / ax
+        inv = true
+    }
+    shifted := false
+    if ax > TAN_PI_12 {
+        ax = (SQRT3 * ax - 1.0) / (SQRT3 + ax)
+        shifted = true
+    }
+    z := ax * ax
+    p := 1.0 / 23.0
+    p = -1.0 / 21.0 + z * p
+    p = 1.0 / 19.0 + z * p
+    p = -1.0 / 17.0 + z * p
+    p = 1.0 / 15.0 + z * p
+    p = -1.0 / 13.0 + z * p
+    p = 1.0 / 11.0 + z * p
+    p = -1.0 / 9.0 + z * p
+    p = 1.0 / 7.0 + z * p
+    p = -1.0 / 5.0 + z * p
+    p = 1.0 / 3.0 + z * p
+    p = 1.0 - z * p
+    res := ax * p
+    if shifted { res = res + FRAC_PI_6 }
+    if inv { res = b.FRAC_PI_2 - res }
+    if neg { -res } else { res }
+}
+
+atan2_f64 :: fn(y, x f64) f64 {
+    if b.is_nan_f64(y) or b.is_nan_f64(x) { ret b.nan_f64() }
+    if b.is_inf_f64(y) {
+        if b.is_inf_f64(x) {
+            mag := if x > 0.0 { b.FRAC_PI_4 } else { 3.0 * b.FRAC_PI_4 }
+            ret b.copysign_f64(mag, y)
+        }
+        ret b.copysign_f64(b.FRAC_PI_2, y)
+    }
+    if b.is_inf_f64(x) {
+        ret if x > 0.0 { b.copysign_f64(0.0, y) } else { b.copysign_f64(b.PI, y) }
+    }
+    if x > 0.0 { ret atan_f64(y / x) }
+    if x < 0.0 {
+        if y >= 0.0 and not b.is_sign_negative_f64(y) {
+            ret atan_f64(y / x) + b.PI
+        }
+        ret atan_f64(y / x) - b.PI
+    }
+    if y > 0.0 { ret b.FRAC_PI_2 }
+    if y < 0.0 { ret -b.FRAC_PI_2 }
+    if b.is_sign_negative_f64(x) { ret b.copysign_f64(b.PI, y) }
+    y
+}
+
+asin_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) or basic.abs_f64(x) > 1.0 { ret b.nan_f64() }
+    atan2_f64(x, exp_mod.sqrt_f64(1.0 - x * x))
+}
+
+acos_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) or basic.abs_f64(x) > 1.0 { ret b.nan_f64() }
+    atan2_f64(exp_mod.sqrt_f64(1.0 - x * x), x)
+}
+
+sinh_f64 :: fn(x f64) f64 {
+    if not b.is_finite_f64(x) or x == 0.0 { ret x }
+    ax := basic.abs_f64(x)
+    if ax < 0.5 {
+        z := x * x
+        p := 1.0 / 6227020800.0
+        p = 1.0 / 39916800.0 + z * p
+        p = 1.0 / 362880.0 + z * p
+        p = 1.0 / 5040.0 + z * p
+        p = 1.0 / 120.0 + z * p
+        p = 1.0 / 6.0 + z * p
+        p = 1.0 + z * p
+        ret x * p
+    }
+    e := exp_mod.exp_f64(ax)
+    res := 0.5 * (e - 1.0 / e)
+    if x < 0.0 { -res } else { res }
+}
+
+cosh_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) { ret x }
+    if b.is_inf_f64(x) { ret b.inf_f64() }
+    e := exp_mod.exp_f64(basic.abs_f64(x))
+    0.5 * (e + 1.0 / e)
+}
+
+tanh_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) or x == 0.0 { ret x }
+    if x > 20.0 { ret 1.0 }
+    if x < -20.0 { ret -1.0 }
+    if basic.abs_f64(x) < 0.5 { ret sinh_f64(x) / cosh_f64(x) }
+    e2 := exp_mod.exp_f64(2.0 * x)
+    (e2 - 1.0) / (e2 + 1.0)
+}
+
+sin :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        sin_f64(x as f64) as T
+    } else {
+        @compile_error("math.sin expects f32 or f64")
+    }
+}
+
+cos :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        cos_f64(x as f64) as T
+    } else {
+        @compile_error("math.cos expects f32 or f64")
+    }
+}
+
+tan :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        tan_f64(x as f64) as T
+    } else {
+        @compile_error("math.tan expects f32 or f64")
+    }
+}
+
+atan :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        atan_f64(x as f64) as T
+    } else {
+        @compile_error("math.atan expects f32 or f64")
+    }
+}
+
+atan2 :: fn(y, x T: type) T {
+    if cmpt { b.is_float(T) } {
+        atan2_f64(y as f64, x as f64) as T
+    } else {
+        @compile_error("math.atan2 expects f32 or f64")
+    }
+}
+
+asin :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        asin_f64(x as f64) as T
+    } else {
+        @compile_error("math.asin expects f32 or f64")
+    }
+}
+
+acos :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        acos_f64(x as f64) as T
+    } else {
+        @compile_error("math.acos expects f32 or f64")
+    }
+}
+
+sinh :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        sinh_f64(x as f64) as T
+    } else {
+        @compile_error("math.sinh expects f32 or f64")
+    }
+}
+
+cosh :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        cosh_f64(x as f64) as T
+    } else {
+        @compile_error("math.cosh expects f32 or f64")
+    }
+}
+
+tanh :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        tanh_f64(x as f64) as T
+    } else {
+        @compile_error("math.tanh expects f32 or f64")
+    }
+}

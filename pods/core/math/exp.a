@@ -1,0 +1,326 @@
+b :: @import("./bits")
+basic :: @import("./basic")
+
+LN2_HI :: 6.93147180369123816490e-01
+LN2_LO :: 1.90821492927058770002e-10
+TWO_54 :: 1.8014398509481984e+16
+TWO_M54 :: 5.5511151231257827e-17
+
+ldexp_f64 :: fn(x f64, exp i32) f64 {
+    if x == 0.0 or not b.is_finite_f64(x) or exp == 0 {
+        ret x
+    }
+    bits := b.f64_to_bits(x)
+    sign_bit := bits & b.F64_SIGN_MASK
+    raw_exp := ((bits >> 52) & 0x7ff) as i32
+    cur := x
+    k := exp
+    if raw_exp == 0 {
+        cur = cur * TWO_54
+        bits = b.f64_to_bits(cur)
+        raw_exp = ((bits >> 52) & 0x7ff) as i32
+        k = k - 54
+    }
+    new_exp := raw_exp + k
+    if new_exp >= 2047 {
+        ret b.f64_from_bits(sign_bit | b.F64_EXP_MASK)
+    }
+    if new_exp > 0 {
+        ret b.f64_from_bits((bits & ~b.F64_EXP_MASK) | ((new_exp as u64) << 52))
+    }
+    if new_exp <= -54 {
+        ret b.f64_from_bits(sign_bit)
+    }
+    scaled_exp := new_exp + 54
+    normal := b.f64_from_bits((bits & ~b.F64_EXP_MASK) | ((scaled_exp as u64) << 52))
+    normal * TWO_M54
+}
+
+sqrt_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) or x == 0.0 { ret x }
+    if x < 0.0 { ret b.nan_f64() }
+    if b.is_inf_f64(x) { ret x }
+    v := x
+    scale := 1.0
+    bits := b.f64_to_bits(v)
+    if (bits & b.F64_EXP_MASK) == 0 {
+        v = v * TWO_54
+        scale = 7.450580596923828125e-09
+        bits = b.f64_to_bits(v)
+    }
+    y := b.f64_from_bits((bits >> 1) + (0x1ff8000000000000 as u64))
+    y = 0.5 * (y + v / y)
+    y = 0.5 * (y + v / y)
+    y = 0.5 * (y + v / y)
+    y = 0.5 * (y + v / y)
+    y * scale
+}
+
+cbrt_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) or b.is_inf_f64(x) or x == 0.0 { ret x }
+    neg := x < 0.0
+    v := basic.abs_f64(x)
+    scale := 1.0
+    bits := b.f64_to_bits(v)
+    if (bits & b.F64_EXP_MASK) == 0 {
+        v = v * TWO_54
+        scale = 3.814697265625e-06
+        bits = b.f64_to_bits(v)
+    }
+    y := b.f64_from_bits(bits / 3 + (0x2a9f7893e3280000 as u64))
+    i := 0
+    while i < 6 {
+        y2 := y * y
+        y = (2.0 * y + v / y2) / 3.0
+        i = i + 1
+    }
+    res := y * scale
+    if neg { -res } else { res }
+}
+
+hypot_f64 :: fn(x, y f64) f64 {
+    if b.is_inf_f64(x) or b.is_inf_f64(y) { ret b.inf_f64() }
+    if b.is_nan_f64(x) or b.is_nan_f64(y) { ret b.nan_f64() }
+    ax := basic.abs_f64(x)
+    ay := basic.abs_f64(y)
+    if ax < ay {
+        t := ax
+        ax = ay
+        ay = t
+    }
+    if ax == 0.0 { ret 0.0 }
+    r := ay / ax
+    ax * sqrt_f64(1.0 + r * r)
+}
+
+powi_f64 :: fn(base f64, exp i32) f64 {
+    if exp == 0 { ret 1.0 }
+    neg := exp < 0
+    n := if neg { -(exp as i64) } else { exp as i64 }
+    acc := 1.0
+    cur := base
+    while n > 0 {
+        if (n & 1) != 0 {
+            acc = acc * cur
+        }
+        n = n >> 1
+        if n > 0 {
+            cur = cur * cur
+        }
+    }
+    if neg { 1.0 / acc } else { acc }
+}
+
+exp_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) { ret x }
+    if x > 709.78271289338397 { ret b.inf_f64() }
+    if x < -745.13321910194122 { ret 0.0 }
+    if x == 0.0 { ret 1.0 }
+    k := basic.round_f64(x * b.LOG2_E)
+    r := (x - k * LN2_HI) - k * LN2_LO
+    p := 1.0
+    p = 1.0 + r * p / 13.0
+    p = 1.0 + r * p / 12.0
+    p = 1.0 + r * p / 11.0
+    p = 1.0 + r * p / 10.0
+    p = 1.0 + r * p / 9.0
+    p = 1.0 + r * p / 8.0
+    p = 1.0 + r * p / 7.0
+    p = 1.0 + r * p / 6.0
+    p = 1.0 + r * p / 5.0
+    p = 1.0 + r * p / 4.0
+    p = 1.0 + r * p / 3.0
+    p = 1.0 + r * p / 2.0
+    p = 1.0 + r * p
+    ldexp_f64(p, k as i32)
+}
+
+exp2_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) { ret x }
+    if x > 1024.0 { ret b.inf_f64() }
+    if x < -1075.0 { ret 0.0 }
+    exp_f64(x * b.LN2)
+}
+
+ln_f64 :: fn(x f64) f64 {
+    if b.is_nan_f64(x) { ret x }
+    if x < 0.0 { ret b.nan_f64() }
+    if x == 0.0 { ret b.neg_inf_f64() }
+    if b.is_inf_f64(x) { ret b.inf_f64() }
+    if x == 1.0 { ret 0.0 }
+    v := x
+    k: i32 = 0
+    bits := b.f64_to_bits(v)
+    if (bits & b.F64_EXP_MASK) == 0 {
+        v = v * TWO_54
+        bits = b.f64_to_bits(v)
+        k = k - 54
+    }
+    raw_exp := ((bits >> 52) & 0x7ff) as i32
+    k = k + (raw_exp - 1023)
+    m := b.f64_from_bits((bits & ~b.F64_EXP_MASK) | ((1023 as u64) << 52))
+    if m > b.SQRT2 {
+        m = m * 0.5
+        k = k + 1
+    }
+    s := (m - 1.0) / (m + 1.0)
+    z := s * s
+    poly := 1.0 / 23.0
+    poly = 1.0 / 21.0 + z * poly
+    poly = 1.0 / 19.0 + z * poly
+    poly = 1.0 / 17.0 + z * poly
+    poly = 1.0 / 15.0 + z * poly
+    poly = 1.0 / 13.0 + z * poly
+    poly = 1.0 / 11.0 + z * poly
+    poly = 1.0 / 9.0 + z * poly
+    poly = 1.0 / 7.0 + z * poly
+    poly = 1.0 / 5.0 + z * poly
+    poly = 1.0 / 3.0 + z * poly
+    poly = 1.0 + z * poly
+    kf := k as f64
+    (kf * LN2_HI + 2.0 * s * poly) + kf * LN2_LO
+}
+
+pow_f64 :: fn(x, y f64) f64 {
+    if y == 0.0 { ret 1.0 }
+    if x == 1.0 and not b.is_nan_f64(y) { ret 1.0 }
+    if b.is_nan_f64(x) or b.is_nan_f64(y) { ret b.nan_f64() }
+    y_is_int := basic.trunc_f64(y) == y
+    y_is_odd := false
+    if y_is_int and basic.abs_f64(y) < 9007199254740992.0 {
+        yi := y as i64
+        y_is_odd = (yi & 1) != 0
+    }
+    if x == 0.0 {
+        if y < 0.0 {
+            ret if y_is_odd { b.copysign_f64(b.inf_f64(), x) } else { b.inf_f64() }
+        }
+        ret if y_is_odd { x } else { 0.0 }
+    }
+    if b.is_inf_f64(y) {
+        ax := basic.abs_f64(x)
+        if ax == 1.0 { ret 1.0 }
+        if (ax > 1.0) == (y > 0.0) { ret b.inf_f64() }
+        ret 0.0
+    }
+    if b.is_inf_f64(x) {
+        if x > 0.0 { ret if y > 0.0 { b.inf_f64() } else { 0.0 } }
+        if y > 0.0 { ret if y_is_odd { b.neg_inf_f64() } else { b.inf_f64() } }
+        ret if y_is_odd { b.f64_from_bits(b.F64_SIGN_MASK) } else { 0.0 }
+    }
+    if x < 0.0 {
+        if not y_is_int { ret b.nan_f64() }
+        if basic.abs_f64(y) <= 1024.0 {
+            ret powi_f64(x, y as i32)
+        }
+        mag := exp_f64(y * ln_f64(-x))
+        ret if y_is_odd { -mag } else { mag }
+    }
+    if y_is_int and basic.abs_f64(y) <= 1024.0 {
+        ret powi_f64(x, y as i32)
+    }
+    exp_f64(y * ln_f64(x))
+}
+
+ldexp :: fn(x T: type, exp i32) T {
+    if cmpt { b.is_float(T) } {
+        ldexp_f64(x as f64, exp) as T
+    } else {
+        @compile_error("math.ldexp expects f32 or f64")
+    }
+}
+
+sqrt :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        sqrt_f64(x as f64) as T
+    } else {
+        @compile_error("math.sqrt expects f32 or f64")
+    }
+}
+
+cbrt :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        cbrt_f64(x as f64) as T
+    } else {
+        @compile_error("math.cbrt expects f32 or f64")
+    }
+}
+
+hypot :: fn(x, y T: type) T {
+    if cmpt { b.is_float(T) } {
+        hypot_f64(x as f64, y as f64) as T
+    } else {
+        @compile_error("math.hypot expects f32 or f64")
+    }
+}
+
+powi :: fn(base T: type, exp i32) T {
+    if cmpt { b.is_float(T) } {
+        powi_f64(base as f64, exp) as T
+    } else if cmpt { b.is_int(T) } {
+        if exp < 0 { ret 0 as T }
+        acc: T = 1 as T
+        cur := base
+        n := exp
+        while n > 0 {
+            if (n & 1) != 0 {
+                acc = acc * cur
+            }
+            n = n >> 1
+            if n > 0 {
+                cur = cur * cur
+            }
+        }
+        acc
+    } else {
+        @compile_error("math.powi expects a numeric type")
+    }
+}
+
+exp :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        exp_f64(x as f64) as T
+    } else {
+        @compile_error("math.exp expects f32 or f64")
+    }
+}
+
+exp2 :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        exp2_f64(x as f64) as T
+    } else {
+        @compile_error("math.exp2 expects f32 or f64")
+    }
+}
+
+ln :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        ln_f64(x as f64) as T
+    } else {
+        @compile_error("math.ln expects f32 or f64")
+    }
+}
+
+log2 :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        (ln_f64(x as f64) * b.LOG2_E) as T
+    } else {
+        @compile_error("math.log2 expects f32 or f64")
+    }
+}
+
+log10 :: fn(x T: type) T {
+    if cmpt { b.is_float(T) } {
+        (ln_f64(x as f64) * b.LOG10_E) as T
+    } else {
+        @compile_error("math.log10 expects f32 or f64")
+    }
+}
+
+pow :: fn(x, y T: type) T {
+    if cmpt { b.is_float(T) } {
+        pow_f64(x as f64, y as f64) as T
+    } else {
+        @compile_error("math.pow expects f32 or f64")
+    }
+}
