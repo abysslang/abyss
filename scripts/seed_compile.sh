@@ -86,7 +86,7 @@ fi
 legacy_tuples=true
 legacy_functions=true
 legacy_captures=true
-printf '%s\n' 'main :: fn() i32 { @import("core/target").target.ptr_bits as i32 }' > "${WORK_DIR}/probe.a"
+printf '%s\n' 'main :: fn() i32 { @import("core").target.target.ptr_bits as i32 }' > "${WORK_DIR}/probe.a"
 if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
     legacy_imports=false
     printf '%s\n' 'main :: fn() i32 { .(1, 2).0 }' > "${WORK_DIR}/probe.a"

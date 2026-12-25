@@ -459,6 +459,18 @@ if [[ -z "${FILTER}" || compiler_cli == *"${FILTER}"* ]]; then
     fi
 fi
 
+if [[ -z "${FILTER}" || module_visibility == *"${FILTER}"* ]]; then
+    TOTAL=$((TOTAL + 1))
+    if bash "${ROOT_DIR}/scripts/test_visibility.sh" "${COMPILER}" "${WORK_DIR}/visibility"; then
+        printf "  ${GREEN}✔ PASS${RESET}  %-36s ${DIM}[Visibility]${RESET}\n" "module_visibility"
+        PASSED=$((PASSED + 1))
+    else
+        printf "  ${RED}✘ FAIL${RESET}  %-36s ${RED}[Visibility]${RESET}\n" "module_visibility"
+        printf '  Visibility artifacts: %s\n' "${WORK_DIR}/visibility"
+        FAILED=$((FAILED + 1))
+    fi
+fi
+
 if [[ "${ABYSS_TEST_WINE:-false}" != true && ( "${FILTER}" == abyssls || ( -z "${FILTER}" && "${FULL_TEST}" == true ) ) ]]; then
     TOTAL=$((TOTAL + 1))
     if bash "${ROOT_DIR}/scripts/test_abyssls.sh" "${COMPILER}"; then
