@@ -1,12 +1,43 @@
-Arena :: @import("std/allocator").Arena
-fmt :: @import("std/fmt").fmt
-String :: @import("std/string").String
+fmt_into :: @import("std/fmt").fmt_into
 write_console :: @import("std/sys").write_console
 Reader :: @import("./io/reader").Reader
 stdin :: @import("./io/reader").stdin
 InputError :: @import("./io/parse").InputError
 parse :: @import("./io/parse").parse
 parse_integer :: @import("./io/parse").parse_integer
+
+ConsoleWriter :: struct {
+    buf [1024]u8
+    len u64
+
+    flush :: fn(self &Self) {
+        if self.len == 0 { ret }
+        write_console(Str.new(&self.buf[0], self.len))
+        self.len = 0
+    }
+
+    push_char :: fn(self &Self, value u8) {
+        if self.len == 1024 { self.flush() }
+        self.buf[self.len] = value
+        self.len = self.len + 1
+    }
+
+    push_str :: fn(self &Self, value Str) {
+        if value.len == 0 { ret }
+        if value.len <= 1024 - self.len {
+            @memcpy(&self.buf[self.len], value.ptr, value.len)
+            self.len = self.len + value.len
+            ret
+        }
+        if self.len > 0 { self.flush() }
+        if value.len >= 1024 {
+            write_console(value)
+            ret
+        }
+        @memcpy(&self.buf[0], value.ptr, value.len)
+        self.len = value.len
+    }
+}
 
 write_str :: fn(value Str) {
     write_console(value)
@@ -18,10 +49,18 @@ write_byte :: fn(value u8) {
 }
 
 write_value :: fn(value T: type) {
-    arena := Arena.new(1024)
-    text := fmt(&arena, "{}", .(value))
-    write_str(text.as_str())
-    arena.destroy()
+    writer: ConsoleWriter
+    writer.len = 0
+    fmt_into(&writer, "{}", .(value))
+    writer.flush()
+}
+
+print_value :: fn(value T: type) {
+    writer: ConsoleWriter
+    writer.len = 0
+    fmt_into(&writer, "{}", .(value))
+    writer.push_char('\n')
+    writer.flush()
 }
 
 write :: fn(value T: type) {
@@ -29,23 +68,37 @@ write :: fn(value T: type) {
 }
 
 print :: fn(value T: type) {
-    #`{
-        write_value(value)
-        write_byte('\n')
-    }`
+    #`print_value(value)`
 }
 
 print_codepoint :: fn(cp u32) {
-    arena := Arena.new(64)
-    s := String(Arena).new(&arena)
-    s.push_codepoint(cp)
-    write_str(s.as_str())
-    arena.destroy()
+    buf: [4]u8
+    len: u64 = 0
+    if cp < 128 {
+        buf[0] = cp as u8
+        len = 1
+    } else if cp < 2048 {
+        buf[0] = (192 | (cp >> 6)) as u8
+        buf[1] = (128 | (cp & 63)) as u8
+        len = 2
+    } else if cp < 65536 {
+        buf[0] = (224 | (cp >> 12)) as u8
+        buf[1] = (128 | ((cp >> 6) & 63)) as u8
+        buf[2] = (128 | (cp & 63)) as u8
+        len = 3
+    } else {
+        buf[0] = (240 | (cp >> 18)) as u8
+        buf[1] = (128 | ((cp >> 12) & 63)) as u8
+        buf[2] = (128 | ((cp >> 6) & 63)) as u8
+        buf[3] = (128 | (cp & 63)) as u8
+        len = 4
+    }
+    write_console(Str.new(&buf[0], len))
 }
 
 printf :: fn(cmpt pattern Str, args T: type) {
-    arena := Arena.new(1024)
-    text := fmt(&arena, pattern, args)
-    write_str(text.as_str())
-    arena.destroy()
+    writer: ConsoleWriter
+    writer.len = 0
+    fmt_into(&writer, pattern, args)
+    writer.flush()
 }
