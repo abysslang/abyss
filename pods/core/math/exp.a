@@ -1,11 +1,18 @@
+--! Roots, powers, exponentials, and logarithms implemented in pure Abyss.
+
 b :: @import("./bits")
 basic :: @import("./basic")
 
+--- High part of ln 2 for Cody-Waite range reduction.
 LN2_HI :: 6.93147180369123816490e-01
+--- Low part of ln 2 for Cody-Waite range reduction.
 LN2_LO :: 1.90821492927058770002e-10
+--- Scaling factor 2^54 used to normalize subnormal `f64` values.
 TWO_54 :: 1.8014398509481984e+16
+--- Scaling factor 2^-54 used to rescale normalized `f64` values.
 TWO_M54 :: 5.5511151231257827e-17
 
+--- Multiplies `x` by `2^exp` by adjusting its IEEE-754 exponent.
 ldexp_f64 :: fn(x f64, exp i32) f64 {
     if x == 0.0 or not b.is_finite_f64(x) or exp == 0 {
         ret x
@@ -36,6 +43,7 @@ ldexp_f64 :: fn(x f64, exp i32) f64 {
     normal * TWO_M54
 }
 
+--- Returns the square root of `x`, or NaN for negative inputs.
 sqrt_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) or x == 0.0 { ret x }
     if x < 0.0 { ret b.nan_f64() }
@@ -56,6 +64,7 @@ sqrt_f64 :: fn(x f64) f64 {
     y * scale
 }
 
+--- Returns the cube root of `x`.
 cbrt_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) or b.is_inf_f64(x) or x == 0.0 { ret x }
     neg := x < 0.0
@@ -78,6 +87,7 @@ cbrt_f64 :: fn(x f64) f64 {
     if neg { -res } else { res }
 }
 
+--- Returns `sqrt(x^2 + y^2)` without undue intermediate overflow or underflow.
 hypot_f64 :: fn(x, y f64) f64 {
     if b.is_inf_f64(x) or b.is_inf_f64(y) { ret b.inf_f64() }
     if b.is_nan_f64(x) or b.is_nan_f64(y) { ret b.nan_f64() }
@@ -93,6 +103,7 @@ hypot_f64 :: fn(x, y f64) f64 {
     ax * sqrt_f64(1.0 + r * r)
 }
 
+--- Raises `base` to the signed integer power `exp` using exponentiation by squaring.
 powi_f64 :: fn(base f64, exp i32) f64 {
     if exp == 0 { ret 1.0 }
     neg := exp < 0
@@ -111,6 +122,7 @@ powi_f64 :: fn(base f64, exp i32) f64 {
     if neg { 1.0 / acc } else { acc }
 }
 
+--- Returns the natural exponential `e^x`.
 exp_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) { ret x }
     if x > 709.78271289338397 { ret b.inf_f64() }
@@ -135,6 +147,7 @@ exp_f64 :: fn(x f64) f64 {
     ldexp_f64(p, k as i32)
 }
 
+--- Returns the base-2 exponential `2^x`.
 exp2_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) { ret x }
     if x > 1024.0 { ret b.inf_f64() }
@@ -142,6 +155,7 @@ exp2_f64 :: fn(x f64) f64 {
     exp_f64(x * b.LN2)
 }
 
+--- Returns the natural logarithm `ln(x)`, `-inf` for `0.0`, and NaN for negative inputs.
 ln_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) { ret x }
     if x < 0.0 { ret b.nan_f64() }
@@ -181,6 +195,7 @@ ln_f64 :: fn(x f64) f64 {
     (kf * LN2_HI + 2.0 * s * poly) + kf * LN2_LO
 }
 
+--- Returns `x` raised to the power `y`, handling IEEE-754 special cases.
 pow_f64 :: fn(x, y f64) f64 {
     if y == 0.0 { ret 1.0 }
     if x == 1.0 and not b.is_nan_f64(y) { ret 1.0 }
@@ -222,6 +237,7 @@ pow_f64 :: fn(x, y f64) f64 {
     exp_f64(y * ln_f64(x))
 }
 
+--- Multiplies floating-point value `x` (`f32` or `f64`) by `2^exp`.
 ldexp :: fn(x T: type, exp i32) T {
     if cmpt { b.is_float(T) } {
         ldexp_f64(x as f64, exp) as T
@@ -230,6 +246,7 @@ ldexp :: fn(x T: type, exp i32) T {
     }
 }
 
+--- Returns the square root of `x` (`f32` or `f64`), or NaN if `x < 0`.
 sqrt :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         sqrt_f64(x as f64) as T
@@ -238,6 +255,7 @@ sqrt :: fn(x T: type) T {
     }
 }
 
+--- Returns the cube root of `x` (`f32` or `f64`).
 cbrt :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         cbrt_f64(x as f64) as T
@@ -246,6 +264,7 @@ cbrt :: fn(x T: type) T {
     }
 }
 
+--- Returns `sqrt(x^2 + y^2)` for `f32` or `f64` without undue overflow or underflow.
 hypot :: fn(x, y T: type) T {
     if cmpt { b.is_float(T) } {
         hypot_f64(x as f64, y as f64) as T
@@ -254,6 +273,9 @@ hypot :: fn(x, y T: type) T {
     }
 }
 
+--- Raises `base` to the signed integer power `exp`.
+---
+--- Returns `0` for integer types when `exp < 0`.
 powi :: fn(base T: type, exp i32) T {
     if cmpt { b.is_float(T) } {
         powi_f64(base as f64, exp) as T
@@ -277,6 +299,7 @@ powi :: fn(base T: type, exp i32) T {
     }
 }
 
+--- Returns `e^x` for `f32` or `f64`.
 exp :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         exp_f64(x as f64) as T
@@ -285,6 +308,7 @@ exp :: fn(x T: type) T {
     }
 }
 
+--- Returns `2^x` for `f32` or `f64`.
 exp2 :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         exp2_f64(x as f64) as T
@@ -293,6 +317,7 @@ exp2 :: fn(x T: type) T {
     }
 }
 
+--- Returns the natural logarithm `ln(x)` for `f32` or `f64`.
 ln :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         ln_f64(x as f64) as T
@@ -301,6 +326,7 @@ ln :: fn(x T: type) T {
     }
 }
 
+--- Returns the base-2 logarithm `log2(x)` for `f32` or `f64`.
 log2 :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         (ln_f64(x as f64) * b.LOG2_E) as T
@@ -309,6 +335,7 @@ log2 :: fn(x T: type) T {
     }
 }
 
+--- Returns the base-10 logarithm `log10(x)` for `f32` or `f64`.
 log10 :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         (ln_f64(x as f64) * b.LOG10_E) as T
@@ -317,6 +344,7 @@ log10 :: fn(x T: type) T {
     }
 }
 
+--- Returns `x` raised to the power `y` for `f32` or `f64`.
 pow :: fn(x, y T: type) T {
     if cmpt { b.is_float(T) } {
         pow_f64(x as f64, y as f64) as T

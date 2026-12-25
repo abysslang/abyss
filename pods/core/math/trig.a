@@ -1,13 +1,21 @@
+--! Trigonometric, inverse trigonometric, and hyperbolic functions in pure Abyss.
+
 b :: @import("./bits")
 basic :: @import("./basic")
 exp_mod :: @import("./exp")
 
+--- High part of π / 2 for quadrant range reduction.
 PI_2_HI :: 1.57079632673412561417
+--- Low part of π / 2 for quadrant range reduction.
 PI_2_LO :: 6.07710050650619224932e-11
+--- π / 6.
 FRAC_PI_6 :: 0.52359877559829887308
+--- √3.
 SQRT3 :: 1.73205080756887729353
+--- `tan(π / 12)` threshold used for `atan` range reduction.
 TAN_PI_12 :: 0.26794919243112270647
 
+--- Evaluates the Taylor polynomial for `sin(r)` on reduced angle `r`.
 sin_kernel :: fn(r f64) f64 {
     z := r * r
     p := 1.0 / 355687428096000.0
@@ -22,6 +30,7 @@ sin_kernel :: fn(r f64) f64 {
     r * p
 }
 
+--- Evaluates the Taylor polynomial for `cos(r)` on reduced angle `r`.
 cos_kernel :: fn(r f64) f64 {
     z := r * r
     p := 1.0 / 20922789888000.0
@@ -36,6 +45,7 @@ cos_kernel :: fn(r f64) f64 {
     p
 }
 
+--- Reduces `x` modulo π / 2, storing the remainder in `*rem` and returning the quadrant `0..3`.
 reduce_quadrant :: fn(x f64, rem &f64) i32 {
     v := x
     if basic.abs_f64(v) > 1.0e6 {
@@ -46,6 +56,7 @@ reduce_quadrant :: fn(x f64, rem &f64) i32 {
     (kf as i64 & 3) as i32
 }
 
+--- Computes the sine of `x` (radians).
 sin_f64 :: fn(x f64) f64 {
     if not b.is_finite_f64(x) { ret b.nan_f64() }
     if x == 0.0 { ret x }
@@ -57,6 +68,7 @@ sin_f64 :: fn(x f64) f64 {
     -cos_kernel(r)
 }
 
+--- Computes the cosine of `x` (radians).
 cos_f64 :: fn(x f64) f64 {
     if not b.is_finite_f64(x) { ret b.nan_f64() }
     r := 0.0
@@ -67,6 +79,7 @@ cos_f64 :: fn(x f64) f64 {
     sin_kernel(r)
 }
 
+--- Computes the tangent of `x` (radians).
 tan_f64 :: fn(x f64) f64 {
     if not b.is_finite_f64(x) { ret b.nan_f64() }
     r := 0.0
@@ -77,6 +90,7 @@ tan_f64 :: fn(x f64) f64 {
     -cos_kernel(r) / sin_kernel(r)
 }
 
+--- Computes the principal arctangent of `x` in `[-π/2, π/2]`.
 atan_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) { ret x }
     neg := b.is_sign_negative_f64(x)
@@ -113,6 +127,7 @@ atan_f64 :: fn(x f64) f64 {
     if neg { -res } else { res }
 }
 
+--- Computes the four-quadrant arctangent of `y / x` in `[-π, π]`.
 atan2_f64 :: fn(y, x f64) f64 {
     if b.is_nan_f64(y) or b.is_nan_f64(x) { ret b.nan_f64() }
     if b.is_inf_f64(y) {
@@ -138,16 +153,19 @@ atan2_f64 :: fn(y, x f64) f64 {
     y
 }
 
+--- Computes the principal arcsine of `x` in `[-π/2, π/2]`, or NaN when `|x| > 1`.
 asin_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) or basic.abs_f64(x) > 1.0 { ret b.nan_f64() }
     atan2_f64(x, exp_mod.sqrt_f64(1.0 - x * x))
 }
 
+--- Computes the principal arccosine of `x` in `[0, π]`, or NaN when `|x| > 1`.
 acos_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) or basic.abs_f64(x) > 1.0 { ret b.nan_f64() }
     atan2_f64(exp_mod.sqrt_f64(1.0 - x * x), x)
 }
 
+--- Computes the hyperbolic sine of `x`.
 sinh_f64 :: fn(x f64) f64 {
     if not b.is_finite_f64(x) or x == 0.0 { ret x }
     ax := basic.abs_f64(x)
@@ -167,6 +185,7 @@ sinh_f64 :: fn(x f64) f64 {
     if x < 0.0 { -res } else { res }
 }
 
+--- Computes the hyperbolic cosine of `x`.
 cosh_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) { ret x }
     if b.is_inf_f64(x) { ret b.inf_f64() }
@@ -174,6 +193,7 @@ cosh_f64 :: fn(x f64) f64 {
     0.5 * (e + 1.0 / e)
 }
 
+--- Computes the hyperbolic tangent of `x`, saturating to `±1` for `|x| > 20`.
 tanh_f64 :: fn(x f64) f64 {
     if b.is_nan_f64(x) or x == 0.0 { ret x }
     if x > 20.0 { ret 1.0 }
@@ -183,6 +203,7 @@ tanh_f64 :: fn(x f64) f64 {
     (e2 - 1.0) / (e2 + 1.0)
 }
 
+--- Computes the sine of `x` (radians) for `f32` or `f64`.
 sin :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         sin_f64(x as f64) as T
@@ -191,6 +212,7 @@ sin :: fn(x T: type) T {
     }
 }
 
+--- Computes the cosine of `x` (radians) for `f32` or `f64`.
 cos :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         cos_f64(x as f64) as T
@@ -199,6 +221,7 @@ cos :: fn(x T: type) T {
     }
 }
 
+--- Computes the tangent of `x` (radians) for `f32` or `f64`.
 tan :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         tan_f64(x as f64) as T
@@ -207,6 +230,7 @@ tan :: fn(x T: type) T {
     }
 }
 
+--- Computes the principal arctangent of `x` for `f32` or `f64`.
 atan :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         atan_f64(x as f64) as T
@@ -215,6 +239,7 @@ atan :: fn(x T: type) T {
     }
 }
 
+--- Computes the four-quadrant arctangent of `y / x` for `f32` or `f64`.
 atan2 :: fn(y, x T: type) T {
     if cmpt { b.is_float(T) } {
         atan2_f64(y as f64, x as f64) as T
@@ -223,6 +248,7 @@ atan2 :: fn(y, x T: type) T {
     }
 }
 
+--- Computes the principal arcsine of `x` for `f32` or `f64`.
 asin :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         asin_f64(x as f64) as T
@@ -231,6 +257,7 @@ asin :: fn(x T: type) T {
     }
 }
 
+--- Computes the principal arccosine of `x` for `f32` or `f64`.
 acos :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         acos_f64(x as f64) as T
@@ -239,6 +266,7 @@ acos :: fn(x T: type) T {
     }
 }
 
+--- Computes the hyperbolic sine of `x` for `f32` or `f64`.
 sinh :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         sinh_f64(x as f64) as T
@@ -247,6 +275,7 @@ sinh :: fn(x T: type) T {
     }
 }
 
+--- Computes the hyperbolic cosine of `x` for `f32` or `f64`.
 cosh :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         cosh_f64(x as f64) as T
@@ -255,6 +284,7 @@ cosh :: fn(x T: type) T {
     }
 }
 
+--- Computes the hyperbolic tangent of `x` for `f32` or `f64`.
 tanh :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         tanh_f64(x as f64) as T

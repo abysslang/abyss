@@ -1,6 +1,15 @@
+--! Half-open integer ranges and unbounded counter iterators.
+--!
+--! ```abyss
+--! for i in range(0, 5) {
+--!     // yields 0, 1, 2, 3, 4
+--! }
+--! ```
+
 Maybe :: @import("core/maybe").Maybe
 TypeKind :: @import("core/reflection").TypeKind
 
+--- Comptime guard ensuring `T` is a fixed-width signed or unsigned integer type.
 integer_check :: `#(
     {
         kind := @type_info(T).kind
@@ -9,13 +18,18 @@ integer_check :: `#(
     }
 )`
 
+--- Half-open `[start, end)` iterator over `i32` values.
 Range :: struct {
+    --- Next value to be yielded.
     current i32
+    --- Exclusive upper bound.
     end     i32
+    --- Creates a new range iterating from `start` up to (but excluding) `end`.
     new :: fn(start i32, end i32) Self {
         .{ current: start, end: end }
     }
 
+    --- Returns the next `i32` value, or `none()` once `current >= end`.
     next :: fn(self &Self) Maybe(i32) {
         if self.current >= self.end {
             ret Maybe(i32).none()
@@ -26,11 +40,15 @@ Range :: struct {
     }
 }
 
+--- Generic half-open `[start, end)` iterator for integer type `T`.
 IntegerRange :: fn(T type) type {
     struct {
+        --- Next value to be yielded.
         current T
+        --- Exclusive upper bound.
         end     T
 
+        --- Returns the next value, or `none()` once `current >= end`.
         next :: fn(self &Self) Maybe(T) {
             if self.current >= self.end { ret Maybe(T).none() }
             value := self.current
@@ -40,15 +58,21 @@ IntegerRange :: fn(T type) type {
     }
 }
 
+--- Creates a half-open `IntegerRange(T)` over `[start, end)`.
+---
+--- Emits a compile error if `T` is not a fixed-width integer type.
 range :: fn(start, end T: type) IntegerRange(T) {
     #integer_check
     .{ current: start, end: end }
 }
 
+--- Unbounded ascending counter iterator for integer type `T`.
 Count :: fn(T type) type {
     struct {
+        --- Next value to be yielded.
         current T
 
+        --- Returns the current value and increments the counter by `1`.
         next :: fn(self &Self) Maybe(T) {
             value := self.current
             self.current = self.current + 1
@@ -57,11 +81,15 @@ Count :: fn(T type) type {
     }
 }
 
+--- Creates a `Count(T)` starting at `0`.
+---
+--- Emits a compile error if `T` is not a fixed-width integer type.
 count_as :: fn(T type) Count(T) {
     #integer_check
     .{ current: 0 }
 }
 
+--- Creates an unbounded `Count(u64)` starting at `0`.
 count :: fn() Count(u64) {
     count_as(u64)
 }

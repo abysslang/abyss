@@ -1,9 +1,13 @@
+--! Core numeric operations: magnitude, bounds, rounding, interpolation, and integer utilities.
+
 b :: @import("./bits")
 
+--- Returns the absolute value of `x` by clearing its sign bit.
 abs_f64 :: fn(x f64) f64 {
     b.f64_from_bits(b.f64_to_bits(x) & b.F64_MAG_MASK)
 }
 
+--- Returns the absolute value of `x` for any floating-point or integer type.
 abs :: fn(x T: type) T {
     if cmpt { b.is_f32(T) } {
         b.f32_from_bits(b.f32_to_bits(x) & b.F32_MAG_MASK)
@@ -18,6 +22,9 @@ abs :: fn(x T: type) T {
     }
 }
 
+--- Returns the smaller of `a` and `c`.
+---
+--- For floating-point types, returns the non-NaN operand if the other is NaN.
 min :: fn(a, c T: type) T {
     if cmpt { b.is_float(T) } {
         if b.is_nan(a) { ret c }
@@ -30,6 +37,9 @@ min :: fn(a, c T: type) T {
     }
 }
 
+--- Returns the larger of `a` and `c`.
+---
+--- For floating-point types, returns the non-NaN operand if the other is NaN.
 max :: fn(a, c T: type) T {
     if cmpt { b.is_float(T) } {
         if b.is_nan(a) { ret c }
@@ -42,6 +52,9 @@ max :: fn(a, c T: type) T {
     }
 }
 
+--- Restricts `x` to the inclusive interval `[lo, hi]`.
+---
+--- For floating-point types, propagates NaN when `x` is NaN.
 clamp :: fn(x, lo, hi T: type) T {
     if cmpt { b.is_float(T) } {
         if b.is_nan(x) { ret x }
@@ -57,6 +70,7 @@ clamp :: fn(x, lo, hi T: type) T {
     }
 }
 
+--- Returns the integer part of `x`, rounding toward zero.
 trunc_f64 :: fn(x f64) f64 {
     bits := b.f64_to_bits(x)
     exp := ((bits >> 52) & 0x7ff) as i32 - 1023
@@ -70,6 +84,7 @@ trunc_f64 :: fn(x f64) f64 {
     b.f64_from_bits(bits & ~mask)
 }
 
+--- Returns the largest integer value less than or equal to `x`.
 floor_f64 :: fn(x f64) f64 {
     bits := b.f64_to_bits(x)
     exp := ((bits >> 52) & 0x7ff) as i32 - 1023
@@ -89,6 +104,7 @@ floor_f64 :: fn(x f64) f64 {
     if neg { t - 1.0 } else { t }
 }
 
+--- Returns the smallest integer value greater than or equal to `x`.
 ceil_f64 :: fn(x f64) f64 {
     bits := b.f64_to_bits(x)
     exp := ((bits >> 52) & 0x7ff) as i32 - 1023
@@ -108,6 +124,7 @@ ceil_f64 :: fn(x f64) f64 {
     if neg { t } else { t + 1.0 }
 }
 
+--- Rounds `x` to the nearest integer, rounding half-way cases away from zero.
 round_f64 :: fn(x f64) f64 {
     bits := b.f64_to_bits(x)
     exp := ((bits >> 52) & 0x7ff) as i32 - 1023
@@ -130,6 +147,7 @@ round_f64 :: fn(x f64) f64 {
     b.f64_from_bits(bits & ~mask)
 }
 
+--- Returns the integer part of `x` (`f32` or `f64`), rounding toward zero.
 trunc :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         trunc_f64(x as f64) as T
@@ -138,6 +156,7 @@ trunc :: fn(x T: type) T {
     }
 }
 
+--- Returns the largest integer value less than or equal to `x` (`f32` or `f64`).
 floor :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         floor_f64(x as f64) as T
@@ -146,6 +165,7 @@ floor :: fn(x T: type) T {
     }
 }
 
+--- Returns the smallest integer value greater than or equal to `x` (`f32` or `f64`).
 ceil :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         ceil_f64(x as f64) as T
@@ -154,6 +174,7 @@ ceil :: fn(x T: type) T {
     }
 }
 
+--- Rounds `x` (`f32` or `f64`) to the nearest integer, rounding ties away from zero.
 round :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         round_f64(x as f64) as T
@@ -162,6 +183,9 @@ round :: fn(x T: type) T {
     }
 }
 
+--- Returns the signed fractional part `x - trunc(x)` (`f32` or `f64`).
+---
+--- Returns NaN for NaN or infinite inputs.
 fract :: fn(x T: type) T {
     if cmpt { b.is_float(T) } {
         if b.is_nan(x) or b.is_inf(x) { ret b.nan(T) }
@@ -171,6 +195,9 @@ fract :: fn(x T: type) T {
     }
 }
 
+--- Returns the least non-negative Euclidean remainder of `a` modulo `m`.
+---
+--- For floats, returns NaN if `m == 0`, either argument is NaN, or `a` is infinite.
 rem_euclid :: fn(a, m T: type) T {
     if cmpt { b.is_float(T) } {
         if m == (0.0 as T) or b.is_nan(a) or b.is_nan(m) or b.is_inf(a) {
@@ -195,6 +222,7 @@ rem_euclid :: fn(a, m T: type) T {
     }
 }
 
+--- Linearly interpolates between `a` and `c` by factor `t`: `a + (c - a) * t`.
 lerp :: fn(a, c, t T: type) T {
     if cmpt { b.is_float(T) } {
         a + (c - a) * t
@@ -203,6 +231,7 @@ lerp :: fn(a, c, t T: type) T {
     }
 }
 
+--- Converts an angle in degrees to radians (`f32` or `f64`).
 to_radians :: fn(deg T: type) T {
     if cmpt { b.is_float(T) } {
         ((deg as f64) * (b.PI / 180.0)) as T
@@ -211,6 +240,7 @@ to_radians :: fn(deg T: type) T {
     }
 }
 
+--- Converts an angle in radians to degrees (`f32` or `f64`).
 to_degrees :: fn(rad T: type) T {
     if cmpt { b.is_float(T) } {
         ((rad as f64) * (180.0 / b.PI)) as T
@@ -219,6 +249,7 @@ to_degrees :: fn(rad T: type) T {
     }
 }
 
+--- Returns the greatest common divisor of unsigned integers `a` and `c`.
 gcd :: fn(a, c T: type) T {
     if cmpt { b.is_unsigned_int(T) } {
         x := a
@@ -234,6 +265,7 @@ gcd :: fn(a, c T: type) T {
     }
 }
 
+--- Returns the least common multiple of unsigned integers `a` and `c`, or `0` if either is `0`.
 lcm :: fn(a, c T: type) T {
     if cmpt { b.is_unsigned_int(T) } {
         if a == (0 as T) or c == (0 as T) { ret 0 as T }
@@ -243,6 +275,7 @@ lcm :: fn(a, c T: type) T {
     }
 }
 
+--- Returns `true` if unsigned integer `x` is a non-zero power of two.
 is_pow2 :: fn(x T: type) bool {
     if cmpt { b.is_unsigned_int(T) } {
         x != (0 as T) and (x & (x - (1 as T))) == (0 as T)

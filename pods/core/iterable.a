@@ -1,17 +1,25 @@
+--! Generic helpers for obtaining iterators, reference iterators, and slices.
+
 Slice :: @import("./slice").Slice
 range :: @import("./range").range
 TypeKind :: @import("./reflection").TypeKind
 
+--- Returns the compile-time length `N` of a fixed-size array.
 array_len :: fn(items [N: u64]T: type) u64 { N }
 
+--- Returns a `Slice(T)` borrowing all elements of a fixed-size array.
 array_slice :: fn(source &[N: u64]T: type) Slice(T) {
     Slice(T).new(&(*source)[0], N)
 }
 
+--- Compile-time error emitted when `iter` receives a non-iterable value.
 not_iterable :: `@compile_error("value is not iterable: expected next() or iter()")`
+--- Compile-time error emitted when `iter_ref` receives a type without `iter_ref()`.
 not_ref_iterable :: `@compile_error("value does not support reference iteration: expected iter_ref()")`
+--- Compile-time error emitted when `as_slice` receives a type without `as_slice()`.
 not_sliceable :: `@compile_error("value cannot be viewed as a slice: expected as_slice()")`
 
+--- Comptime expression selecting the iterator strategy for `source`.
 iter_expr :: `#(
     if @array_length(T) != 0 { "array_slice(source).iter()" }
     else if (@type_info(T).kind == TypeKind.int) or (@type_info(T).kind == TypeKind.uint) or
@@ -21,18 +29,23 @@ iter_expr :: `#(
     else not_iterable
 )`
 
+--- Comptime expression selecting the reference-iterator strategy for `source`.
 iter_ref_expr :: `#(
     if @array_length(T) != 0 { "array_slice(source).iter_ref()" }
     else if @has_method(T, "iter_ref") { "source.iter_ref()" }
     else not_ref_iterable
 )`
 
+--- Comptime expression selecting the slice-conversion strategy for `source`.
 slice_expr :: `#(
     if @array_length(T) != 0 { "array_slice(source)" }
     else if @has_method(T, "as_slice") { "source.as_slice()" }
     else not_sliceable
 )`
 
+--- Returns an iterator over `source` (arrays, integers as `0..n`, iterators with `next()`, or types with `iter()`).
 iter :: fn(source &T: type) #`@typeof(#iter_expr)` { #iter_expr }
+--- Returns a reference iterator over `source` (arrays or types with `iter_ref()`).
 iter_ref :: fn(source &T: type) #`@typeof(#iter_ref_expr)` { #iter_ref_expr }
+--- Returns a `Slice` view of `source` (arrays or types with `as_slice()`).
 as_slice :: fn(source &T: type) #`@typeof(#slice_expr)` { #slice_expr }

@@ -1,13 +1,28 @@
+--! Borrowed UTF-8 string view (`Str`) and code-point iterator (`CharIter`).
+--!
+--! ```abyss
+--! s := Str.of("hello")
+--! has_prefix := s.starts_with(Str.of("he"))
+--! ```
+
 Maybe :: @import("core/maybe").Maybe
 
+--- Forward iterator that decodes UTF-8 bytes into Unicode code points (`u32`).
+---
+--- Incomplete or invalid leading bytes are yielded as their raw byte value.
 CharIter :: struct {
+    --- Pointer to the first byte of the string.
     ptr   &u8
+    --- Length of the string in bytes.
     len   u64
+    --- Current byte offset.
     index u64
+    --- Creates a code-point iterator over `len` bytes starting at `ptr`.
     new :: fn(ptr &u8, len u64) Self {
         .{ ptr: ptr, len: len, index: 0 }
     }
 
+    --- Decodes the next UTF-8 code point and advances `index`, or returns `none()` at end.
     next :: fn(self &Self) Maybe(u32) {
         if self.index >= self.len {
             ret Maybe(u32).none()
@@ -58,26 +73,34 @@ CharIter :: struct {
         Maybe(u32).some(cp)
     }
 
+    --- Returns `true` if unread bytes remain.
     has_next :: fn(self &Self) bool {
         self.index < self.len
     }
 }
 
+--- Non-owning fat-pointer view over a UTF-8 byte sequence.
 Str :: struct {
+    --- Pointer to the first byte.
     ptr &u8
+    --- Length in bytes.
     len u64
+    --- Returns the size in bytes of a `Str` value (`16`).
     size :: fn() u64 {
         16
     }
 
+    --- Creates a `Str` covering `len` bytes starting at `ptr`.
     new :: fn(ptr &u8, len u64) Str {
         .{ ptr: ptr, len: len }
     }
 
+    --- Returns an empty `Str` with a null pointer and length `0`.
     empty :: fn() Str {
         .{ ptr: 0 as &u8, len: 0 }
     }
 
+    --- Converts a null-terminated `&u8` C string or an existing `Str` into a `Str`.
     of :: fn(s &u8 | Str) Self {
         if @is(s, Str) {
             ret s as Str
@@ -92,10 +115,12 @@ Str :: struct {
         .{ ptr: raw, len: length }
     }
 
+    --- Returns a sub-slice of length `len` bytes starting at byte offset `start`.
     sub :: fn(self &Self, start u64, len u64) Str {
         .{ ptr: (self.ptr + start), len: len }
     }
 
+    --- Returns `true` if `self` and `b` contain identical byte sequences.
     eq :: fn(self &Self, b Str) bool {
         if self.len != b.len {
             ret false
@@ -111,6 +136,7 @@ Str :: struct {
         true
     }
 
+    --- Returns `true` if `self` begins with the byte sequence `prefix`.
     starts_with :: fn(self &Self, prefix Str) bool {
         if self.len < prefix.len {
             ret false
@@ -118,6 +144,7 @@ Str :: struct {
         self.sub(0, prefix.len).eq(prefix)
     }
 
+    --- Returns `true` if `self` ends with the byte sequence `suffix`.
     ends_with :: fn(self &Self, suffix Str) bool {
         if self.len < suffix.len {
             ret false
@@ -125,6 +152,7 @@ Str :: struct {
         self.sub(self.len - suffix.len, suffix.len).eq(suffix)
     }
 
+    --- Strips one matching pair of surrounding double quotes (`"`) or backticks (`` ` ``).
     trim_quotes :: fn(self &Self) Str {
         if self.len >= 2 {
             first := *(self.ptr)
@@ -136,14 +164,17 @@ Str :: struct {
         .{ ptr: self.ptr, len: self.len }
     }
 
+    --- Returns a UTF-8 code-point iterator over this string.
     iter :: fn(self &Self) CharIter {
         CharIter.new(self.ptr, self.len)
     }
 
+    --- Returns a UTF-8 code-point iterator over this string.
     chars :: fn(self &Self) CharIter {
         CharIter.new(self.ptr, self.len)
     }
 
+    --- Counts the number of decoded UTF-8 code points in this string.
     char_count :: fn(self &Self) u64 {
         count: u64 = 0
         it := self.chars()
@@ -153,6 +184,7 @@ Str :: struct {
         count
     }
 
+    --- Returns the `n`-th (0-based) decoded UTF-8 code point, or `none()` if out of range.
     char_at :: fn(self &Self, n u64) Maybe(u32) {
         it := self.chars()
         idx: u64 = 0
