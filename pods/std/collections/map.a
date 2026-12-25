@@ -169,18 +169,38 @@ Map :: fn(K type, V type, A type) type {
             if self.cap == 0 { ret false }
             idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
             if not *(self.occupied + idx) { ret false }
-            *(self.occupied + idx) = false
+            mask := self.cap - 1
+            hole := idx
+            *(self.occupied + hole) = false
+            if cmpt { @sizeof(K) > 0 } {
+                cur := (hole + 1) & mask
+                while *(self.occupied + cur) {
+                    ideal := hash_bytes(K, self.keys + cur) & mask
+                    dist_cur := (cur - ideal) & mask
+                    dist_hole := (hole - ideal) & mask
+                    if dist_hole < dist_cur {
+                        *(self.keys + hole) = *(self.keys + cur)
+                        if cmpt { @sizeof(V) > 0 } {
+                            *(self.values + hole) = *(self.values + cur)
+                        }
+                        *(self.occupied + hole) = true
+                        *(self.occupied + cur) = false
+                        hole = cur
+                    }
+                    cur = (cur + 1) & mask
+                }
+            }
             if cmpt {
                 @sizeof(K) > 0 and not allocator.info_is_atomic(@type_info(K)) and
                     @has_method(A, "retire")
             } {
-                mem_set((self.keys + idx) as &u8, 0, @sizeof(K))
+                mem_set((self.keys + hole) as &u8, 0, @sizeof(K))
             }
             if cmpt {
                 @sizeof(V) > 0 and not allocator.info_is_atomic(@type_info(V)) and
                     @has_method(A, "retire")
             } {
-                mem_set((self.values + idx) as &u8, 0, @sizeof(V))
+                mem_set((self.values + hole) as &u8, 0, @sizeof(V))
             }
             self.len = self.len - 1
             true

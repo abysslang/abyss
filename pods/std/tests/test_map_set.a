@@ -129,12 +129,121 @@ test_worklist_queue :: fn(t &Test) {
     v.destroy()
 }
 
+test_map_remove_collision :: fn(t &Test) {
+    m := Map(i32, i32, HeapAlloc).new(allocator.heap())
+    t.assert_true(m.insert(1, 100), "")
+    t.assert_true(m.insert(17, 200), "")
+    t.assert_eq(u64, m.len, 2, "")
+    t.assert_true(m.remove(1), "")
+    t.assert_eq(u64, m.len, 1, "")
+    t.assert_false(m.contains_key(1), "")
+    t.assert_true(m.contains_key(17), "")
+    t.assert_eq(i32, *(m.get(17)), 200, "")
+    t.assert_false(m.insert(17, 300), "")
+    t.assert_eq(u64, m.len, 1, "")
+    t.assert_eq(i32, *(m.get(17)), 300, "")
+    m.destroy()
+
+    s := Set(i32, HeapAlloc).new(allocator.heap())
+    t.assert_true(s.insert(1), "")
+    t.assert_true(s.insert(17), "")
+    t.assert_true(s.remove(1), "")
+    t.assert_eq(u64, s.len(), 1, "")
+    t.assert_false(s.contains(1), "")
+    t.assert_true(s.contains(17), "")
+    t.assert_false(s.insert(17), "")
+    t.assert_eq(u64, s.len(), 1, "")
+    s.destroy()
+}
+
+test_map_remove_wraparound :: fn(t &Test) {
+    m := Map(i32, i32, HeapAlloc).new(allocator.heap())
+    mask := m.cap - 1
+    tail: [3]i32
+    found_tail := 0
+    zero_key: i32 = 0
+    found_zero := false
+    cand: i32 = 0
+    while found_tail < 3 or not found_zero {
+        bucket := Map(i32, i32, HeapAlloc).hash_key(&cand) & mask
+        if bucket == mask and found_tail < 3 {
+            tail[found_tail] = cand
+            found_tail = found_tail + 1
+        } else if bucket == 0 and not found_zero {
+            zero_key = cand
+            found_zero = true
+        }
+        cand = cand + 1
+    }
+    t.assert_true(m.insert(tail[0], 10), "")
+    t.assert_true(m.insert(tail[1], 20), "")
+    t.assert_true(m.insert(zero_key, 30), "")
+    t.assert_true(m.insert(tail[2], 40), "")
+    t.assert_true(m.remove(tail[0]), "")
+    t.assert_eq(u64, m.len, 3, "")
+    t.assert_false(m.contains_key(tail[0]), "")
+    t.assert_true(m.contains_key(tail[1]), "")
+    t.assert_true(m.contains_key(zero_key), "")
+    t.assert_true(m.contains_key(tail[2]), "")
+    t.assert_eq(i32, *(m.get(tail[1])), 20, "")
+    t.assert_eq(i32, *(m.get(zero_key)), 30, "")
+    t.assert_eq(i32, *(m.get(tail[2])), 40, "")
+    t.assert_true(m.remove(tail[1]), "")
+    t.assert_eq(u64, m.len, 2, "")
+    t.assert_true(m.contains_key(zero_key), "")
+    t.assert_true(m.contains_key(tail[2]), "")
+    t.assert_eq(i32, *(m.get(zero_key)), 30, "")
+    t.assert_eq(i32, *(m.get(tail[2])), 40, "")
+    m.destroy()
+}
+
+test_map_remove_stress :: fn(t &Test) {
+    m := Map(i32, i32, HeapAlloc).new(allocator.heap())
+    i: i32 = 0
+    while i < 60 {
+        t.assert_true(m.insert(i, i * 10), "")
+        i = i + 1
+    }
+    i = 0
+    while i < 60 {
+        t.assert_true(m.remove(i), "")
+        i = i + 2
+    }
+    t.assert_eq(u64, m.len, 30, "")
+    i = 0
+    while i < 60 {
+        if (i % 2) == 0 {
+            t.assert_false(m.contains_key(i), "")
+        } else {
+            t.assert_true(m.contains_key(i), "")
+            t.assert_eq(i32, *(m.get(i)), i * 10, "")
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < 60 {
+        t.assert_true(m.insert(i, i * 10 + 1), "")
+        i = i + 2
+    }
+    t.assert_eq(u64, m.len, 60, "")
+    i = 0
+    while i < 60 {
+        expected := if (i % 2) == 0 { i * 10 + 1 } else { i * 10 }
+        t.assert_eq(i32, *(m.get(i)), expected, "")
+        i = i + 1
+    }
+    m.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std Map, Set, and Worklist Test Suite")
     suite.add("map_crud", test_map_crud)
     suite.add("map_growth", test_map_growth)
     suite.add("map_unit_values", test_map_unit_values)
+    suite.add("map_remove_collision", test_map_remove_collision)
+    suite.add("map_remove_wraparound", test_map_remove_wraparound)
+    suite.add("map_remove_stress", test_map_remove_stress)
     suite.add("set_operations", test_set_operations)
     suite.add("worklist_queue", test_worklist_queue)
     suite.run_and_exit()
