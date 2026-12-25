@@ -92,32 +92,47 @@ doc_before :: fn(arena &Arena, source Str, offset u32) Str {
     result
 }
 
+is_module_doc_line :: fn(line Str) bool {
+    trimmed := trim_right_cr(trim_left_hspace(line))
+    if trimmed.len < 3 { ret false }
+    if trimmed.ptr[0] != '-' or trimmed.ptr[1] != '-' or trimmed.ptr[2] != '!' { ret false }
+    if trimmed.len == 3 { ret true }
+    next := trimmed.ptr[3]
+    next == ' ' or next == '\t'
+}
+
+strip_module_doc_prefix :: fn(line Str) Str {
+    trimmed := trim_right_cr(trim_left_hspace(line))
+    if trimmed.len <= 3 { ret Str.empty() }
+    rest := trimmed.sub(3, trimmed.len - 3)
+    if rest.len > 0 and rest.ptr[0] == ' ' {
+        rest = rest.sub(1, rest.len - 1)
+    }
+    rest
+}
+
 module_doc :: fn(arena &Arena, source Str) Str {
     if source.len == 0 { ret Str.empty() }
     out := String(Arena).new(arena)
     pos: u64 = 0
     saw_doc := false
-    saw_blank_after := false
     while pos < source.len {
         end := line_end(source, pos)
         line := source.sub(pos, end - pos)
         pos = if end < source.len { end + 1 } else { source.len }
-        if is_doc_line(line) {
-            if saw_blank_after { break }
+        if is_module_doc_line(line) {
             if saw_doc { out.push_char('\n') }
-            out.append(strip_doc_prefix(line))
+            out.append(strip_module_doc_prefix(line))
             saw_doc = true
             cont
         }
         if is_blank_line(line) {
-            if saw_doc {
-                saw_blank_after = true
-            }
+            if saw_doc { break }
             cont
         }
         break
     }
-    if not saw_doc or not saw_blank_after {
+    if not saw_doc {
         ret Str.empty()
     }
     while out.len > 0 and out.ptr[out.len - 1] == '\n' {

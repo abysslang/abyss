@@ -17,16 +17,25 @@ contains :: fn(haystack, needle Str) bool {
 
 test_comment_extraction :: fn(t &Test) {
     arena := Arena.new(16384)
-    src := "--- Module summary.\n---\n--- Second line.\n\n-- regular comment\n---- divider\n--- First line.\n--- More details.\nfoo :: fn() {}\n\n--- Detached.\n\nbar :: fn() {}\n"
+    src := "--! Module summary.\n--!\n--! Second line.\n\n-- regular comment\n---- divider\n--- First line.\n--- More details.\nfoo :: fn() {}\n\n--- Detached.\n\nbar :: fn() {}\n"
     t.assert_str_eq(
         doc.module_doc(&arena, src)
         "Module summary.\n\nSecond line."
-        "module doc captures top block before blank line"
+        "module doc captures top --! block"
     )
+    t.assert_true(doc.is_module_doc_line("--!"), "bare --! is a module doc line")
+    t.assert_true(doc.is_module_doc_line("--! summary"), "--! with text is a module doc line")
+    t.assert_false(doc.is_module_doc_line("--- item"), "--- is not a module doc line")
+    t.assert_false(doc.is_doc_line("--! module"), "--! is not an item doc line")
     t.assert_false(doc.is_doc_line("---- divider"), "four dashes are not doc comments")
     t.assert_false(doc.is_doc_line("-- note"), "two dashes are not doc comments")
     t.assert_true(doc.is_doc_line("---"), "bare triple dash is a doc line")
     t.assert_true(doc.is_doc_line("    --- indented"), "indented triple dash is a doc line")
+    t.assert_str_eq(
+        doc.module_doc(&arena, "--- Item doc.\n\nfoo :: fn() {}\n")
+        ""
+        "triple-dash block is not treated as module doc"
+    )
     foo_pos: u32 = 0
     bar_pos: u32 = 0
     i: u64 = 0

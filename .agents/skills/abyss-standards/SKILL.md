@@ -27,8 +27,8 @@ Abyss is built upon five inviolable design principles:
 
 - **Source Code Cleanliness & Documentation**:
   - Keep code self-documenting, clean, and unambiguous. Short **English implementation comments (`--`)** are allowed only where genuinely necessary to clarify non-obvious logic or invariants — avoid noisy, redundant, or cluttered comments.
-  - **Public API doc comments (`---`)** are encouraged and expected when developing or updating libraries with public APIs (such as `core`, `std`, and published pods): write concise, clean **English Markdown** directly above public declarations (module docs at the top of the file separated by a blank line; symbol/field/variant/method docs immediately above the item with no blank line). Include short ```` ```abyss ```` examples where helpful. Do not use `----` (4+ dashes) for doc comments.
-  - Both `abyssdoc` (`pods/doc`) and `abyssls` hover consume these `---` comments directly.
+  - **Public API doc comments** are encouraged and expected when developing or updating libraries with public APIs (such as `core`, `std`, and published pods): write concise, clean **English Markdown** using `--!` for module-level docs at the top of the file and `---` for item docs (symbols, struct fields, enum variants, methods) immediately above the declaration with no blank line. Include short ```` ```abyss ```` examples where helpful. Do not use `----` (4+ dashes) for doc comments.
+  - Both `abyssdoc` (`pods/doc`) and `abyssls` hover consume these `--!` / `---` comments directly.
 - **Git Commit Discipline**:
   - Single-line English commit messages.
   - Start with an imperative action verb (e.g., `Implement host syscall dispatch in VM`, `Inline embedded lookup into indexer`).
