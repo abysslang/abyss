@@ -1,0 +1,169 @@
+Arena :: @import("std").allocator.Arena
+Env :: @import("std").env.Env
+fs :: @import("std").fs
+Path :: @import("std").path.Path
+sys :: @import("std").sys
+String :: @import("std").string.String
+doc :: @import("./doc")
+
+usage :: fn() {
+    print("usage: abyssdoc [--format md|html|both] [--out DIR|-] [--title NAME] [-I DIR] [--map K=V] <entry.a>")
+}
+
+split_map :: fn(text Str) Maybe((Str, Str)) {
+    i: u64 = 0
+    while i < text.len {
+        if text.ptr[i] == '=' {
+            key := text.sub(0, i)
+            val := text.sub(i + 1, text.len - i - 1)
+            if key.len == 0 or val.len == 0 { ret Maybe((Str, Str)).none() }
+            ret Maybe((Str, Str)).some(.(key, val))
+        }
+        i = i + 1
+    }
+    Maybe((Str, Str)).none()
+}
+
+ensure_dir :: fn(arena &Arena, path Str) bool {
+    if path.len == 0 or fs.Dir.exists(fs.to_cstr(arena, path)) { ret true }
+    parent := Path.dir(path)
+    if not parent.eq(path) and not ensure_dir(arena, parent) { ret false }
+    name := fs.to_cstr(arena, path)
+    fs.Dir.create(name) or fs.Dir.exists(name)
+}
+
+main :: fn() i32 {
+    arena := Arena.new(65536)
+    format := "both"
+    out_dir := "docs/api"
+    title := Str.empty()
+    input := Str.empty()
+    imports := Vec(Str).new()
+    maps := Vec((Str, Str)).new()
+    argc := Env.args_len()
+    i: i32 = 1
+    while i < argc {
+        arg := Str.of(Env.arg(i))
+        if arg.eq("-h") or arg.eq("--help") {
+            usage()
+            imports.destroy()
+            maps.destroy()
+            arena.destroy()
+            ret 0
+        } else if arg.eq("--format") and i + 1 < argc {
+            i = i + 1
+            format = Str.of(Env.arg(i))
+        } else if arg.eq("--out") and i + 1 < argc {
+            i = i + 1
+            out_dir = Str.of(Env.arg(i))
+        } else if arg.eq("--title") and i + 1 < argc {
+            i = i + 1
+            title = Str.of(Env.arg(i))
+        } else if arg.eq("-I") and i + 1 < argc {
+            i = i + 1
+            imports.push(Str.of(Env.arg(i)))
+        } else if arg.eq("--map") and i + 1 < argc {
+            i = i + 1
+            pair := split_map(Str.of(Env.arg(i)))
+            if pair.is_none() {
+                sys.write_stderr("abyssdoc: invalid --map value (expected KEY=PATH)\n")
+                imports.destroy()
+                maps.destroy()
+                arena.destroy()
+                ret 1
+            }
+            maps.push(pair.unwrap())
+        } else if input.len == 0 {
+            input = arg
+        } else {
+            sys.write_stderr("abyssdoc: unexpected argument\n")
+            imports.destroy()
+            maps.destroy()
+            arena.destroy()
+            ret 1
+        }
+        i = i + 1
+    }
+    if input.len == 0 {
+        usage()
+        imports.destroy()
+        maps.destroy()
+        arena.destroy()
+        ret 1
+    }
+    want_md := format.eq("md") or format.eq("both")
+    want_html := format.eq("html") or format.eq("both")
+    if not want_md and not want_html {
+        sys.write_stderr("abyssdoc: invalid --format (expected md, html, or both)\n")
+        imports.destroy()
+        maps.destroy()
+        arena.destroy()
+        ret 1
+    }
+    options: doc.ExtractOptions = .{
+        title: title
+        imports: imports.as_slice()
+        maps: maps.as_slice()
+    }
+    extracted := doc.extract_file(&arena, input, options)
+    if extracted.is_none() {
+        sys.write_stderr("abyssdoc: cannot read input file\n")
+        imports.destroy()
+        maps.destroy()
+        arena.destroy()
+        ret 1
+    }
+    mod := extracted.unwrap()
+    md := doc.render_markdown(&arena, &mod)
+    if out_dir.eq("-") {
+        if format.eq("html") {
+            page := doc.render_html(&arena, mod.name, md)
+            sys.write_console(page)
+        } else {
+            sys.write_console(md)
+        }
+    } else {
+        if not ensure_dir(&arena, out_dir) {
+            sys.write_stderr("abyssdoc: cannot create output directory\n")
+            mod.destroy()
+            imports.destroy()
+            maps.destroy()
+            arena.destroy()
+            ret 1
+        }
+        stem := Path.base(input)
+        if stem.ends_with(".a") { stem = stem.sub(0, stem.len - 2) }
+        if want_md {
+            md_name := String(Arena).new(&arena).append(stem).append(".md").as_str()
+            md_path := Path.join(&arena, out_dir, md_name)
+            if not fs.File.write_string(md_path, md) {
+                sys.write_stderr("abyssdoc: failed to write markdown output\n")
+                mod.destroy()
+                imports.destroy()
+                maps.destroy()
+                arena.destroy()
+                ret 1
+            }
+            printf("wrote {}\n", .(md_path))
+        }
+        if want_html {
+            html_name := String(Arena).new(&arena).append(stem).append(".html").as_str()
+            html_path := Path.join(&arena, out_dir, html_name)
+            page := doc.render_html(&arena, mod.name, md)
+            if not fs.File.write_string(html_path, page) {
+                sys.write_stderr("abyssdoc: failed to write html output\n")
+                mod.destroy()
+                imports.destroy()
+                maps.destroy()
+                arena.destroy()
+                ret 1
+            }
+            printf("wrote {}\n", .(html_path))
+        }
+    }
+    mod.destroy()
+    imports.destroy()
+    maps.destroy()
+    arena.destroy()
+    0
+}

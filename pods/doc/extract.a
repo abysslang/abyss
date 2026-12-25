@@ -1,0 +1,252 @@
+FileId :: @import("compiler/nexus/id").FileId
+SymbolId :: @import("compiler/nexus/id").SymbolId
+Arena :: @import("std").allocator.Arena
+Path :: @import("std").path.Path
+fs :: @import("std").fs
+String :: @import("std").string.String
+compiler :: @import("../../compiler/engine")
+hir :: @import("../../compiler/hir")
+types :: @import("../../compiler/types")
+visibility :: @import("../../compiler/visibility")
+Nexus :: @import("../../compiler/nexus/nexus").Nexus
+presentation :: @import("../abyssls/presentation")
+pods :: @import("../abyssls/pods")
+comment :: @import("./comment")
+model :: @import("./model")
+DocKind :: model.DocKind
+DocMember :: model.DocMember
+DocItem :: model.DocItem
+DocModule :: model.DocModule
+
+ExtractOptions :: struct {
+    title   Str
+    imports Slice(Str)
+    maps    Slice((Str, Str))
+}
+
+copy :: fn(arena &Arena, value Str) Str {
+    String(Arena).of(Str, arena, value).as_str()
+}
+
+declaration_name :: fn(db &Nexus, symbol SymbolId) u32 {
+    start := db.sym_hir_start(symbol)
+    if start != hir.hir_none() and db.hir.kind(start) == hir.hir_kind.ident { ret start }
+    db.get_sym_hir(symbol)
+}
+
+symbol_doc :: fn(arena &Arena, db &Nexus, symbol SymbolId) Str {
+    decl := declaration_name(db, symbol)
+    decl_file := db.get_hir_file(decl)
+    if decl_file.is_some() {
+        text := db.get_file_source(decl_file)
+        span := db.get_hir_span(decl)
+        doc := comment.doc_before(arena, text, span.start)
+        if doc.len > 0 { ret doc }
+    }
+    resolved := db.resolve_sym(symbol)
+    if resolved != symbol {
+        target_decl := declaration_name(db, resolved)
+        target_file := db.get_hir_file(target_decl)
+        if target_file.is_some() {
+            text := db.get_file_source(target_file)
+            span := db.get_hir_span(target_decl)
+            ret comment.doc_before(arena, text, span.start)
+        }
+    }
+    Str.empty()
+}
+
+find_field_offset :: fn(db &Nexus, ty u32, name_id u32) (FileId, u32) {
+    site := db.member_site(ty)
+    if site == hir.hir_none() { ret .(FileId.none, 0 as u32) }
+    fid := db.get_hir_file(site)
+    if fid.is_none() { ret .(FileId.none, 0 as u32) }
+    span := db.get_hir_span(site)
+    text := db.get_file_source(fid)
+    target := db.interner.get(name_id)
+    if span.end as u64 > text.len { ret .(fid, 0 as u32) }
+    pos := span.start as u64
+    limit := span.end as u64
+    while pos < limit {
+        end := comment.line_end(text, pos)
+        line := text.sub(pos, end - pos)
+        trimmed := comment.trim_left_hspace(line)
+        if not trimmed.starts_with("--") and trimmed.starts_with(target) and
+            trimmed.len > target.len {
+            next := trimmed.ptr[target.len]
+            if next == ' ' or next == '\t' or next == ',' {
+                ret .(fid, pos as u32)
+            }
+        }
+        pos = if end < text.len { end + 1 } else { limit }
+    }
+    .(FileId.none, 0 as u32)
+}
+
+extract_struct_details :: fn(
+    arena &Arena
+    db &Nexus
+    caller_fid FileId
+    ty u32
+    item &DocItem
+) {
+    kind := db.types.kind(ty)
+    if kind == types.TyKind.struct_ or kind == types.TyKind.nominal {
+        fields := db.types.get_struct_fields(ty)
+        for field in fields.chunks(2) {
+            name_id := field.get(0)
+            field_ty := field.get(1)
+            if visibility.is_field_private(db, ty, field_ty, caller_fid) { cont }
+            name := copy(arena, db.interner.get(name_id))
+            sig := presentation.type_text(arena, db, field_ty)
+            loc := find_field_offset(db, ty, name_id)
+            doc := if loc.0.is_some() {
+                comment.doc_before(arena, db.get_file_source(loc.0), loc.1)
+            } else {
+                Str.empty()
+            }
+            item.fields.push(.{ name: name, signature: sig, doc: doc, is_method: false })
+        }
+    }
+    if kind == types.TyKind.enum_ {
+        for variant in db.types.enum_variants(ty).chunks(2) {
+            name_id := variant.get(0)
+            name := copy(arena, db.interner.get(name_id))
+            loc := find_field_offset(db, ty, name_id)
+            doc := if loc.0.is_some() {
+                comment.doc_before(arena, db.get_file_source(loc.0), loc.1)
+            } else {
+                Str.empty()
+            }
+            item.variants.push(.{ name: name, signature: Str.empty(), doc: doc, is_method: false })
+        }
+    }
+    same_root := visibility.same_type_root(db, caller_fid, ty)
+    owner_root := if same_root { visibility.ids.id_none() } else { visibility.type_root(db, ty) }
+    allowed := if not same_root and kind == types.TyKind.nominal {
+        db.types.get_nominal_creator_args(db.types.nominal_origin(ty))
+    } else {
+        Slice(u32).empty()
+    }
+    for binding in db.type_members(ty) {
+        value := db.hir.extra(binding)
+        is_method := db.hir.kind(value) == hir.hir_kind.function
+        if not same_root {
+            member_ty := db.get_node_type(value)
+            if member_ty != types.ty_id_none() and member_ty != types.ty_id_error() and
+                not db.types.has_infer(member_ty) and
+                visibility.private_type_in_with(db, owner_root, member_ty, allowed) !=
+                    types.ty_id_none() {
+                cont
+            }
+        }
+        name_node := db.hir.lhs(binding)
+        name := copy(arena, db.interner.get(db.hir.lhs(name_node)))
+        sig := if is_method {
+            presentation.signature(arena, db, value, types.ty_id_none(), name)
+        } else {
+            val_ty := db.get_node_type(value)
+            out := String(Arena).new(arena)
+            out.append(name).append(" :: ").append(presentation.type_text(arena, db, val_ty))
+            out.as_str()
+        }
+        file := db.get_hir_file(binding)
+        doc := if file.is_some() {
+            comment.doc_before(arena, db.get_file_source(file), db.get_hir_span(binding).start)
+        } else {
+            Str.empty()
+        }
+        item.methods.push(.{ name: name, signature: sig, doc: doc, is_method: is_method })
+    }
+}
+
+build_module_doc :: fn(arena &Arena, db &Nexus, fid FileId, title Str) DocModule {
+    source := db.get_file_source(fid)
+    mod_doc := comment.module_doc(arena, source)
+    path := copy(arena, db.get_file_path(fid))
+    mod := DocModule.new(copy(arena, title), path, mod_doc)
+    symbol: u32 = 0
+    while symbol < db.sym_count() {
+        current := symbol as SymbolId
+        symbol = symbol + 1
+        if db.sym_file(current) != fid or db.sym_tok_start(current) == hir.hir_none() { cont }
+        target := db.resolve_sym(current)
+        node := db.get_sym_hir(target)
+        if node == hir.hir_none() or db.hir.kind(node) == hir.hir_kind.error { cont }
+        name := copy(arena, db.interner.get(db.sym_name(current)))
+        if name.len == 0 or name.eq("main") { cont }
+        doc := symbol_doc(arena, db, current)
+        func := db.get_fn_node(target)
+        ty := db.get_node_type(node)
+        const_ty := db.get_const_type(node)
+        if func != hir.hir_none() {
+            sig := presentation.signature(arena, db, func, types.ty_id_none(), name)
+            mod.items.push(DocItem.new(DocKind.function, name, sig, doc))
+        } else if ty == types.ty_id_type() and db.module_file(const_ty).is_some() {
+            out := String(Arena).new(arena)
+            out.append(name).append(" :: module")
+            mod.items.push(DocItem.new(DocKind.module_, name, out.as_str(), doc))
+        } else if const_ty != types.ty_id_none() and const_ty != types.ty_id_error() and
+            (ty == types.ty_id_type() or db.types.kind(const_ty) == types.TyKind.nominal or
+                db.types.kind(const_ty) == types.TyKind.struct_ or
+                db.types.kind(const_ty) == types.TyKind.enum_) {
+            tk := db.types.kind(const_ty)
+            dk := if tk == types.TyKind.enum_ { DocKind.enum_ } else { DocKind.struct_ }
+            sig := String(Arena).new(arena)
+            sig.append(name).append(" :: ").append(
+                if tk == types.TyKind.enum_ { "enum" } else if tk == types.TyKind.nominal or
+                    tk == types.TyKind.struct_ { "struct" } else {
+                    presentation.type_text(arena, db, const_ty)
+                }
+            )
+            item := DocItem.new(dk, name, sig.as_str(), doc)
+            if tk == types.TyKind.nominal or tk == types.TyKind.struct_ or tk == types.TyKind.enum_ {
+                extract_struct_details(arena, db, fid, const_ty, &item)
+            }
+            mod.items.push(item)
+        } else {
+            sig := String(Arena).new(arena)
+            sig.append(name).append(" :: ").append(presentation.type_text(arena, db, ty))
+            mod.items.push(DocItem.new(DocKind.constant, name, sig.as_str(), doc))
+        }
+    }
+    mod
+}
+
+default_title :: fn(arena &Arena, file_path Str) Str {
+    base := Path.base(file_path)
+    if base.ends_with(".a") {
+        ret copy(arena, base.sub(0, base.len - 2))
+    }
+    copy(arena, base)
+}
+
+extract_file :: fn(
+    arena &Arena
+    file_path Str
+    options ExtractOptions
+) Maybe(DocModule) {
+    abs := Path.normalize(arena, file_path)
+    source_opt := fs.File.read_to_string(arena, abs)
+    if source_opt.is_none() { ret Maybe(DocModule).none() }
+    engine_arena := Arena.new(65536)
+    engine := compiler.Engine.new(&engine_arena)
+    engine.nexus.native_output = true
+    for dir in options.imports {
+        engine.nexus.import_dirs.push(copy(&engine_arena, dir))
+    }
+    discovered := Vec((Str, Str)).new()
+    pods.discover_maps(&engine_arena, Path.dir(abs), abs, options.maps, &discovered)
+    for mapping in discovered {
+        engine.nexus.map_keys.push(copy(&engine_arena, mapping.0))
+        engine.nexus.map_values.push(copy(&engine_arena, mapping.1))
+    }
+    discovered.destroy()
+    fid := engine.add_file(abs, source_opt.unwrap())
+    engine.build_entry(fid, false)
+    title := if options.title.len > 0 { options.title } else { default_title(arena, abs) }
+    result := build_module_doc(arena, &engine.nexus, fid, title)
+    engine.destroy()
+    engine_arena.destroy()
+    Maybe(DocModule).some(result)
+}

@@ -1,0 +1,435 @@
+Arena :: @import("std").allocator.Arena
+Ascii :: @import("std").ascii.Ascii
+String :: @import("std").string.String
+
+Heading :: struct {
+    level u8
+    id    Str
+    text  Str
+}
+
+escape_html :: fn(out &String(Arena), text Str) {
+    for byte in Slice(u8).new(text.ptr, text.len) {
+        if byte == '&' {
+            out.append("&amp;")
+        } else if byte == '<' {
+            out.append("&lt;")
+        } else if byte == '>' {
+            out.append("&gt;")
+        } else if byte == '"' {
+            out.append("&quot;")
+        } else {
+            out.push_char(byte)
+        }
+    }
+}
+
+slugify :: fn(arena &Arena, text Str) Str {
+    out := String(Arena).new(arena)
+    last_dash := true
+    for byte in Slice(u8).new(text.ptr, text.len) {
+        if Ascii.is_alphanumeric(byte) {
+            out.push_char(Ascii.to_lower(byte))
+            last_dash = false
+        } else if not last_dash {
+            out.push_char('-')
+            last_dash = true
+        }
+    }
+    while out.len > 0 and out.ptr[out.len - 1] == '-' {
+        out.len = out.len - 1
+    }
+    if out.len == 0 { ret "section" }
+    out.as_str()
+}
+
+safe_url :: fn(url Str) bool {
+    if url.len == 0 { ret false }
+    url.starts_with("http://") or url.starts_with("https://") or url.starts_with("#") or
+        url.starts_with("/") or
+        url.starts_with("./") or
+        url.starts_with("../")
+}
+
+find_char :: fn(text Str, start u64, ch u8) i64 {
+    i := start
+    while i < text.len {
+        if text.ptr[i] == ch { ret i as i64 }
+        i = i + 1
+    }
+    -1
+}
+
+find_pair :: fn(text Str, start u64, a, b u8) i64 {
+    i := start
+    while i + 1 < text.len {
+        if text.ptr[i] == a and text.ptr[i + 1] == b { ret i as i64 }
+        i = i + 1
+    }
+    -1
+}
+
+strip_ticks :: fn(arena &Arena, text Str) Str {
+    out := String(Arena).new(arena)
+    for byte in Slice(u8).new(text.ptr, text.len) {
+        if byte != '`' { out.push_char(byte) }
+    }
+    out.as_str()
+}
+
+render_inline :: fn(out &String(Arena), text Str) {
+    i: u64 = 0
+    while i < text.len {
+        c := text.ptr[i]
+        if c == '`' {
+            end := find_char(text, i + 1, '`')
+            if end >= 0 {
+                out.append("<code>")
+                escape_html(out, text.sub(i + 1, (end as u64) - i - 1))
+                out.append("</code>")
+                i = (end as u64) + 1
+                cont
+            }
+        }
+        if c == '*' and i + 1 < text.len and text.ptr[i + 1] == '*' {
+            end := find_pair(text, i + 2, '*', '*')
+            if end >= 0 {
+                out.append("<strong>")
+                render_inline(out, text.sub(i + 2, (end as u64) - i - 2))
+                out.append("</strong>")
+                i = (end as u64) + 2
+                cont
+            }
+        }
+        if c == '*' {
+            end := find_char(text, i + 1, '*')
+            if end >= 0 and (end as u64) > i + 1 {
+                out.append("<em>")
+                render_inline(out, text.sub(i + 1, (end as u64) - i - 1))
+                out.append("</em>")
+                i = (end as u64) + 1
+                cont
+            }
+        }
+        if c == '[' {
+            close := find_char(text, i + 1, ']')
+            if close >= 0 and (close as u64) + 1 < text.len and
+                text.ptr[(close as u64) + 1] == '(' {
+                end := find_char(text, (close as u64) + 2, ')')
+                if end >= 0 {
+                    label := text.sub(i + 1, (close as u64) - i - 1)
+                    url := text.sub((close as u64) + 2, (end as u64) - (close as u64) - 2)
+                    if safe_url(url) {
+                        out.append("<a href=\"")
+                        escape_html(out, url)
+                        out.append("\">")
+                        render_inline(out, label)
+                        out.append("</a>")
+                        i = (end as u64) + 1
+                        cont
+                    }
+                }
+            }
+        }
+        if c == '&' {
+            out.append("&amp;")
+        } else if c == '<' {
+            out.append("&lt;")
+        } else if c == '>' {
+            out.append("&gt;")
+        } else if c == '"' {
+            out.append("&quot;")
+        } else {
+            out.push_char(c)
+        }
+        i = i + 1
+    }
+}
+
+next_line_end :: fn(text Str, start u64) u64 {
+    pos := start
+    while pos < text.len and text.ptr[pos] != '\n' { pos = pos + 1 }
+    pos
+}
+
+trim_line :: fn(line Str) Str {
+    s: u64 = 0
+    while s < line.len and (line.ptr[s] == ' ' or line.ptr[s] == '\t') { s = s + 1 }
+    e := line.len
+    while e > s and (line.ptr[e - 1] == ' ' or line.ptr[e - 1] == '\t' or line.ptr[e - 1] == '\r') {
+        e = e - 1
+    }
+    line.sub(s, e - s)
+}
+
+heading_level :: fn(line Str) u8 {
+    n: u8 = 0
+    while (n as u64) < line.len and n < 6 and line.ptr[n as u64] == '#' {
+        n = n + 1
+    }
+    if n > 0 and (n as u64) < line.len and line.ptr[n as u64] == ' ' { ret n }
+    0
+}
+
+is_hr :: fn(line Str) bool {
+    t := trim_line(line)
+    t.eq("---") or t.eq("***")
+}
+
+is_table_sep :: fn(line Str) bool {
+    t := trim_line(line)
+    if not t.starts_with("|") { ret false }
+    saw_dash := false
+    for b in Slice(u8).new(t.ptr, t.len) {
+        if b == '-' {
+            saw_dash = true
+        } else if b != '|' and b != ':' and b != ' ' and b != '\t' {
+            ret false
+        }
+    }
+    saw_dash
+}
+
+split_table_cells :: fn(arena &Arena, line Str) Vec(Str) {
+    cells := Vec(Str).new()
+    t := trim_line(line)
+    if t.starts_with("|") { t = t.sub(1, t.len - 1) }
+    if t.ends_with("|") { t = t.sub(0, t.len - 1) }
+    start: u64 = 0
+    i: u64 = 0
+    while i <= t.len {
+        if i == t.len or t.ptr[i] == '|' {
+            cells.push(trim_line(t.sub(start, i - start)))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    cells
+}
+
+is_bullet :: fn(line Str) bool {
+    t := trim_line(line)
+    t.starts_with("- ") or t.starts_with("* ")
+}
+
+write_markdown_body :: fn(
+    arena &Arena
+    out &String(Arena)
+    headings &Vec(Heading)
+    markdown Str
+) {
+    lines := Vec(Str).new()
+    pos: u64 = 0
+    while pos < markdown.len {
+        end := next_line_end(markdown, pos)
+        raw := markdown.sub(pos, end - pos)
+        if raw.len > 0 and raw.ptr[raw.len - 1] == '\r' {
+            raw = raw.sub(0, raw.len - 1)
+        }
+        lines.push(raw)
+        pos = if end < markdown.len { end + 1 } else { markdown.len }
+    }
+    i: u64 = 0
+    while i < lines.len {
+        line := lines.get(i)
+        trimmed := trim_line(line)
+        if trimmed.len == 0 {
+            i = i + 1
+            cont
+        }
+        if trimmed.starts_with("```") {
+            lang := trim_line(trimmed.sub(3, trimmed.len - 3))
+            out.append("<div class=\"code-card\">")
+            if lang.len > 0 {
+                out.append("<div class=\"code-head\">")
+                escape_html(out, lang)
+                out.append("</div>")
+            }
+            out.append("<pre><code>")
+            i = i + 1
+            while i < lines.len {
+                cur := lines.get(i)
+                if trim_line(cur).starts_with("```") {
+                    i = i + 1
+                    break
+                }
+                escape_html(out, cur)
+                out.push_char('\n')
+                i = i + 1
+            }
+            out.append("</code></pre></div>\n")
+            cont
+        }
+        lvl := heading_level(trimmed)
+        if lvl > 0 {
+            text := trim_line(trimmed.sub((lvl as u64) + 1, trimmed.len - (lvl as u64) - 1))
+            plain := strip_ticks(arena, text)
+            id := slugify(arena, plain)
+            if lvl == 2 or lvl == 3 {
+                headings.push(.{ level: lvl, id: id, text: plain })
+            }
+            out.append("<h").append_u32(lvl as u32).append(" id=\"").append(id).append("\">")
+            render_inline(out, text)
+            if lvl == 2 or lvl == 3 {
+                out.append("<a class=\"anchor\" href=\"#").append(id).append("\">#</a>")
+            }
+            out.append("</h").append_u32(lvl as u32).append(">\n")
+            i = i + 1
+            cont
+        }
+        if is_hr(trimmed) {
+            out.append("<hr />\n")
+            i = i + 1
+            cont
+        }
+        if trimmed.starts_with("|") and i + 1 < lines.len and is_table_sep(lines.get(i + 1)) {
+            headers := split_table_cells(arena, trimmed)
+            out.append("<div class=\"table-wrap\"><table><thead><tr>")
+            for cell in headers {
+                out.append("<th>")
+                render_inline(out, cell)
+                out.append("</th>")
+            }
+            out.append("</tr></thead><tbody>")
+            headers.destroy()
+            i = i + 2
+            while i < lines.len and trim_line(lines.get(i)).starts_with("|") {
+                row := split_table_cells(arena, lines.get(i))
+                out.append("<tr>")
+                for cell in row {
+                    out.append("<td>")
+                    render_inline(out, cell)
+                    out.append("</td>")
+                }
+                out.append("</tr>")
+                row.destroy()
+                i = i + 1
+            }
+            out.append("</tbody></table></div>\n")
+            cont
+        }
+        if is_bullet(trimmed) {
+            out.append("<ul>\n")
+            while i < lines.len and is_bullet(lines.get(i)) {
+                item := trim_line(lines.get(i))
+                out.append("<li>")
+                render_inline(out, item.sub(2, item.len - 2))
+                out.append("</li>\n")
+                i = i + 1
+            }
+            out.append("</ul>\n")
+            cont
+        }
+        if trimmed.starts_with("> ") {
+            out.append("<blockquote><p>")
+            first := true
+            while i < lines.len and trim_line(lines.get(i)).starts_with("> ") {
+                if not first { out.push_char(' ') }
+                first = false
+                qt := trim_line(lines.get(i))
+                render_inline(out, qt.sub(2, qt.len - 2))
+                i = i + 1
+            }
+            out.append("</p></blockquote>\n")
+            cont
+        }
+        out.append("<p>")
+        first := true
+        while i < lines.len {
+            cur := trim_line(lines.get(i))
+            if cur.len == 0 or cur.starts_with("```") or heading_level(cur) > 0 or
+                is_hr(cur) or
+                is_bullet(cur) or
+                cur.starts_with("> ") or
+                (cur.starts_with("|") and i + 1 < lines.len and is_table_sep(lines.get(i + 1))) {
+                break
+            }
+            if not first { out.push_char(' ') }
+            first = false
+            render_inline(out, cur)
+            i = i + 1
+        }
+        out.append("</p>\n")
+    }
+    lines.destroy()
+}
+
+STYLE_CSS :: `:root{color-scheme:dark;--bg:#000;--s0:#050505;--s1:#0a0a0a;--s2:#121212;--bd:#1f1f1f;--fg:#e5e5e5;--fg-strong:#fff;--fg-muted:#9e9e9e;--fg-dim:#737373}
+*{box-sizing:border-box}
+html{background:var(--bg);color:var(--fg);scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Recursive",system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.65;-webkit-font-smoothing:antialiased}
+.shell{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
+.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:28px 20px;border-right:1px solid var(--bd);background:var(--s0)}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--fg-strong);font-family:"Syne",sans-serif;font-weight:700;letter-spacing:0.08em;font-size:14px;margin-bottom:28px}
+.brand svg{width:24px;height:24px;flex-shrink:0}
+.nav-label{font-family:"Syne",sans-serif;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--fg-dim);margin:0 0 12px 8px}
+.nav a{display:block;padding:6px 10px;border-radius:6px;text-decoration:none;font-size:13px;color:var(--fg-muted);transition:background 120ms ease-out,color 120ms ease-out}
+.nav a:hover{background:var(--s2);color:var(--fg-strong)}
+.nav a.lvl-2{margin-top:10px;font-family:"Syne",sans-serif;font-weight:600;color:var(--fg)}
+.nav a.lvl-3{padding-left:20px;font-family:"Source Code Pro",ui-monospace,monospace;font-size:12.5px}
+.main{padding:48px clamp(24px,5vw,72px) 96px;max-width:920px;width:100%}
+h1,h2,h3,h4{font-family:"Syne",system-ui,sans-serif;color:var(--fg-strong);margin-top:2em;margin-bottom:.6em;line-height:1.25}
+h1{font-size:clamp(32px,4vw,44px);font-weight:700;letter-spacing:-0.025em;margin-top:0}
+h2{font-size:24px;font-weight:600;letter-spacing:-0.015em;padding-bottom:10px;border-bottom:1px solid var(--bd)}
+h3{font-size:18px;font-weight:600;margin-top:2.2em}
+h4{font-size:14px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--fg-muted)}
+h3 code,h4 code{font-size:0.95em;background:none;border:none;padding:0;color:var(--fg-strong)}
+.anchor{margin-left:8px;color:var(--fg-dim);text-decoration:none;opacity:0;transition:opacity 120ms ease-out;font-weight:400}
+h2:hover .anchor,h3:hover .anchor{opacity:1}
+p{margin:0 0 1em;color:var(--fg)}
+a{color:var(--fg-strong);text-underline-offset:3px}
+code{font-family:"Source Code Pro",ui-monospace,monospace;font-size:0.9em;background:var(--s2);border:1px solid var(--bd);padding:1px 6px;border-radius:5px;color:var(--fg-strong)}
+.code-card{margin:16px 0 22px;border-radius:12px;border:1px solid transparent;background:linear-gradient(#060606,#040404) padding-box,linear-gradient(135deg,rgba(255,255,255,0.26) 0%,rgba(255,255,255,0.08) 45%,rgba(255,255,255,0.02) 100%) border-box;overflow:hidden}
+.code-head{padding:7px 14px;border-bottom:1px solid var(--bd);font-family:"Syne",sans-serif;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--fg-dim)}
+.code-card pre{margin:0;padding:16px;overflow-x:auto}
+.code-card code{background:none;border:none;padding:0;font-size:13.5px;line-height:1.6;color:var(--fg)}
+.table-wrap{overflow-x:auto;margin:16px 0 24px;border:1px solid var(--bd);border-radius:12px;background:var(--s1)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--bd);vertical-align:top}
+tr:last-child td{border-bottom:none}
+th{font-family:"Syne",sans-serif;font-size:11.5px;letter-spacing:0.08em;text-transform:uppercase;color:var(--fg-muted);background:var(--s2)}
+ul{margin:0 0 1em;padding-left:22px}
+li{margin:4px 0}
+blockquote{margin:16px 0;padding:12px 18px;border-left:2px solid var(--fg-strong);background:var(--s1);border-radius:0 10px 10px 0;color:var(--fg-muted)}
+blockquote p:last-child{margin-bottom:0}
+hr{border:none;border-top:1px solid var(--bd);margin:32px 0}
+footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--bd);font-size:12px;color:var(--fg-dim);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+@media(max-width:860px){.shell{grid-template-columns:1fr}.sidebar{position:static;height:auto;border-right:none;border-bottom:1px solid var(--bd)}}`
+
+LOGO_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254"><polygon points="550.0,313.5 702.0,313.5 975.0,939.5 820.0,939.5 626.0,468.0 425.0,939.5 270.0,939.5" fill="#FFFFFF"/><circle cx="626.0" cy="745.0" r="70.0" fill="#FFFFFF"/></svg>`
+
+render_html :: fn(arena &Arena, title, markdown Str) Str {
+    body := String(Arena).new(arena)
+    headings := Vec(Heading).new()
+    write_markdown_body(arena, &body, &headings, markdown)
+
+    out := String(Arena).new(arena)
+    out.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\" />\n")
+    out.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n")
+    out.append("<title>")
+    escape_html(&out, title)
+    out.append(" — ABYSS Docs</title>\n")
+    out.append("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\" />\n")
+    out.append("<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin />\n")
+    out.append("<link href=\"https://fonts.googleapis.com/css2?family=Recursive:wght@400;500;600&family=Source+Code+Pro:wght@400;500;600&family=Syne:wght@500;600;700&display=swap\" rel=\"stylesheet\" />\n")
+    out.append("<style>\n").append(STYLE_CSS).append("\n</style>\n</head>\n<body>\n")
+    out.append("<div class=\"shell\">\n<aside class=\"sidebar\">\n")
+    out.append("<a class=\"brand\" href=\"#\">").append(LOGO_SVG).append("<span>ABYSS DOCS</span></a>\n")
+    out.append("<div class=\"nav-label\">")
+    escape_html(&out, title)
+    out.append("</div>\n<nav class=\"nav\">\n")
+    for h in headings {
+        out.append("<a class=\"lvl-").append_u32(h.level as u32).append("\" href=\"#").append(
+            h.id
+        ).append("\">")
+        escape_html(&out, h.text)
+        out.append("</a>\n")
+    }
+    out.append("</nav>\n</aside>\n<main class=\"main\">\n")
+    out.append(body.as_str())
+    out.append("<footer><span>Generated by abyssdoc</span><span>")
+    escape_html(&out, title)
+    out.append("</span></footer>\n</main>\n</div>\n</body>\n</html>\n")
+    headings.destroy()
+    out.as_str()
+}

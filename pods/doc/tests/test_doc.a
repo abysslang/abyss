@@ -1,0 +1,121 @@
+Arena :: @import("std").allocator.Arena
+fs :: @import("std").fs
+doc :: @import("doc")
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+
+contains :: fn(haystack, needle Str) bool {
+    if needle.len == 0 { ret true }
+    if needle.len > haystack.len { ret false }
+    i: u64 = 0
+    while i + needle.len <= haystack.len {
+        if haystack.sub(i, needle.len).eq(needle) { ret true }
+        i = i + 1
+    }
+    false
+}
+
+test_comment_extraction :: fn(t &Test) {
+    arena := Arena.new(16384)
+    src := "--- Module summary.\n---\n--- Second line.\n\n-- regular comment\n---- divider\n--- First line.\n--- More details.\nfoo :: fn() {}\n\n--- Detached.\n\nbar :: fn() {}\n"
+    t.assert_str_eq(
+        doc.module_doc(&arena, src)
+        "Module summary.\n\nSecond line."
+        "module doc captures top block before blank line"
+    )
+    t.assert_false(doc.is_doc_line("---- divider"), "four dashes are not doc comments")
+    t.assert_false(doc.is_doc_line("-- note"), "two dashes are not doc comments")
+    t.assert_true(doc.is_doc_line("---"), "bare triple dash is a doc line")
+    t.assert_true(doc.is_doc_line("    --- indented"), "indented triple dash is a doc line")
+    foo_pos: u32 = 0
+    bar_pos: u32 = 0
+    i: u64 = 0
+    while i + 3 <= src.len {
+        if src.sub(i, 3).eq("foo") { foo_pos = i as u32 }
+        if src.sub(i, 3).eq("bar") { bar_pos = i as u32 }
+        i = i + 1
+    }
+    t.assert_str_eq(
+        doc.doc_before(&arena, src, foo_pos)
+        "First line.\nMore details."
+        "doc_before attaches contiguous triple-dash lines"
+    )
+    t.assert_str_eq(
+        doc.doc_before(&arena, src, bar_pos)
+        ""
+        "blank line breaks attachment"
+    )
+    t.assert_str_eq(
+        doc.first_line("  \nSummary line.\nDetail."),
+        "Summary line.",
+        "first_line skips leading blank lines"
+    )
+    arena.destroy()
+}
+
+test_markdown_and_html :: fn(t &Test) {
+    arena := Arena.new(65536)
+    mod := doc.DocModule.new("sample", "sample.a", "Sample **module** with `code`.")
+    item := doc.DocItem.new(
+        doc.DocKind.function
+        "add"
+        "add :: fn(a i32, b i32) i32"
+        "Adds `a` and `b`.\n\n```abyss\nadd(1, 2)\n```\n\n> Safe <tag> & \"quote\" [link](javascript:alert(1)) [site](https://example.com)"
+    )
+    mod.items.push(item)
+    md := doc.render_markdown(&arena, &mod)
+    t.assert_true(contains(md, "# sample"), "markdown heading")
+    t.assert_true(contains(md, "```abyss\nadd :: fn(a i32, b i32) i32\n```"), "markdown signature")
+    t.assert_true(contains(md, "| `add` | Function | Adds `a` and `b`. |"), "overview table row")
+    html := doc.render_html(&arena, mod.name, md)
+    t.assert_true(contains(html, "ABYSS DOCS"), "html header brand")
+    t.assert_true(contains(html, "#000"), "monochrome dark palette")
+    t.assert_true(contains(html, "<h3 id=\"add\"><code>add</code>"), "anchor heading")
+    t.assert_true(contains(html, "&lt;tag&gt; &amp; &quot;quote&quot;"), "html escaping")
+    t.assert_false(contains(html, "href=\"javascript:"), "unsafe url blocked")
+    t.assert_true(contains(html, "<a href=\"https://example.com\">site</a>"), "safe link rendered")
+    t.assert_true(contains(html, "<div class=\"code-card\">"), "code card rendered")
+    mod.destroy()
+    arena.destroy()
+}
+
+test_extract_ascii :: fn(t &Test) {
+    arena := Arena.new(65536)
+    options: doc.ExtractOptions = .{
+        title: "std.ascii"
+        imports: Slice(Str).empty()
+        maps: Slice((Str, Str)).empty()
+    }
+    res := doc.extract_file(&arena, "pods/std/ascii.a", options)
+    t.assert_true(res.is_some(), "extract_file succeeds on std/ascii.a")
+    mod := res.unwrap()
+    t.assert_true(mod.doc.len > 0, "module doc extracted")
+    found_ascii := false
+    found_digit := false
+    for item in mod.items.iter_ref() {
+        if item.name.eq("Ascii") {
+            found_ascii = true
+            t.assert_true(item.methods.len > 0, "Ascii methods extracted")
+            t.assert_true(item.doc.len > 0, "Ascii doc extracted")
+        }
+        if item.name.eq("is_digit") {
+            found_digit = true
+            t.assert_true(item.signature.eq("is_digit :: fn(c u8) bool"), "is_digit signature")
+            t.assert_true(item.doc.len > 0, "is_digit doc extracted")
+        }
+    }
+    t.assert_true(found_ascii, "Ascii struct documented")
+    t.assert_true(found_digit, "is_digit function documented")
+    mod.destroy()
+    arena.destroy()
+}
+
+main :: fn() {
+    arena := Arena.new(65536)
+    suite := Suite.new(&arena, "AbyssDoc Test Suite")
+    suite.add("comment extraction", test_comment_extraction)
+    suite.add("markdown and html rendering", test_markdown_and_html)
+    suite.add("type-checked extraction", test_extract_ascii)
+    suite.run_and_exit()
+    arena.destroy()
+}

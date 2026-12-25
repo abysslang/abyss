@@ -1,0 +1,138 @@
+Arena :: @import("std").allocator.Arena
+String :: @import("std").string.String
+
+is_hspace :: fn(b u8) bool {
+    b == ' ' or b == '\t'
+}
+
+trim_left_hspace :: fn(line Str) Str {
+    i: u64 = 0
+    while i < line.len and is_hspace(line.ptr[i]) { i = i + 1 }
+    line.sub(i, line.len - i)
+}
+
+trim_right_cr :: fn(line Str) Str {
+    len := line.len
+    while len > 0 and line.ptr[len - 1] == '\r' { len = len - 1 }
+    line.sub(0, len)
+}
+
+trim_right_ws :: fn(line Str) Str {
+    len := line.len
+    while len > 0 and (is_hspace(line.ptr[len - 1]) or line.ptr[len - 1] == '\r') {
+        len = len - 1
+    }
+    line.sub(0, len)
+}
+
+is_blank_line :: fn(line Str) bool {
+    trim_right_ws(trim_left_hspace(line)).len == 0
+}
+
+is_doc_line :: fn(line Str) bool {
+    trimmed := trim_right_cr(trim_left_hspace(line))
+    if trimmed.len < 3 { ret false }
+    if trimmed.ptr[0] != '-' or trimmed.ptr[1] != '-' or trimmed.ptr[2] != '-' { ret false }
+    if trimmed.len == 3 { ret true }
+    next := trimmed.ptr[3]
+    next == ' ' or next == '\t'
+}
+
+strip_doc_prefix :: fn(line Str) Str {
+    trimmed := trim_right_cr(trim_left_hspace(line))
+    if trimmed.len <= 3 { ret Str.empty() }
+    rest := trimmed.sub(3, trimmed.len - 3)
+    if rest.len > 0 and rest.ptr[0] == ' ' {
+        rest = rest.sub(1, rest.len - 1)
+    }
+    rest
+}
+
+line_start :: fn(source Str, offset u64) u64 {
+    pos := if offset > source.len { source.len } else { offset }
+    while pos > 0 and source.ptr[pos - 1] != '\n' { pos = pos - 1 }
+    pos
+}
+
+line_end :: fn(source Str, start u64) u64 {
+    pos := start
+    while pos < source.len and source.ptr[pos] != '\n' { pos = pos + 1 }
+    pos
+}
+
+join_reversed :: fn(arena &Arena, lines &Vec(Str)) Str {
+    if lines.len == 0 { ret Str.empty() }
+    out := String(Arena).new(arena)
+    i := lines.len
+    while i > 0 {
+        i = i - 1
+        if out.len > 0 { out.push_char('\n') }
+        out.append(lines.get(i))
+    }
+    while out.len > 0 and out.ptr[out.len - 1] == '\n' {
+        out.len = out.len - 1
+    }
+    out.as_str()
+}
+
+doc_before :: fn(arena &Arena, source Str, offset u32) Str {
+    if source.len == 0 { ret Str.empty() }
+    cur := line_start(source, offset as u64)
+    lines := Vec(Str).new()
+    while cur > 0 {
+        prev_end := cur - 1
+        prev_start := line_start(source, prev_end)
+        line := source.sub(prev_start, prev_end - prev_start)
+        if not is_doc_line(line) { break }
+        lines.push(strip_doc_prefix(line))
+        cur = prev_start
+    }
+    result := join_reversed(arena, &lines)
+    lines.destroy()
+    result
+}
+
+module_doc :: fn(arena &Arena, source Str) Str {
+    if source.len == 0 { ret Str.empty() }
+    out := String(Arena).new(arena)
+    pos: u64 = 0
+    saw_doc := false
+    saw_blank_after := false
+    while pos < source.len {
+        end := line_end(source, pos)
+        line := source.sub(pos, end - pos)
+        pos = if end < source.len { end + 1 } else { source.len }
+        if is_doc_line(line) {
+            if saw_blank_after { break }
+            if saw_doc { out.push_char('\n') }
+            out.append(strip_doc_prefix(line))
+            saw_doc = true
+            cont
+        }
+        if is_blank_line(line) {
+            if saw_doc {
+                saw_blank_after = true
+            }
+            cont
+        }
+        break
+    }
+    if not saw_doc or not saw_blank_after {
+        ret Str.empty()
+    }
+    while out.len > 0 and out.ptr[out.len - 1] == '\n' {
+        out.len = out.len - 1
+    }
+    out.as_str()
+}
+
+first_line :: fn(doc Str) Str {
+    pos: u64 = 0
+    while pos < doc.len {
+        end := line_end(doc, pos)
+        line := trim_right_ws(trim_left_hspace(doc.sub(pos, end - pos)))
+        if line.len > 0 { ret line }
+        pos = if end < doc.len { end + 1 } else { doc.len }
+    }
+    Str.empty()
+}
