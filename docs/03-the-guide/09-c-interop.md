@@ -62,8 +62,8 @@ Aliases are also usable as ordinary Abyss function values, so one signature serv
 `"..."` is an Abyss `Str` (a pointer and a length). C APIs expect a null-terminated `&u8`, so use the `c"..."` literal or allocate a terminator:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
-to_cstr :: @import("std/string").to_cstr
+Arena :: @import("std").allocator.Arena
+to_cstr :: @import("std").string.to_cstr
 
 puts :: extern fn(message &u8) i32
 

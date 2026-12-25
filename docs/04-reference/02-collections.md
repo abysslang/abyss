@@ -3,7 +3,7 @@
 The collections in `std/collections` are flat and cache-friendly: contiguous storage, no node chaining, and explicit ownership. `Vec`, `Map`, `Set`, `List`, and `Worklist` are injected by `std/prelude` and need no import.
 
 ```abyss
-allocator :: @import("std/allocator")
+allocator :: @import("std").allocator
 
 main :: fn() {
     scores := Vec(i32).new()
@@ -68,7 +68,7 @@ Fields are `ptr &T`, `len u64`, `cap u64`. Iterate values with `for item in v`, 
 `Map(K, V, A)` is an allocator-backed, open-addressing, linear-probing table with parallel key, value, and occupancy arrays. Keys are hashed with FNV-1a over `@sizeof(K)` raw bytes and compared byte-for-byte. When `@sizeof(V) == 0` (for example `unit`), `Map` skips allocating, freeing, zeroing, reading, and writing the `values` array at compile time.
 
 ```abyss
-allocator :: @import("std/allocator")
+allocator :: @import("std").allocator
 
 main :: fn() {
     ages := Map(i32, u32, allocator.HeapAlloc).new(allocator.heap())
@@ -103,8 +103,8 @@ main :: fn() {
 Use scalar key types. Each key is written into the key array with a whole-value assignment, which currently round-trips only for register-sized scalars, so `i32`, `u32`, `u64`, `f64`, and similar keys work while struct and pointer keys — including `Str` — do not. Map an interned id for string keys:
 
 ```abyss
-allocator :: @import("std/allocator")
-Interner :: @import("std/interner").Interner
+allocator :: @import("std").allocator
+Interner :: @import("std").interner.Interner
 
 main :: fn() {
     names := Interner.new()
@@ -122,7 +122,7 @@ main :: fn() {
 `Set(T, A)` is a thin wrapper over `Map(T, unit, A)`. Because `unit` is zero-sized, `Map` allocates no `values` buffer.
 
 ```abyss
-allocator :: @import("std/allocator")
+allocator :: @import("std").allocator
 
 main :: fn() {
     seen := Set(i32, allocator.HeapAlloc).new(allocator.heap())
@@ -180,7 +180,7 @@ Because `next` satisfies the iterator protocol, `for item in Worklist(T).new(&v)
 `Interner` maps a `Str` to a stable `u32` id: identical strings intern to the same id, and ids index back to their strings in insertion order.
 
 ```abyss
-Interner :: @import("std/interner").Interner
+Interner :: @import("std").interner.Interner
 
 main :: fn() {
     table := Interner.new()
@@ -206,7 +206,7 @@ main :: fn() {
 `std/sort` provides an in-place heapsort over a slice:
 
 ```abyss
-sort :: @import("std/sort").sort
+sort :: @import("std").sort.sort
 
 main :: fn() {
     values := Vec(i32).new()

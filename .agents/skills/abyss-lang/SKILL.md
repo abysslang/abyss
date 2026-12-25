@@ -22,11 +22,14 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Convert `&u8` to `Str` with `Str.of(cstr)`. Convert `Str` to null-terminated C string with `to_cstr(&arena, str)`.
 
 2. **Import modules as namespace values:**
-   - Write `std :: @import("std")` for a namespace or `Arena :: @import("std/allocator").Arena` to bind a member.
+   - Write `std :: @import("std")` for a namespace or `Arena :: @import("std").allocator.Arena` to bind a member.
+   - Sealed roots (`core`, `std`, and every `--map prefix=path` entry) are **default-private**: outside a root, only bare `@import("core")`, `@import("std")`, or `@import("prefix")` is allowed — sub-path imports like `@import("std").allocator`, `../`, or symlink traversals into another root are hard compile errors. The compiler stays blind to `pod.json` and Sonar.
+   - Top-level `name :: @import("...")` bindings are lazy and only loaded/parsed when referenced.
+   - Public functions/methods cannot leak private nominal/enum types of the same root (checked recursively across pointers, arrays, tuples, unions, function types, and generic arguments). Struct fields whose type recursively contains a private type of the same root are automatically private outside the root (blocking member access, `@field_type`, literal construction, and destructuring, and omitted from external `@type_info`).
    - Paths are compile-time `Str` expressions. Use `./` or `../` relative to the current file and slash-separated workspace paths for other imports.
    - Resolution tries `name.a` first and then `name/name.a`. Pass an explicit `.a` path to select a file directly.
    - Imports work in any expression. Module values are nominal structs with static members, so `@typeof(@import("path"))` is usable as a parameter or return type.
-   - The compiler caches modules by resolved path. Aliases share state, and module cycles are valid when their declarations can be resolved independently.
+   - The compiler caches modules by canonical resolved path (resolving symlinks and `..`). Aliases share state, and module cycles are valid when their declarations can be resolved independently.
    - `abyssls` owns the in-memory source and token caches and retains frontend snapshots for open documents. Source overlays and file watcher events invalidate affected snapshots. The compiler frontend accepts a source loader and a tokenizer so tools can supply their own inputs.
 
 3. **No Semicolons for Top-Level & Match Arms:**
@@ -239,9 +242,9 @@ match union_val {
 
 ### Memory Management, Collections & GC
 ```abyss
-alloc :: @import("std/allocator")
-str :: @import("std/string")
-gc :: @import("std/gc")
+alloc :: @import("std").allocator
+str :: @import("std").string
+gc :: @import("std").gc
 
 arena := alloc.Arena.new(65536)
 buf: alloc.FixedBufferAlloc(256) = alloc.FixedBufferAlloc(256).new()
@@ -380,7 +383,7 @@ Abyss features an integrated unit testing and assertion framework built around c
 
 ### Example Test Suite (`tests/test_example.a`)
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 Suite :: @import("test").Suite
 Test :: @import("test").Test
 assert_eq :: @import("test").assert_eq

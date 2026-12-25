@@ -208,7 +208,7 @@ main :: fn() {
 `&T` is a pointer, `&value` takes an address, and `.` dereferences pointers automatically, however deep the chain:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 Node :: struct {
     value i32
@@ -295,7 +295,7 @@ main :: fn() {
 
 ```abyss
 std :: @import("std")
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     print(std.ascii.is_digit('7'))

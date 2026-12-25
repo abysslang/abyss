@@ -3,9 +3,9 @@
 `std/fs` and `std/path` read, write, and inspect files and directories with `Str` paths and arena-scoped reads. Path handling is portable across Linux, macOS, and Windows.
 
 ```abyss
-File :: @import("std/fs").File
-Path :: @import("std/path").Path
-Arena :: @import("std/allocator").Arena
+File :: @import("std").fs.File
+Path :: @import("std").path.Path
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(65536)
@@ -39,8 +39,8 @@ main :: fn() {
 | `size` | `fn(path Str) u64` | Length in bytes (`0` if unreadable). |
 
 ```abyss
-File :: @import("std/fs").File
-Arena :: @import("std/allocator").Arena
+File :: @import("std").fs.File
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(65536)
@@ -84,7 +84,7 @@ Module-level conveniences wrap the same operations with `&u8` paths and a fatal 
 `SEEK_SET()`, `SEEK_CUR()`, and `SEEK_END()` name the `whence` values.
 
 ```abyss
-File :: @import("std/fs").File
+File :: @import("std").fs.File
 
 main :: fn() {
     stream := File.create("out.txt").unwrap()
@@ -109,8 +109,8 @@ main :: fn() {
 `DirStream` has `open(path &u8) Maybe(Self)`, `close() bool`, and `next() Maybe(DirEntry)`. A `DirEntry` holds `name Str` and `kind DirEntryKind`, with `is_file()` and `is_dir()`; `DirEntryKind` is `enum u8 { unknown, file, directory }`. `.` and `..` are skipped for you.
 
 ```abyss
-Dir :: @import("std/fs").Dir
-Arena :: @import("std/allocator").Arena
+Dir :: @import("std").fs.Dir
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(65536)
@@ -139,8 +139,8 @@ main :: fn() {
 | `to_cstr` | `fn(arena &Arena, path Str) &u8` | Null-terminated copy. |
 
 ```abyss
-Path :: @import("std/path").Path
-Arena :: @import("std/allocator").Arena
+Path :: @import("std").path.Path
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -169,7 +169,7 @@ main :: fn() {
 | `abyss_home` | `fn(arena &Arena) Str` | Abyss install/data directory. |
 
 ```abyss
-Env :: @import("std/env").Env
+Env :: @import("std").env.Env
 
 main :: fn() {
     print(Env.args_len())

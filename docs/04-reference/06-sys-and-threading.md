@@ -5,7 +5,7 @@
 Every example in this chapter targets a **native build**. Emit C with `abyssc b` and link the result with `-pthread`.
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 Bounds :: struct {
     low  i32
@@ -47,7 +47,7 @@ main :: fn() {
 `fall` (in `std/prelude`, also available as `sys.fall`) is a splice that reports the current `@source_location()` to standard error and exits with status `1`; `sys.fall_at(location)` does the same for a location you hold. Use them for invariants that cannot be recovered from:
 
 ```abyss
-sys :: @import("std/sys")
+sys :: @import("std").sys
 
 expect :: fn(ok bool) {
     if not ok {
@@ -77,7 +77,7 @@ Import `std/thread` directly, or reach it through `@import("std").thread`.
 | `sleep(milliseconds u64) Result(Unit)` | Pause without busy waiting. |
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 main :: fn() {
     thread.sleep(250).unwrap()
@@ -101,7 +101,7 @@ Worker callbacks are ordinary typed functions, and the capture is passed as a va
 `spawn_with` and `spawn_detached` require a **pointer-free** capture and result: scalars, arrays, and value structs. Pointers, `Str`, slices, native header types, and anything containing them are rejected at compile time with `captures must be pointer-free; use spawn_shared for borrowed state`. `spawn_shared` and `spawn_shared_task` waive that check so you can pass a `&T`, with the responsibility of keeping the memory alive and synchronized falling on you.
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 Capture :: struct {
     nums [3]i32
@@ -139,7 +139,7 @@ A `Thread(R)` is a single-owner handle. One job allocation holds the callback, t
 | `join` | `fn(self &Self) Result(R)` | Wait, read the result, and free the job. |
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 answer :: fn() i32 { 42 }
 
@@ -155,7 +155,7 @@ Joining twice is an error, not undefined behavior: the second `join` returns `Er
 ### Detached Work
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 Lock :: thread.Mutex(u64)
 
@@ -194,7 +194,7 @@ main :: fn() {
 | `destroy` | `fn(self &Self) Result(Unit)` | Release the native lock. |
 
 ```abyss
-thread :: @import("std/thread")
+thread :: @import("std").thread
 
 Lock :: thread.Mutex(u64)
 
@@ -242,8 +242,8 @@ The runtime lives in `std/sys`: thread creation, locking, and `sleep` call the p
 ## 5. Monotonic Time
 
 ```abyss
-time :: @import("std/time")
-thread :: @import("std/thread")
+time :: @import("std").time
+thread :: @import("std").thread
 
 main :: fn() {
     start := time.Instant.now()

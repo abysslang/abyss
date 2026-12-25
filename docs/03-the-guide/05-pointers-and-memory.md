@@ -3,7 +3,7 @@
 Abyss gives you raw addresses, fixed arrays, slices, and a scoped arena allocator. You choose the lifetime of each allocation. The standard library also offers an [optional managed heap](../04-reference/05-allocators-and-mem.md#4-optional-collection-with-stdgc).
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 Node :: struct {
     value i32
@@ -212,7 +212,7 @@ Writing through a slice writes to the underlying array. A slice never copies and
 The `Arena` in `std/allocator` hands out memory by bumping a pointer inside a chain of chunks. Allocation and deallocation are both near-constant time, and everything you allocate from one arena lives next to everything else, which keeps the cache warm.
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 sum_ints :: fn(arena &Arena, count u64) i64 {
     buffer := arena.alloc(count * @sizeof(i64)) as &i64

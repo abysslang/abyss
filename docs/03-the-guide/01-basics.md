@@ -325,8 +325,8 @@ See [Core Primitives](../04-reference/01-core.md) for the full `Str` API.
 `c"..."` produces a null-terminated `&u8` for C APIs:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
-to_cstr :: @import("std/string").to_cstr
+Arena :: @import("std").allocator.Arena
+to_cstr :: @import("std").string.to_cstr
 
 main :: fn() {
     c_message := c"for the C runtime"

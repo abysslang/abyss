@@ -486,7 +486,7 @@ main :: fn() {
 `std/sys` exports a `fall` splice and a `fall_at` function. Splice `#fall` to abort at the call site:
 
 ```abyss
-fall :: @import("std/sys").fall
+fall :: @import("std").sys.fall
 
 check_depth :: fn(depth i32) {
     if depth < 0 { #fall }

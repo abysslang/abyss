@@ -3,7 +3,7 @@
 Abyss manages memory in two layers: the scoped `Arena` for phase-oriented allocation, and the raw `std/mem` primitives it is built on. Both are explicit, so you always know when memory is reserved and when it is released.
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 Point :: struct {
     x i32
@@ -29,7 +29,7 @@ main :: fn() {
 `Arena` hands out memory by advancing an offset inside a chain of chunks. A bump allocation is a pointer add; freeing the whole arena walks the chunk list once. Everything allocated from one arena is contiguous, which keeps caches warm.
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -53,7 +53,7 @@ Fields are `current &ArenaChunk` and `default_chunk_size u64`. A chunk carries `
 `alloc` returns uninitialized bytes. Cast to `&T` for typed storage, and initialize before reading — the arena does not zero memory for you:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -75,7 +75,7 @@ There is no `alloc_type` or `alloc_slice`; multiply the element size and cast. `
 ### Scoped Lifecycle
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 handle_request :: fn() {
     scratch := Arena.new(65536)
@@ -91,7 +91,7 @@ main :: fn() {
 One `destroy` releases everything the request allocated, regardless of how many allocations were made. For a long-lived loop, `reset()` reclaims the space each iteration without returning it to the OS:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     frame_arena := Arena.new(1 << 20)
@@ -111,7 +111,7 @@ main :: fn() {
 `std/mem` is the thin layer over the platform heap. The collections and `Arena` use it internally; call it directly only when you need a specific allocation lifetime.
 
 ```abyss
-mem :: @import("std/mem")
+mem :: @import("std").mem
 
 main :: fn() {
     buffer := mem.malloc(1024)
@@ -184,7 +184,7 @@ Use an arena by default when allocations share a lifetime. Keep ownership explic
 - Keep heap allocations behind a struct that frees them in its own `destroy`.
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 
 Report :: struct {
     rows Vec(Str)

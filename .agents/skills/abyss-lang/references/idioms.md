@@ -37,8 +37,8 @@ Str :: struct {
    - Use `Fmt` for short fragments composed from runtime parts, such as `format.Fmt.new(arena).wrap("(", expression, ")").as_str()`.
 
    ```abyss
-   format :: @import("std/fmt")
-   Arena :: @import("std/allocator").Arena
+   format :: @import("std").fmt
+   Arena :: @import("std").allocator.Arena
 
    declaration :: fn(arena &Arena, name Str, value u32) Str {
        out := format.fmt(arena, "static u32 {}", .(name))
@@ -54,8 +54,8 @@ Str :: struct {
 Always use the high-level `File` struct with `Str` paths:
 
 ```abyss
-File :: @import("std/fs").File
-Arena :: @import("std/allocator").Arena
+File :: @import("std").fs.File
+Arena :: @import("std").allocator.Arena
 
 read_and_process :: fn(path Str) {
     arena := Arena.new(65536)
@@ -81,8 +81,8 @@ read_and_process :: fn(path Str) {
 Abyss favors scoped arena allocation over pervasive individual heap allocations:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
-Vec :: @import("std/collections/vec").Vec
+Arena :: @import("std").allocator.Arena
+Vec :: @import("std").Vec
 
 process_batch :: fn(items &Vec(Str)) {
     -- 1. Create a local scratch arena
@@ -104,7 +104,7 @@ process_batch :: fn(items &Vec(Str)) {
 `Vec(T)` is a dynamically resizable array:
 
 ```abyss
-Vec :: @import("std/collections/vec").Vec
+Vec :: @import("std").Vec
 
 list := Vec(u32).new()
 list.push(10)
@@ -265,7 +265,7 @@ result := compute_heavy(
 
 maps :: @import("std/collections/map")
 Map :: maps.Map
-allocator :: @import("std/allocator")
+allocator :: @import("std").allocator
 ```
 Omit commas across newlines to produce clean, vertical, modern Abyss code.
 

@@ -118,7 +118,7 @@ Each case receives a `&Test` from the suite. A `TestFunc` is `fn(t &Test)`.
 | `run_and_exit` | `fn(self &Self)` | Run and fall if any case failed. |
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 Suite :: @import("test").Suite
 Test :: @import("test").Test
 
@@ -149,9 +149,9 @@ Declare options once to parse into a struct and generate help. Each field name i
 
 ```abyss
 cli :: @import("cli")
-Arena :: @import("std/allocator").Arena
-io :: @import("std/io")
-sys :: @import("std/sys")
+Arena :: @import("std").allocator.Arena
+io :: @import("std").io
+sys :: @import("std").sys
 
 Settings :: struct { verbose bool, count u64 }
 Parser :: cli.Parser(Settings)
@@ -194,7 +194,7 @@ main :: fn() i32 {
 `@import("json")` is a zero-dependency JSON parser.
 
 ```abyss
-Arena :: @import("std/allocator").Arena
+Arena :: @import("std").allocator.Arena
 parse_json :: @import("json").parse_json
 JsonKind :: @import("json").JsonKind
 

@@ -310,7 +310,7 @@ SourceLocation :: struct {
 | `target` | Compile-time `Target` constant. |
 
 ```abyss
-target :: @import("core/target")
+target :: @import("core").target
 
 main :: fn() {
     if target.target.os == target.Os.linux {

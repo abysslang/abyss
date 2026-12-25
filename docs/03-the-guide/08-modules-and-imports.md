@@ -5,11 +5,11 @@
 Snippets in this chapter reference sibling files such as `./math` and `./counter`, which stand for `.a` files next to the importing file. Pods such as `json` need their search root mounted with `--map`; see [Remapping with `--map`](#remapping-with---map).
 
 ```abyss
-string :: @import("std/string")
+string :: @import("std").string
 Math :: @import("./math")
 
 main :: fn() {
-    arena := @import("std/allocator").Arena.new(1024)
+    arena := @import("std").allocator.Arena.new(1024)
     buffer := string.String.new(&arena)
     buffer.push_str("modules")
     print(buffer.as_str())
@@ -41,8 +41,8 @@ main :: fn() {
 You can also bind a single member directly, which keeps a call site short:
 
 ```abyss
-Arena :: @import("std/allocator").Arena
-Vec :: @import("std/collections/vec").Vec
+Arena :: @import("std").allocator.Arena
+Vec :: @import("std").Vec
 
 main :: fn() {
     v := Vec(i32).new()
@@ -127,7 +127,7 @@ An import path is a compile-time `Str`. Resolution works like this:
 
 ```abyss
 local    :: @import("./sibling")        -- ../ or ./ for files next to you
-library  :: @import("std/allocator")    -- search roots
+library  :: @import("std").allocator    -- root entry import
 explicit :: @import("./pkg/entry.a")    -- pick a file directly
 ```
 
@@ -151,7 +151,13 @@ main :: fn() {
 abyssc r main.a --map json=/opt/pods/json
 ```
 
-An import of `json` or `json/...` then resolves under `/opt/pods/json`.
+Each mapped prefix (along with the built-in `core` and `std` roots) defines a **sealed root**:
+
+- **External imports only target the entry file:** Outside a root, only bare `@import("json")`, `@import("std")`, or `@import("core")` is allowed. Sub-paths such as `@import("std").allocator` or `@import("json/codec")`, as well as relative (`../`) or symlink traversals into another root's directory, are compile errors.
+- **Lazy, on-demand loading:** Top-level `name :: @import("...")` bindings are resolved only when `name` is actually referenced, so unused re-exports are never loaded or parsed.
+- **Default-private internals:** Inside a root, files import each other freely. Outside a root, only bindings defined in or explicitly re-exported by the root's entry file are reachable. Module imports inside non-entry submodules cannot be traversed externally.
+- **No private type leaks:** If a public function or method signature recursively references a private nominal type or enum of the same root (directly or inside pointers, arrays, tuples, unions, function types, or generic arguments), compilation fails with a type-leak error.
+- **Automatic private struct fields:** If any field of a public struct recursively contains a private nominal type of the same root, that field is automatically inaccessible from outside the root (reads, writes, `@field_type`, struct literal construction, and destructuring are rejected, and `@type_info` omits the field outside the root). The struct can still be returned by constructors, copied, and used through its public methods.
 
 ## 4. One Module, One Instance
 
@@ -251,7 +257,7 @@ main :: @import("./app").run
 | Concept | Idiomatic Abyss | Avoid |
 | :--- | :--- | :--- |
 | **Whole module** | `std :: @import("std")` | Importing each symbol on its own line |
-| **Single member** | `Arena :: @import("std/allocator").Arena` | `arena_mod.Arena` at every call |
+| **Single member** | `Arena :: @import("std").allocator.Arena` | `arena_mod.Arena` at every call |
 | **Reaching a type** | `@import("./pkg").Widget` | A second import path |
 | **Runtime path** | A `cmpt` `Str` parameter | Building a path at runtime |
 | **Text** | `Str` paths | Null-terminated `&u8` paths |

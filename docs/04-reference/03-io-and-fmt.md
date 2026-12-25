@@ -3,7 +3,7 @@
 Use `std/io` to read input and write to the console. Use `std/fmt` to build strings with templates checked at compile time.
 
 ```abyss
-write :: @import("std/io").write
+write :: @import("std").io.write
 
 main :: fn() {
     print("Welcome to Abyss")
@@ -33,7 +33,7 @@ print("done")          -- prints "done" plus one newline
 `write` is the inline form, and `printf` writes a formatted template:
 
 ```abyss
-write :: @import("std/io").write
+write :: @import("std").io.write
 
 main :: fn() {
     write("loading")
@@ -62,8 +62,8 @@ main :: fn() {
 ## 2. Standard Input
 
 ```abyss
-io :: @import("std/io")
-Arena :: @import("std/allocator").Arena
+io :: @import("std").io
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(1024)
@@ -109,8 +109,8 @@ A format template is a compile-time `Str`. The formatter checks the template aga
 - The pattern must be a compile-time `Str`; a runtime pattern is rejected.
 
 ```abyss
-fmt :: @import("std/fmt").fmt
-Arena :: @import("std/allocator").Arena
+fmt :: @import("std").fmt.fmt
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(64)
@@ -157,10 +157,10 @@ Lists, vectors and slices print their elements in order. A worklist shows only t
 | `fmt_into` | `fn(out &String(A: type), cmpt pattern Str, args T: type)` | Append into `out`. |
 
 ```abyss
-fmt :: @import("std/fmt").fmt
-fmt_into :: @import("std/fmt").fmt_into
-Arena :: @import("std/allocator").Arena
-write :: @import("std/io").write
+fmt :: @import("std").fmt.fmt
+fmt_into :: @import("std").fmt.fmt_into
+Arena :: @import("std").allocator.Arena
+write :: @import("std").io.write
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -177,8 +177,8 @@ main :: fn() {
 `Fmt` assembles a fragment from runtime pieces with a fluent API, which is handy when the shape depends on the values:
 
 ```abyss
-fmt :: @import("std/fmt")
-Arena :: @import("std/allocator").Arena
+fmt :: @import("std").fmt
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(256)
@@ -195,8 +195,8 @@ The builder exposes `value`, `str`, `cstr`, `char`, `uint32`, `uint64`, `int32`,
 `std/string.String(A)` is a growable UTF-8 buffer backed by allocator `A`. Prefer `fmt` for templates and `String` for building byte-by-byte:
 
 ```abyss
-String :: @import("std/string").String
-Arena :: @import("std/allocator").Arena
+String :: @import("std").string.String
+Arena :: @import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(256)
@@ -249,8 +249,8 @@ Module-level helpers: `parse_u32(s Str) Maybe(u32)` parses decimal, `0x`, `0b`, 
 `std/fmt.escape()` returns an `Escape` record of ANSI sequences. Each field is a `&u8` that prints as its escape text:
 
 ```abyss
-fmt :: @import("std/fmt")
-write :: @import("std/io").write
+fmt :: @import("std").fmt
+write :: @import("std").io.write
 
 main :: fn() {
     esc := fmt.escape()
@@ -270,7 +270,7 @@ Fields cover `reset`, `bold`, `dim`, `italic`, `underline`, `blink`, `reverse`, 
 `std/ascii` provides single-byte character predicates. Each is available both as a method on `Ascii` and as a free function:
 
 ```abyss
-Ascii :: @import("std/ascii").Ascii
+Ascii :: @import("std").ascii.Ascii
 
 main :: fn() {
     print(Ascii.is_digit('7'))

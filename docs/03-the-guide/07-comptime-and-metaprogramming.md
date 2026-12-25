@@ -117,8 +117,8 @@ main :: fn() {
 Use `fmt` from `std/fmt` to build parameterized templates instead of concatenating by hand:
 
 ```abyss
-fmt :: @import("std/fmt").fmt
-Arena :: @import("std/allocator").Arena
+fmt :: @import("std").fmt.fmt
+Arena :: @import("std").allocator.Arena
 
 gen_scale :: fn(factor i32) Str {
     arena := Arena.new(256)
@@ -277,7 +277,7 @@ main :: fn() {
 `#fall` aborts compilation with a message, and the standard library's `fall` splice reports the current `@source_location()` before exiting with status 1:
 
 ```abyss
-fall :: @import("std/sys").fall
+fall :: @import("std").sys.fall
 
 Record :: struct { value i32 }
 
