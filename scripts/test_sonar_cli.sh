@@ -216,8 +216,44 @@ cd "$work/scaffold-init"
 test -f pod.json
 test -f main.a
 printf 'custom\n' > main.a
+cat > pod.json <<'EOF'
+{"name":"keep-me","version":"2.3.4","entry":"src/app.a","dependencies":{"second":{"path":"../offline/pods/second"}},"c_build":{"c_flags":["-DAPP_NAME=\"demo\""]}}
+EOF
+cp pod.json "$work/pod.before"
 "$sonar" init local-app > "$work/stdout" 2> "$work/init"
 test "$(cat main.a)" = custom
+diff -u "$work/pod.before" pod.json
+
+mkdir -p "$work/init-dir/pod.json"
+cd "$work/init-dir"
+if "$sonar" init blocked > "$work/stdout" 2> "$work/error"; then exit 1; fi
+rg -q 'cannot write pod.json' "$work/error"
+
+mkdir -p "$work/fake-index/pods"
+printf '{"git":"%s/offline","subdir":"pods/second","latest":"0.1.0"}\n' "$work" > "$work/fake-index/pods/second.json"
+
+mkdir -p "$work/add-corrupt"
+cd "$work/add-corrupt"
+printf '{broken\n' > pod.json
+cp pod.json "$work/corrupt.before"
+if SONAR_INDEX_PATH="$work/fake-index" "$sonar" add second > "$work/stdout" 2> "$work/error"; then exit 1; fi
+rg -q 'cannot find or parse pod.json' "$work/error"
+diff -u "$work/corrupt.before" pod.json
+
+mkdir -p "$work/add-escape"
+cd "$work/add-escape"
+cat > pod.json <<'EOF'
+{"name":"esc","version":"0.1.0","entry":"main.a","dependencies":{},"c_build":{"sources":[],"include_dirs":[],"c_flags":["-DAPP_NAME=\"demo\""],"ld_flags":[]}}
+EOF
+SONAR_INDEX_PATH="$work/fake-index" "$sonar" add second > "$work/stdout" 2> "$work/add"
+python3 - pod.json <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+assert data["c_build"]["c_flags"] == ['-DAPP_NAME="demo"'], data["c_build"]["c_flags"]
+assert "second" in data["dependencies"], data["dependencies"]
+PY
+
 cd "$work/scaffold/demo-app"
 "$sonar" run --backend vm > "$work/stdout" 2> "$work/run"
 test "$(cat "$work/stdout")" = "hello from abyss"

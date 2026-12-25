@@ -29,25 +29,53 @@ VendorManager :: @import("./vendor").VendorManager
 
 STARTER_MAIN :: "main :: fn() {\n    print(\"hello from abyss\")\n}\n"
 
-write_starter :: fn(arena &Arena, dir, pod_name Str) bool {
-    manifest_buf := String(Arena).new(arena)
-    manifest_buf.push_str("{\n  \"name\": \"")
-    manifest_buf.push_str(pod_name)
-    manifest_buf.push_str(
-        "\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"main.a\",\n  \"dependencies\": {},\n  \"c_build\": {\n    \"sources\": [],\n    \"include_dirs\": [],\n    \"c_flags\": [],\n    \"ld_flags\": []\n  }\n}\n"
-    )
+StarterResult :: struct {
+    manifest bool
+    main     bool
+}
+
+write_starter :: fn(arena &Arena, dir, pod_name Str) StarterResult {
     manifest_path := if dir.len == 0 { "pod.json" } else { Path.join(arena, dir, "pod.json") }
-    File.write_string(manifest_path, manifest_buf.as_str())
     main_path := if dir.len == 0 { "main.a" } else { Path.join(arena, dir, "main.a") }
-    if File.exists(main_path) { ret false }
-    File.write_string(main_path, STARTER_MAIN)
-    true
+    c_manifest := to_cstr(arena, manifest_path)
+    c_main := to_cstr(arena, main_path)
+    if Dir.exists(c_manifest) {
+        fail(fmt(arena, "cannot write {}", .(manifest_path)).as_str())
+    }
+    if Dir.exists(c_main) {
+        fail(fmt(arena, "cannot write {}", .(main_path)).as_str())
+    }
+    created_manifest := false
+    if not File.exists(manifest_path) {
+        manifest := PodManifest.default()
+        manifest.name = pod_name
+        if not File.write_string(manifest_path, manifest.to_json(arena)) {
+            fail(fmt(arena, "cannot write {}", .(manifest_path)).as_str())
+        }
+        created_manifest = true
+    }
+    created_main := false
+    if not File.exists(main_path) {
+        if not File.write_string(main_path, STARTER_MAIN) {
+            fail(fmt(arena, "cannot write {}", .(main_path)).as_str())
+        }
+        created_main = true
+    }
+    .{ manifest: created_manifest, main: created_main }
 }
 
 cmd_init :: fn(arena &Arena, name Str) {
     pod_name := if name.len > 0 { name } else { "my-pod" }
-    created_main := write_starter(arena, "", pod_name)
-    status.done("Initialized", if created_main { "pod.json, main.a" } else { "pod.json" })
+    created := write_starter(arena, "", pod_name)
+    if created.manifest and created.main {
+        status.done("Initialized", "pod.json, main.a")
+    } else if created.manifest {
+        status.done("Initialized", "pod.json")
+    } else if created.main {
+        status.done("Initialized", "main.a")
+    } else {
+        status.done("Kept", "existing pod.json, main.a")
+    }
 }
 
 cmd_new :: fn(arena &Arena, name Str) {
@@ -190,9 +218,8 @@ cmd_add :: fn(arena &Arena, pod_name Str, ver_arg Str) {
         vbuf.as_str()
     }
 
-    manifest_opt := PodManifest.load_file(arena, "pod.json")
-    manifest := if manifest_opt.is_some() {
-        manifest_opt.unwrap()
+    manifest := if Dir.exists(c"pod.json") or File.exists("pod.json") {
+        load_manifest(arena, "pod.json")
     } else {
         PodManifest.default()
     }
@@ -211,7 +238,9 @@ cmd_add :: fn(arena &Arena, pod_name Str, ver_arg Str) {
     if not found {
         manifest.deps.push(Dependency.new(pod_name, ver_req, Str.empty(), git_url, subdir))
     }
-    File.write_string("pod.json", manifest.to_json(arena))
+    if not File.write_string("pod.json", manifest.to_json(arena)) {
+        fail("cannot write pod.json")
+    }
     status.done("Added", fmt(arena, "'{}' ({}) to pod.json", .(pod_name, ver_req)).as_str())
 
     cmd_vendor(arena)

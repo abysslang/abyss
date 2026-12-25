@@ -84,6 +84,16 @@ test_manifest :: fn(arena &Arena) {
     expect(m.deps.get(0).name.eq("math"), "dep name mismatch")
     expect(m.c_build.sources.len == 1, "c sources count mismatch")
     expect(m.c_build.ld_flags.len == 1, "ld flags count mismatch")
+
+    escaped := "{\"name\": \"escaped\", \"version\": \"1.2.3\", \"entry\": \"src/main.a\", \"dependencies\": {}, \"c_build\": {\"sources\": [], \"include_dirs\": [], \"c_flags\": [\"-DAPP_NAME=\\\"demo\\\"\", \"-DPREFIX=C:\\\\dir\"], \"ld_flags\": []}}"
+    parsed := PodManifest.parse(arena, escaped).unwrap()
+    rendered := parsed.to_json(arena)
+    reparsed := PodManifest.parse(arena, rendered)
+    expect(reparsed.is_some(), "round-tripped manifest must remain valid JSON")
+    round := reparsed.unwrap()
+    expect(round.c_build.c_flags.len == 2, "c_flags count mismatch after round-trip")
+    expect(round.c_build.c_flags.get(0).eq("-DAPP_NAME=\"demo\""), "quoted c_flag mismatch")
+    expect(round.c_build.c_flags.get(1).eq("-DPREFIX=C:\\dir"), "backslash c_flag mismatch")
     print("  ✔ PASS  manifest_parser\n")
 }
 

@@ -37,6 +37,23 @@ CBuildInfo :: struct {
     }
 }
 
+push_json_str :: fn(buf &String(Arena), value Str) {
+    v := JsonVal.from_str(value)
+    v.render(buf)
+    v.destroy()
+}
+
+push_json_str_array :: fn(buf &String(Arena), items &Vec(Str)) {
+    buf.push_str("[")
+    i: u64 = 0
+    while i < items.len {
+        if i > 0 { buf.push_str(", ") }
+        push_json_str(buf, items.get(i))
+        i = i + 1
+    }
+    buf.push_str("]")
+}
+
 PodManifest :: struct {
     name    Str
     version SemVer
@@ -186,88 +203,50 @@ PodManifest :: struct {
 
     to_json :: fn(self &Self, arena &Arena) Str {
         buf := String(Arena).new(arena)
-        buf.push_str("{\n  \"name\": \"")
-        buf.push_str(self.name)
-        buf.push_str("\",\n  \"version\": \"")
-        buf.push_str(self.version.format(arena))
-        buf.push_str("\",\n  \"entry\": \"")
-        buf.push_str(self.entry)
-        buf.push_str("\",\n  \"dependencies\": {\n")
-        di: u64 = 0
-        while di < self.deps.len {
-            dep := self.deps.get(di)
-            buf.push_str("    \"")
-            buf.push_str(dep.name)
-            buf.push_str("\": {\n      \"version\": \"")
-            buf.push_str(dep.version_req)
-            buf.push_str("\"")
-            if dep.path.len > 0 {
-                buf.push_str(",\n      \"path\": \"")
-                buf.push_str(dep.path)
-                buf.push_str("\"")
-            }
-            if dep.git.len > 0 {
-                buf.push_str(",\n      \"git\": \"")
-                buf.push_str(dep.git)
-                buf.push_str("\"")
-            }
-            if dep.subdir.len > 0 {
-                buf.push_str(",\n      \"subdir\": \"")
-                buf.push_str(dep.subdir)
-                buf.push_str("\"")
-            }
-            buf.push_str("\n    }")
-            if di + 1 < self.deps.len {
-                buf.push_str(",")
-            }
+        buf.push_str("{\n  \"name\": ")
+        push_json_str(&buf, self.name)
+        buf.push_str(",\n  \"version\": ")
+        push_json_str(&buf, self.version.format(arena))
+        buf.push_str(",\n  \"entry\": ")
+        push_json_str(&buf, self.entry)
+        buf.push_str(",\n  \"dependencies\": {")
+        if self.deps.len > 0 {
             buf.push_str("\n")
-            di = di + 1
-        }
-        buf.push_str("  },\n  \"c_build\": {\n    \"sources\": [")
-        si: u64 = 0
-        while si < self.c_build.sources.len {
-            buf.push_str("\"")
-            buf.push_str(self.c_build.sources.get(si))
-            buf.push_str("\"")
-            if si + 1 < self.c_build.sources.len {
-                buf.push_str(", ")
+            di: u64 = 0
+            while di < self.deps.len {
+                dep := self.deps.get(di)
+                buf.push_str("    ")
+                push_json_str(&buf, dep.name)
+                buf.push_str(": {\n      \"version\": ")
+                push_json_str(&buf, dep.version_req)
+                if dep.path.len > 0 {
+                    buf.push_str(",\n      \"path\": ")
+                    push_json_str(&buf, dep.path)
+                }
+                if dep.git.len > 0 {
+                    buf.push_str(",\n      \"git\": ")
+                    push_json_str(&buf, dep.git)
+                }
+                if dep.subdir.len > 0 {
+                    buf.push_str(",\n      \"subdir\": ")
+                    push_json_str(&buf, dep.subdir)
+                }
+                buf.push_str("\n    }")
+                if di + 1 < self.deps.len { buf.push_str(",") }
+                buf.push_str("\n")
+                di = di + 1
             }
-            si = si + 1
+            buf.push_str("  ")
         }
-        buf.push_str("],\n    \"include_dirs\": [")
-        ii: u64 = 0
-        while ii < self.c_build.include_dirs.len {
-            buf.push_str("\"")
-            buf.push_str(self.c_build.include_dirs.get(ii))
-            buf.push_str("\"")
-            if ii + 1 < self.c_build.include_dirs.len {
-                buf.push_str(", ")
-            }
-            ii = ii + 1
-        }
-        buf.push_str("],\n    \"c_flags\": [")
-        ci: u64 = 0
-        while ci < self.c_build.c_flags.len {
-            buf.push_str("\"")
-            buf.push_str(self.c_build.c_flags.get(ci))
-            buf.push_str("\"")
-            if ci + 1 < self.c_build.c_flags.len {
-                buf.push_str(", ")
-            }
-            ci = ci + 1
-        }
-        buf.push_str("],\n    \"ld_flags\": [")
-        li: u64 = 0
-        while li < self.c_build.ld_flags.len {
-            buf.push_str("\"")
-            buf.push_str(self.c_build.ld_flags.get(li))
-            buf.push_str("\"")
-            if li + 1 < self.c_build.ld_flags.len {
-                buf.push_str(", ")
-            }
-            li = li + 1
-        }
-        buf.push_str("]\n  }\n}\n")
+        buf.push_str("},\n  \"c_build\": {\n    \"sources\": ")
+        push_json_str_array(&buf, &self.c_build.sources)
+        buf.push_str(",\n    \"include_dirs\": ")
+        push_json_str_array(&buf, &self.c_build.include_dirs)
+        buf.push_str(",\n    \"c_flags\": ")
+        push_json_str_array(&buf, &self.c_build.c_flags)
+        buf.push_str(",\n    \"ld_flags\": ")
+        push_json_str_array(&buf, &self.c_build.ld_flags)
+        buf.push_str("\n  }\n}\n")
         buf.as_str()
     }
 }
