@@ -445,6 +445,7 @@ Context :: struct {
     loop        &LoopExit
     return_ty   u32
     return_slot Val
+    defers      Vec(u32)
 
     new :: fn(
         module &Module
@@ -470,6 +471,7 @@ Context :: struct {
             loop: null()
             return_ty: result
             return_slot: Val.none
+            defers: Vec(u32).new()
         }
     }
 
@@ -720,13 +722,57 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
     }
 }
 
+unwind_defers :: fn(ctx &Context, target u64, pop bool) {
+    saved_len := ctx.defers.len
+    if saved_len <= target { ret }
+    if pop {
+        while ctx.defers.len > target {
+            idx := ctx.defers.len - 1
+            deferred := ctx.defers.get(idx)
+            ctx.defers.len = idx
+            if ctx.open() { expr(ctx, deferred) }
+        }
+        ret
+    }
+    batch := Vec(u32).with_cap(saved_len - target)
+    i := saved_len
+    while i > target {
+        i = i - 1
+        batch.push(ctx.defers.get(i))
+    }
+    for deferred in batch {
+        if not ctx.open() { break }
+        expr(ctx, deferred)
+    }
+    batch.destroy()
+}
+
+finish_scope :: fn(ctx &Context, mark u64, node, ty u32, value, dest Val) Val {
+    if ctx.defers.len <= mark { ret value }
+    result := value
+    if ctx.open() {
+        if ty != types.ty_id_none() and ty != types.ty_id_unit() and
+            storage.aggregate(ctx.db, ty) and result != Val.none {
+            target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
+            if result != target { ctx.copy(ty, node, target, result) }
+            result = target
+        }
+        unwind_defers(ctx, mark, true)
+    } else {
+        ctx.defers.len = mark
+    }
+    result
+}
+
 conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     taken := ctx.db.taken_branch(node)
     if taken == 1 { ret Val.none }
     if taken >= 2 {
         chosen := taken - 2
         if extra == none() {
+            mark := ctx.defers.len
             expr(ctx, chosen)
+            finish_scope(ctx, mark, chosen, types.ty_id_none(), Val.none, Val.none)
             ret Val.none
         }
         ret expr_into(ctx, chosen, dest)
@@ -749,14 +795,18 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     end := join(ctx, ty)
     ctx.out.branch(cond, yes, no)
     ctx.out.begin(yes)
+    yes_mark := ctx.defers.len
     on_yes := expr_into(ctx, right, agg_dest)
+    on_yes = finish_scope(ctx, yes_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, on_yes, agg_dest)
     if ctx.open() and is_agg and on_yes != agg_dest and on_yes != Val.none {
         ctx.copy(result_ty, node, agg_dest, on_yes)
     }
     yes_open := ctx.open()
     jump_to(ctx, end, ty, on_yes)
     ctx.out.begin(no)
+    no_mark := ctx.defers.len
     on_no := expr_into(ctx, extra, agg_dest)
+    on_no = finish_scope(ctx, no_mark, extra, if is_agg { result_ty } else { types.ty_id_none() }, on_no, agg_dest)
     if ctx.open() and is_agg and on_no != agg_dest and on_no != Val.none {
         ctx.copy(result_ty, node, agg_dest, on_no)
     }
@@ -794,6 +844,7 @@ LoopExit :: struct {
     result_type          u32
     scalar               Ty
     dest                 Val
+    defer_mark           u64
     reached              bool
 }
 
@@ -810,6 +861,7 @@ loop_exit :: fn(ctx &Context, node, result_type u32, dest Val, head Block, has_e
         dest: if not aggregate { Val.none } else if dest != Val.none { dest } else {
             ctx.slot(result_type, node)
         }
+        defer_mark: ctx.defers.len
         reached: false
     }
 }
@@ -820,6 +872,8 @@ send_loop_value :: fn(self &LoopExit, ctx &Context, node u32) {
     if self.dest != Val.none and value != self.dest and value != Val.none {
         ctx.copy(self.result_type, node, self.dest, value)
     }
+    unwind_defers(ctx, self.defer_mark, false)
+    if not ctx.open() { ret }
     self.reached = true
     jump_to(ctx, self.end, self.scalar, value)
 }
@@ -1514,23 +1568,35 @@ returning :: fn(ctx &Context, node u32) {
         if kind == k.block {
             xs := items(db, table.lhs(node))
             if xs.len != 0 {
+                mark := ctx.defers.len
                 last := xs.len - 1
                 i: u64 = 0
                 while i < last {
                     expr(ctx, xs.get(i))
-                    if not ctx.open() { ret }
+                    if not ctx.open() {
+                        ctx.defers.len = mark
+                        ret
+                    }
                     i = i + 1
                 }
                 returning(ctx, xs.get(last))
+                ctx.defers.len = mark
                 ret
             }
         } else if kind == k.k_if {
             taken := db.taken_branch(node)
-            if taken == 1 { ctx.finish(Val.none, node), ret }
+            if taken == 1 {
+                unwind_defers(ctx, 0, false)
+                ctx.finish(Val.none, node)
+                ret
+            }
             if taken >= 2 {
                 if table.extra(node) == none() {
                     expr(ctx, taken - 2)
-                    ctx.finish(Val.none, node)
+                    if ctx.open() {
+                        unwind_defers(ctx, 0, false)
+                        ctx.finish(Val.none, node)
+                    }
                 } else {
                     returning(ctx, taken - 2)
                 }
@@ -1558,10 +1624,22 @@ returning :: fn(ctx &Context, node u32) {
     }
     if ctx.return_slot != Val.none and quiet(ctx, node, SymbolId.none) {
         into(ctx, node, ctx.return_ty, ctx.return_slot)
-        if ctx.open() { ctx.out.ret_void() }
+        if ctx.open() {
+            unwind_defers(ctx, 0, false)
+            if ctx.open() { ctx.out.ret_void() }
+        }
         ret
     }
-    ctx.finish(expr(ctx, node), node)
+    value := expr(ctx, node)
+    if ctx.open() {
+        if ctx.return_slot != Val.none and ctx.defers.len > 0 and value != Val.none {
+            saved := ctx.slot(ctx.return_ty, node)
+            ctx.copy(ctx.return_ty, node, saved, value)
+            value = saved
+        }
+        unwind_defers(ctx, 0, false)
+        if ctx.open() { ctx.finish(value, node) }
+    }
 }
 
 raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
@@ -1602,14 +1680,19 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
         .block {
             xs := items(db, left)
             if xs.len == 0 { ret Val.none }
+            mark := ctx.defers.len
             last := xs.len - 1
             i: u64 = 0
             while i < last {
                 expr(ctx, xs.get(i))
-                if not ctx.open() { ret Val.none }
+                if not ctx.open() {
+                    ctx.defers.len = mark
+                    ret Val.none
+                }
                 i = i + 1
             }
-            ret expr_into(ctx, xs.get(last), dest)
+            value := expr_into(ctx, xs.get(last), dest)
+            ret finish_scope(ctx, mark, node, ty, value, dest)
         }
         .var {
             decl_ty := db.get_node_type(left)
@@ -1727,8 +1810,13 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
         }
         .k_match { ret match_expr(ctx, node, ty, dest) }
         .k_ret { returning(ctx, left), ret Val.none }
+        .k_defer { ctx.defers.push(left), ret Val.none }
         .k_break { send_loop_value(ctx.loop, ctx, left), ret Val.none }
-        .k_cont { ctx.out.jump(ctx.loop.head), ret Val.none }
+        .k_cont {
+            unwind_defers(ctx, ctx.loop.defer_mark, false)
+            if ctx.open() { ctx.out.jump(ctx.loop.head) }
+            ret Val.none
+        }
         .struct_init, .tuple_init, .array_init { ret record_init(ctx, node, ty, dest) }
         .k_cmpt {
             if db.has_const_val(node) {
@@ -1929,7 +2017,7 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
         }
-        .member, .unary_neg, .unary_not, .unary_bit_not, .unary_deref, .cast, .k_ret, .k_break {
+        .member, .unary_neg, .unary_not, .unary_bit_not, .unary_deref, .cast, .k_ret, .k_defer, .k_break {
             mark_addressed(ctx, left)
         }
         else {}
@@ -1982,6 +2070,7 @@ lower_body_impl :: fn(module &Module, pending Pending) {
         pos = pos + 1
     }
     returning(&ctx, body)
+    ctx.defers.destroy()
     module.air.define(pending.target, ctx.out)
     db.use_body(previous)
 }
@@ -2036,6 +2125,7 @@ lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
         *index = *index + 1
     }
     ctx.out.ret_void()
+    ctx.defers.destroy()
     module.air.define(target, ctx.out)
     target
 }
@@ -2326,7 +2416,12 @@ compare_scalar :: fn(ctx &Context, a, b Val, fail Block) {
 match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     db := ctx.db
     taken := db.taken_branch(node)
-    if taken >= 2 { ret expr_into(ctx, taken - 2, dest) }
+    if taken >= 2 {
+        chosen := taken - 2
+        mark := ctx.defers.len
+        item := expr_into(ctx, chosen, dest)
+        ret finish_scope(ctx, mark, chosen, result_ty, item, dest)
+    }
     table := &db.hir
     source := table.lhs(node)
     ty := db.get_node_type(source)
@@ -2384,7 +2479,9 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
             }
             unpack(ctx, table.lhs(binder), item_ty, item, null())
         }
+        arm_mark := ctx.defers.len
         item := expr_into(ctx, table.rhs(arm), agg_dest)
+        item = finish_scope(ctx, arm_mark, table.rhs(arm), if is_agg { result_ty } else { types.ty_id_none() }, item, agg_dest)
         if ctx.open() {
             incoming = true
             if is_agg and item != agg_dest and item != Val.none {

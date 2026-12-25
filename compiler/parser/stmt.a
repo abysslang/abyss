@@ -146,6 +146,8 @@ parse_block :: fn(p &Parser) u32 {
     sp_start := p.span()
     mark := glob_stack.mark()
     env_mark := p.env.mark()
+    saved_file := p.file_scope
+    p.file_scope = false
 
     p.bump()
 
@@ -178,6 +180,7 @@ parse_block :: fn(p &Parser) u32 {
 
     list_id := parse_common.finish_list(p, mark)
     p.env.reset(env_mark)
+    p.file_scope = saved_file
 
     node := p.hir.push(k.block, list_id, hir.hir_none(), hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
@@ -199,12 +202,46 @@ parse_jump :: fn(p &Parser, kind hir.HirExprKind) u32 {
 }
 
 parse_return :: fn(p &Parser) u32 {
+    if p.defer_depth > 0 {
+        p.error("'ret' is not allowed inside 'defer'")
+    }
     parse_jump(p, hir.hir_kind.k_ret)
+}
+
+parse_defer :: fn(p &Parser) u32 {
+    start := p.span()
+    if p.file_scope {
+        p.error("'defer' is only allowed inside a block or function")
+        p.bump()
+        ret hir.hir_none()
+    }
+    p.bump()
+    ends := match p.peek() {
+        .comma, .c_brace, .c_paren, .c_bracket, .eof, .kw_else { true }
+        else { false }
+    }
+    if ends or p.at_line_break() {
+        p.error("expected expression after 'defer'")
+        ret hir.hir_none()
+    }
+    saved_loop := p.loop
+    p.loop = null()
+    p.defer_depth = p.defer_depth + 1
+    body := parse_expr(p, 0)
+    p.defer_depth = p.defer_depth - 1
+    p.loop = saved_loop
+    node := p.hir.push(hir.hir_kind.k_defer, body, hir.hir_none(), hir.hir_none())
+    parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
 parse_break :: fn(p &Parser) u32 {
     if p.loop == null() {
-        p.error("'break' requires an enclosing loop")
+        msg := if p.defer_depth > 0 {
+            "'break' cannot exit a 'defer' body"
+        } else {
+            "'break' requires an enclosing loop"
+        }
+        p.error(msg)
         ret hir.hir_none()
     }
     node := parse_jump(p, hir.hir_kind.k_break)
@@ -215,7 +252,12 @@ parse_break :: fn(p &Parser) u32 {
 
 parse_cont :: fn(p &Parser) u32 {
     if p.loop == null() {
-        p.error("'cont' requires an enclosing loop")
+        msg := if p.defer_depth > 0 {
+            "'cont' cannot exit a 'defer' body"
+        } else {
+            "'cont' requires an enclosing loop"
+        }
+        p.error(msg)
         ret hir.hir_none()
     }
     k := hir.hir_kind
