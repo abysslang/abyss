@@ -1,6 +1,20 @@
+--! Allocator-parameterized open-addressed hash map with linear probing and backward-shift deletion.
+--!
+--! Keys are hashed and compared by their raw byte representation (`@sizeof(K)` bytes).
+--! Zero-sized key or value types skip allocation of their corresponding backing arrays.
+--!
+--! Example:
+--! ```abyss
+--! m := Map(u64, u64, Arena).new(&arena)
+--! m.insert(1, 42)
+--! val := m.get(1)
+--! m.destroy()
+--! ```
+
 allocator :: @import("../allocator")
 mem_set :: @import("../mem").mem_set
 
+--- Rounds `initial_cap` up to the next power of two, with a minimum of `16`.
 next_pow2_min16 :: fn(initial_cap u64) u64 {
     cap: u64 = 16
     while cap < initial_cap {
@@ -10,6 +24,7 @@ next_pow2_min16 :: fn(initial_cap u64) u64 {
     cap
 }
 
+--- Hashes the raw bytes of `*val` using integer mixing for 4/8-byte values or 64-bit FNV-1a otherwise.
 hash_bytes :: fn(T type, val &T) u64 {
     if cmpt { @sizeof(T) == 4 } {
         x := *(val as &u32) as u64
@@ -32,6 +47,7 @@ hash_bytes :: fn(T type, val &T) u64 {
     h
 }
 
+--- Returns `true` if `*a` and `*b` have identical raw byte representations.
 bytes_equal :: fn(T type, a &T, b &T) bool {
     if cmpt { @sizeof(T) == 4 } {
         ret *(a as &u32) == *(b as &u32)
@@ -51,6 +67,7 @@ bytes_equal :: fn(T type, a &T, b &T) bool {
     true
 }
 
+--- Probes for `key` in a power-of-two open-addressed table and returns either its slot or the first empty slot.
 hm_find_slot :: fn(K type, keys &K, occupied &bool, cap u64, key &K) u64 {
     mask := cap - 1
     idx := hash_bytes(K, key) & mask
@@ -61,6 +78,7 @@ hm_find_slot :: fn(K type, keys &K, occupied &bool, cap u64, key &K) u64 {
     idx
 }
 
+--- Rehashes all occupied entries from the old arrays into the newly allocated arrays and returns the entry count.
 hm_rehash :: fn(
     K type
     V type
@@ -95,26 +113,43 @@ hm_rehash :: fn(
     count
 }
 
+--- Generic hash map from `K` to `V` backed by allocator `A`.
+---
+--- Table capacity is always a power of two (at least `16` once allocated) and grows when load reaches 50%.
 Map :: fn(K type, V type, A type) type {
     struct {
+        --- Allocator used for key, value, and occupancy arrays.
         alloc    &A
+        --- Array of keys indexed by slot (null when `K` is zero-sized or unallocated).
         keys     &K
+        --- Array of values indexed by slot (null when `V` is zero-sized or unallocated).
         values   &V
+        --- Per-slot occupancy bitmap.
         occupied &bool
+        --- Number of live entries in the map.
         len      u64
+        --- Total number of hash slots (power of two, or `0` when empty/unallocated).
         cap      u64
 
+        --- Formats the map entries into `f`.
         display :: fn(self &Self, F type, f &F) {
             f.map(self)
         }
 
+        --- Creates a map using `alloc` with default initial capacity (`16`).
         new :: fn(alloc &A) Self { Self.with_cap(alloc, 16) }
+        --- Creates an empty map bound to `alloc` without allocating storage yet.
         empty :: fn(alloc &A) Self {
             .{ alloc: alloc, keys: 0 as &K, values: 0 as &V, occupied: 0 as &bool, len: 0, cap: 0 }
         }
+        --- Computes the hash of the key stored at `val`.
         hash_key :: fn(val &K) u64 { hash_bytes(K, val) }
+        --- Returns `true` if the keys at `a` and `b` are byte-equal.
         keys_equal :: fn(a &K, b &K) bool { bytes_equal(K, a, b) }
 
+        --- Creates a map using `alloc` pre-sized to a power-of-two capacity of at least `initial_cap` (minimum `16`).
+        ---
+        --- Traps if backing allocation fails.
         with_cap :: fn(alloc &A, initial_cap u64) Self {
             cap := next_pow2_min16(initial_cap)
             k_mem := 0 as &K
@@ -133,6 +168,7 @@ Map :: fn(K type, V type, A type) type {
             .{ alloc: alloc, keys: k_mem, values: v_mem, occupied: o_mem, len: 0, cap: cap }
         }
 
+        --- Releases all backing arrays through `alloc` and resets the map to empty.
         destroy :: fn(self &Self) {
             if self.cap != 0 {
                 if cmpt { @sizeof(K) > 0 } {
@@ -150,17 +186,22 @@ Map :: fn(K type, V type, A type) type {
             self.cap = 0
         }
 
+        --- Returns `true` if `key` is present in the map.
         contains_key :: fn(self &Self, key K) bool {
             if self.cap == 0 { ret false }
             *(self.occupied + hm_find_slot(K, self.keys, self.occupied, self.cap, &key))
         }
 
+        --- Returns a pointer to the value associated with `key`, or null if absent.
         get :: fn(self &Self, key K) &V {
             if self.cap == 0 { ret 0 as &V }
             idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
             if *(self.occupied + idx) { self.values + idx } else { 0 as &V }
         }
 
+        --- Inserts or overwrites `key` with `val`.
+        ---
+        --- Returns `true` if a new entry was inserted, or `false` if an existing entry was updated.
         insert :: fn(self &Self, key K, val V) bool {
             if self.cap == 0 or (self.len + 1) * 2 >= self.cap { self.grow() }
             idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
@@ -181,6 +222,9 @@ Map :: fn(K type, V type, A type) type {
             true
         }
 
+        --- Removes `key` using backward-shift deletion to preserve probe chains.
+        ---
+        --- Returns `true` if the key was present. Zeroes vacated non-atomic slots when `A` supports `retire`.
         remove :: fn(self &Self, key K) bool {
             if self.cap == 0 { ret false }
             idx := hm_find_slot(K, self.keys, self.occupied, self.cap, &key)
@@ -222,8 +266,12 @@ Map :: fn(K type, V type, A type) type {
             true
         }
 
+        --- Returns `true` if the map contains no entries.
         is_empty :: fn(self &Self) bool { self.len == 0 }
 
+        --- Removes all entries while keeping allocated capacity.
+        ---
+        --- Zeroes non-atomic key and value buffers when `A` supports `retire`.
         clear :: fn(self &Self) {
             if self.cap > 0 {
                 mem_set(self.occupied as &u8, 0 as u8, self.cap * @sizeof(bool))
@@ -243,6 +291,9 @@ Map :: fn(K type, V type, A type) type {
             }
         }
 
+        --- Doubles the table capacity (starting at `16`) and rehashes all live entries.
+        ---
+        --- Traps if backing allocation fails.
         grow :: fn(self &Self) {
             old_keys := self.keys
             old_values := self.values
@@ -291,7 +342,9 @@ Map :: fn(K type, V type, A type) type {
     }
 }
 
+--- Convenience constructor inferring allocator type `A` from `alloc`.
 map_in :: fn(K type, V type, alloc &A: type) Map(K, V, A) { Map(K, V, A).new(alloc) }
+--- Convenience constructor with initial capacity, inferring allocator type `A` from `alloc`.
 map_with_cap :: fn(K type, V type, alloc &A: type, cap u64) Map(K, V, A) {
     Map(K, V, A).with_cap(alloc, cap)
 }

@@ -1,54 +1,93 @@
+--! WASI `wasi_snapshot_preview1` system backend for file, directory, environment, and process operations.
+
 DirectoryEntry :: @import("./types").DirectoryEntry
 OpenMode :: @import("./types").OpenMode
+--- Formats an `f64` as a fixed-point decimal string.
 format_float :: @import("./decimal").format_float
 free :: @import("std/mem").free
 malloc :: @import("std/mem").malloc
 
+--- WASI scatter/gather I/O buffer descriptor (`ciovec` / `iovec`).
 Ciovec :: extern struct {
+    --- Pointer to the byte buffer.
     address &u8
+    --- Buffer length in bytes.
     len u32
 }
 
+--- WASI `prestat` descriptor returned by `fd_prestat_get`.
 Prestat :: extern struct {
+    --- Preopen resource kind (`0` for directory).
     tag u32
+    --- Length of the preopened directory name in bytes.
     len u32
 }
 
+--- WASI `dirent` record header (24 bytes) preceding each entry name in `fd_readdir`.
 Dirent :: extern struct {
+    --- Cookie value for resuming iteration at the next entry.
     next u64
+    --- Inode number of the entry.
     inode u64
+    --- Length of the entry name following the header.
     name_len u32
+    --- WASI file type (`3` directory, `4` regular file).
     kind u8
 }
 
+--- WASI `fd_read` import.
 fd_read :: extern "wasi_snapshot_preview1" "fd_read" fn(fd u32, iovs &Ciovec, count u32, received &u32) u32
+--- WASI `fd_write` import.
 fd_write :: extern "wasi_snapshot_preview1" "fd_write" fn(fd u32, iovs &Ciovec, count u32, sent &u32) u32
+--- WASI `fd_close` import.
 fd_close :: extern "wasi_snapshot_preview1" "fd_close" fn(fd u32) u32
+--- WASI `fd_seek` import.
 fd_seek :: extern "wasi_snapshot_preview1" "fd_seek" fn(fd u32, offset i64, whence u32, position &u64) u32
+--- WASI `fd_readdir` import.
 fd_readdir :: extern "wasi_snapshot_preview1" "fd_readdir" fn(fd u32, buf &u8, len u32, cookie u64, used &u32) u32
+--- WASI `fd_prestat_get` import.
 fd_prestat_get :: extern "wasi_snapshot_preview1" "fd_prestat_get" fn(fd u32, result &Prestat) u32
+--- WASI `fd_prestat_dir_name` import.
 fd_prestat_dir_name :: extern "wasi_snapshot_preview1" "fd_prestat_dir_name" fn(fd u32, name &u8, len u32) u32
+--- WASI `path_open` import.
 path_open :: extern "wasi_snapshot_preview1" "path_open" fn(fd u32, lookup u32, path &u8, len u32, flags u32, rights u64, inherited u64, fd_flags u32, opened &u32) u32
+--- WASI `path_create_directory` import.
 path_create_directory :: extern "wasi_snapshot_preview1" "path_create_directory" fn(fd u32, path &u8, len u32) u32
+--- WASI `environ_sizes_get` import.
 environ_sizes_get :: extern "wasi_snapshot_preview1" "environ_sizes_get" fn(count, bytes &u32) u32
+--- WASI `environ_get` import.
 environ_get :: extern "wasi_snapshot_preview1" "environ_get" fn(entries &u32, buf &u8) u32
+--- WASI `proc_exit` import.
 proc_exit :: extern "wasi_snapshot_preview1" "proc_exit" fn(status u32)
 
+--- WASI `RIGHT_FD_READ` capability bit.
 RIGHT_READ :: 2
+--- WASI `RIGHT_FD_SEEK` capability bit.
 RIGHT_SEEK :: 4
+--- WASI `RIGHT_FD_WRITE` capability bit.
 RIGHT_WRITE :: 64
+--- WASI `RIGHT_FD_READDIR` capability bit.
 RIGHT_READDIR :: 16384
+--- WASI `RIGHT_FD_FILESTAT_SET_SIZE` capability bit.
 RIGHT_SET_SIZE :: 4194304
+--- WASI `OFLAGS_CREAT` open flag.
 OPEN_CREATE :: 1
+--- WASI `OFLAGS_DIRECTORY` open flag.
 OPEN_DIRECTORY :: 2
+--- WASI `OFLAGS_TRUNC` open flag.
 OPEN_TRUNCATE :: 8
+--- WASI `FDFLAGS_APPEND` descriptor flag.
 FD_APPEND :: 1
 
+--- Resolved path paired with its base preopened directory descriptor.
 PathAt :: struct {
+    --- Preopened directory descriptor (`fd >= 3`).
     fd u32
+    --- Relative path under `fd` (or `"."` for the mount root).
     path Str
 }
 
+--- Matches `path` against preopened WASI directories (`fd >= 3`), picking the longest prefix for absolute paths.
 resolve_path :: fn(path Str) Maybe(PathAt) {
     if path.len == 0 { ret Maybe(PathAt).none() }
     absolute := path.starts_with("/")
@@ -88,12 +127,15 @@ resolve_path :: fn(path Str) Maybe(PathAt) {
     Maybe(PathAt).none()
 }
 
+--- Returns `true` when WASI errno `status` is `0` (`ESUCCESS`).
 record_status :: fn(status u32) bool {
     status == 0
 }
 
+--- Always returns `0` because WASI does not keep a global `errno`.
 last_error :: fn() i32 { 0 }
 
+--- Resolves `path` against a preopened directory and opens it with `path_open` (following symlinks).
 open_at :: fn(path &u8, flags u32, rights u64, behavior u32) i64 {
     location := resolve_path(Str.of(path))
     if location.is_none() { record_status(44), ret -1 }
@@ -103,6 +145,7 @@ open_at :: fn(path &u8, flags u32, rights u64, behavior u32) i64 {
     opened as i64
 }
 
+--- Opens `path` according to `mode`, requesting the corresponding WASI rights and flags.
 open_handle :: fn(path &u8, mode OpenMode) i64 {
     flags: u32 = 0
     rights: u64 = RIGHT_SEEK
@@ -116,6 +159,7 @@ open_handle :: fn(path &u8, mode OpenMode) i64 {
     open_at(path, flags, rights, if mode.append { FD_APPEND } else { 0 })
 }
 
+--- Reads up to `len` bytes (clamped to `u32` max) from `handle` into `buf`.
 read_handle :: fn(handle i64, buf &u8, len u64) i64 {
     vector: Ciovec = .{ address: buf, len: if len > 0xffffffff { 0xffffffff } else { len as u32 } }
     received: u32 = 0
@@ -123,6 +167,7 @@ read_handle :: fn(handle i64, buf &u8, len u64) i64 {
     received as i64
 }
 
+--- Writes up to `len` bytes (clamped to `u32` max) from `buf` to `handle`.
 write_handle :: fn(handle i64, buf &u8, len u64) i64 {
     vector: Ciovec = .{ address: buf, len: if len > 0xffffffff { 0xffffffff } else { len as u32 } }
     sent: u32 = 0
@@ -130,19 +175,26 @@ write_handle :: fn(handle i64, buf &u8, len u64) i64 {
     sent as i64
 }
 
+--- Closes file descriptor `handle`, returning `true` on success.
 close_handle :: fn(handle i64) bool { record_status(fd_close(handle as u32)) }
 
+--- Seeks file descriptor `handle` by `offset` relative to `whence`, returning the new position or `-1`.
 seek_handle :: fn(handle i64, offset i64, whence i32) i64 {
     position: u64 = 0
     if not record_status(fd_seek(handle as u32, offset, whence as u32, &position)) { ret -1 }
     position as i64
 }
 
+--- WASI directory iterator backed by `fd_readdir` and a 4096-byte scratch buffer.
 Directory :: struct {
+    --- Resume cookie passed to `fd_readdir`.
     cookie u64
+    --- Open directory file descriptor.
     handle i64
+    --- Heap-allocated 4096-byte `fd_readdir` buffer, or null after closing.
     buffer &u8
 
+    --- Opens the directory at `path` with `OPEN_DIRECTORY` and `RIGHT_READDIR`.
     open :: fn(path &u8) Maybe(Self) {
         handle := open_at(path, OPEN_DIRECTORY, RIGHT_READDIR, 0)
         if handle < 0 { ret Maybe(Self).none() }
@@ -151,6 +203,7 @@ Directory :: struct {
         Maybe(Self).some(.{ cookie: 0, handle: handle, buffer: buffer })
     }
 
+    --- Reads the next entry, mapping WASI directory (`3`) to `2` and regular file (`4`) to `1`.
     next :: fn(self &Self) Maybe(DirectoryEntry) {
         if self.buffer == (0 as &u8) { ret Maybe(DirectoryEntry).none() }
         used: u32 = 0
@@ -164,6 +217,7 @@ Directory :: struct {
         Maybe(DirectoryEntry).some(.{ name: Str.new(self.buffer + 24, entry.name_len as u64), kind: kind })
     }
 
+    --- Frees the scratch buffer and closes the directory descriptor.
     close :: fn(self &Self) bool {
         if self.buffer == (0 as &u8) { ret false }
         free(self.buffer)
@@ -172,6 +226,7 @@ Directory :: struct {
     }
 }
 
+--- Creates a directory at `path` relative to its matching preopened directory.
 make_directory :: fn(path &u8) bool {
     location := resolve_path(Str.of(path))
     if location.is_none() { ret record_status(44) }
@@ -179,6 +234,9 @@ make_directory :: fn(path &u8) bool {
     record_status(path_create_directory(at.fd, at.path.ptr, at.path.len as u32))
 }
 
+--- Looks up environment variable `key` via `environ_get`, returning a pointer to its value or null.
+---
+--- Leaks the heap-allocated environment arrays on return (the returned pointer references that buffer).
 environment :: fn(key &u8) &u8 {
     count: u32 = 0
     bytes: u32 = 0
@@ -205,8 +263,10 @@ environment :: fn(key &u8) &u8 {
     result
 }
 
+--- Terminates the WASI process with `status`.
 exit_process :: fn(status i32) { proc_exit(status as u32) }
 
+--- Dispatches a named `wasi_snapshot_preview1` call using raw `u64` arguments.
 host_call :: fn(name Str, args &u64) Maybe(u64) {
     if name.eq("fd_read") { ret Maybe(u64).some(fd_read(args[0] as u32, args[1] as &Ciovec, args[2] as u32, args[3] as &u32) as u64) }
     if name.eq("fd_write") { ret Maybe(u64).some(fd_write(args[0] as u32, args[1] as &Ciovec, args[2] as u32, args[3] as &u32) as u64) }

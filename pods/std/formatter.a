@@ -1,44 +1,63 @@
+--! Formatter wrapper passed to custom `display` methods.
+--!
+--! Handles top-level versus nested quoting and provides helpers for formatting
+--! values, sequences, maps, and sets into an underlying output buffer.
+
 convert :: @import("./convert")
 fmt_into :: @import("./fmt").fmt_into
 
+--- Returns a formatter wrapping writer `S`.
+---
+--- When `nested` is `true`, `text` emits quoted strings instead of raw text.
 Formatter :: fn(S type, cmpt nested bool) type {
     struct {
+        --- Underlying output buffer receiving formatted bytes.
         out &S
 
+        --- Writes raw string bytes to `out` without quoting.
         str :: fn(self &Self, text Str) { self.out.push_str(text) }
 
+        --- Writes a single byte to `out`.
         char :: fn(self &Self, byte u8) { self.out.push_char(byte) }
 
+        --- Writes `text`, quoting it when formatting inside a nested container.
         text :: fn(self &Self, text Str) {
             if nested { convert.write_quoted(self.out, text) } else { self.out.push_str(text) }
         }
 
+        --- Formats `pattern` with tuple `args` into `out`.
         write :: fn(self &Self, cmpt pattern Str, args T: type) {
             fmt_into(self.out, pattern, args)
         }
 
+        --- Formats a single value as a nested item.
         value :: fn(self &Self, item T: type) {
             write_item(self.out, &item)
         }
 
+        --- Formats `len` contiguous items as `[a, b, ...]`.
         sequence :: fn(self &Self, items &T: type, len u64) {
             write_sequence(self.out, items, len)
         }
 
+        --- Formats an open-addressed table as `{k: v, ...}`.
         map :: fn(self &Self, table &T: type) {
             write_table(self.out, table, true)
         }
 
+        --- Formats an open-addressed table as `{k, ...}`.
         set :: fn(self &Self, table &T: type) {
             write_table(self.out, table, false)
         }
     }
 }
 
+--- Formats `*item` at nesting depth 1 into `out`.
 write_item :: fn(out &S: type, item &T: type) {
     #convert.nested_code(@type_info(T), "(*item)", 1)
 }
 
+--- Formats `len` elements starting at `items` as a bracketed, comma-separated list.
 write_sequence :: fn(out &S: type, items &T: type, len u64) {
     out.push_char('[')
     i: u64 = 0
@@ -50,6 +69,7 @@ write_sequence :: fn(out &S: type, items &T: type, len u64) {
     out.push_char(']')
 }
 
+--- Formats occupied slots of `table` as a braced set or key-value map.
 write_table :: fn(out &S: type, table &T: type, cmpt map bool) {
     out.push_char('{')
     first := true

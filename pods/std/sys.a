@@ -1,30 +1,60 @@
+--! Low-level operating system facade re-exporting platform-specific I/O, clock, path, terminal, and memory primitives.
+
+--- Platform directory iterator handle.
 Directory :: @import("std/sys/sys").Directory
+--- Directory entry metadata returned during iteration.
 DirectoryEntry :: @import("std/sys/types").DirectoryEntry
+--- Closes a file handle.
 close_handle :: @import("std/sys/sys").close_handle
+--- Looks up an environment variable by NUL-terminated name.
 environment :: @import("std/sys/sys").environment
+--- Terminates the current process with `status`.
 exit_process :: @import("std/sys/sys").exit_process
+--- Formats an `f64` as a fixed-point decimal string into a caller-provided buffer.
 format_float :: @import("std/sys/sys").format_float
+--- Dispatches a named host runtime call with raw `u64` arguments.
 host_call :: @import("std/sys/sys").host_call
+--- Returns the last platform error code.
 last_error :: @import("std/sys/sys").last_error
+--- Creates a directory at the given NUL-terminated path.
 make_directory :: @import("std/sys/sys").make_directory
+--- Opens a file handle with the specified `OpenMode`.
 open_handle :: @import("std/sys/sys").open_handle
+--- Reads up to `count` bytes from a handle into `buf`.
 read_handle :: @import("std/sys/sys").read_handle
+--- Repositions a file handle's read/write offset.
 seek_handle :: @import("std/sys/sys").seek_handle
+--- Writes up to `count` bytes from `buf` to a handle.
 write_handle :: @import("std/sys/sys").write_handle
+--- Parsed file open mode flags.
 OpenMode :: @import("std/sys/types").OpenMode
+--- Resolves `path` to its canonical form when supported by the target.
 canonical_path :: @import("./sys/canonical_path").canonical_path
+--- Returns the current working directory into `arena`.
 current_dir :: @import("./sys/current_dir").current_dir
+--- Executable memory mapping handle for JIT or code emission.
 Mapping :: @import("./sys/executable").Mapping
+--- Returns the OS memory page size in bytes, or `0` if unsupported.
 page_size :: @import("./sys/executable").page_size
+--- Reports whether terminal handle `fd` supports ANSI color output.
 supports_color :: @import("./sys/terminal").supports_color
+--- Reports whether the monotonic clock is available on this target.
 clock_supported :: @import("./sys/clock").supported
+--- Returns a monotonic timestamp in nanoseconds offset by `+ 1`, or `0` on failure.
 monotonic :: @import("./sys/clock").monotonic
+--- Returns peak resident set size in bytes, or `0` if unavailable.
 peak_rss :: @import("./sys/clock").peak_rss
 
+--- Standard input handle index.
 STDIN :: 0
+--- Standard output handle index.
 STDOUT :: 1
+--- Standard error handle index.
 STDERR :: 2
 
+--- Writes up to `count` bytes from `buf` to `handle`, looping over short writes.
+---
+--- Stops early if `write_handle` returns `<= 0` and returns the total bytes written.
 write_all :: fn(handle i64, buf &u8, count u64) u64 {
     done: u64 = 0
     while done < count {
@@ -35,19 +65,23 @@ write_all :: fn(handle i64, buf &u8, count u64) u64 {
     done
 }
 
+--- Writes `text` to `STDOUT`.
 write_console :: fn(text Str) {
     write_all(STDOUT, text.ptr, text.len)
 }
 
+--- Compile-time helper that aborts the process with the caller's source location.
 fall :: `{
     fall_runtime :: @import("std").sys
     fall_runtime.fall_at(@source_location())
 }`
 
+--- Writes `text` to `STDERR`.
 write_stderr :: fn(text Str) {
     write_all(STDERR, text.ptr, text.len)
 }
 
+--- Formats a `u32` line or column number in decimal and writes it to `STDERR`.
 write_location_number :: fn(value u32) {
     digits: [10]u8 = .[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     start: u32 = 10
@@ -61,6 +95,7 @@ write_location_number :: fn(value u32) {
     write_stderr(Str.new(&digits[start], (10 - start) as u64))
 }
 
+--- Prints a fatal diagnostic with `location` to `STDERR` and exits with status `1`.
 fall_at :: fn(location SourceLocation) {
     write_stderr("\n[fall] unfathomable.\n       at ")
     write_stderr(location.file)

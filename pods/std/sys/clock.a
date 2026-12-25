@@ -1,25 +1,38 @@
+--! POSIX monotonic clock and peak resident set size queries.
+
 target :: @import("core").target
 sys :: @import("std/sys")
 
+--- POSIX `struct timespec`.
 Timespec :: extern ["time.h"] "struct timespec" struct {
+    --- Whole seconds and nanoseconds components.
     tv_sec, tv_nsec i64
 }
 
+--- POSIX `struct rusage` subset exposing peak resident set size.
 Usage :: extern ["sys/resource.h"] "struct rusage" struct {
+    --- Maximum resident set size (kilobytes on Linux, bytes on Darwin).
     ru_maxrss i64
 }
 
+--- POSIX `clock_gettime(2)` binding.
 clock_gettime :: extern ["time.h"] &fn(i32, &Timespec) i32
+--- POSIX `getrusage(2)` binding.
 getrusage :: extern ["sys/resource.h"] &fn(i32, &Usage) i32
 
+--- Reports that the monotonic clock is supported on POSIX targets.
 supported :: fn() bool { true }
 
+--- Returns `CLOCK_MONOTONIC` in nanoseconds offset by `+ 1`, or `0` on failure.
 monotonic :: fn() u64 {
     stamp: Timespec
     if clock_gettime(@c_value("time.h", "CLOCK_MONOTONIC", i32), &stamp) != 0 { ret 0 }
     stamp.tv_sec as u64 * 1000000000 + stamp.tv_nsec as u64 + 1
 }
 
+--- Returns the process peak resident set size in bytes, or `0` on failure.
+---
+--- On Linux, prefers `VmHWM` from `/proc/self/status` before falling back to `getrusage`.
 peak_rss :: fn() u64 {
     if target.target_os == target.Os.linux {
         peak := linux_peak()
@@ -31,6 +44,7 @@ peak_rss :: fn() u64 {
     if target.target_os == target.Os.linux { bytes * 1024 } else { bytes }
 }
 
+--- Reads `VmHWM` from `/proc/self/status` and returns it in bytes, or `0` if unavailable.
 linux_peak :: fn() u64 {
     handle := sys.open_handle(
         c"/proc/self/status"

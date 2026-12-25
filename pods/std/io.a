@@ -1,3 +1,13 @@
+--! Console output and buffered input utilities.
+--!
+--! Provides `print`, `write`, `printf`, and `ConsoleWriter` for formatted output,
+--! and re-exports `Reader`, `stdin`, `InputError`, `parse`, and `parse_integer` for input.
+--!
+--! ```abyss
+--! print("hello")
+--! printf("count = {}\n", .(42))
+--! ```
+
 fmt_into :: @import("std/fmt").fmt_into
 write_console :: @import("std/sys").write_console
 Reader :: @import("./io/reader").Reader
@@ -6,22 +16,28 @@ InputError :: @import("./io/parse").InputError
 parse :: @import("./io/parse").parse
 parse_integer :: @import("./io/parse").parse_integer
 
+--- Fixed-capacity buffered writer that flushes to the console when full.
 ConsoleWriter :: struct {
+    --- Internal byte buffer.
     buf [1024]u8
+    --- Number of buffered bytes waiting to be flushed.
     len u64
 
+    --- Writes all buffered bytes to the console and resets `len` to zero.
     flush :: fn(self &Self) {
         if self.len == 0 { ret }
         write_console(Str.new(&self.buf[0], self.len))
         self.len = 0
     }
 
+    --- Appends a single byte to the buffer, flushing first if full.
     push_char :: fn(self &Self, value u8) {
         if self.len == 1024 { self.flush() }
         self.buf[self.len] = value
         self.len = self.len + 1
     }
 
+    --- Appends `value` to the buffer, writing large slices directly to the console.
     push_str :: fn(self &Self, value Str) {
         if value.len == 0 { ret }
         if value.len <= 1024 - self.len {
@@ -39,15 +55,18 @@ ConsoleWriter :: struct {
     }
 }
 
+--- Writes raw string slice `value` directly to the console.
 write_str :: fn(value Str) {
     write_console(value)
 }
 
+--- Writes a single raw byte to the console.
 write_byte :: fn(value u8) {
     byte := value
     write_str(Str.new(&byte, 1))
 }
 
+--- Formats `value` using `{}` and writes it to the console without a trailing newline.
 write_value :: fn(value T: type) {
     writer: ConsoleWriter
     writer.len = 0
@@ -55,6 +74,7 @@ write_value :: fn(value T: type) {
     writer.flush()
 }
 
+--- Formats `value` using `{}` and writes it to the console followed by `'\n'`.
 print_value :: fn(value T: type) {
     writer: ConsoleWriter
     writer.len = 0
@@ -63,14 +83,22 @@ print_value :: fn(value T: type) {
     writer.flush()
 }
 
+--- Formats `value` and writes it to the console without a trailing newline.
 write :: fn(value T: type) {
     #`write_value(value)`
 }
 
+--- Formats `value` and writes it to the console followed by a newline.
+---
+--- ```abyss
+--- print("hello, world")
+--- print(123)
+--- ```
 print :: fn(value T: type) {
     #`print_value(value)`
 }
 
+--- Encodes Unicode scalar value `cp` as UTF-8 and writes it to the console.
 print_codepoint :: fn(cp u32) {
     buf: [4]u8
     len: u64 = 0
@@ -96,6 +124,11 @@ print_codepoint :: fn(cp u32) {
     write_console(Str.new(&buf[0], len))
 }
 
+--- Formats `pattern` with tuple `args` and writes the result to the console.
+---
+--- ```abyss
+--- printf("{} + {} = {}\n", .(2, 3, 5))
+--- ```
 printf :: fn(cmpt pattern Str, args T: type) {
     writer: ConsoleWriter
     writer.len = 0

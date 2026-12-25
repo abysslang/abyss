@@ -1,8 +1,14 @@
+--! Runtime value formatting helpers and compile-time reflection code generators.
+--!
+--! Converts primitives, strings, pointers, enums, unions, structs, tuples, arrays, and
+--! `TypeInfo` metadata into formatted text or generated Abyss formatting code.
+
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 sys :: @import("std/sys")
 Formatter :: @import("./formatter").Formatter
 
+--- Writes an unsigned 64-bit integer in base 10 to `out`.
 write_unsigned64 :: fn(out &S: type, value u64) {
     digits: [20]u8
     pos: u64 = 20
@@ -18,6 +24,7 @@ write_unsigned64 :: fn(out &S: type, value u64) {
     out.push_str(Str.new(&digits[pos], 20 - pos))
 }
 
+--- Writes a signed 64-bit integer in base 10 to `out`.
 write_signed64 :: fn(out &S: type, value i64) {
     magnitude := value as u64
     if value < 0 {
@@ -27,6 +34,7 @@ write_signed64 :: fn(out &S: type, value i64) {
     write_unsigned64(out, magnitude)
 }
 
+--- Writes an unsigned 128-bit integer in base 10 to `out`.
 write_unsigned128 :: fn(out &S: type, value u128) {
     digits: [40]u8
     pos: u64 = 40
@@ -42,6 +50,7 @@ write_unsigned128 :: fn(out &S: type, value u128) {
     out.push_str(Str.new(&digits[pos], 40 - pos))
 }
 
+--- Writes a signed 128-bit integer in base 10 to `out`.
 write_signed128 :: fn(out &S: type, value i128) {
     magnitude := value as u128
     if value < 0 {
@@ -51,12 +60,14 @@ write_signed128 :: fn(out &S: type, value i128) {
     write_unsigned128(out, magnitude)
 }
 
+--- Writes a 64-bit floating-point number to `out` using the system float formatter.
 write_float64 :: fn(out &S: type, value f64) {
     buf: [384]u8
     count := sys.format_float(&buf[0], 384, value)
     out.push_str(Str.new(&buf[0], count))
 }
 
+--- Writes `"true"` or `"false"` to `out`.
 write_boolean :: fn(out &S: type, value bool) {
     if value {
         out.push_str("true")
@@ -65,6 +76,7 @@ write_boolean :: fn(out &S: type, value bool) {
     }
 }
 
+--- Writes `value` wrapped in double quotes with common control characters escaped.
 write_quoted :: fn(out &S: type, value Str) {
     out.push_char('"')
     i: u64 = 0
@@ -89,6 +101,7 @@ write_quoted :: fn(out &S: type, value Str) {
     out.push_char('"')
 }
 
+--- Writes a labeled, comma-separated list of type names enclosed in brackets.
 write_type_list :: fn(out &S: type, label Str, items &&TypeInfo(), count u64) {
     out.push_str(label)
     out.push_char('[')
@@ -101,6 +114,7 @@ write_type_list :: fn(out &S: type, label Str, items &&TypeInfo(), count u64) {
     out.push_char(']')
 }
 
+--- Writes a human-readable representation of a `TypeInfo` pointer (or `"null"`).
 write_type_info :: fn(out &S: type, info &TypeInfo()) {
     if info == (0 as &TypeInfo()) {
         out.push_str("null")
@@ -149,19 +163,30 @@ write_type_info :: fn(out &S: type, info &TypeInfo()) {
     out.push_str(" }")
 }
 
+--- Namespace bundling runtime writers and compile-time formatting code emitters.
 Convert :: struct {
+    --- Writes an unsigned 64-bit integer in base 10 to `out`.
     unsigned64 :: fn(out &String(Arena), value u64) { write_unsigned64(out, value) }
+    --- Writes a signed 64-bit integer in base 10 to `out`.
     signed64 :: fn(out &String(Arena), value i64) { write_signed64(out, value) }
+    --- Writes an unsigned 128-bit integer in base 10 to `out`.
     unsigned128 :: fn(out &String(Arena), value u128) { write_unsigned128(out, value) }
+    --- Writes a signed 128-bit integer in base 10 to `out`.
     signed128 :: fn(out &String(Arena), value i128) { write_signed128(out, value) }
+    --- Writes a 64-bit floating-point number to `out`.
     float64 :: fn(out &String(Arena), value f64) { write_float64(out, value) }
+    --- Writes `"true"` or `"false"` to `out`.
     boolean :: fn(out &String(Arena), value bool) { write_boolean(out, value) }
+    --- Writes `value` wrapped in double quotes with escaped characters.
     quoted :: fn(out &String(Arena), value Str) { write_quoted(out, value) }
+    --- Writes a labeled list of type names enclosed in brackets.
     type_list :: fn(out &String(Arena), label Str, items &&TypeInfo(), count u64) {
         write_type_list(out, label, items, count)
     }
+    --- Writes a human-readable representation of `info`.
     type_info :: fn(out &String(Arena), info &TypeInfo()) { write_type_info(out, info) }
 
+    --- Writes `value` as a double-quoted Abyss string literal, including `\000` escapes.
     quote_source :: fn(out &String(Arena), value Str) {
         out.push_char('"')
         i: u64 = 0
@@ -188,6 +213,7 @@ Convert :: struct {
         out.push_char('"')
     }
 
+    --- Appends generated code to emit literal `text` via `out.push_str`, merging adjacent calls.
     literal :: fn(out &String(Arena), text Str) {
         if text.len == 0 {
             ret
@@ -204,6 +230,7 @@ Convert :: struct {
         out.push_str("\")\n")
     }
 
+    --- Emits `depth` levels of four-space indentation into the generated formatting code.
     indent :: fn(out &String(Arena), depth u32) {
         i: u32 = 0
         while i < depth {
@@ -212,6 +239,7 @@ Convert :: struct {
         }
     }
 
+    --- Emits a call to `convert.write_<function>(out, <value>)`.
     call :: fn(out &String(Arena), function Str, value Str) {
         out.push_str("convert.write_")
         out.push_str(function)
@@ -220,10 +248,12 @@ Convert :: struct {
         out.push_str(")\n")
     }
 
+    --- Emits formatting code for `value` using normal (non-debug) display rules.
     value :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32) {
         Convert.emit(out, info, value, depth, false)
     }
 
+    --- Emits formatting code for `value`, dispatching to custom `display` methods unless `debug` is `true`.
     emit :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32, debug bool) {
         if not debug and ((info.kind == TypeKind.struct_) or (info.kind == TypeKind.enum_)) {
             out.push_str("#convert.record_code(@type_info(@typeof(")
@@ -240,6 +270,7 @@ Convert :: struct {
         Convert.reflect(out, info, value, depth, debug)
     }
 
+    --- Emits structural reflection-based formatting code for `value` based on `info`.
     reflect :: fn(out &String(Arena), info &TypeInfo(), value Str, depth u32, debug bool) {
         kind := info.kind
         if (kind == TypeKind.int) or (kind == TypeKind.uint) or (kind == TypeKind.untyped_int) {
@@ -441,6 +472,7 @@ Convert :: struct {
     }
 }
 
+--- Generates formatting code for a struct or enum, using its `display` method when `custom` is `true`.
 record_code :: fn(info &TypeInfo(), value Str, depth u32, custom bool) Str {
     arena := Arena.new(512)
     out := String(Arena).new(&arena)
@@ -456,10 +488,12 @@ record_code :: fn(info &TypeInfo(), value Str, depth u32, custom bool) Str {
     out.as_str()
 }
 
+--- Generates top-level formatting code for an expression of type `info`.
 value_code :: fn(info &TypeInfo(), value Str) Str {
     nested_code(info, value, 0)
 }
 
+--- Generates formatting code for an expression of type `info` at the given nesting `depth`.
 nested_code :: fn(info &TypeInfo(), value Str, depth u32) Str {
     arena := Arena.new(4096)
     out := String(Arena).new(&arena)
@@ -467,6 +501,7 @@ nested_code :: fn(info &TypeInfo(), value Str, depth u32) Str {
     out.as_str()
 }
 
+--- Prints `message` to the console and traps with the caller's source location.
 conversion_error :: fn(message Str) {
     sys.write_console(message)
     sys.fall_at(@source_location())

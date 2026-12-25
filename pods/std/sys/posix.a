@@ -1,3 +1,5 @@
+--! Shared POSIX file, directory, and process wrappers for Linux and Darwin.
+
 Dirent :: @import("./abi").Dirent
 O_APPEND :: @import("./abi").O_APPEND
 O_CREAT :: @import("./abi").O_CREAT
@@ -5,21 +7,35 @@ O_TRUNC :: @import("./abi").O_TRUNC
 DirectoryEntry :: @import("./types").DirectoryEntry
 OpenMode :: @import("./types").OpenMode
 
+--- `open(2)` read-only access flag.
 O_RDONLY :: 0
+--- `open(2)` write-only access flag.
 O_WRONLY :: 1
+--- `open(2)` read-write access flag.
 O_RDWR :: 2
 
+--- POSIX `open(2)` binding.
 open :: extern fn(path &u8, flags i32, mode u32) i32
+--- POSIX `read(2)` binding.
 read :: extern fn(fd i32, buf &u8, count u64) i64
+--- POSIX `write(2)` binding.
 write :: extern fn(fd i32, buf &u8, count u64) i64
+--- POSIX `close(2)` binding.
 close :: extern fn(fd i32) i32
+--- POSIX `lseek(2)` binding.
 lseek :: extern fn(fd i32, offset i64, whence i32) i64
+--- POSIX `opendir(3)` binding.
 opendir :: extern fn(path &u8) &u8
+--- POSIX `readdir(3)` binding.
 readdir :: extern fn(dir &u8) &Dirent
+--- POSIX `closedir(3)` binding.
 closedir :: extern fn(dir &u8) i32
+--- POSIX `mkdir(2)` binding.
 mkdir :: extern fn(path &u8, mode u32) i32
+--- C `exit(3)` binding.
 exit :: extern fn(status i32)
 
+--- Opens `path` according to `mode` using creation permissions `0666` (`438`).
 open_handle :: fn(path &u8, mode OpenMode) i64 {
     flags: i32 = if mode.write { if mode.read { O_RDWR } else { O_WRONLY } } else { O_RDONLY }
     if mode.create { flags = flags | O_CREAT }
@@ -28,28 +44,38 @@ open_handle :: fn(path &u8, mode OpenMode) i64 {
     open(path, flags, 438) as i64
 }
 
+--- Reads up to `count` bytes from file descriptor `handle` into `buf`.
 read_handle :: fn(handle i64, buf &u8, count u64) i64 {
     read(handle as i32, buf, count)
 }
 
+--- Writes up to `count` bytes from `buf` to file descriptor `handle`.
 write_handle :: fn(handle i64, buf &u8, count u64) i64 {
     write(handle as i32, buf, count)
 }
 
+--- Closes file descriptor `handle`, returning `true` on success.
 close_handle :: fn(handle i64) bool { close(handle as i32) == 0 }
+--- Seeks file descriptor `handle` by `offset` relative to `whence`.
 seek_handle :: fn(handle i64, offset i64, whence i32) i64 { lseek(handle as i32, offset, whence) }
+--- Creates a directory at `path` with permissions `0755` (`493`).
 make_directory :: fn(path &u8) bool { mkdir(path, 493) == 0 }
+--- Terminates the current process with `status`.
 exit_process :: fn(status i32) { exit(status) }
 
+--- POSIX directory iterator wrapping an opaque `DIR*` handle.
 Directory :: struct {
+    --- Opaque `DIR*` stream handle, or null after closing.
     handle &u8
 
+    --- Opens the directory at `path` for iteration.
     open :: fn(path &u8) Maybe(Self) {
         handle := opendir(path)
         if handle == (0 as &u8) { ret Maybe(Self).none() }
         Maybe(Self).some(.{ handle: handle })
     }
 
+    --- Returns the next directory entry, mapping `DT_DIR` (`4`) to `2` and `DT_REG` (`8`) to `1`.
     next :: fn(self &Self) Maybe(DirectoryEntry) {
         if self.handle == (0 as &u8) { ret Maybe(DirectoryEntry).none() }
         entry := readdir(self.handle)
@@ -58,6 +84,7 @@ Directory :: struct {
         Maybe(DirectoryEntry).some(.{ name: Str.of(&entry.name[0]), kind: kind })
     }
 
+    --- Closes the directory stream and clears `handle`.
     close :: fn(self &Self) bool {
         if self.handle == (0 as &u8) { ret false }
         ok := closedir(self.handle) == 0
@@ -66,6 +93,7 @@ Directory :: struct {
     }
 }
 
+--- Dispatches a named POSIX call using raw `u64` arguments, returning none for unknown names.
 dispatch_syscall :: fn(name Str, args &u64) Maybe(u64) {
     if name.eq("open") { ret Maybe(u64).some(open(args[0] as &u8, args[1] as i32, args[2] as u32) as u64) }
     if name.eq("read") { ret Maybe(u64).some(read(args[0] as i32, args[1] as &u8, args[2]) as u64) }

@@ -1,26 +1,43 @@
+--! Darwin system backend combining POSIX wrappers with Darwin `getenv` and `__error`.
+
+--- POSIX directory iterator handle.
 Directory :: @import("./posix").Directory
+--- Closes a file descriptor.
 close_handle :: @import("./posix").close_handle
+--- Dispatches named POSIX syscalls.
 dispatch_syscall :: @import("./posix").dispatch_syscall
+--- Terminates the current process.
 exit_process :: @import("./posix").exit_process
+--- Creates a directory.
 make_directory :: @import("./posix").make_directory
+--- Opens a file descriptor.
 open_handle :: @import("./posix").open_handle
+--- Reads bytes from a file descriptor.
 read_handle :: @import("./posix").read_handle
+--- Seeks within a file descriptor.
 seek_handle :: @import("./posix").seek_handle
+--- Writes bytes to a file descriptor.
 write_handle :: @import("./posix").write_handle
 
+--- Formats an `f64` as a fixed-point decimal string.
 format_float :: @import("./decimal").format_float
 
+--- C `getenv(3)` binding.
 getenv :: extern fn(name &u8) &u8
+--- Darwin thread-local `errno` pointer (`__error`).
 errno_location :: extern "__error" fn() &i32
 
+--- Returns the value of environment variable `name`, or null if unset.
 environment :: fn(name &u8) &u8 {
     getenv(name)
 }
 
+--- Returns the current thread's `errno` value.
 last_error :: fn() i32 {
     *errno_location()
 }
 
+--- Dispatches Darwin-specific host calls (`getenv`, `__error`) and falls back to POSIX syscalls.
 host_call :: fn(name Str, args &u64) Maybe(u64) {
     if name.eq("getenv") { ret Maybe(u64).some(environment(*args as &u8) as u64) }
     if name.eq("__error") { ret Maybe(u64).some(errno_location() as u64) }

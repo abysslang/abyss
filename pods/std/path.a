@@ -1,8 +1,19 @@
+--! Cross-platform path manipulation utilities.
+--!
+--! Handles both `/` and `\` separators as well as Windows drive prefixes.
+--!
+--! ```abyss
+--! full := Path.join(&arena, "src", "main.a")
+--! clean := Path.normalize(&arena, "src/./sub/../main.a")
+--! ```
+
 Arena :: @import("std/allocator").Arena
 Str :: @import("std/string").Str
 String :: @import("std/string").String
 
+--- Namespace of path parsing, joining, normalization, and resolution functions.
 Path :: struct {
+    --- Copies `path` into a null-terminated C string allocated from `arena`.
     to_cstr :: fn(arena &Arena, path Str) &u8 {
         buf := arena.alloc(path.len + 1)
         i: u64 = 0
@@ -14,6 +25,7 @@ Path :: struct {
         buf
     }
 
+    --- Appends `ext` to `path` unless `path` already ends with `ext`.
     ensure_ext :: fn(arena &Arena, path Str, ext Str) Str {
         if path.ends_with(ext) {
             ret path
@@ -24,6 +36,7 @@ Path :: struct {
         out.as_str()
     }
 
+    --- Returns the parent directory slice of `path`, or an empty `Str` if no separator is present.
     dir :: fn(path Str) Str {
         if path.len == 0 {
             ret Str.empty()
@@ -39,6 +52,7 @@ Path :: struct {
         Str.empty()
     }
 
+    --- Returns the final path component after the last separator.
     base :: fn(path Str) Str {
         if path.len == 0 {
             ret Str.empty()
@@ -54,6 +68,7 @@ Path :: struct {
         path
     }
 
+    --- Joins `base` and `rel` with `'/'` when `base` does not already end in a separator.
     join :: fn(arena &Arena, base Str, rel Str) Str {
         if base.len == 0 {
             ret rel
@@ -71,6 +86,7 @@ Path :: struct {
         out.as_str()
     }
 
+    --- Returns `true` if `path` starts with a root separator or a Windows drive root (e.g., `C:\`).
     is_absolute :: fn(path Str) bool {
         if path.len == 0 { ret false }
         first := path.ptr[0]
@@ -80,6 +96,7 @@ Path :: struct {
             (path.ptr[2] == '/' or path.ptr[2] == '\\')
     }
 
+    --- Normalizes separators to `'/'` and collapses `.` and `..` segments.
     normalize :: fn(arena &Arena, path Str) Str {
         if path.len == 0 {
             ret Str.empty()
@@ -159,6 +176,9 @@ Path :: struct {
         out.as_str()
     }
 
+    --- Resolves `rel` against the directory containing `base` and normalizes the result.
+    ---
+    --- If `rel` is already absolute, it is normalized directly.
     resolve :: fn(arena &Arena, base Str, rel Str) Str {
         if Path.is_absolute(rel) { ret Path.normalize(arena, rel) }
         dir := Path.dir(base)

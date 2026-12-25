@@ -1,34 +1,57 @@
+--! POSIX `pthread` and `nanosleep` native threading and mutex backend.
+
 mem :: @import("std/mem")
 job_entry :: @import("./thread_entry")
 
+--- Opaque C `void` type.
 Void :: job_entry.Void
+--- POSIX `pthread_t` thread handle.
 Handle :: extern ["pthread.h"] "pthread_t" struct {}
+--- POSIX `pthread_attr_t` thread attributes.
 Attributes :: extern ["pthread.h"] "pthread_attr_t" struct {}
+--- POSIX `pthread_mutex_t` mutex object.
 Lock :: extern ["pthread.h"] "pthread_mutex_t" struct {}
+--- POSIX `pthread_mutexattr_t` mutex attributes.
 LockAttributes :: extern ["pthread.h"] "pthread_mutexattr_t" struct {}
+--- POSIX `struct timespec` sleep duration.
 Timespec :: extern ["time.h"] "struct timespec" struct {
+    --- Whole seconds and nanoseconds components.
     tv_sec  i64
     tv_nsec i64
 }
 
+--- POSIX `pthread_create` binding.
 create :: extern ["pthread.h"] "pthread_create" &fn(&Handle, &Attributes, &fn(&Void) &Void, &Void) i32
+--- POSIX `pthread_join` binding.
 join_native :: extern ["pthread.h"] "pthread_join" &fn(Handle, &&Void) i32
+--- POSIX `pthread_attr_init` binding.
 attr_init :: extern ["pthread.h"] "pthread_attr_init" &fn(&Attributes) i32
+--- POSIX `pthread_attr_setdetachstate` binding.
 attr_detach :: extern ["pthread.h"] "pthread_attr_setdetachstate" &fn(&Attributes, i32) i32
+--- POSIX `pthread_attr_destroy` binding.
 attr_destroy :: extern ["pthread.h"] "pthread_attr_destroy" &fn(&Attributes) i32
+--- POSIX `sched_yield` binding.
 schedule :: extern ["sched.h"] "sched_yield" &fn() i32
+--- POSIX `nanosleep` binding.
 nanosleep :: extern ["time.h"] &fn(&Timespec, &Timespec) i32
+--- POSIX `pthread_mutex_init` binding.
 mutex_init :: extern ["pthread.h"] "pthread_mutex_init" &fn(&Lock, &LockAttributes) i32
+--- POSIX `pthread_mutex_destroy` binding.
 mutex_dispose :: extern ["pthread.h"] "pthread_mutex_destroy" &fn(&Lock) i32
+--- POSIX `pthread_mutex_lock` binding.
 mutex_lock :: extern ["pthread.h"] "pthread_mutex_lock" &fn(&Lock) i32
+--- POSIX `pthread_mutex_trylock` binding.
 mutex_try :: extern ["pthread.h"] "pthread_mutex_trylock" &fn(&Lock) i32
+--- POSIX `pthread_mutex_unlock` binding.
 mutex_unlock :: extern ["pthread.h"] "pthread_mutex_unlock" &fn(&Lock) i32
 
+--- `pthread_create` entry trampoline forwarding `job` to `thread_entry.run`.
 entry :: fn(job &Void) &Void {
     job_entry.run(job)
     0 as &Void
 }
 
+--- Spawns a new thread executing `job`, storing its handle in `handle` unless `detached` is `true`.
 start :: fn(handle &Handle, job &u8, detached bool) i32 {
     if not detached { ret create(handle, 0 as &Attributes, entry, job as &Void) }
     attr: Attributes
@@ -40,10 +63,13 @@ start :: fn(handle &Handle, job &u8, detached bool) i32 {
     code
 }
 
+--- Waits for `handle` to terminate and returns the `pthread_join` error code.
 join :: fn(handle Handle) i32 { join_native(handle, 0 as &&Void) }
 
+--- Yields execution to another runnable thread.
 yield :: fn() { schedule() }
 
+--- Sleeps for `milliseconds`, retrying on `EINTR` and returning `EOVERFLOW` if `tv_sec` overflows.
 sleep :: fn(milliseconds u64) i32 {
     if milliseconds == 0 { ret 0 }
     seconds := milliseconds / 1000
@@ -60,6 +86,7 @@ sleep :: fn(milliseconds u64) i32 {
     0
 }
 
+--- Allocates and initializes a heap-backed mutex, storing it in `*out` on success.
 mutex_new :: fn(out &&Lock) i32 {
     lock := mem.malloc(@sizeof(Lock)) as &Lock
     if lock == (0 as &Lock) { ret @c_value("errno.h", "ENOMEM", i32) }
@@ -68,8 +95,10 @@ mutex_new :: fn(out &&Lock) i32 {
     code
 }
 
+--- Attempts to acquire `lock` without blocking, returning `true` if acquired.
 mutex_try_lock :: fn(lock &Lock) bool { mutex_try(lock) == 0 }
 
+--- Verifies `lock` is uncontended via `trylock`, then unlocks, destroys, and frees it.
 mutex_destroy :: fn(lock &Lock) i32 {
     code := mutex_try(lock)
     if code != 0 { ret code }

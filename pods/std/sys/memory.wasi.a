@@ -1,19 +1,26 @@
+--! WASI linear-memory allocator and C memory intrinsics (`memcpy`, `memset`, `memmove`, `malloc`, `free`, `realloc`).
+
 mem_copy :: @import("std/mem").mem_copy
 mem_set :: @import("std/mem").mem_set
 
+--- WebAssembly `memory.size` intrinsic.
 memory_size :: extern "__builtin_wasm_memory_size" &fn(u32) u32
+--- WebAssembly `memory.grow` intrinsic.
 memory_grow :: extern "__builtin_wasm_memory_grow" &fn(u32, u32) u32
 
+--- Copies `size` bytes from `source` to non-overlapping `dest` and returns `dest`.
 memcpy :: extern fn(dest, source &u8, size u32) &u8 {
     mem_copy(dest, source, size as u64)
     dest
 }
 
+--- Fills `size` bytes at `dest` with `value` (truncated to `u8`) and returns `dest`.
 memset :: extern fn(dest &u8, value i32, size u32) &u8 {
     mem_set(dest, value as u8, size as u64)
     dest
 }
 
+--- Copies `size` bytes from `source` to `dest`, safely handling overlapping regions.
 memmove :: extern fn(dest, source &u8, size u32) &u8 {
     if (dest as u32) <= (source as u32) {
         ret memcpy(dest, source, size)
@@ -26,27 +33,41 @@ memmove :: extern fn(dest, source &u8, size u32) &u8 {
     dest
 }
 
+--- Intrusive header for free-list heap allocations.
 HeapBlock :: struct {
+    --- Usable payload size in bytes, excluding the header.
     size u32
+    --- Next block in the address-ordered free list.
     next &HeapBlock
 }
 
+--- Allocation alignment in bytes.
 ALIGNMENT :: 16
+--- Block header size in bytes.
 HEADER :: 16
+--- Bit shift for 64 KiB WebAssembly memory pages.
 PAGE_BITS :: 16
+--- Maximum addressable 32-bit linear-memory offset.
 MAX_ADDRESS :: 0xffffffff as u32
 
+--- Head of the address-ordered free list.
 heap_free: &HeapBlock = 0 as &HeapBlock
+--- High-water mark of the managed heap, or `0` before the first growth.
 heap_end: u32 = 0
 
+--- Returns a pointer to the usable payload immediately following `block`'s header.
 block_payload :: fn(block &HeapBlock) &u8 {
     (block as &u8) + HEADER
 }
 
+--- Returns the byte offset immediately past `block`'s payload.
 block_end :: fn(block &HeapBlock) u32 {
     (block as u32) + HEADER + block.size
 }
 
+--- Allocates at least `request` bytes aligned to `ALIGNMENT` using a first-fit free list.
+---
+--- Grows linear memory as needed; returns null on overflow or growth failure.
 malloc :: extern fn(request u32) &u8 {
     if request > MAX_ADDRESS - (HEADER + ALIGNMENT - 1) { ret 0 as &u8 }
     size := if request == 0 { ALIGNMENT as u32 } else { (request + ALIGNMENT - 1) & ~(ALIGNMENT - 1) }
@@ -80,6 +101,9 @@ malloc :: extern fn(request u32) &u8 {
     block_payload(block)
 }
 
+--- Returns a previously allocated block to the free list and coalesces adjacent free blocks.
+---
+--- Ignores null pointers.
 free :: extern fn(ptr &u8) {
     if ptr == (0 as &u8) { ret }
     block := (ptr - HEADER) as &HeapBlock
@@ -103,6 +127,9 @@ free :: extern fn(ptr &u8) {
     }
 }
 
+--- Resizes an allocation to `size` bytes, preserving existing contents when growing.
+---
+--- Acts as `malloc(size)` if `ptr` is null, frees and returns null if `size` is `0`, and returns `ptr` unchanged if it already fits.
 realloc :: extern fn(ptr &u8, size u32) &u8 {
     if ptr == (0 as &u8) { ret malloc(size) }
     if size == 0 {

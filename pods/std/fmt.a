@@ -1,3 +1,12 @@
+--! String formatting, builder utilities, and ANSI terminal escape sequences.
+--!
+--! Use `fmt` and `fmt_into` for compile-time checked `{}` and `{:?}` formatting,
+--! or `Fmt(A)` for fluent imperative string building.
+--!
+--! ```abyss
+--! msg := fmt(&arena, "hello, {} ({:?})", .("world", 42))
+--! ```
+
 Arena :: @import("std/allocator").Arena
 convert :: @import("std/convert")
 Convert :: convert.Convert
@@ -7,50 +16,93 @@ Str :: @import("std/string").Str
 String :: @import("std/string").String
 write_console :: @import("std/sys").write_console
 
+--- Collection of ANSI SGR escape sequences for terminal styling and colors.
 Escape :: struct {
+    --- Reset all attributes and colors.
     reset             &u8
+    --- Bold or increased intensity.
     bold              &u8
+    --- Faint or decreased intensity.
     dim               &u8
+    --- Italic text.
     italic            &u8
+    --- Underlined text.
     underline         &u8
+    --- Blinking text.
     blink             &u8
+    --- Swapped foreground and background colors.
     reverse           &u8
+    --- Concealed/hidden text.
     hidden            &u8
+    --- Strikethrough text.
     strike            &u8
+    --- Black foreground color.
     fg_black          &u8
+    --- Red foreground color.
     fg_red            &u8
+    --- Green foreground color.
     fg_green          &u8
+    --- Yellow foreground color.
     fg_yellow         &u8
+    --- Blue foreground color.
     fg_blue           &u8
+    --- Magenta foreground color.
     fg_magenta        &u8
+    --- Cyan foreground color.
     fg_cyan           &u8
+    --- White foreground color.
     fg_white          &u8
+    --- Bright black foreground color.
     fg_bright_black   &u8
+    --- Bright red foreground color.
     fg_bright_red     &u8
+    --- Bright green foreground color.
     fg_bright_green   &u8
+    --- Bright yellow foreground color.
     fg_bright_yellow  &u8
+    --- Bright blue foreground color.
     fg_bright_blue    &u8
+    --- Bright magenta foreground color.
     fg_bright_magenta &u8
+    --- Bright cyan foreground color.
     fg_bright_cyan    &u8
+    --- Bright white foreground color.
     fg_bright_white   &u8
+    --- Black background color.
     bg_black          &u8
+    --- Red background color.
     bg_red            &u8
+    --- Green background color.
     bg_green          &u8
+    --- Yellow background color.
     bg_yellow         &u8
+    --- Blue background color.
     bg_blue           &u8
+    --- Magenta background color.
     bg_magenta        &u8
+    --- Cyan background color.
     bg_cyan           &u8
+    --- White background color.
     bg_white          &u8
+    --- Bright black background color.
     bg_bright_black   &u8
+    --- Bright red background color.
     bg_bright_red     &u8
+    --- Bright green background color.
     bg_bright_green   &u8
+    --- Bright yellow background color.
     bg_bright_yellow  &u8
+    --- Bright blue background color.
     bg_bright_blue    &u8
+    --- Bright magenta background color.
     bg_bright_magenta &u8
+    --- Bright cyan background color.
     bg_bright_cyan    &u8
+    --- Bright white background color.
     bg_bright_white   &u8
 }
 
+--- Returns the default table of ANSI terminal escape sequences.
 escape :: fn() Escape {
     .{
         reset: c"\x1b[0m"
@@ -97,68 +149,83 @@ escape :: fn() Escape {
     }
 }
 
+--- Returns a fluent string builder backed by allocator type `A`.
 Fmt :: fn(A type) type {
     struct {
+        --- Underlying growable string buffer.
         buf String(A)
+        --- Creates an empty builder using allocator `alloc`.
         new :: fn(alloc &A) Self {
             .{ buf: String(A).new(alloc) }
         }
 
+        --- Appends a string slice and returns `self`.
         str :: fn(self &Self, s Str) &Self {
             self.buf.push_str(s)
             ret self
         }
 
+        --- Appends a null-terminated C string and returns `self`.
         cstr :: fn(self &Self, s &u8) &Self {
             self.str(Str.of(s))
             ret self
         }
 
+        --- Appends a single byte and returns `self`.
         char :: fn(self &Self, c u8) &Self {
             self.buf.push_char(c)
             ret self
         }
 
+        --- Appends an unsigned 32-bit integer in base 10 and returns `self`.
         uint32 :: fn(self &Self, v u32) &Self {
             self.buf.push_u32(v)
             ret self
         }
 
+        --- Appends an unsigned 64-bit integer in base 10 and returns `self`.
         uint64 :: fn(self &Self, v u64) &Self {
             convert.write_unsigned64(&self.buf, v)
             ret self
         }
 
+        --- Appends a signed 32-bit integer in base 10 and returns `self`.
         int32 :: fn(self &Self, v i32) &Self {
             convert.write_signed64(&self.buf, v as i64)
             ret self
         }
 
+        --- Appends `"true"` or `"false"` and returns `self`.
         boolean :: fn(self &Self, v bool) &Self {
             convert.write_boolean(&self.buf, v)
             ret self
         }
 
+        --- Appends a single ASCII space (`' '`) and returns `self`.
         space :: fn(self &Self) &Self {
             self.buf.push_char(32 as u8)
             ret self
         }
 
+        --- Appends a newline byte (`'\n'`) and returns `self`.
         newline :: fn(self &Self) &Self {
             self.buf.push_char(10 as u8)
             ret self
         }
 
+        --- Appends `";\n"` and returns `self`.
         semi :: fn(self &Self) &Self {
             self.str(Str.of(";\n"))
             ret self
         }
 
+        --- Appends `", "` and returns `self`.
         comma :: fn(self &Self) &Self {
             self.str(Str.of(", "))
             ret self
         }
 
+        --- Appends `inner` wrapped in parentheses and returns `self`.
         paren :: fn(self &Self, inner Str) &Self {
             self.buf.push_char(40 as u8)
             self.str(inner)
@@ -166,6 +233,7 @@ Fmt :: fn(A type) type {
             ret self
         }
 
+        --- Appends `left`, `inner`, and `right` in sequence and returns `self`.
         wrap :: fn(self &Self, left Str, inner Str, right Str) &Self {
             self.str(left)
             self.str(inner)
@@ -173,12 +241,14 @@ Fmt :: fn(A type) type {
             ret self
         }
 
+        --- Appends `prefix` followed by decimal `id` and returns `self`.
         sym :: fn(self &Self, prefix Str, id u32) &Self {
             self.str(prefix)
             self.uint32(id)
             ret self
         }
 
+        --- Appends `(lhs<op>rhs)` and returns `self`.
         binary :: fn(self &Self, op Str, lhs Str, rhs Str) &Self {
             self.buf.push_char(40 as u8)
             self.str(lhs)
@@ -188,6 +258,7 @@ Fmt :: fn(A type) type {
             ret self
         }
 
+        --- Appends `level` groups of four spaces and returns `self`.
         indent :: fn(self &Self, level u32) &Self {
             i: u32 = 0
             while i < level {
@@ -197,24 +268,31 @@ Fmt :: fn(A type) type {
             ret self
         }
 
+        --- Implements custom formatting by emitting the builder's current text.
         display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
 
+        --- Formats `item` using `std/convert` and appends it, returning `self`.
         value :: fn(self &Self, item T: type) &Self {
             out := &self.buf
             #convert.value_code(@type_info(T), "item")
             self
         }
 
+        --- Returns a `Str` view over the accumulated buffer.
         as_str :: fn(self &Self) Str {
             self.buf.as_str()
         }
 
+        --- Writes the accumulated buffer directly to the console.
         print :: fn(self &Self) {
             write_console(self.buf.as_str())
         }
     }
 }
 
+--- Parses `pattern` at compile time and generates code formatting tuple `args` into `out`.
+---
+--- Supports `{}` (display), `{:?}` (debug), and `{{`/`}}` escapes. Traps on invalid patterns or arity mismatches.
 format_code :: fn(pattern Str, info &TypeInfo()) Str {
     if (info.kind != TypeKind.unit) and (info.kind != TypeKind.tuple) and
         ((info.kind != TypeKind.struct_) or (info.field_count != 0)) {
@@ -264,10 +342,16 @@ format_code :: fn(pattern Str, info &TypeInfo()) Str {
     out.as_str()
 }
 
+--- Formats `pattern` with tuple `args` directly into writer `out`.
 fmt_into :: fn(out &S: type, cmpt pattern Str, args T: type) {
     #format_code(pattern, @type_info(T))
 }
 
+--- Formats `pattern` with tuple `args` into a newly allocated `String(A)`.
+---
+--- ```abyss
+--- s := fmt(&arena, "x = {}, y = {}", .(1, 2))
+--- ```
 fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) String(A) {
     buffer := String(A).new(alloc)
     out := &buffer

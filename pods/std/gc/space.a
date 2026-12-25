@@ -1,3 +1,8 @@
+--! Span registry and page-lookup index backing the garbage collector heap.
+--!
+--! Tracks active size-class freelists, maps 4 KiB pages to their owning `Span`, and handles
+--! finalization and sweeping of dead spans.
+
 layout :: @import("./span")
 mem :: @import("../mem")
 allocator :: @import("../allocator")
@@ -5,15 +10,24 @@ HeapAlloc :: allocator.HeapAlloc
 Span :: layout.Span
 Object :: layout.Object
 
+--- Collection of GC spans indexed by page number and small-object size class.
 Space :: struct {
+    --- All live spans managed by this space.
     spans        Vec(&Span)
+    --- Head of the active span list for each small-object size class.
     active       [layout.CLASS_COUNT]&Span
+    --- Map from 4 KiB page number to owning span (or null tombstone for released pages).
     pages        Map(u64, &Span, HeapAlloc)
+    --- Count of tombstone entries in `pages` awaiting table compaction.
     unused_pages u64
+    --- Lowest registered page number across all spans.
     first_page   u64
+    --- Highest registered page number across all spans.
     last_page    u64
+    --- Single-entry cache of the most recently matched span for faster lookups.
     recent       &Span
 
+    --- Destroys all spans, internal containers, and zeroes this `Space`.
     destroy :: fn(self &Self) {
         for span in self.spans { span.destroy() }
         self.spans.destroy()
@@ -21,6 +35,7 @@ Space :: struct {
         mem.mem_set(self as &u8, 0, @sizeof(Self))
     }
 
+    --- Inserts all pages covered by `span` into the page index and updates page bounds.
     register :: fn(self &Self, span &Span) {
         first := span.first_page()
         last := span.last_page()
@@ -31,6 +46,7 @@ Space :: struct {
         }
     }
 
+    --- Marks `span`'s pages as unused tombstones in the page index and destroys `span`.
     release :: fn(self &Self, span &Span) {
         for page in range(span.first_page(), span.last_page() + 1) {
             entry := self.pages.get(page)
@@ -40,6 +56,7 @@ Space :: struct {
         span.destroy()
     }
 
+    --- Allocates, tracks, and registers a new span with the given slot `stride`.
     add_span :: fn(self &Self, stride u64) &Span {
         span := Span.new(stride)
         if span != null() {
@@ -49,6 +66,7 @@ Space :: struct {
         span
     }
 
+    --- Finds an active span with free slots for size class `class`, allocating a new span if needed.
     refill :: fn(self &Self, class u64) &Span {
         span := self.active[class]
         while span != null() and not span.find_run() { span = span.next }
@@ -57,6 +75,7 @@ Space :: struct {
         span
     }
 
+    --- Slow-path allocation handling large spans and small-span refills.
     allocate_slow :: fn(self &Self, size, extent u64, atomic bool) &u8 {
         if extent > layout.SMALL_LIMIT {
             large := self.add_span(extent)
@@ -71,6 +90,7 @@ Space :: struct {
         span.take(size, extent, atomic)
     }
 
+    --- Returns the `Span` covering `address`, or null if no registered span contains it.
     lookup :: fn(self &Self, address u64) &Span {
         span := self.recent
         if span != null() and address - span.base as u64 < span.stride * span.capacity {
@@ -86,6 +106,7 @@ Space :: struct {
         span
     }
 
+    --- Resolves an arbitrary address (possibly interior) to its GC `Object`, or `Object.none()`.
     find :: fn(self &Self, address u64) Object {
         page := address >> layout.PAGE_SHIFT
         if page < self.first_page or page > self.last_page { ret Object.none() }
@@ -94,6 +115,7 @@ Space :: struct {
         span.lookup(address - span.base as u64)
     }
 
+    --- Invokes and clears pending finalizers for unmarked objects, or all objects when `all` is `true`.
     finalize :: fn(self &Self, all bool) {
         for span in self.spans {
             if span.special == null() { cont }
@@ -109,6 +131,7 @@ Space :: struct {
         }
     }
 
+    --- Reclaims empty large and idle small spans, rebuilds active lists, resets marks, and compacts `pages` when needed.
     sweep :: fn(self &Self) {
         self.recent = null()
         mem.mem_set(&self.active as &u8, 0, @sizeof(&Span) * layout.CLASS_COUNT)

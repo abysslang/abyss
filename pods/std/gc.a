@@ -1,3 +1,18 @@
+--! Conservative mark-and-sweep garbage collector (`Heap` / `GC`).
+--!
+--! Tracks allocations across pooled small-object spans and dedicated large spans, scans runtime
+--! roots via `abyss_gc_read_roots`, and supports pinning, finalizers, and atomic (pointer-free)
+--! allocations. Also satisfies the `std/allocator` interface so `List`, `Map`, `Set`, and `String`
+--! can allocate directly on a GC heap.
+--!
+--! Example:
+--! ```abyss
+--! gc := GC.new()
+--! num := gc.box(42)
+--! _ := gc.collect()
+--! gc.destroy()
+--! ```
+
 allocator :: @import("./allocator")
 Arena :: allocator.Arena
 Vec :: @import("./collections/vec").Vec
@@ -7,37 +22,54 @@ Set :: @import("./collections/set").Set
 mem :: @import("./mem")
 String :: @import("./string").String
 
+--- Re-exported recursive reflection check determining whether a type is pointer-free.
 info_is_atomic :: allocator.info_is_atomic
+--- Re-exported compile-time check determining whether `T` is pointer-free.
 is_atomic :: allocator.is_atomic
 
+--- Runtime hook filling `out[0..cap]` with conservative GC root words and returning total roots found.
 abyss_gc_read_roots :: extern fn(out &u64, cap u64) u64
 
 layout :: @import("./gc/span")
 Space :: @import("./gc/space").Space
 Object :: layout.Object
 Finalizer :: layout.Finalizer
+--- Default initial heap threshold in bytes before the first automatic collection (1 MiB).
 DEFAULT_THRESHOLD :: 1048576 as u64
+--- Default heap growth factor percentage used to compute the next collection threshold (`200`%).
 DEFAULT_GROWTH_PERCENT :: 200 as u64
 
+--- Snapshot of garbage collector accounting and scheduling statistics.
 Stats :: struct {
+    --- Number of live tracked objects.
     live_objects          u64
+    --- Total live bytes across tracked allocations.
     live_bytes            u64
+    --- Cumulative bytes allocated over the heap's lifetime.
     total_allocated_bytes u64
+    --- Cumulative bytes reclaimed by completed collections.
     total_freed_bytes     u64
+    --- Cumulative objects reclaimed by completed collections.
     total_freed_objects   u64
+    --- Number of collection cycles started.
     collections           u64
+    --- Live-byte threshold that triggers the next automatic collection.
     next_gc               u64
+    --- Number of objects currently pinned against collection.
     pinned_objects        u64
 }
 
+--- Returns the number of conservative root words currently reported by the runtime.
 root_count :: fn() u64 {
     abyss_gc_read_roots(0 as &u64, 0)
 }
 
+--- Copies conservative root words into `buf` and returns the total number of roots found.
 read_roots :: fn(buf Slice(u64)) u64 {
     abyss_gc_read_roots(buf.ptr, buf.len)
 }
 
+--- Captures all current conservative root words into a slice allocated from `arena`.
 collect_roots :: fn(arena &Arena) Slice(u64) {
     count := root_count()
     cap := count + 64
@@ -56,28 +88,47 @@ collect_roots :: fn(arena &Arena) Slice(u64) {
     Slice(u64).empty()
 }
 
+--- Conservative mark-and-sweep heap managing garbage-collected allocations.
 Heap :: struct {
+    --- Span registry and page lookup table.
     space                 Space
+    --- Reusable buffer holding root words during collection.
     roots                 Vec(u64)
+    --- Mark-phase traversal stack of non-atomic word slices.
     worklist              Vec(Slice(u64))
+    --- Object temporarily kept alive across reallocation.
     protected_object      Object
+    --- Current count of live allocated objects.
     live_objects          u64
+    --- Current sum of live allocated extents in bytes.
     live_bytes            u64
+    --- Cumulative bytes allocated since heap creation.
     total_allocated_bytes u64
+    --- Cumulative bytes reclaimed by collections.
     total_freed_bytes     u64
+    --- Cumulative objects reclaimed by collections.
     total_freed_objects   u64
+    --- Total number of collections run.
     collections           u64
+    --- Minimum floor for `next_gc` in bytes.
     min_threshold         u64
+    --- Live-byte threshold triggering the next automatic collection.
     next_gc               u64
+    --- Post-collection heap growth percentage (at least `110`).
     growth_percent        u64
+    --- Count of objects with a nonzero pin count.
     pinned_objects        u64
+    --- Whether automatic collections are enabled on allocation.
     enabled               bool
+    --- Re-entrancy guard set while a collection or destruction is in progress.
     collecting            bool
 
+    --- Creates a heap with `DEFAULT_THRESHOLD` (1 MiB) and automatic collection enabled.
     new :: fn() Self {
         Self.with_threshold(DEFAULT_THRESHOLD)
     }
 
+    --- Creates a heap with the given initial collection threshold in bytes.
     with_threshold :: fn(initial_threshold u64) Self {
         heap: Self
         mem.mem_set(&heap as &u8, 0, @sizeof(Self))
@@ -90,6 +141,7 @@ Heap :: struct {
         heap
     }
 
+    --- Runs all remaining finalizers, frees all spans and internal buffers, and resets counters.
     destroy :: fn(self &Self) {
         self.collecting = true
         self.space.finalize(true)
@@ -102,18 +154,22 @@ Heap :: struct {
         self.collecting = false
     }
 
+    --- Disables automatic collections triggered by allocations.
     disable :: fn(self &Self) {
         self.enabled = false
     }
 
+    --- Enables automatic collections triggered by allocations.
     enable :: fn(self &Self) {
         self.enabled = true
     }
 
+    --- Returns `true` if automatic collection is currently enabled.
     is_enabled :: fn(self &Self) bool {
         self.enabled
     }
 
+    --- Sets the minimum collection threshold in bytes (zero is clamped to `1024`).
     set_threshold :: fn(self &Self, threshold u64) {
         clean := if threshold == 0 { 1024 as u64 } else { threshold }
         if self.next_gc == self.min_threshold or self.next_gc < clean {
@@ -122,10 +178,12 @@ Heap :: struct {
         self.min_threshold = clean
     }
 
+    --- Sets the post-collection heap growth factor percentage (minimum `110`).
     set_growth_percent :: fn(self &Self, percent u64) {
         self.growth_percent = if percent < 110 { 110 as u64 } else { percent }
     }
 
+    --- Formats a summary of live bytes, live objects, and collections into `f`.
     display :: fn(self &Self, F type, f &F) {
         f.write(
             "Heap(live_bytes={}, objects={}, collections={})"
@@ -133,6 +191,7 @@ Heap :: struct {
         )
     }
 
+    --- Returns a `Stats` snapshot of current heap metrics.
     stats :: fn(self &Self) Stats {
         .{
             live_objects: self.live_objects
@@ -146,27 +205,34 @@ Heap :: struct {
         }
     }
 
+    --- Returns `true` if `ptr` points into (including interior to) a live allocation in this heap.
     contains :: fn(self &Self, ptr &u8) bool {
         self.space.find(ptr as u64).span != null()
     }
 
+    --- Returns the base address of the allocation containing `ptr`, or null if unmanaged.
     base_of :: fn(self &Self, ptr &u8) &u8 {
         obj := self.space.find(ptr as u64)
         if obj.span == null() { ret null() }
         obj.base()
     }
 
+    --- Returns the logical size in bytes of the allocation containing `ptr`, or `0` if unmanaged.
     size_of :: fn(self &Self, ptr &u8) u64 {
         obj := self.space.find(ptr as u64)
         if obj.span == null() { ret 0 }
         obj.size()
     }
 
+    --- Returns `true` if `ptr` belongs to an atomic (pointer-free) allocation in this heap.
     is_block_atomic :: fn(self &Self, ptr &u8) bool {
         obj := self.space.find(ptr as u64)
         obj.span != null() and obj.atomic()
     }
 
+    --- Increments the pin count of the allocation containing `ptr`, preventing collection.
+    ---
+    --- Returns `false` if `ptr` is unmanaged or the pin counter would overflow.
     pin :: fn(self &Self, ptr &u8) bool {
         obj := self.space.find(ptr as u64)
         if obj.span == null() { ret false }
@@ -177,6 +243,9 @@ Heap :: struct {
         true
     }
 
+    --- Decrements the pin count of the allocation containing `ptr`.
+    ---
+    --- Returns `false` if `ptr` is unmanaged or not currently pinned.
     unpin :: fn(self &Self, ptr &u8) bool {
         obj := self.space.find(ptr as u64)
         if obj.span == null() or not obj.pinned() { ret false }
@@ -186,6 +255,9 @@ Heap :: struct {
         true
     }
 
+    --- Registers or replaces the finalizer callback for the allocation containing `ptr`.
+    ---
+    --- Returns `false` if `ptr` is unmanaged.
     set_finalizer :: fn(self &Self, ptr &u8, finalizer Finalizer) bool {
         obj := self.space.find(ptr as u64)
         if obj.span == null() { ret false }
@@ -194,6 +266,9 @@ Heap :: struct {
         true
     }
 
+    --- Removes any finalizer callback attached to the allocation containing `ptr`.
+    ---
+    --- Returns `false` if `ptr` is unmanaged.
     clear_finalizer :: fn(self &Self, ptr &u8) bool {
         obj := self.space.find(ptr as u64)
         if obj.span == null() { ret false }
@@ -201,11 +276,13 @@ Heap :: struct {
         true
     }
 
+    --- Zeroes and logically shrinks a non-pinned allocation so it holds no live references.
     retire :: fn(self &Self, ptr &u8) {
         obj := self.space.find(ptr as u64)
         if obj.span != null() { obj.retire() }
     }
 
+    --- Runs the slow allocation path, triggering collection if thresholds are met or memory is exhausted.
     allocate_slow :: fn(self &Self, size, extent u64, atomic bool) &u8 {
         if self.enabled and not self.collecting and
             (self.live_bytes >= self.next_gc or extent >= self.next_gc - self.live_bytes) {
@@ -219,6 +296,7 @@ Heap :: struct {
         raw
     }
 
+    --- Allocates zero-initialized space for `count` elements of `T`.
     allocate_sized :: fn(self &Self, T type, count u64, atomic bool) &u8 {
         if @sizeof(T) != 0 and count > (~(0 as u64)) / @sizeof(T) { ret null() }
         size := @sizeof(T) * count
@@ -240,10 +318,12 @@ Heap :: struct {
         raw
     }
 
+    --- Allocates `size` zero-initialized bytes with the specified `atomic` tracing hint.
     allocate :: fn(self &Self, size u64, atomic bool) &u8 {
         self.allocate_sized(u8, size, atomic)
     }
 
+    --- Allocates `size` bytes with an optional `finalizer` attached.
     alloc_raw :: fn(self &Self, size u64, atomic bool, finalizer Maybe(Finalizer)) &u8 {
         ptr := self.allocate(size, atomic)
         if ptr != null() and finalizer.is_some() {
@@ -252,14 +332,18 @@ Heap :: struct {
         ptr
     }
 
+    --- Allocates `size` conservatively traced bytes (non-atomic).
     alloc :: fn(self &Self, size u64) &u8 { self.allocate(size, false) }
 
+    --- Allocates `size` pointer-free (atomic) bytes skipped during GC tracing.
     alloc_atomic :: fn(self &Self, size u64) &u8 { self.allocate(size, true) }
 
+    --- Allocates `size` traced bytes and attaches `finalizer` to run upon collection.
     alloc_finalized :: fn(self &Self, size u64, finalizer Finalizer) &u8 {
         self.alloc_raw(size, false, Maybe(Finalizer).some(finalizer))
     }
 
+    --- Shared reallocation implementation preserving finalizers and protecting the old block during allocation.
     realloc_impl :: fn(
         self &Self
         old_ptr &u8
@@ -289,18 +373,22 @@ Heap :: struct {
         ptr
     }
 
+    --- Resizes a GC-managed allocation, preserving its atomicity flag and any attached finalizer.
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
         self.realloc_impl(old_ptr, old_size, new_size, false)
     }
 
+    --- Resizes a GC-managed allocation forcing the resulting block to be atomic (pointer-free).
     realloc_atomic :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
         self.realloc_impl(old_ptr, old_size, new_size, true)
     }
 
+    --- Allocates a zero-initialized object of type `T`, automatically marking it atomic if pointer-free.
     create :: fn(self &Self, T type) &T {
         self.allocate_sized(T, 1, is_atomic(T)) as &T
     }
 
+    --- Allocates a GC-managed slot for `value` and writes `value` into it.
     box :: fn(self &Self, value T: type) &T {
         ptr := self.create(T)
         if ptr != (0 as &T) {
@@ -309,6 +397,7 @@ Heap :: struct {
         ptr
     }
 
+    --- Allocates a zero-initialized GC-managed slice of `len` elements of type `T`.
     alloc_slice :: fn(self &Self, T type, len u64) Slice(T) {
         if len == 0 { ret Slice(T).empty() }
         raw := self.allocate_sized(T, len, is_atomic(T))
@@ -316,6 +405,7 @@ Heap :: struct {
         Slice(T).new(raw as &T, len)
     }
 
+    --- Copies `src` into a newly allocated GC-managed slice.
     dupe_slice :: fn(self &Self, src Slice(T: type)) Slice(T) {
         if src.len == 0 { ret Slice(T).empty() }
         out := self.alloc_slice(T, src.len)
@@ -327,6 +417,7 @@ Heap :: struct {
         out
     }
 
+    --- Copies `text` into a newly allocated atomic GC-managed byte slice.
     dupe_str :: fn(self &Self, text Str) Str {
         if text.len == 0 { ret "" }
         raw := self.alloc_atomic(text.len)
@@ -335,40 +426,49 @@ Heap :: struct {
         Str.new(raw, text.len)
     }
 
+    --- Creates an empty `String(Heap)` allocated from this heap.
     string :: fn(self &Self) String(Heap) {
         String(Heap).new(self)
     }
 
+    --- Creates a `String(Heap)` initialized with `s` and allocated from this heap.
     string_from :: fn(self &Self, s Str) String(Heap) {
         out := String(Heap).new(self)
         out.push_str(s)
         out
     }
 
+    --- Creates a `List(T, Heap)` backed by this heap.
     list :: fn(self &Self, T type) List(T, Heap) {
         List(T, Heap).new(self)
     }
 
+    --- Creates a `List(T, Heap)` backed by this heap with initial capacity `cap`.
     list_with_cap :: fn(self &Self, T type, cap u64) List(T, Heap) {
         List(T, Heap).with_cap(self, cap)
     }
 
+    --- Creates a `Map(K, V, Heap)` backed by this heap.
     map :: fn(self &Self, K type, V type) Map(K, V, Heap) {
         Map(K, V, Heap).new(self)
     }
 
+    --- Creates a `Map(K, V, Heap)` backed by this heap with initial capacity `cap`.
     map_with_cap :: fn(self &Self, K type, V type, cap u64) Map(K, V, Heap) {
         Map(K, V, Heap).with_cap(self, cap)
     }
 
+    --- Creates a `Set(T, Heap)` backed by this heap.
     set :: fn(self &Self, T type) Set(T, Heap) {
         Set(T, Heap).new(self)
     }
 
+    --- Creates a `Set(T, Heap)` backed by this heap with initial capacity `cap`.
     set_with_cap :: fn(self &Self, T type, cap u64) Set(T, Heap) {
         Set(T, Heap).with_cap(self, cap)
     }
 
+    --- Reads all current runtime root words into `self.roots`, growing the buffer as needed.
     capture_roots :: fn(self &Self) {
         self.roots.clear()
         if self.roots.cap == 0 { self.roots.reserve(512) }
@@ -382,6 +482,7 @@ Heap :: struct {
         }
     }
 
+    --- Marks `obj` live and pushes its payload words onto `worklist` if it is non-atomic.
     mark :: fn(self &Self, obj Object) {
         span := obj.span
         if span == null() { ret }
@@ -398,6 +499,7 @@ Heap :: struct {
         }
     }
 
+    --- Conservatively scans `words` for pointers into managed spans and marks matching objects.
     mark_words :: fn(self &Self, words Slice(u64)) {
         i := 0 as u64
         while i < words.len {
@@ -410,6 +512,7 @@ Heap :: struct {
         }
     }
 
+    --- Marks all objects with a nonzero pin count across all spans.
     mark_pins :: fn(self &Self) {
         if self.pinned_objects == 0 { ret }
         for span in self.space.spans {
@@ -422,6 +525,7 @@ Heap :: struct {
         }
     }
 
+    --- Recomputes `next_gc` from `live_bytes`, `growth_percent`, and `min_threshold`.
     update_next_gc :: fn(self &Self) {
         grown := if self.live_bytes <= (~(0 as u64)) / self.growth_percent {
             (self.live_bytes * self.growth_percent) / 100
@@ -431,6 +535,7 @@ Heap :: struct {
         self.next_gc = if grown > self.min_threshold { grown } else { self.min_threshold }
     }
 
+    --- Performs a conservative mark-and-sweep collection cycle and returns the number of freed objects.
     collect :: fn(self &Self) u64 {
         if self.collecting { ret 0 }
         self.collections += 1
@@ -463,4 +568,5 @@ Heap :: struct {
     }
 }
 
+--- Convenience alias for `Heap`.
 GC :: Heap

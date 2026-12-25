@@ -1,17 +1,34 @@
+--! Buffered byte, line, token, and typed value reader.
+--!
+--! Wraps a raw OS handle with a fixed internal buffer and exposes helpers for
+--! reading lines, whitespace-delimited tokens, and parsed values.
+--!
+--! ```abyss
+--! r := stdin()
+--! line := r.read_line(&arena)
+--! ```
+
 Arena :: @import("std/allocator").Arena
 String :: @import("std/string").String
 sys :: @import("std/sys")
 text :: @import("./parse")
 InputError :: text.InputError
 
+--- Size in bytes of `Reader`'s internal buffer.
 capacity :: 4096
 
+--- Buffered reader over an OS handle.
 Reader :: struct {
+    --- Underlying OS handle to read from.
     handle      i64
+    --- Internal read buffer.
     buffer      [capacity]u8
+    --- Read cursor and valid byte count inside `buffer`.
     cursor, end u64
+    --- Sticky terminal error (`end_of_input`, `read_failed`, or `out_of_memory`).
     terminal    Maybe(InputError)
 
+    --- Constructs a `Reader` wrapping an existing OS `handle`.
     from_handle :: fn(handle i64) Self {
         reader: Self
         reader.handle = handle
@@ -21,6 +38,7 @@ Reader :: struct {
         reader
     }
 
+    --- Refills the internal buffer when empty, returning `false` on EOF or error.
     fill :: fn(self &Self) bool {
         if self.cursor < self.end { ret true }
         if self.terminal.is_some() { ret false }
@@ -36,6 +54,7 @@ Reader :: struct {
         true
     }
 
+    --- Reads and returns the next byte from the stream.
     read_byte :: fn(self &Self) Choice(u8, InputError) {
         if not self.fill() { ret Choice(u8, InputError).err(self.terminal.unwrap()) }
         byte := self.buffer[self.cursor]
@@ -43,6 +62,7 @@ Reader :: struct {
         Choice(u8, InputError).ok(byte)
     }
 
+    --- Reads up to `dst.len` bytes into `dst`, returning the number of bytes copied.
     read_bytes :: fn(self &Self, dst Slice(u8)) Choice(u64, InputError) {
         if dst.len == 0 { ret Choice(u64, InputError).ok(0) }
         if not self.fill() { ret Choice(u64, InputError).err(self.terminal.unwrap()) }
@@ -53,6 +73,7 @@ Reader :: struct {
         Choice(u64, InputError).ok(size)
     }
 
+    --- Reads either the next line (`token == false`) or whitespace-delimited token (`token == true`) into `out`.
     take :: fn(self &Self, out &String(Arena), token bool) Choice(Str, InputError) {
         out.len = 0
         if token {
@@ -92,34 +113,41 @@ Reader :: struct {
         Choice(Str, InputError).err(failure)
     }
 
+    --- Reads the next line (stripping trailing `\n` or `\r\n`) into `out`.
     read_line_into :: fn(self &Self, out &String(Arena)) Choice(Str, InputError) {
         self.take(out, false)
     }
 
+    --- Reads the next whitespace-delimited token into `out`.
     read_token_into :: fn(self &Self, out &String(Arena)) Choice(Str, InputError) {
         self.take(out, true)
     }
 
+    --- Reads the next line into a newly allocated buffer in `arena`.
     read_line :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
         out := String(Arena).new(arena)
         self.read_line_into(&out)
     }
 
+    --- Reads the next whitespace-delimited token into a newly allocated buffer in `arena`.
     read_token :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
         out := String(Arena).new(arena)
         self.read_token_into(&out)
     }
 
+    --- Reads the next token into `out` and parses it as type `T`.
     read_into :: fn(self &Self, T type, out &String(Arena)) Choice(T, InputError) {
         token := self.read_token_into(out)
         if token.is_error() { ret Choice(T, InputError).err(token.val as InputError) }
         text.parse(T, token.val as Str)
     }
 
+    --- Reads the next token using `arena` and parses it as type `T`.
     read :: fn(self &Self, T type, arena &Arena) Choice(T, InputError) {
         out := String(Arena).new(arena)
         self.read_into(T, &out)
     }
 }
 
+--- Returns a buffered `Reader` attached to standard input.
 stdin :: fn() Reader { Reader.from_handle(sys.STDIN) }

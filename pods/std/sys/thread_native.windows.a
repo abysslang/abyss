@@ -1,25 +1,40 @@
+--! Windows Win32 threading (`_beginthreadex`) and `SRWLOCK` mutex backend.
+
 mem :: @import("std/mem")
 sys :: @import("./sys")
 job_entry :: @import("./thread_entry")
 
+--- Opaque C `void` type.
 Void :: job_entry.Void
+--- Win32 thread `HANDLE`.
 Handle :: &Void
+--- Win32 slim reader/writer lock (`SRWLOCK`).
 Lock :: extern ["synchapi.h"] "SRWLOCK" struct {}
 
+--- CRT `_beginthreadex` binding.
 create :: extern ["process.h"] "_beginthreadex" &fn(&Void, u32, &fn(&Void) u32, &Void, u32, &u32) u64
+--- Win32 `WaitForSingleObject` binding.
 wait :: extern ["synchapi.h"] "WaitForSingleObject" &fn(Handle, u32) u32
+--- Win32 `GetLastError` binding.
 last_error :: extern ["errhandlingapi.h"] "GetLastError" &fn() u32
+--- Win32 `Sleep` binding.
 sleep_native :: extern ["synchapi.h"] "Sleep" &fn(u32)
+--- Win32 `InitializeSRWLock` binding.
 mutex_init :: extern ["synchapi.h"] "InitializeSRWLock" &fn(&Lock)
+--- Win32 `AcquireSRWLockExclusive` binding.
 mutex_acquire :: extern ["synchapi.h"] "AcquireSRWLockExclusive" &fn(&Lock)
+--- Win32 `TryAcquireSRWLockExclusive` binding.
 mutex_try :: extern ["synchapi.h"] "TryAcquireSRWLockExclusive" &fn(&Lock) u8
+--- Win32 `ReleaseSRWLockExclusive` binding.
 mutex_release :: extern ["synchapi.h"] "ReleaseSRWLockExclusive" &fn(&Lock)
 
+--- `_beginthreadex` entry trampoline forwarding `job` to `thread_entry.run`.
 entry :: fn(job &Void) u32 {
     job_entry.run(job)
     0
 }
 
+--- Spawns a new thread executing `job`, closing the handle immediately when `detached` is `true`.
 start :: fn(handle &Handle, job &u8, detached bool) i32 {
     started := create(0 as &Void, 0, entry, job as &Void, 0, 0 as &u32) as Handle
     if started == (0 as Handle) { ret @c_value("errno.h", "errno", i32) }
@@ -27,14 +42,17 @@ start :: fn(handle &Handle, job &u8, detached bool) i32 {
     0
 }
 
+--- Waits indefinitely for `handle` to exit and closes the thread handle.
 join :: fn(handle Handle) i32 {
     if wait(handle, @c_value("stdint.h", "UINT32_MAX", u32)) != 0 { ret last_error() as i32 }
     if not sys.close_native(handle as &u8) { ret last_error() as i32 }
     0
 }
 
+--- Yields execution to another runnable thread via `Sleep(0)`.
 yield :: fn() { sleep_native(0) }
 
+--- Sleeps for `milliseconds`, splitting durations longer than `UINT32_MAX - 1` into chunks.
 sleep :: fn(milliseconds u64) i32 {
     max_delay := (@c_value("stdint.h", "UINT32_MAX", u32) as u64) - 1
     while milliseconds > max_delay {
@@ -45,6 +63,7 @@ sleep :: fn(milliseconds u64) i32 {
     0
 }
 
+--- Allocates and initializes a heap-backed `SRWLOCK`, storing it in `*out` on success.
 mutex_new :: fn(out &&Lock) i32 {
     lock := mem.malloc(@sizeof(Lock)) as &Lock
     if lock == (0 as &Lock) { ret @c_value("errno.h", "ENOMEM", i32) }
@@ -53,18 +72,22 @@ mutex_new :: fn(out &&Lock) i32 {
     0
 }
 
+--- Acquires `lock` exclusively and returns `0`.
 mutex_lock :: fn(lock &Lock) i32 {
     mutex_acquire(lock)
     0
 }
 
+--- Attempts to acquire `lock` exclusively without blocking, returning `true` if acquired.
 mutex_try_lock :: fn(lock &Lock) bool { mutex_try(lock) != 0 }
 
+--- Releases `lock` and returns `0`.
 mutex_unlock :: fn(lock &Lock) i32 {
     mutex_release(lock)
     0
 }
 
+--- Returns `EBUSY` if `lock` is held; otherwise releases and frees it.
 mutex_destroy :: fn(lock &Lock) i32 {
     if not mutex_try_lock(lock) { ret @c_value("errno.h", "EBUSY", i32) }
     mutex_release(lock)

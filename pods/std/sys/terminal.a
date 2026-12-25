@@ -1,15 +1,22 @@
+--! Terminal ANSI color capability detection.
+
 target :: @import("core").target
 sys :: @import("std/sys")
 
+--- POSIX `isatty(3)` binding.
 isatty :: extern fn(fd i32) i32
+--- Win32 `GetStdHandle` binding.
 GetStdHandle :: extern fn(kind u32) &u8
+--- Win32 `GetConsoleMode` binding.
 GetConsoleMode :: extern fn(handle &u8, mode &u32) i32
 
+--- Reports whether standard handle `fd` supports virtual terminal processing (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`).
 windows_color :: fn(fd i32) bool {
     mode: u32 = 0
     GetConsoleMode(GetStdHandle((-10 - fd) as u32), &mode) != 0 and (mode & 4) != 0
 }
 
+--- Returns the compile-time target expression for checking TTY color support.
 color_expr :: fn() Str {
     match target.target_os {
         .linux, .darwin { "isatty(fd) == 1" }
@@ -18,6 +25,9 @@ color_expr :: fn() Str {
     }
 }
 
+--- Reports whether handle `fd` supports ANSI color output.
+---
+--- Returns `false` when `fd` is not a color-capable terminal, `NO_COLOR` is non-empty, or `TERM` is `"dumb"`.
 supports_color :: fn(fd i32) bool {
     if not (#color_expr()) { ret false }
     Str.of(sys.environment(c"NO_COLOR")).len == 0 and

@@ -1,12 +1,24 @@
+--! Low-level GC span layout, size-class tables, and slot metadata descriptors.
+--!
+--! Small allocations (`<= SMALL_LIMIT`) share 32 KiB page-aligned spans divided into fixed-stride
+--! slots across `CLASS_COUNT` size classes; larger allocations occupy dedicated single-object spans.
+
 mem :: @import("../mem")
 
+--- Finalizer callback invoked with an object's base address when it is collected.
 Finalizer :: &fn(&u8)
+--- Bit shift for the 4 KiB OS page size used to index spans.
 PAGE_SHIFT :: 12 as u64
+--- Bit mask covering the offset within a 4 KiB page.
 PAGE_MASK :: ((1 as u64) << PAGE_SHIFT) - 1
+--- Target payload size in bytes for small-object spans (32 KiB).
 SPAN_BYTES :: 32768 as u64
+--- Maximum allocation extent served from pooled small-object spans (8 KiB).
 SMALL_LIMIT :: 8192 as u64
+--- Total number of small-object size classes.
 CLASS_COUNT :: 32 as u64
 
+--- Maps a nonzero allocation extent (`<= SMALL_LIMIT`) to its size-class index.
 class_index :: fn(size u64) u64 {
     if size <= 128 { ret (size - 1) >> 4 }
     unit_size := 32 as u64
@@ -18,38 +30,64 @@ class_index :: fn(size u64) u64 {
     index + (size - 1) / unit_size - 4
 }
 
+--- Returns the slot stride in bytes for size-class `index`.
 class_stride :: fn(index u64) u64 {
     if index < 8 { ret (index + 1) * 16 }
     ((5 + (index & 3)) * 32) << ((index - 8) >> 2)
 }
 
+--- Returns the single-bit mask for slot `index` within its 64-bit bitmap word.
 bit :: fn(index u64) u64 { (1 as u64) << (index & 63) }
 
+--- Slot metadata flag marking an allocation as pointer-free (atomic).
 ATOMIC :: 32768 as u32
+--- Bit mask extracting the requested payload size from a small-slot descriptor.
 SIZE_MASK :: 32767 as u32
 
+--- Optional per-slot metadata allocated lazily when an object is pinned or finalized.
 Special :: struct {
+    --- Reference count of active pins preventing collection.
     pins      u32
+    --- Optional finalizer callback run before the slot is swept or destroyed.
     finalizer Maybe(Finalizer)
 }
 
+--- Page-aligned block of memory holding either pooled small slots or one large allocation.
 Span :: struct {
+    --- Page-aligned start of the object payload area.
     base         &u8
+    --- Byte stride between consecutive slots (or total extent for a large span).
     stride       u64
+    --- Fixed-point reciprocal used to divide offsets by `stride` via shift-multiply.
     index_scale  u64
+    --- Total number of slots in this span (`1` for large spans).
     capacity     u64
+    --- Next candidate slot index during allocation scanning.
     cursor       u64
+    --- Exclusive upper bound of the current free slot run.
     limit        u64
+    --- Bitmap of slots allocated before the current GC cycle.
     allocated    &u64
+    --- Bitmap of slots marked live during the current GC cycle.
     marked       &u64
+    --- Packed per-slot `(extent, size, atomic)` descriptors for small spans.
     slots        &u32
+    --- Lazily allocated array of `Special` records for pins and finalizers.
     special      &Special
+    --- Intrusive link to the next span in the same size-class active list.
     next         &Span
+    --- Count of slots marked live during the latest mark phase.
     survivors    u64
+    --- Requested payload size for a large-object span.
     large_size   u64
+    --- Whether a large-object span is pointer-free.
     large_atomic bool
+    --- Whether the span survived the last sweep with zero live objects.
     idle         bool
 
+    --- Allocates and initializes a new span for objects of `stride` bytes.
+    ---
+    --- Returns null on size overflow or allocation failure.
     new :: fn(stride u64) &Self {
         capacity := if stride > SMALL_LIMIT { 1 as u64 } else { SPAN_BYTES / stride }
         words := (capacity + 63) >> 6
@@ -72,17 +110,23 @@ Span :: struct {
         span
     }
 
+    --- Returns the page number containing the start of this span's payload.
     first_page :: fn(self &Self) u64 { self.base as u64 >> PAGE_SHIFT }
 
+    --- Returns the page number containing the last byte of this span's payload.
     last_page :: fn(self &Self) u64 {
         (self.base as u64 + self.stride * self.capacity - 1) >> PAGE_SHIFT
     }
 
+    --- Frees the span header, payload, and any lazily allocated `special` metadata array.
     destroy :: fn(self &Self) {
         if self.special != null() { mem.free(self.special as &u8) }
         mem.free(self as &u8)
     }
 
+    --- Returns a pointer to the `Special` metadata entry for slot `index`, allocating the table lazily.
+    ---
+    --- Traps if metadata allocation fails.
     extras :: fn(self &Self, index u64) &Special {
         if self.special == null() {
             bytes := self.capacity * @sizeof(Special)
@@ -94,6 +138,9 @@ Span :: struct {
         self.special + index
     }
 
+    --- Advances `cursor` and `limit` to the next contiguous run of free slots.
+    ---
+    --- Returns `false` if no free slots remain in the span.
     find_run :: fn(self &Self) bool {
         while self.cursor < self.capacity {
             word := self.allocated[self.cursor >> 6]
@@ -112,6 +159,7 @@ Span :: struct {
         false
     }
 
+    --- Resolves an interior byte `offset` from `base` to its `Object`, or `Object.none()` if unallocated.
     lookup :: fn(self &Self, offset u64) Object {
         index := (offset * self.index_scale) >> 32
         if index >= self.cursor and (self.allocated[index >> 6] & bit(index)) == 0 {
@@ -122,6 +170,7 @@ Span :: struct {
         obj
     }
 
+    --- Claims the slot at `cursor`, records its metadata, and returns its base pointer.
     take :: fn(self &Self, size, extent u64, atomic bool) &u8 {
         index := self.cursor
         self.cursor += 1
@@ -130,6 +179,7 @@ Span :: struct {
         self.base + index * self.stride
     }
 
+    --- Swaps `marked` into `allocated`, clears the new mark bitmap, and resets allocation cursors.
     reset_marks :: fn(self &Self) {
         old := self.allocated
         self.allocated = self.marked
@@ -141,29 +191,38 @@ Span :: struct {
     }
 }
 
+--- Handle identifying a specific allocation slot within a `Span`.
 Object :: struct {
+    --- Owning span, or null for an invalid/absent object handle.
     span  &Span
+    --- Slot index within `span`.
     index u64
 
+    --- Returns an empty `Object` handle with a null span.
     none :: fn() Self { .{ span: null(), index: 0 } }
 
+    --- Returns the base address of this object's slot.
     base :: fn(self &Self) &u8 { self.span.base + self.index * self.span.stride }
 
+    --- Returns the reserved allocation extent in bytes (always at least `1`).
     extent :: fn(self &Self) u64 {
         if self.span.stride > SMALL_LIMIT { ret self.span.stride }
         (self.span.slots[self.index] >> 16) as u64
     }
 
+    --- Returns the logical requested payload size in bytes.
     size :: fn(self &Self) u64 {
         if self.span.stride > SMALL_LIMIT { ret self.span.large_size }
         (self.span.slots[self.index] & SIZE_MASK) as u64
     }
 
+    --- Returns `true` if the object is marked pointer-free (atomic).
     atomic :: fn(self &Self) bool {
         if self.span.stride > SMALL_LIMIT { ret self.span.large_atomic }
         (self.span.slots[self.index] & ATOMIC) != 0
     }
 
+    --- Updates the object's recorded logical size and atomic flag in place.
     resize :: fn(self &Self, size u64, atomic bool) {
         if self.span.stride > SMALL_LIMIT {
             self.span.large_size = size
@@ -174,21 +233,27 @@ Object :: struct {
         }
     }
 
+    --- Returns `true` if the object has a nonzero pin count.
     pinned :: fn(self &Self) bool {
         self.span.special != null() and self.span.special[self.index].pins != 0
     }
 
+    --- Returns the object's registered finalizer callback, if any.
     finalizer :: fn(self &Self) Maybe(Finalizer) {
         if self.span.special == null() { ret Maybe(Finalizer).none() }
         self.span.special[self.index].finalizer
     }
 
+    --- Clears any registered finalizer callback on this object.
     clear_finalizer :: fn(self &Self) {
         if self.span.special != null() {
             self.span.special[self.index].finalizer = Maybe(Finalizer).none()
         }
     }
 
+    --- Zeroes the object's payload, shrinks its logical size to `0`, marks it atomic, and clears its finalizer.
+    ---
+    --- Does nothing if the object is currently pinned.
     retire :: fn(self &Self) {
         if self.pinned() { ret }
         mem.mem_set(self.base(), 0, self.extent())

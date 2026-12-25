@@ -1,26 +1,53 @@
+--! Allocator-parameterized hash set backed by `Map(T, unit, A)`.
+--!
+--! Elements are hashed and compared by their raw byte representation (inherited from `Map`).
+--!
+--! Example:
+--! ```abyss
+--! s := Set(i32, Arena).new(&arena)
+--! s.insert(1)
+--! found := s.contains(1)
+--! s.destroy()
+--! ```
+
 Map :: @import("./map").Map
 
+--- Generic hash set storing unique elements of type `T` using allocator `A`.
 Set :: fn(T type, A type) type {
     struct {
+        --- Underlying map storing set elements as keys with `unit` values.
         inner Map(T, unit, A)
 
+        --- Formats the set elements into `f`.
         display :: fn(self &Self, F type, f &F) { f.set(&self.inner) }
 
+        --- Creates a set using `alloc` with default initial capacity.
         new :: fn(alloc &A) Self { .{ inner: Map(T, unit, A).new(alloc) } }
+        --- Creates a set using `alloc` without allocating backing storage yet.
         empty :: fn(alloc &A) Self { .{ inner: Map(T, unit, A).empty(alloc) } }
+        --- Creates a set using `alloc` pre-sized for at least `initial_cap` slots.
         with_cap :: fn(alloc &A, initial_cap u64) Self {
             .{ inner: Map(T, unit, A).with_cap(alloc, initial_cap) }
         }
 
+        --- Releases the set's backing storage through its allocator.
         destroy :: fn(self &Self) { self.inner.destroy() }
+        --- Returns `true` if `val` is present in the set.
         contains :: fn(self &Self, val T) bool { self.inner.contains_key(val) }
+        --- Inserts `val` and returns `true` if it was not already present.
         insert :: fn(self &Self, val T) bool { self.inner.insert(val, .()) }
+        --- Removes `val` and returns `true` if it was present.
         remove :: fn(self &Self, val T) bool { self.inner.remove(val) }
+        --- Returns `true` if the set contains no elements.
         is_empty :: fn(self &Self) bool { self.inner.is_empty() }
+        --- Removes all elements while keeping allocated capacity.
         clear :: fn(self &Self) { self.inner.clear() }
+        --- Returns the number of elements in the set.
         len :: fn(self &Self) u64 { self.inner.len }
     }
 }
 
+--- Convenience constructor inferring allocator type `A` from `alloc`.
 set_in :: fn(T type, alloc &A: type) Set(T, A) { Set(T, A).new(alloc) }
+--- Convenience constructor with initial capacity, inferring allocator type `A` from `alloc`.
 set_with_cap :: fn(T type, alloc &A: type, cap u64) Set(T, A) { Set(T, A).with_cap(alloc, cap) }

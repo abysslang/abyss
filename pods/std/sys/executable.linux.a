@@ -1,21 +1,34 @@
+--! Linux executable memory mapping implementation using `mmap`/`mprotect`/`munmap`.
+
+--- POSIX `mmap(2)` binding.
 map_memory :: extern "mmap" fn(addr &u8, length u64, protection, flags, fd i32, offset i64) &u8
+--- POSIX `mprotect(2)` binding.
 protect_memory :: extern "mprotect" fn(addr &u8, length u64, protection i32) i32
+--- POSIX `munmap(2)` binding.
 unmap_memory :: extern "munmap" fn(addr &u8, length u64) i32
+--- POSIX `getpagesize(2)` binding.
 getpagesize :: extern fn() i32
 
+--- Anonymous memory mapping that can be sealed from read-write to read-execute.
 Mapping :: struct {
+    --- Base address returned by `mmap`.
     base &u8
+    --- Mapping length in bytes.
     size u64
 
+    --- Allocates a private anonymous read-write mapping of `size` bytes.
     allocate :: fn(size u64) Maybe(Self) {
         addr := map_memory(0 as &u8, size, 3, 0x22, -1, 0)
         if addr as i64 == -1 { ret Maybe(Self).none() }
         Maybe(Self).some(.{ base: addr, size: size })
     }
 
+    --- Transitions the first `size` bytes from read-write to read-execute (`PROT_READ | PROT_EXEC`).
     seal :: fn(self &Self, size u64) bool { protect_memory(self.base, size, 5) == 0 }
 
+    --- Unmaps the entire memory region.
     destroy :: fn(self &Self) { unmap_memory(self.base, self.size) }
 }
 
+--- Returns the OS memory page size in bytes.
 page_size :: fn() u64 { getpagesize() as u64 }

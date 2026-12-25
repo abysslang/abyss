@@ -1,18 +1,33 @@
+--! Growable heap-allocated dynamic array (`Vec`) and shared capacity-calculation helpers.
+--!
+--! Example:
+--! ```abyss
+--! v := Vec(i32).new()
+--! v.push(10)
+--! v.push(20)
+--! v.destroy()
+--! ```
+
 Iter :: @import("core").Iterator
 RefIter :: @import("core").RefIterator
 mem :: @import("../mem")
 
+--- Returns the maximum element count addressable without overflowing `u64` byte size.
 vec_cap_limit :: fn(T type) u64 {
     stride := @sizeof(T)
     if stride == 0 { ret ~(0 as u64) }
     ~(0 as u64) / stride
 }
 
+--- Returns the allocation size in bytes for `cap` elements of `T`, with a minimum of `1`.
 vec_alloc_bytes :: fn(T type, cap u64) u64 {
     bytes := cap * @sizeof(T)
     if bytes == 0 { 1 } else { bytes }
 }
 
+--- Computes the next capacity needed to hold `len + additional` elements, doubling from `cap`.
+---
+--- Traps if the requested length overflows `limit`.
 vec_next_cap :: fn(len, cap, limit, additional u64) u64 {
     if len > limit or additional > limit - len { @trap() }
     needed := len + additional
@@ -22,19 +37,31 @@ vec_next_cap :: fn(len, cap, limit, additional u64) u64 {
     if growth < needed { needed } else { growth }
 }
 
+--- Contiguous growable array backed by the global C heap (`std/mem`).
 Vec :: fn(T type) type {
     struct {
+        --- Pointer to the element buffer, or null when unallocated.
         ptr &T
+        --- Number of initialized elements.
         len u64
+        --- Allocated capacity in elements.
         cap u64
 
+        --- Formats the elements as a sequence into `f`.
         display :: fn(self &Self, F type, f &F) { f.sequence(self.ptr, self.len) }
 
+        --- Creates a vector with default initial capacity (`4`).
         new :: fn() Self { Self.with_cap(4) }
+        --- Creates an empty vector without allocating heap memory.
         empty :: fn() Self { .{ ptr: 0 as &T, len: 0, cap: 0 } }
+        --- Returns the maximum element capacity supported for type `T`.
         cap_limit :: fn() u64 { vec_cap_limit(T) }
+        --- Returns the byte size required for `cap` elements of type `T`.
         allocation_bytes :: fn(cap u64) u64 { vec_alloc_bytes(T, cap) }
 
+        --- Creates a vector with at least `initial_cap` elements of capacity (minimum `4`).
+        ---
+        --- Traps on capacity overflow or allocation failure.
         with_cap :: fn(initial_cap u64) Self {
             cap := if initial_cap < 4 { 4 } else { initial_cap }
             if cap > Self.cap_limit() { @trap() }
@@ -43,6 +70,7 @@ Vec :: fn(T type) type {
             .{ ptr: p, len: 0, cap: cap }
         }
 
+        --- Frees the backing buffer and resets `ptr`, `len`, and `cap` to zero.
         destroy :: fn(self &Self) {
             if self.cap != 0 { mem.free(self.ptr as &u8) }
             self.ptr = 0 as &T
@@ -50,6 +78,9 @@ Vec :: fn(T type) type {
             self.cap = 0
         }
 
+        --- Ensures capacity for at least `additional` more elements beyond `len`.
+        ---
+        --- Traps on capacity overflow or allocation failure.
         reserve :: fn(self &Self, additional u64) {
             new_cap := vec_next_cap(self.len, self.cap, Self.cap_limit(), additional)
             if new_cap > self.cap {
@@ -65,29 +96,39 @@ Vec :: fn(T type) type {
             }
         }
 
+        --- Grows the buffer if `len == cap`.
         grow :: fn(self &Self) {
             if self.len == self.cap { self.reserve(1) }
         }
 
+        --- Appends `val` to the end of the vector.
         push :: fn(self &Self, val T) {
             self.grow()
             *(self.ptr + self.len) = val
             self.len = self.len + 1
         }
 
+        --- Returns the element at `idx` without bounds checking.
         get :: fn(self &Self, idx u64) T { *(self.ptr + idx) }
 
+        --- Removes and returns the last element.
         pop :: fn(self &Self) T {
             self.len = self.len - 1
             self.get(self.len)
         }
 
+        --- Overwrites the element at `idx` with `val` without bounds checking.
         set :: fn(self &Self, idx u64, val T) { *(self.ptr + idx) = val }
+        --- Returns the last element without bounds checking.
         last :: fn(self &Self) T { *(self.ptr + (self.len - 1)) }
+        --- Returns `true` if the vector contains no elements.
         is_empty :: fn(self &Self) bool { self.len == 0 }
+        --- Returns `true` if `val` appears in the vector.
         contains :: fn(self &Self, val T) bool { self.as_slice().contains(val) }
+        --- Removes duplicate elements in place using `Slice.dedup`.
         dedup :: fn(self &Self) { self.len = self.as_slice().dedup().len }
 
+        --- Appends `count` elements copied from `src`.
         extend :: fn(self &Self, src &T, count u64) {
             if count == 0 { ret }
             self.reserve(count)
@@ -95,11 +136,16 @@ Vec :: fn(T type) type {
             self.len = self.len + count
         }
 
+        --- Returns the current length as a rollback mark for `reset`.
         mark :: fn(self &Self) u64 { self.len }
+        --- Truncates `len` back to `mark` if `mark <= self.len`.
         reset :: fn(self &Self, mark u64) { if mark <= self.len { self.len = mark } }
+        --- Removes all elements while retaining allocated capacity.
         clear :: fn(self &Self) { self.len = 0 }
+        --- Returns a raw pointer to the element at `offset`.
         ptr_at :: fn(self &Self, offset u64) &T { self.ptr + offset }
 
+        --- Removes and returns the element at `idx` by swapping in the last element in `O(1)` time.
         swap_remove :: fn(self &Self, idx u64) T {
             last_idx := self.len - 1
             removed := *(self.ptr + idx)
@@ -108,10 +154,14 @@ Vec :: fn(T type) type {
             removed
         }
 
+        --- Returns a slice view over the vector's initialized elements.
         as_slice :: fn(self &Self) Slice(T) { .{ ptr: self.ptr, len: self.len } }
+        --- Returns a by-value iterator over the vector's elements.
         iter :: fn(self &Self) Iter(T) { .{ ptr: self.ptr, len: self.len, index: 0 } }
+        --- Returns a by-reference iterator over the vector's elements.
         iter_ref :: fn(self &Self) RefIter(T) { .{ ptr: self.ptr, len: self.len, index: 0 } }
 
+        --- Drains `iter` into a newly allocated vector.
         collect :: fn(iter Iter(T)) Self {
             result := Self.new()
             while true {

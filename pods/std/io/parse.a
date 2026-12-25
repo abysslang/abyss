@@ -1,15 +1,28 @@
+--! Parsing helpers for reading typed values from text input.
+--!
+--! Supports `Str`, `bool`, signed/unsigned integers (decimal, `0x`, `0o`, `0b`, `_` separators),
+--! and floating-point numbers on non-WASI/freestanding targets.
+
 ascii :: @import("std/ascii")
 mem :: @import("std/mem")
 target :: @import("core").target
 
+--- Error returned when reading or parsing input fails.
 InputError :: enum u8 {
+    --- Stream reached end of input before producing a value.
     end_of_input
+    --- Underlying read syscall failed.
     read_failed
+    --- Input syntax did not match the target type.
     invalid
+    --- Parsed numeric value overflowed or underflowed the target type.
     out_of_range
+    --- Memory allocation failed while reading or parsing.
     out_of_memory
+    --- Target type cannot be parsed on the current platform.
     unsupported
 
+    --- Returns a short human-readable description of this error.
     message :: fn(self Self) Str {
         match self {
             .end_of_input { "end of input" }
@@ -22,8 +35,10 @@ InputError :: enum u8 {
     }
 }
 
+--- Returns `true` if `byte` is ASCII whitespace (`' '`, `'\t'`..`'\r'`).
 space :: fn(byte u8) bool { byte == ' ' or (byte >= 9 and byte <= 13) }
 
+--- Returns `value` with leading and trailing ASCII whitespace removed.
 trim :: fn(value Str) Str {
     first: u64 = 0
     end := value.len
@@ -33,10 +48,16 @@ trim :: fn(value Str) Str {
     value.sub(first, end - first)
 }
 
+--- Parses `value` into type `T` (`Str`, `bool`, integer, or float).
+---
+--- ```abyss
+--- n := parse(i32, "42")
+--- ```
 parse :: fn(T type, value Str) Choice(T, InputError) {
     #parse_code(T)
 }
 
+--- Generates the compile-time dispatch expression used by `parse`.
 parse_code :: fn(T type) Str {
     info := @type_info(T)
     match info.kind {
@@ -56,12 +77,16 @@ parse_code :: fn(T type) Str {
     }
 }
 
+--- Parses `"true"` or `"false"`.
 parse_bool :: fn(value Str) Choice(bool, InputError) {
     if value.eq("true") { ret Choice(bool, InputError).ok(true) }
     if value.eq("false") { ret Choice(bool, InputError).ok(false) }
     Choice(bool, InputError).err(InputError.invalid)
 }
 
+--- Parses a signed or unsigned integer of type `T` using unsigned accumulator `U`.
+---
+--- Supports optional leading sign, `0x`/`0o`/`0b` prefixes, and `'_'` digit separators.
 parse_integer :: fn(T, U type, value Str) Choice(T, InputError) {
     Result :: Choice(T, InputError)
     bits :: @type_info(T).bits
@@ -102,9 +127,12 @@ parse_integer :: fn(T, U type, value Str) Choice(T, InputError) {
     Result.ok(magnitude as T)
 }
 
+--- C library `strtof` used for parsing `f32` values.
 strtof :: extern fn(text, end &unit) f32
+--- C library `strtod` used for parsing `f64` values.
 strtod :: extern fn(text, end &unit) f64
 
+--- Advances `*cursor` past decimal digits and returns `true` if any digit was non-zero.
 scan_digits :: fn(value Str, cursor &u64) bool {
     nonzero := false
     while *cursor < value.len and ascii.is_digit(value.ptr[*cursor]) {
@@ -114,6 +142,7 @@ scan_digits :: fn(value Str, cursor &u64) bool {
     nonzero
 }
 
+--- Validates decimal floating-point syntax, returning `some(nonzero)` when valid.
 float_syntax :: fn(value Str) Maybe(bool) {
     if value.len == 0 { ret Maybe(bool).none() }
     index: u64 = if value.ptr[0] == '-' or value.ptr[0] == '+' { 1 } else { 0 }
@@ -139,6 +168,7 @@ float_syntax :: fn(value Str) Maybe(bool) {
     Maybe(bool).some(nonzero)
 }
 
+--- Parses a floating-point number of type `T` (`f32` or `f64`).
 parse_float :: fn(T type, value Str) Choice(T, InputError) {
     Result :: Choice(T, InputError)
     syntax := float_syntax(value)

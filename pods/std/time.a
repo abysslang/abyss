@@ -1,43 +1,67 @@
+--! Monotonic clock instants and nanosecond-resolution durations.
+--!
+--! ```abyss
+--! start := Instant.now()
+--! elapsed := start.elapsed()
+--! printf("took {} ms\n", .(elapsed.as_millis()))
+--! ```
+
 clock :: @import("std/sys/clock")
 native_output :: @import("core").target_values.native_output
 
+--- Generates the monotonic clock read expression for the current target.
 clock_read :: fn() Str {
     if native_output { "clock.monotonic()" } else { "0 as u64" }
 }
 
+--- Non-negative span of time stored in nanoseconds.
 Duration :: struct {
+    --- Total duration in nanoseconds.
     nanos u64
 
+    --- Formats the duration as `<nanos>ns`.
     display :: fn(self &Self, F type, f &F) { f.write("{}ns", .(self.nanos)) }
 
+    --- Constructs a `Duration` from a nanosecond count.
     from_nanos :: fn(nanos u64) Self { .{ nanos: nanos } }
 
+    --- Returns the duration in nanoseconds.
     as_nanos :: fn(self &Self) u64 { self.nanos }
+    --- Returns the duration in milliseconds as an `f64`.
     as_millis :: fn(self &Self) f64 { self.nanos as f64 / 1000000.0 }
+    --- Returns the duration in seconds as an `f64`.
     as_secs :: fn(self &Self) f64 { self.nanos as f64 / 1000000000.0 }
 }
 
+--- Opaque timestamp from the monotonic clock.
 Instant :: struct {
+    --- Raw monotonic clock tick count in nanoseconds.
     ticks u64
 
+    --- Samples the monotonic clock, returning `none` if unavailable.
     try_now :: fn() Maybe(Self) {
         ticks := #clock_read()
         if ticks == 0 { ret Maybe(Self).none() }
         Maybe(Self).some(.{ ticks: ticks })
     }
 
+    --- Samples the monotonic clock, unwrapping the result.
     now :: fn() Self { Self.try_now().unwrap() }
 
+    --- Returns the duration elapsed from `earlier` to `self`, or `none` if `self` is earlier.
     checked_duration_since :: fn(self &Self, earlier Self) Maybe(Duration) {
         if self.ticks < earlier.ticks { ret Maybe(Duration).none() }
         Maybe(Duration).some(Duration.from_nanos(self.ticks - earlier.ticks))
     }
 
+    --- Returns the duration elapsed from `earlier` to `self`, clamping to zero if `self` is earlier.
     duration_since :: fn(self &Self, earlier Self) Duration {
         self.checked_duration_since(earlier).unwrap_or(Duration.from_nanos(0))
     }
 
+    --- Returns the duration elapsed since `self` was captured.
     elapsed :: fn(self &Self) Duration { Self.now().duration_since(*self) }
 }
 
+--- Returns `true` if a monotonic clock is supported on the current target.
 supported :: fn() bool { native_output and clock.supported() }

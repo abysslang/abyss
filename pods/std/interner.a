@@ -1,8 +1,22 @@
+--! String interner mapping unique `Str` values to compact `u32` IDs.
+--!
+--! Interned slices are stored in insertion order without copying their backing bytes, so callers
+--! must ensure the source strings outlive the `Interner`.
+--!
+--! Example:
+--! ```abyss
+--! interner := Interner.new()
+--! id := interner.intern("hello")
+--! text := interner.get(id)
+--! interner.destroy()
+--! ```
+
 free :: @import("std/mem").free
 malloc :: @import("std/mem").malloc
 mem_set :: @import("std/mem").mem_set
 Str :: @import("std/string").Str
 
+--- Computes the 32-bit FNV-1a hash of `s`.
 hash_str :: fn(s Str) u32 {
     h: u32 = 2166136261 as u32
     i: u64 = 0
@@ -14,23 +28,32 @@ hash_str :: fn(s Str) u32 {
     h
 }
 
+--- Sentinel value (`u32::MAX`) representing an empty slot in the interner hash table.
 intern_none :: fn() u32 {
     4294967295 as u32
 }
 
+--- Append-only string table with open-addressed linear probing.
 Interner :: struct {
+    --- Interned string slices indexed by assigned `u32` ID.
     strings Vec(Str)
+    --- Hash table mapping probed slots to string IDs, or `intern_none()` when empty.
     table   &u32
+    --- Number of slots in `table` (a power of two, at least `64`).
     cap     u64
+    --- Number of unique strings currently stored.
     count   u64
+    --- Formats a summary of the interner into `f`.
     display :: fn(self &Self, F type, f &F) {
         f.write("Interner(strings={})", .(self.count))
     }
 
+    --- Creates a new interner with the default initial table capacity (`64`).
     new :: fn() Self {
         Self.with_cap(64)
     }
 
+    --- Creates a new interner with at least `initial_cap` hash table slots (clamped to `64`).
     with_cap :: fn(initial_cap u64) Self {
         cap := initial_cap
         if cap < 64 {
@@ -44,6 +67,7 @@ Interner :: struct {
         .{ strings: Vec(Str).new(), table: ptr, cap: cap, count: 0 }
     }
 
+    --- Releases all memory owned by the interner and resets its fields.
     destroy :: fn(self &Self) {
         self.strings.destroy()
         free(self.table as &u8)
@@ -53,6 +77,7 @@ Interner :: struct {
         self.count = 0
     }
 
+    --- Doubles the hash table capacity and rehashes all existing string IDs.
     grow :: fn(self &Self) {
         old_cap := self.cap
         old_table := self.table
@@ -87,6 +112,7 @@ Interner :: struct {
         self.cap = new_cap
     }
 
+    --- Inserts `s` if not already present and returns its stable `u32` ID.
     intern :: fn(self &Self, s Str) u32 {
         if (self.count + 1) * 10 >= self.cap * 7 {
             self.grow()
@@ -117,10 +143,12 @@ Interner :: struct {
         empty
     }
 
+    --- Returns the interned string associated with `id`.
     get :: fn(self &Self, id u32) Str {
         self.strings.get(id as u64)
     }
 
+    --- Returns the number of unique interned strings.
     len :: fn(self &Self) u64 {
         self.strings.len
     }

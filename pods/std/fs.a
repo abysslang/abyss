@@ -1,3 +1,15 @@
+--! Filesystem I/O, directory traversal, and compile-time file embedding utilities.
+--!
+--! Provides low-level `FileStream` and `DirStream` handles, higher-level `File` and `Dir`
+--! namespaces, fail-fast top-level helpers, and `Embed` code generators.
+--!
+--! ```abyss
+--! if File.exists("notes.txt") {
+--!     text := File.read_to_string(&arena, "notes.txt").unwrap()
+--!     print(text)
+--! }
+--! ```
+
 Maybe :: @import("core").maybe.Maybe
 Arena :: @import("std/allocator").Arena
 Vec :: @import("std/collections/vec").Vec
@@ -18,16 +30,20 @@ seek_handle :: @import("std/sys").seek_handle
 write_all :: @import("std/sys").write_all
 write_console :: @import("std/sys").write_console
 
+--- Seek origin relative to the beginning of the file.
 SEEK_SET :: fn() i32 {
     0
 }
+--- Seek origin relative to the current stream position.
 SEEK_CUR :: fn() i32 {
     1
 }
+--- Seek origin relative to the end of the file.
 SEEK_END :: fn() i32 {
     2
 }
 
+--- Copies `s` into a null-terminated C string allocated from `a`.
 to_cstr :: fn(a &Arena, s Str) &u8 {
     buf := a.alloc(s.len + 1)
     i: u64 = 0
@@ -39,6 +55,7 @@ to_cstr :: fn(a &Arena, s Str) &u8 {
     buf
 }
 
+--- Copies `s` into a null-terminated heap-allocated C string; caller must `free` it.
 str_to_cstr :: fn(s Str) &u8 {
     buf := malloc(s.len + 1)
     i: u64 = 0
@@ -50,9 +67,13 @@ str_to_cstr :: fn(s Str) &u8 {
     buf
 }
 
+--- Open OS file stream handle supporting reading, writing, and seeking.
 FileStream :: struct {
+    --- Underlying OS file handle.
     handle i64
+    --- `true` while the handle has not been closed.
     opened bool
+    --- Opens `path` with the given stdio-style `mode` string (e.g., `c"rb"`, `c"wb"`).
     open :: fn(path &u8, mode &u8) Maybe(Self) {
         parsed := OpenMode.parse(mode)
         if parsed.is_none() { ret Maybe(Self).none() }
@@ -61,22 +82,27 @@ FileStream :: struct {
         Maybe(Self).some(.{ handle: handle, opened: true })
     }
 
+    --- Opens an existing file for binary reading (`"rb"`).
     open_read :: fn(path &u8) Maybe(Self) {
         Self.open(path, c"rb")
     }
 
+    --- Creates or truncates a file for binary writing (`"wb"`).
     create :: fn(path &u8) Maybe(Self) {
         Self.open(path, c"wb")
     }
 
+    --- Opens or creates a file for binary appending (`"ab"`).
     open_append :: fn(path &u8) Maybe(Self) {
         Self.open(path, c"ab")
     }
 
+    --- Returns `true` if this stream is still open.
     is_open :: fn(self &Self) bool {
         self.opened
     }
 
+    --- Closes the underlying file handle and marks the stream closed.
     close :: fn(self &Self) bool {
         if not self.opened { ret false }
         ok := close_handle(self.handle)
@@ -84,6 +110,7 @@ FileStream :: struct {
         ok
     }
 
+    --- Reads up to `count` bytes into `buf`, returning the number of bytes read.
     read :: fn(self &Self, buf &u8, count u64) u64 {
         if not self.opened { ret 0 }
         received := read_handle(self.handle, buf, count)
@@ -91,6 +118,9 @@ FileStream :: struct {
         received as u64
     }
 
+    --- Reads the entire file into `a` as a null-terminated `Str`.
+    ---
+    --- Returns an empty `Str` on failure or if the stream is closed.
     read_all :: fn(self &Self, a &Arena) Str {
         if not self.opened { ret Str.empty() }
         raw_size := seek_handle(self.handle, 0, SEEK_END())
@@ -109,11 +139,13 @@ FileStream :: struct {
         Str.new(buf, received)
     }
 
+    --- Writes `count` bytes from `buf`, returning the number of bytes written.
     write :: fn(self &Self, buf &u8, count u64) u64 {
         if not self.opened { ret 0 }
         write_all(self.handle, buf, count)
     }
 
+    --- Writes all bytes of `s` and returns `true` if the full slice was written.
     write_str :: fn(self &Self, s Str) bool {
         if not self.opened {
             ret false
@@ -122,6 +154,7 @@ FileStream :: struct {
         written == s.len
     }
 
+    --- Moves the stream position by `offset` relative to `whence`.
     seek :: fn(self &Self, offset i64, whence i32) bool {
         if not self.opened {
             ret false
@@ -129,14 +162,17 @@ FileStream :: struct {
         seek_handle(self.handle, offset, whence) >= 0
     }
 
+    --- Seeks to byte offset 0.
     seek_to_start :: fn(self &Self) bool {
         self.seek(0, SEEK_SET())
     }
 
+    --- Seeks to the end of the file.
     seek_to_end :: fn(self &Self) bool {
         self.seek(0, SEEK_END())
     }
 
+    --- Returns the current byte offset, or `-1` if closed or unsupported.
     tell :: fn(self &Self) i64 {
         if not self.opened {
             ret -1
@@ -144,6 +180,7 @@ FileStream :: struct {
         seek_handle(self.handle, 0, SEEK_CUR())
     }
 
+    --- Returns the total file size in bytes while preserving the current position.
     size :: fn(self &Self) u64 {
         if not self.opened { ret 0 }
         cur := self.tell()
@@ -157,7 +194,9 @@ FileStream :: struct {
     }
 }
 
+--- Convenience namespace for opening, reading, writing, and inspecting files by `Str` path.
 File :: struct {
+    --- Opens `path` with the given stdio-style `mode` string.
     open :: fn(path Str, mode &u8) Maybe(FileStream) {
         c_path := str_to_cstr(path)
         stream_opt := FileStream.open(c_path, mode)
@@ -165,6 +204,7 @@ File :: struct {
         stream_opt
     }
 
+    --- Opens an existing file for binary reading.
     open_read :: fn(path Str) Maybe(FileStream) {
         c_path := str_to_cstr(path)
         stream_opt := FileStream.open_read(c_path)
@@ -172,6 +212,7 @@ File :: struct {
         stream_opt
     }
 
+    --- Creates or truncates a file for binary writing.
     create :: fn(path Str) Maybe(FileStream) {
         c_path := str_to_cstr(path)
         stream_opt := FileStream.create(c_path)
@@ -179,6 +220,7 @@ File :: struct {
         stream_opt
     }
 
+    --- Opens or creates a file for binary appending.
     open_append :: fn(path Str) Maybe(FileStream) {
         c_path := str_to_cstr(path)
         stream_opt := FileStream.open_append(c_path)
@@ -186,6 +228,7 @@ File :: struct {
         stream_opt
     }
 
+    --- Reads the entire file at `path` into `a`, returning `none` if it cannot be opened or read.
     read_to_string :: fn(a &Arena, path Str) Maybe(Str) {
         c_path := to_cstr(a, path)
         stream_opt := FileStream.open_read(c_path)
@@ -199,6 +242,7 @@ File :: struct {
         Maybe(Str).some(res)
     }
 
+    --- Creates or truncates `path` and writes `content` to it.
     write_string :: fn(path Str, content Str) bool {
         stream_opt := File.create(path)
         if stream_opt.is_none() {
@@ -209,6 +253,7 @@ File :: struct {
         stream.close() and ok
     }
 
+    --- Appends `content` to `path`, creating the file if necessary.
     append_string :: fn(path Str, content Str) bool {
         stream_opt := File.open_append(path)
         if stream_opt.is_none() {
@@ -219,6 +264,7 @@ File :: struct {
         stream.close() and ok
     }
 
+    --- Returns `true` if `path` can be opened for reading.
     exists :: fn(path Str) bool {
         stream_opt := File.open_read(path)
         if stream_opt.is_some() {
@@ -229,6 +275,7 @@ File :: struct {
         false
     }
 
+    --- Returns the size of `path` in bytes, or `0` if it cannot be opened.
     size :: fn(path Str) u64 {
         stream_opt := File.open_read(path)
         if stream_opt.is_some() {
@@ -241,6 +288,7 @@ File :: struct {
     }
 }
 
+--- Reads `path` into `a`, printing an error and trapping if it cannot be opened.
 read_file :: fn(a &Arena, path &u8) Str {
     source := try_read_file(a, path)
     if source.ptr == (0 as &u8) {
@@ -252,6 +300,7 @@ read_file :: fn(a &Arena, path &u8) Str {
     source
 }
 
+--- Reads `path` into `a`, returning an empty `Str` if it cannot be opened.
 try_read_file :: fn(a &Arena, path &u8) Str {
     opt := File.read_to_string(a, Str.of(path))
     if opt.is_some() {
@@ -260,6 +309,7 @@ try_read_file :: fn(a &Arena, path &u8) Str {
     Str.empty()
 }
 
+--- Writes `content` to `path`, printing an error and trapping on failure.
 write_file :: fn(path &u8, content Str) bool {
     ok := File.write_string(Str.of(path), content)
     if not ok {
@@ -271,6 +321,7 @@ write_file :: fn(path &u8, content Str) bool {
     true
 }
 
+--- Appends `content` to `path`, printing an error and trapping on failure.
 append_file :: fn(path &u8, content Str) bool {
     ok := File.append_string(Str.of(path), content)
     if not ok {
@@ -282,38 +333,53 @@ append_file :: fn(path &u8, content Str) bool {
     true
 }
 
+--- Returns `true` if the file at `path` can be opened for reading.
 file_exists :: fn(path &u8) bool {
     File.exists(Str.of(path))
 }
 
+--- Classification of a directory entry returned by `DirStream`.
 DirEntryKind :: enum u8 {
+    --- Entry kind could not be determined.
     unknown
+    --- Regular file.
     file
+    --- Subdirectory.
     directory
 }
 
+--- Single entry yielded while iterating a `DirStream`.
 DirEntry :: struct {
+    --- Entry name relative to its parent directory.
     name Str
+    --- Entry classification.
     kind DirEntryKind
+    --- Returns `true` if this entry is a regular file.
     is_file :: fn(self &Self) bool {
         self.kind == DirEntryKind.file
     }
+    --- Returns `true` if this entry is a directory.
     is_dir :: fn(self &Self) bool {
         self.kind == DirEntryKind.directory
     }
 }
 
+--- Iterator over directory entries, skipping `"."` and `".."`.
 DirStream :: struct {
+    --- Underlying OS directory handle.
     directory Directory
 
+    --- Opens the directory at `path` for iteration.
     open :: fn(path &u8) Maybe(Self) {
         result := Directory.open(path)
         if result.is_none() { ret Maybe(Self).none() }
         Maybe(Self).some(.{ directory: result.unwrap() })
     }
 
+    --- Closes the underlying directory handle.
     close :: fn(self &Self) bool { self.directory.close() }
 
+    --- Returns the next entry, skipping `"."` and `".."`, or `none` when finished.
     next :: fn(self &Self) Maybe(DirEntry) {
         while true {
             result := self.directory.next()
@@ -326,15 +392,23 @@ DirStream :: struct {
     }
 }
 
+--- Convenience namespace for creating, checking, opening, and recursively walking directories.
+---
+--- ```abyss
+--- files := Dir.walk(&arena, "src", ".a")
+--- ```
 Dir :: struct {
+    --- Creates a directory at `path`.
     create :: fn(path &u8) bool {
         make_directory(path)
     }
 
+    --- Opens the directory at `path` as a `DirStream`.
     open :: fn(path &u8) Maybe(DirStream) {
         DirStream.open(path)
     }
 
+    --- Returns `true` if `path` exists and can be opened as a directory.
     exists :: fn(path &u8) bool {
         stream_opt := DirStream.open(path)
         if stream_opt.is_some() {
@@ -345,16 +419,19 @@ Dir :: struct {
         false
     }
 
+    --- Returns `true` if `path` is an existing directory.
     is_directory :: fn(path &u8) bool {
         Dir.exists(path)
     }
 
+    --- Recursively collects relative file paths under `root` matching `ext` (or all files when `ext` is empty).
     walk :: fn(a &Arena, root Str, ext Str) Vec(Str) {
         out := Vec(Str).new()
         Dir.collect_entries(a, &out, Str.empty(), root, ext)
         out
     }
 
+    --- Recursively appends matching entries under `base_prefix/rel_dir` into `out`.
     collect_entries :: fn(a &Arena, out &Vec(Str), base_prefix Str, rel_dir Str, ext Str) {
         full_dir := if base_prefix.len > 0 {
             Path.join(a, base_prefix, rel_dir)
@@ -381,6 +458,7 @@ Dir :: struct {
     }
 }
 
+--- Returns `true` if `a` precedes `b` lexicographically by byte value.
 str_less :: fn(a Str, b Str) bool {
     min_len := if a.len < b.len {
         a.len
@@ -402,6 +480,7 @@ str_less :: fn(a Str, b Str) bool {
     a.len < b.len
 }
 
+--- Sorts `v` in ascending lexicographical byte order in place.
 sort_strings :: fn(v &Vec(Str)) {
     i: u64 = 0
     while i < v.len {
@@ -418,7 +497,9 @@ sort_strings :: fn(v &Vec(Str)) {
     }
 }
 
+--- Compile-time helpers that generate Abyss source embedding files into a binary.
 Embed :: struct {
+    --- Generates a block expression returning embedded contents for files under `root` matching `ext`.
     tree :: fn(a &Arena, root Str, ext Str) Str {
         files := Dir.walk(a, root, ext)
         sort_strings(&files)
@@ -440,6 +521,7 @@ Embed :: struct {
         out.as_str()
     }
 
+    --- Generates a `Str.of(...)` expression containing the bytes of `path`.
     file :: fn(a &Arena, path Str) Str {
         c_p := to_cstr(a, path)
         content := read_file(a, c_p)
@@ -450,6 +532,7 @@ Embed :: struct {
         out.as_str()
     }
 
+    --- Generates dispatch code embedding `core` and `std` `.a` sources (excluding tests and vendored files).
     sources :: fn(a &Arena) Str {
         pods_prefix := if Dir.exists(c"pods") {
             Str.of("pods")

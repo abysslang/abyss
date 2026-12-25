@@ -1,3 +1,15 @@
+--! OS threads, synchronization primitives, and thread error/result types.
+--!
+--! By default, `spawn`, `spawn_with`, `spawn_task`, and `spawn_detached` enforce
+--! pointer-free captures and results at compile time; use `spawn_shared` or
+--! `spawn_shared_task` when deliberately sharing borrowed state.
+--!
+--! ```abyss
+--! worker := fn() i32 { 42 }
+--! t := spawn(worker).unwrap()
+--! val := t.join().unwrap()
+--! ```
+
 target :: @import("core").target
 native_output :: @import("core").target_values.native_output
 mem :: @import("std/mem")
@@ -6,48 +18,71 @@ native :: @import("std/sys/thread_native")
 NativeHandle :: native.Handle
 NativeLock :: native.Lock
 
+--- `true` when native OS threads are supported on the current compilation target.
 supported :: native_output and target.target_os != target.Os.wasi and
     target.target_os != target.Os.freestanding
 
+--- Empty placeholder type used for threads without a capture or return value.
 Unit :: struct {}
 
+--- Job mode tag for a thread with no capture returning `R`.
 NO_CAPTURE :: 1 as u8
+--- Job mode tag for a thread taking capture `C` and returning `R`.
 WITH_CAPTURE :: 2 as u8
+--- Job mode tag for a joinable task taking capture `C` with no return value.
 TASK :: 3 as u8
+--- Job mode tag for a detached thread that frees its own job record.
 DETACHED :: 4 as u8
 
+--- Category of error returned by thread and mutex operations.
 ErrorKind :: enum u8 {
+    --- Heap allocation for the thread job record failed.
     allocation
+    --- Underlying OS thread or mutex call returned a non-zero error code.
     system
+    --- Handle was already joined or destroyed.
     closed
 }
 
+--- Error value carrying a classification and OS status code.
 Error :: struct {
+    --- High-level error category.
     kind ErrorKind
+    --- Platform error code (or `0` when not applicable).
     code i32
 }
 
+--- Constructs an allocation failure error.
 allocation_error :: fn() Error { .{ kind: ErrorKind.allocation, code: 0 } }
+--- Constructs a system error wrapping platform status `code`.
 system_error :: fn(code i32) Error { .{ kind: ErrorKind.system, code: code } }
+--- Constructs an error indicating a thread or mutex handle is already closed.
 closed_error :: fn() Error { .{ kind: ErrorKind.closed, code: 0 } }
 
+--- Wrapper struct distinguishing a successful payload of type `T` inside `Result(T)`.
 Value :: fn(T type) type {
     struct {
+        --- Successful payload value.
         value T
     }
 }
 
+--- Tagged result type returned by thread and mutex operations.
 Result :: fn(T type) type {
     struct {
+        --- Holds either the success payload or an `Error`.
         state Value(T) | Error
 
+        --- Constructs a successful result containing `value`.
         ok :: fn(value T) Self {
             payload: Value(T) = .{ value: value }
             .{ state: payload }
         }
 
+        --- Constructs a failed result containing `error`.
         err :: fn(error Error) Self { .{ state: error } }
 
+        --- Returns `true` if this result represents an error.
         is_error :: fn(self &Self) bool {
             match self.state {
                 Error { true }
@@ -55,14 +90,17 @@ Result :: fn(T type) type {
             }
         }
 
+        --- Returns `true` if this result contains a value.
         is_success :: fn(self &Self) bool { not self.is_error() }
 
+        --- Returns the success value, trapping if this result is an error.
         unwrap :: fn(self &Self) T {
             if self.is_error() { fail("[thread error] expected a successful operation\n") }
             payload := self.state as Value(T)
             payload.value
         }
 
+        --- Returns the error value, trapping if this result succeeded.
         unwrap_error :: fn(self &Self) Error {
             if self.is_success() { fail("[thread error] expected a failed operation\n") }
             self.state as Error
@@ -70,12 +108,17 @@ Result :: fn(T type) type {
     }
 }
 
+--- Joinable handle to a spawned OS thread returning `R`.
 Thread :: fn(R type) type {
     struct {
+        --- Platform thread handle.
         handle NativeHandle
+        --- Heap-allocated job record freed on `join`.
         job    &u8
+        --- Pointer to the thread's result slot inside `job`.
         result &R
 
+        --- Waits for the thread to finish, frees its job record, and returns its result.
         join :: fn(self &Self) Result(R) {
             if self.job == (0 as &u8) { ret Result(R).err(closed_error()) }
             code := native.join(self.handle)
@@ -89,11 +132,13 @@ Thread :: fn(R type) type {
     }
 }
 
+--- Writes `message` to stderr and traps with the caller's source location.
 fail :: fn(message Str) {
     sys.write_stderr(message)
     sys.fall_at(@source_location())
 }
 
+--- Returns `true` if `info` contains no pointers, strings, or C types.
 value_capture :: fn(info &TypeInfo()) bool {
     match info.kind {
         .ptr, .string, .c_type { false }
@@ -114,6 +159,7 @@ value_capture :: fn(info &TypeInfo()) bool {
     }
 }
 
+--- Validates capture and result types at compile time for thread spawning.
 check_capture :: fn(capture, result &TypeInfo(), shared bool) Str {
     if not shared and not value_capture(capture) {
         fail("[thread error] captures must be pointer-free; use spawn_shared for borrowed state\n")
@@ -124,6 +170,7 @@ check_capture :: fn(capture, result &TypeInfo(), shared bool) Str {
     ""
 }
 
+--- Generates the job body statement matching `mode`.
 run_code :: fn(mode u8) Str {
     if mode == NO_CAPTURE { ret "job.result = job.work()" }
     if mode == WITH_CAPTURE { ret "job.result = job.work(job.capture)" }
@@ -131,13 +178,19 @@ run_code :: fn(mode u8) Str {
     "job.work(job.capture)"
 }
 
+--- ABI-stable heap job record passed to the native thread entry point.
 Job :: fn(F type, C type, R type, cmpt mode u8) type {
     extern struct {
+        --- Trampoline entry function invoked on the new thread.
         entry   &fn(&u8)
+        --- User callback executed on the thread.
         work    F
+        --- Captured argument value.
         capture C
+        --- Storage slot for the callback's return value.
         result  R
 
+        --- Executes the stored callback and frees `raw` when detached.
         run :: fn(raw &u8) {
             job := raw as &Self
             #run_code(mode)
@@ -145,6 +198,7 @@ Job :: fn(F type, C type, R type, cmpt mode u8) type {
     }
 }
 
+--- Allocates a `Job` record and launches a native thread for it.
 start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(Thread(R)) {
     JobType :: Job(F, C, R, mode)
     job := mem.malloc(@sizeof(JobType)) as &JobType
@@ -170,31 +224,37 @@ start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(
     Result(Thread(R)).ok(.{ handle: handle, job: job as &u8, result: result })
 }
 
+--- Spawns a joinable thread executing `work` with a pointer-free return type `R`.
 spawn :: fn(work &fn() R: type) Result(Thread(R)) {
     #check_capture(@type_info(Unit), @type_info(R), false)
     unit: Unit
     start_job(&fn() R, Unit, R, NO_CAPTURE, work, unit)
 }
 
+--- Spawns a joinable thread passing pointer-free `capture` and returning pointer-free `R`.
 spawn_with :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
     #check_capture(@type_info(C), @type_info(R), false)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
+--- Spawns a joinable thread allowing borrowed/pointer-bearing `capture` and returning pointer-free `R`.
 spawn_shared :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
     #check_capture(@type_info(C), @type_info(R), true)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
+--- Spawns a joinable void thread passing pointer-free `capture`.
 spawn_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
     #check_capture(@type_info(C), @type_info(Unit), false)
     start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
+--- Spawns a joinable void thread allowing borrowed/pointer-bearing `capture`.
 spawn_shared_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
     start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
+--- Spawns a detached void thread passing pointer-free `capture`.
 spawn_detached :: fn(work &fn(C: type), capture C) Result(Unit) {
     #check_capture(@type_info(C), @type_info(Unit), false)
     started := start_job(&fn(C), C, Unit, DETACHED, work, capture)
@@ -202,19 +262,25 @@ spawn_detached :: fn(work &fn(C: type), capture C) Result(Unit) {
     Result(Unit).ok(.{})
 }
 
+--- Hints the OS scheduler to yield the current thread's time slice.
 yield :: fn() { native.yield() }
 
+--- Suspends the current thread for at least `milliseconds`.
 sleep :: fn(milliseconds u64) Result(Unit) {
     code := native.sleep(milliseconds)
     if code != 0 { ret Result(Unit).err(system_error(code)) }
     Result(Unit).ok(.{})
 }
 
+--- Mutual exclusion lock protecting a value of type `T`.
 Mutex :: fn(T type) type {
     struct {
+        --- Underlying OS mutex handle.
         handle &NativeLock
+        --- Protected payload accessed only while locked.
         data   T
 
+        --- Creates a new mutex guarding `value`.
         new :: fn(value T) Result(Self) {
             handle: &NativeLock
             code := native.mutex_new(&handle)
@@ -222,6 +288,7 @@ Mutex :: fn(T type) type {
             Result(Self).ok(.{ handle: handle, data: value })
         }
 
+        --- Acquires the lock and returns a pointer to the guarded value.
         lock :: fn(self &Self) &T {
             if self.handle == (0 as &NativeLock) or native.mutex_lock(self.handle) != 0 {
                 fail("[thread error] could not lock mutex\n")
@@ -229,6 +296,7 @@ Mutex :: fn(T type) type {
             &self.data
         }
 
+        --- Attempts to acquire the lock without blocking, returning `none` if already held.
         try_lock :: fn(self &Self) Maybe(&T) {
             if self.handle == (0 as &NativeLock) or not native.mutex_try_lock(self.handle) {
                 ret Maybe(&T).none()
@@ -236,12 +304,14 @@ Mutex :: fn(T type) type {
             Maybe(&T).some(&self.data)
         }
 
+        --- Releases the lock.
         unlock :: fn(self &Self) {
             if self.handle == (0 as &NativeLock) or native.mutex_unlock(self.handle) != 0 {
                 fail("[thread error] could not unlock mutex\n")
             }
         }
 
+        --- Locks the mutex, runs `work` with a pointer to the guarded value, unlocks, and returns the result.
         with_lock :: fn(self &Self, work &fn(&T) R: type) R {
             #check_capture(@type_info(Unit), @type_info(R), false)
             result := work(self.lock())
@@ -249,6 +319,7 @@ Mutex :: fn(T type) type {
             result
         }
 
+        --- Destroys the underlying OS mutex handle.
         destroy :: fn(self &Self) Result(Unit) {
             if self.handle == (0 as &NativeLock) { ret Result(Unit).err(closed_error()) }
             code := native.mutex_destroy(self.handle)
