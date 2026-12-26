@@ -58,9 +58,10 @@ transform :: fn(t &Context, f &Frame) m.Value {
     fold := l.fact.op.eq("fold")
     src := if fold { l.fact.left.ptr } else l.fact.right.ptr
     byte := t.load(f, m.address(t.a, src.id, 0, l.cursor.bits).ptr, 1, true)
+    if not fold { ret m.scalar(cond.mapped(t, f, l.fact.rule, byte.bits)) }
     save := t.bindings.len
     t.bind("byte", byte)
-    if fold { t.bind("acc", m.scalar(l.acc)) }
+    t.bind("acc", m.scalar(l.acc))
     v := cond.eval(t, f, l.fact.rule, true)
     t.bindings.len = save
     if not m.known(v.bits) { t.fail("invariant", "Use a scalar transform.") }
@@ -69,7 +70,8 @@ transform :: fn(t &Context, f &Frame) m.Value {
 enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Block) {
     inst := program.instructions[f.pc]
     if f.active != null() {
-        if f.active.fact.op.eq("equal") or f.active.fact.op.eq("contains") {
+        if f.active.fact.op.eq("equal") or f.active.fact.op.eq("contains") or
+            f.active.carried != ir.none {
             t.fail("invariant", "Check equality at return.")
             ret
         }
@@ -380,6 +382,7 @@ finish :: fn(t &Context, f &Frame) {
             if l.carried != ir.none {
                 expected := m.scalar(l.acc)
                 if l.rotated {
+                    t.check(f.path, "loop_exit", t.g.less(l.cursor.bits, l.fact.n))
                     end = t.g.equal(t.add(l.cursor.bits, c.constant(1), false), l.fact.n)
                     expected = transform(t, f)
                 }

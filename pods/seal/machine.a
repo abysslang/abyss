@@ -30,6 +30,7 @@ start :: fn(t &Context) Frame {
     m.address(t.a, 1, 0, zero()).put(&cpu, 4)
     .{
         cpu
+        redzone:  false
         mem:      null()
         stack:    null()
         released: null()
@@ -114,6 +115,22 @@ pop :: fn(t &Context, f &Frame, r u8) {
     adjust(t, f, n + 8)
 }
 
+leaf :: fn(p &ir.Program, isolated bool) bool {
+    if not p.valid { ret false }
+    for pc in p.len {
+        i := p.instructions[pc]
+        if i == null() { cont }
+        match i.op {
+            .call, .tail, .push, .pop, .restore, .adjust, .invalid { ret false }
+            else {}
+        }
+        if isolated and
+            (i.a == abi.stack or i.b == abi.stack or i.index == abi.stack or i.dst == abi.stack) {
+            ret false
+        }
+    }
+    true
+}
 memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     s := &f.cpu
     off := c.constant(i.imm)
@@ -135,13 +152,15 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     size := i.from / 8
     if p.id == 1 {
         pos := m.literal(off)
-        if pos.is_none() or pos.unwrap() as i64 < sp(t, f) or pos.unwrap() as i64 > -(size as i64) {
+        if pos.is_none() or pos.unwrap() as i64 < (if f.redzone { -128 as i64 } else sp(t, f)) or
+            pos.unwrap() as i64 > -(size as i64) {
             t.fail("stack_bounds", "Keep the entire operand inside the live frame.")
             ret false
         }
     }
     if i.op == .vector_store {
         if (s.zeros & ir.mask(i.mode)) == 0 { ret false }
+        if i.signed and (p.id != 1 or (m.literal(off).unwrap() & 15) != 8) { ret false }
         for j in 2 {
             dst := m.address(t.a, p.id, p.nil, t.add(off, c.constant(j as u64 * 8), false))
             write(t, f, dst.ptr, 8, m.scalar(zero()))
@@ -179,7 +198,9 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             if i.mode == 7 { compare(t.g, s, x, y, i.from) } else {
                 flags: c.Flags
                 v := t.g.arithmetic(x, y, i.mode == 5, &flags, i.from)
-                write(t, f, at.ptr, size, m.scalar(v))
+                if i.dst == ir.none { write(t, f, at.ptr, size, m.scalar(v)) } else {
+                    s.write(i.dst, v, i.from)
+                }
                 predicates(t.g, s, flags)
             }
             ret true
@@ -207,7 +228,27 @@ repeat :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     s := &f.cpu
     p := s.base[i.a]
     count := m.literal(s.regs[i.index])
-    if count.is_none() or count.unwrap() > 4096 { ret false }
+    if f.active != null() { ret false }
+    if count.is_none() or count.unwrap() > 4096 {
+        n := s.regs[i.index]
+        byte := c.extend(s.regs[i.b], 8, false)
+        if p == null() or p.id < 18 or not m.same(p.offset, zero()) or not m.known(n) or
+            not m.known(byte) { ret false }
+        t.access(f, p, n, true)
+        fact := m.Fact.{
+            op:    "fill"
+            left:  m.read(s, i.a)
+            right: m.scalar(byte)
+            n
+            x:    zero()
+            y:    zero()
+            rule: null()
+        }
+        f.effects = @import("./syntax").allocate(t.a, m.Effect.{ fact, prev: f.effects })
+        m.address(t.a, p.id, p.nil, n).put(s, i.a)
+        s.write(i.index, zero(), 64)
+        ret true
+    }
     n := count.unwrap()
     if n == 0 { ret true }
     if p == null() or (p.id != 1 and p.id < 18) { ret false }
@@ -302,6 +343,14 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 s.tests[5] = g.inv(p.nil)
                 {}
             } else { compare(g, s, c.extend(a, w, false), c.extend(b, w, false), w) }
+        }
+        .test {
+            v := g.logic(4, a, b, w)
+            predicates(
+                g
+                s
+                .{ carry: 0, zero: g.equal(v, zero()), sign: v[w - 1], overflow: 0, less: v[w - 1] }
+            )
         }
         .alu {
             if i.mode == 0 or i.mode == 5 {

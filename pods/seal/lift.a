@@ -105,10 +105,11 @@ Reader :: struct {
             if ext and op == 0x1f and group == 0 { i.op = .nop, ret true }
             if not ext and op == 0x8d { i.op = .address, i.dst = r, ret r != stack }
             i.from = width
-            if ext and ((not half and op == 0x11) or (repeated and op == 0x7f)) {
+            if ext and ((not half and (op == 0x11 or op == 0x29)) or (repeated and op == 0x7f)) {
                 i.op = .vector_store
                 i.mode = r
                 i.from = 128
+                i.signed = op == 0x29
                 ret true
             }
             if not ext and (op == 0x80 or op == 0x81 or op == 0x83) and
@@ -117,6 +118,14 @@ Reader :: struct {
                 i.mode = group
                 if op == 0x80 { i.from = 8 }
                 i.target = self.signed(if op == 0x81 { if half { 2 } else 4 } else 1)
+                ret true
+            }
+            if not ext and (op == 3 or op == 0x2b) and r != stack {
+                i.op = .memop
+                i.mode = if op == 3 { 0 as u8 } else 5
+                i.b = r
+                i.dst = r
+                i.signed = true
                 ret true
             }
             if not ext and op >= 0x38 and op <= 0x3b {
@@ -193,6 +202,12 @@ Reader :: struct {
             i.index = 2
             i.b = rm
             i.dst = 0
+            ret true
+        }
+        if op == 0xf7 and group == 0 {
+            i.op = .test
+            i.a = rm
+            i.imm = self.signed(if half { 2 } else 4)
             ret true
         }
         if op == 0xf7 and group == 2 {

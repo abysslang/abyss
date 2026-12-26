@@ -16,6 +16,9 @@ span :: fn(file Str, start, size u64) Str {
 
 function :: fn(file, name Str, local bool) Maybe(Function) { lookup(file, name, local, 0) }
 lookup :: fn(file, name Str, local bool, target u64) Maybe(Function) {
+    resolve(file, name, local, target, false)
+}
+resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Function) {
     h := file.ptr
     if file.len < 64 or word(h, 4) != 0x464c457f or word(h + 4, 3) != 0x010102 or
         word(h + 16, 4) != 0x003e0002 or
@@ -53,6 +56,7 @@ lookup :: fn(file, name Str, local bool, target u64) Maybe(Function) {
             strings.ptr[at + name.len] != 0 or
             not strings.sub(at, name.len).eq(name) { cont }
         if target != 0 and word(sym + 8, 8) != target { cont }
+        if private and sym[4] != 2 { ret .none() }
         idx := word(sym + 6, 2)
         if size != 0 or (sym[4] != 0x12 and (not local or sym[4] != 2)) or idx == 0 or
             idx >= sections { ret .none() }

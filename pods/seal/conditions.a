@@ -143,13 +143,28 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
         "le" { bit(g.inv(g.less(r, l))) }
         "max" { scalar(g.choose(g.less(l, r), r, l, 64)) }
         "add", "sub" { scalar(t.add(l, r, op.eq("sub"))) }
-        "and", "or", "xor" {
-            scalar(g.logic(if op.eq("and") { 4 } else if op.eq("or") { 1 } else 6, l, r, 64))
+        "and", "bitand", "or", "xor" {
+            scalar(
+                g.logic(
+                    if op.eq("and") or op.eq("bitand") { 4 } else if op.eq("or") { 1 } else 6
+                    l
+                    r
+                    64
+                )
+            )
         }
         else { t.fail("contract", "Expected a scalar expression."), scalar(zero()) }
     }
 }
 
+mapped :: fn(t &Context, f &Frame, rule &Expr, byte Word) Word {
+    save := t.bindings.len
+    t.bind("byte", scalar(byte))
+    v := eval(t, f, rule, true)
+    t.bindings.len = save
+    if not m.known(v.bits) { t.fail("invariant", "Use a scalar byte map.") }
+    c.extend(v.bits, 8, false)
+}
 fact :: fn(t &Context, f &Frame, e &Expr) m.Fact {
     if e.op.eq("fold") or e.op.eq("map") {
         fold := e.op.eq("fold")

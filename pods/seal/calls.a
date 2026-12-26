@@ -123,11 +123,15 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         result := cond.slice(cond.eval(t, f, e.arg(1), true), s.output)
         abi.clobber(f)
         abi.output(f, result, s.output)
-    } else if e.op.eq("fill") and s.output == 0 {
+    } else if (e.op.eq("fill") or e.op.eq("map")) and s.output == 0 {
+        if borrowed != null() {
+            t.fail("call_frame", "Use a fixed scalar summary for stack objects.")
+            ret
+        }
         effects := AList(m.Fact).new(t.a)
         for post in s.post {
-            if not cond.effect(post) or not post.op.eq("fill") or not pure(post) {
-                t.fail("call_summary", "Use a sequence of exact fill postconditions.")
+            if not cond.effect(post) or not post.op.eq(e.op) or not pure(post) {
+                t.fail("call_summary", "Use exact fills or a single byte map.")
                 ret
             }
             fact := cond.fact(t, f, post)
@@ -135,6 +139,25 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             if not m.same(p.offset, zero()) {
                 t.fail("call_summary", "Fill from the region base.")
                 ret
+            }
+            if post.op.eq("map") {
+                src := cond.pointer(t, fact.right)
+                if s.post.len != 1 or not m.same(src.offset, zero()) or p.id == src.id {
+                    t.fail("call_frame", "Map between distinct region bases.")
+                    ret
+                }
+                cur := t.prior
+                while cur != null() {
+                    if cur.id == src.id {
+                        t.fail("call_frame", "Preserve the input to the byte map.")
+                        ret
+                    }
+                    cur = cur.prev
+                }
+                t.access(f, src, fact.n, false)
+                fact.x = t.input("byte", 8)
+                fact.y = cond.mapped(t, f, fact.rule, fact.x)
+                fact.rule = null()
             }
             t.access(f, p, fact.n, true)
             effects.push(fact)
@@ -195,7 +218,8 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         }
         abi.clobber(f)
         if s.output != 0 {
-            v := if e.op.eq("eq") and e.arg(0).op.eq("result") and entry(e.arg(1)) {
+            v := if e.op.eq("eq") and e.xs.len == 2 and e.arg(0).op.eq("result") and
+                entry(e.arg(1)) {
                 cond.slice(cond.eval(t, f, e.arg(1), true), s.output).bits
             } else t.input("returned", s.output)
             abi.output(f, m.scalar(v), s.output)
@@ -314,6 +338,10 @@ finish :: fn(t &Context, f &Frame) {
                             cond.slice(expected.right, 8)
                         )
                     } else t.eq(actual.right, expected.right)
+                    if e.op.eq("map") and actual.rule == null() {
+                        mapped := cond.mapped(t, f, expected.rule, actual.x)
+                        b = t.g.mux(b, t.g.equal(actual.y, mapped), 0)
+                    }
                     if e.op.eq("contains") {
                         a = t.g.mux(a, t.g.equal(actual.x, expected.x), 0)
                         b = t.g.mux(b, t.g.equal(actual.y, expected.y), 0)
