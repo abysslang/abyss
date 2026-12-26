@@ -822,9 +822,9 @@ def exercise_string_ops(work):
     binary = work / "stores"
     spec = work / "stores.spec.seal"
 
-    def link(body):
+    def link(body, helper=""):
         assembly.write_text(".text\n.globl stores\n.type stores,@function\nstores:\n"
-                            + body + "\nret\n.size stores,.-stores\n")
+                            + body + "\nret\n.size stores,.-stores\n" + helper)
         run("gcc", "-nostdlib", "-no-pie", "-Wl,-e,stores", assembly, "-o", binary)
 
     proof = examples.parent / "words/proof.seal"
@@ -850,7 +850,13 @@ def exercise_string_ops(work):
                  "pxor %xmm0,%xmm0\nmovaps %xmm0,(%rdi)"):
         link(body)
         verify(binary, spec, proof, "S503")
-    print("PASS  Seal symbolic REP, fixed fills, zero vectors and unsupported stores")
+    link("xor %eax,%eax\npush %rax\nmov %rsp,%rsi\ncall publish\npop %rax",
+         ".type publish,@function\npublish:\nmov %rsi,(%rdi)\nret\n.size publish,.-publish\n")
+    spec.write_text("fn publish(out:ptr,local:ptr) region(out,8) region(local,8) "
+                    "disjoint(out,local) modifies(out,0,8) ensures 1 "
+                    "fn stores(out:ptr) region(out,8) modifies(out,0,8) ensures 1")
+    assert verify(binary, spec, proof, "S503")["obligation"] == "escape"
+    print("PASS  Seal symbolic REP, fixed fills, zero vectors and local borrow checks")
 
 
 def certificate_tests(work, image, folder):

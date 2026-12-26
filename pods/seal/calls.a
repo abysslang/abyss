@@ -28,6 +28,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
         }
     }
+    if s.stores_pointer { t.spec.stores_pointer = true }
     active := f.active
     f.active = null()
     t.prior = f.mem
@@ -40,6 +41,13 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         v := cond.slice(abi.argument(f, i), arg.bits)
         if arg.bits == 65 {
             if v.ptr != null() and v.ptr.id == 1 {
+                if s.stores_pointer {
+                    t.fail(
+                        "escape"
+                        "Borrow only across calls that never publish a pointer in external memory."
+                    )
+                    ret
+                }
                 if local != null() or s.output == 65 or m.literal(v.ptr.offset).is_none() {
                     t.fail("escape", "Borrow one bounded local object with scalar returns.")
                     ret
