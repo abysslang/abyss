@@ -33,56 +33,83 @@ paths :: fn(g &c.Circuit, a, b u32) (u32, u32) {
     .(g.mux(a, 1, b), a)
 }
 
-merge :: fn(t &m.Context, a, b &m.Frame, live u32) bool {
-    if a.active != null() and a.active.cut.pc == a.pc { ret false }
-    if a.stack != b.stack or a.effects != b.effects or a.released != b.released or
-        a.active != b.active { ret false }
-    for r in 16 {
-        if (live & ir.mask(r as u8)) != 0 and not compatible(a.cpu.base[r], b.cpu.base[r]) {
-            ret false
-        }
+initialized :: fn(head, slot &m.Slot) bool {
+    start := m.literal(slot.off).unwrap()
+    while head != null() {
+        other := m.literal(head.off).unwrap()
+        if start == other and slot.size == head.size { ret head.value.ptr == null() }
+        if start - other < head.size as u64 or other - start < slot.size as u64 { ret false }
+        head = head.prev
     }
+    false
+}
+
+slots :: fn(t &m.Context, a, b &m.Frame, head, other_head &m.Slot, test u32) (bool, &m.Slot) {
+    if head == other_head { ret .(true, head) }
     changes := AList(&m.Slot).new(t.a)
-    x := a.mem
-    y := b.mem
+    x := head
+    y := other_head
     dx: u64 = 0
     dy: u64 = 0
-    if x != y {
-        while x != null() { dx += 1, x = x.prev }
-        while y != null() { dy += 1, y = y.prev }
-        x = a.mem
-        y = b.mem
-    }
+    while x != null() { dx += 1, x = x.prev }
+    while y != null() { dy += 1, y = y.prev }
+    x = head
+    y = other_head
     while x != y {
         w: &m.Slot
         if dx >= dy { w = x, x = x.prev, dx -= 1 } else { w = y, y = y.prev, dy -= 1 }
-        if w.value.ptr != null() or m.literal(w.off).is_none() or t.region(w.id).fresh or
-            a.active != null() { ret false }
+        if w.value.ptr != null() or m.literal(w.off).is_none() or
+            (w.id != 1 and t.region(w.id).fresh) or
+            a.active != null() { ret .(false, null()) }
+        duplicate := false
         for z in changes {
             if w.id != z.id { cont }
             start := m.literal(w.off).unwrap()
             other := m.literal(z.off).unwrap()
-            if start == other and w.size == z.size { cont }
-            if start - other < z.size as u64 or other - start < w.size as u64 { ret false }
+            if start == other and w.size == z.size { duplicate = true, break }
+            if start - other < z.size as u64 or other - start < w.size as u64 {
+                ret .(false, null())
+            }
+        }
+        if duplicate { cont }
+        if w.id == 1 and (not initialized(head, w) or not initialized(other_head, w)) {
+            ret .(false, null())
         }
         changes.push(w)
     }
     g := t.g
-    .(path, test) := paths(g, a.path, b.path)
-    heap := x
+    merged := x
     for w in changes {
         p := m.address(t.a, w.id, 0, w.off).ptr
         left := t.load(a, p, w.size, false)
         right := t.load(b, p, w.size, false)
-        if left.ptr != null() or right.ptr != null() { ret false }
-        heap = t.slot(
-            heap
+        if left.ptr != null() or right.ptr != null() { ret .(false, null()) }
+        merged = t.slot(
+            merged
             w.id
             w.off
             w.size
             m.scalar(g.choose(test, left.bits, right.bits, 64))
         )
     }
+    .(true, merged)
+}
+
+merge :: fn(t &m.Context, a, b &m.Frame, live u32) bool {
+    if a.active != null() and a.active.cut.pc == a.pc { ret false }
+    if a.effects != b.effects or a.released != b.released or a.active != b.active { ret false }
+    for r in 16 {
+        if (live & ir.mask(r as u8)) != 0 and not compatible(a.cpu.base[r], b.cpu.base[r]) {
+            ret false
+        }
+    }
+    g := t.g
+    .(path, test) := paths(g, a.path, b.path)
+    .(local, stack) := slots(t, a, b, a.stack, b.stack, test)
+    if not local { ret false }
+    .(external, heap) := slots(t, a, b, a.mem, b.mem, test)
+    if not external { ret false }
+    a.stack = stack
     a.mem = heap
     a.path = path
     for r in 16 {

@@ -239,11 +239,6 @@ Context :: struct {
             self.fail("contract", "Use a distinct binding name.")
             ret
         }
-        if v.ptr == null() {
-            for i, input in count(), self.inputs {
-                if same(input.bits, v.bits) { self.inputs.ptr[i].name = name, break }
-            }
-        }
         self.bindings.push(.{ name, v })
     }
     cursor :: fn(self &Self, f &Frame) Value {
@@ -310,7 +305,17 @@ Context :: struct {
             )
             ret scalar(zero())
         }
-        v := self.input(fmt(self.a, "load{}", .(self.inputs.len)).as_str(), size * 8)
+        name := fmt(self.a, "region{}", .(p.id)).as_str()
+        for binding in self.bindings {
+            if binding.v.ptr != null() and binding.v.ptr.id == p.id { name = binding.name, break }
+        }
+        pos := literal(p.offset)
+        label := if pos.is_some() {
+            fmt(self.a, "{}[{}]", .(name, pos.unwrap())).as_str()
+        } else if f.active != null() and same(p.offset, f.active.cursor.bits) {
+            fmt(self.a, "{}[{}]", .(name, f.active.cut.name)).as_str()
+        } else fmt(self.a, "{}[offset{}]", .(name, self.inputs.len)).as_str()
+        v := self.input(label, size * 8)
         base := v
         for k in hits.len {
             w := hits.get(hits.len - 1 - k)
