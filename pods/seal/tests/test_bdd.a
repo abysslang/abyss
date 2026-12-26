@@ -6,8 +6,47 @@ syn :: @import("../syntax")
 
 check :: fn(ok bool) { if not ok { #fall } }
 
+slice :: @import("../slice")
+
+slicing :: fn(a &Arena) {
+    index := c.Index.new(a)
+    g := c.Circuit.{ gates: .new(a), width: 64, cells: 8, index: &index }
+    x := c.extend(c.input(2, 64), 4, false)
+    y := c.extend(c.input(66, 64), 4, false)
+    zero := c.constant(0)
+    mask := g.minus_one(y)
+    chosen := g.choose(g.equal(y, zero), zero, g.logic(4, x, mask, 64), 64)
+    below := g.less(chosen, y)
+    lt := g.less(x, y)
+    nonzero := g.inv(g.equal(y, zero))
+    guard := g.assume(nonzero, lt)
+    maximum := g.choose(lt, y, x, 64)
+    prop := g.equal(maximum, y)
+    reduced := slice.consequence(&g, guard, prop)
+    check(g.assume(guard, g.inv(lt)) == 0)
+    check(slice.inhabited(&g, guard))
+    bits := a.alloc(c.first_gate as u64 + g.gates.len)
+    for i in c.first_gate { bits[i] = 0 }
+    bits[1] = 1
+    for i in 16 {
+        for j in 16 {
+            for b in 4 {
+                bits[2 + b] = ((i >> b) & 1) as u8
+                bits[66 + b] = ((j >> b) & 1) as u8
+            }
+            slice.evaluate(&g, bits)
+            check(bits[below] == (j != 0) as u8)
+            check(bits[guard] == (i < j) as u8)
+            check(bits[prop] == (i <= j) as u8)
+            check(bits[reduced] == 1)
+            check(bdd.value(bits, chosen, 64) == (if j == 0 { 0 as u64 } else (i & (j - 1)) as u64))
+        }
+    }
+}
+
 main :: fn() {
     a := Arena.new(8192)
+    slicing(&a)
     err := syn.Error.clear()
     s := proof.Session.new(&a, &err)
     k := s.g.k

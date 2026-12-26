@@ -816,9 +816,66 @@ def exercise_functions(work):
     print("PASS  Seal linked call summaries, object frames, loop cuts and allocator paths")
 
 
+def exercise_portable(work):
+    folder = examples.parent / "portable"
+    src = folder / "portable.a"
+    proof = examples.parent / "words/proof.seal"
+    optimized, gcc = compile_both(work, src, ("-O2", "-fno-tree-loop-distribute-patterns"))
+    obj, debug = work / "debug.o", work / "debug"
+    run(compiler, "b", "-O0", "--hosted", "--emit-obj", src, obj)
+    run("bash", root / "scripts/link_object.sh", obj, "-o", debug)
+    for image in (debug, optimized, gcc):
+        for name in ("wipe", "paired", "residue", "replace"):
+            report = verify(image, folder / f"{name}.spec.seal", proof)
+            entries = report["manifest"]
+            assert all(member["blocks"] > 0 for member in entries)
+            if name in ("wipe", "paired"):
+                assert entries[0]["loops"] == 1
+            if name == "replace":
+                assert entries[0]["joins"] >= 1
+            if name == "residue":
+                assert [m["symbol"] for m in entries] == ["product", "quotient", "residue"]
+        if image != gcc:
+            report = verify(image, folder / "walk.spec.seal", proof)
+            assert report["calls"][0]["target"] == "successor"
+            assert report["manifest"][-1]["loops"] == 1
+
+    def check(text, code=None, obligation=None):
+        target = work / f"{text.split('fn ')[-1].split('(')[0]}.spec.seal"
+        target.write_text(text)
+        result = verify(optimized, target, proof, code)
+        if obligation:
+            assert result["obligation"] == obligation, result
+        return result
+
+    wipe = (folder / "wipe.spec.seal").read_text()
+    paired = (folder / "paired.spec.seal").read_text()
+    check(wipe.replace("fill(ys,0,n)", "fill(ys,1,n)"), "S402", "invariant_store")
+    check(wipe.replace("modifies(ys,0,n)", ""), "S402", "frame")
+    check(wipe.replace("fill(ys,0,n)", "fill(xs,0,n)"), "S503", "invariant")
+    check(wipe.replace("invariant i", "invariant n"), "S503", "invariant")
+    check(wipe.replace("variant sub(n,i)", "variant i"), "S402", "variant")
+    check(paired.replace("n,x,y)", "n,x,x)"), "S402")
+    check("fn quotient(x:u64,y:u64) -> u64 ensures eq(result,result)", "S402", "division")
+    check("fn residue(x:u64,y:u64) -> u64 requires eq(y,0) ensures 1", "S402", "division")
+    check("fn product(x:u64,y:u64) -> u64 requires eq(x,0) ensures eq(result,0)")
+    check("fn product(x:u64,y:u64) -> u64 requires eq(x,0) requires eq(x,1) ensures 1", "S505")
+    prefix = "fn replace(cell:ptr,x:u64) -> u64 region(cell,8) modifies(cell,0,8) let(prev,load64(cell,0)) "
+    fail = check(prefix + "requires eq(prev,18446744073709551615) ensures eq(result,0)", "S402", "ensures")
+    assert {"name": "prev", "value": str(2**64 - 1)} in fail["counterexample"]
+    branch = check(prefix + "requires eq(prev,0) requires eq(x,1) ensures eq(result,x)")
+    assert branch["manifest"][0]["pruned"] > 0
+    check(prefix + "requires eq(x,0) ensures eq(result,prev)")
+    check(prefix + "requires le(x,prev) ensures eq(result,prev)")
+    check(prefix + "requires le(x,prev) ensures eq(result,x)", "S402", "ensures")
+    check(prefix + "ensures le(prev,result) " * 65 + "ensures eq(prev,result)", "S402", "ensures")
+    print("PASS  Seal portable cuts, loop calls, memory joins, wide arithmetic and sliced conditions")
+
+
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_functions(work)
+    exercise_portable(work)
     exercise_pairs(work)
     exercise_words(work)
     exercise_reads(work)
