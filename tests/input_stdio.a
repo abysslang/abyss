@@ -2,6 +2,10 @@ io :: @import("std").io
 Arena :: @import("std").allocator.Arena
 String :: @import("std").string.String
 
+unwrap_or :: fn(T type, result T | io.InputError, fallback T) T {
+    if @is(result, T) { result as T } else { fallback }
+}
+
 main :: fn() i32 {
     arena := Arena.new(512)
     input := io.stdin()
@@ -9,28 +13,28 @@ main :: fn() i32 {
 
     io.write("Name: ")
     name := input.read_line(&arena)
-    print(name.unwrap_or("<missing>"))
-    print(input.read_line_into(&scratch).is_success())
-    print(input.read(i32, &arena).unwrap_or(0))
-    print(input.read_into(u16, &scratch).unwrap_or(0))
-    print(input.read_into(f64, &scratch).unwrap_or(0.0))
-    print(input.read_into(bool, &scratch).unwrap_or(false))
+    print(unwrap_or(Str, name, "<missing>"))
+    print(@is(input.read_line_into(&scratch), Str))
+    print(unwrap_or(i32, input.read(i32, &arena), 0 as i32))
+    print(unwrap_or(u16, input.read_into(u16, &scratch), 0 as u16))
+    print(unwrap_or(f64, input.read_into(f64, &scratch), 0.0 as f64))
+    print(unwrap_or(bool, input.read_into(bool, &scratch), false))
 
     failed := input.read_into(u8, &scratch)
-    if not failed.is_error() { ret 1 }
-    print((failed.val as io.InputError).message())
-    print(input.read_line_into(&scratch).unwrap_or("<missing>"))
-    print(input.read_byte().unwrap_or(0))
+    if not @is(failed, io.InputError) { ret 1 }
+    print((failed as io.InputError).message())
+    print(unwrap_or(Str, input.read_line_into(&scratch), "<missing>"))
+    print(unwrap_or(u8, input.read_byte(), 0 as u8))
 
     bytes: [2]u8
     length := input.read_bytes(as_slice(&bytes))
-    print(Str.new(&bytes[0], length.unwrap_or(0)))
-    print(input.read_token_into(&scratch).unwrap_or("<missing>"))
-    print(input.read_line_into(&scratch).unwrap_or("<missing>"))
+    print(Str.new(&bytes[0], unwrap_or(u64, length, 0 as u64)))
+    print(unwrap_or(Str, input.read_token_into(&scratch), "<missing>"))
+    print(unwrap_or(Str, input.read_line_into(&scratch), "<missing>"))
     eof := input.read_byte()
-    if not eof.is_error() { ret 1 }
-    print((eof.val as io.InputError).message())
-    print(name.unwrap_or("<missing>"))
+    if not @is(eof, io.InputError) { ret 1 }
+    print((eof as io.InputError).message())
+    print(unwrap_or(Str, name, "<missing>"))
     arena.destroy()
     0
 }

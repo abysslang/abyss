@@ -53,7 +53,7 @@ trim :: fn(value Str) Str {
 --- ```abyss
 --- n := parse(i32, "42")
 --- ```
-parse :: fn(T type, value Str) Choice(T, InputError) {
+parse :: fn(T type, value Str) T | InputError {
     #parse_code(T)
 }
 
@@ -61,7 +61,7 @@ parse :: fn(T type, value Str) Choice(T, InputError) {
 parse_code :: fn(T type) Str {
     info := @type_info(T)
     match info.kind {
-        .string { "Choice(T, InputError).ok(value)" }
+        .string { "value" }
         .bool { "parse_bool(trim(value))" }
         .int, .uint {
             if info.bits > 64 { "parse_integer(T, u128, trim(value))" } else {
@@ -70,7 +70,7 @@ parse_code :: fn(T type) Str {
         }
         .float {
             if target.target_os == target.Os.wasi or target.target_os == target.Os.freestanding {
-                "Choice(T, InputError).err(InputError.unsupported)"
+                "InputError.unsupported"
             } else { "parse_float(T, trim(value))" }
         }
         else { `@compile_error("io.parse expects Str, bool, an integer, or a float")` }
@@ -78,22 +78,21 @@ parse_code :: fn(T type) Str {
 }
 
 --- Parses `"true"` or `"false"`.
-parse_bool :: fn(value Str) Choice(bool, InputError) {
-    if value.eq("true") { ret Choice(bool, InputError).ok(true) }
-    if value.eq("false") { ret Choice(bool, InputError).ok(false) }
-    Choice(bool, InputError).err(InputError.invalid)
+parse_bool :: fn(value Str) bool | InputError {
+    if value.eq("true") { ret true }
+    if value.eq("false") { ret false }
+    ret InputError.invalid
 }
 
 --- Parses a signed or unsigned integer of type `T` using unsigned accumulator `U`.
 ---
 --- Supports optional leading sign, `0x`/`0o`/`0b` prefixes, and `'_'` digit separators.
-parse_integer :: fn(T, U type, value Str) Choice(T, InputError) {
-    Result :: Choice(T, InputError)
+parse_integer :: fn(T, U type, value Str) T | InputError {
     bits :: @type_info(T).bits
     signed :: @type_info(T).kind == TypeKind.int
-    if value.len == 0 { ret Result.err(InputError.invalid) }
+    if value.len == 0 { ret InputError.invalid }
     negative := value.ptr[0] == '-'
-    if negative and not signed { ret Result.err(InputError.invalid) }
+    if negative and not signed { ret InputError.invalid }
     index: u64 = if negative or value.ptr[0] == '+' { 1 } else { 0 }
     base: U = 10
     if value.len - index >= 2 and value.ptr[index] == '0' {
@@ -113,18 +112,18 @@ parse_integer :: fn(T, U type, value Str) Choice(T, InputError) {
         byte := value.ptr[index]
         index += 1
         if byte == '_' and digit_seen { digit_seen = false, cont }
-        if not ascii.is_hex_digit(byte) { ret Result.err(InputError.invalid) }
+        if not ascii.is_hex_digit(byte) { ret InputError.invalid }
         digit := ascii.hex_digit_value(byte) as U
-        if digit >= base { ret Result.err(InputError.invalid) }
+        if digit >= base { ret InputError.invalid }
         if magnitude > cutoff or (magnitude == cutoff and digit > last) {
-            ret Result.err(InputError.out_of_range)
+            ret InputError.out_of_range
         }
         magnitude = magnitude * base + digit
         digit_seen = true
     }
-    if not digit_seen { ret Result.err(InputError.invalid) }
+    if not digit_seen { ret InputError.invalid }
     if negative { magnitude = (0 as U) - magnitude }
-    Result.ok(magnitude as T)
+    ret magnitude as T
 }
 
 --- C library `strtof` used for parsing `f32` values.
@@ -169,15 +168,14 @@ float_syntax :: fn(value Str) Maybe(bool) {
 }
 
 --- Parses a floating-point number of type `T` (`f32` or `f64`).
-parse_float :: fn(T type, value Str) Choice(T, InputError) {
-    Result :: Choice(T, InputError)
+parse_float :: fn(T type, value Str) T | InputError {
     syntax := float_syntax(value)
-    if syntax.is_none() { ret Result.err(InputError.invalid) }
-    if value.len == ~(0 as u64) { ret Result.err(InputError.out_of_memory) }
+    if syntax.is_none() { ret InputError.invalid }
+    if value.len == ~(0 as u64) { ret InputError.out_of_memory }
     local: [128]u8
     heap := value.len >= 128
     bytes := if heap { mem.malloc(value.len + 1) } else { &local[0] }
-    if bytes == null() { ret Result.err(InputError.out_of_memory) }
+    if bytes == null() { ret InputError.out_of_memory }
     @memcpy(bytes, value.ptr, value.len)
     bytes[value.len] = 0
     end: &u8 = null()
@@ -186,9 +184,9 @@ parse_float :: fn(T type, value Str) Choice(T, InputError) {
     number := if @type_info(T).bits == 32 { strtof(first, last) } else { strtod(first, last) }
     complete := end == bytes + value.len
     if heap { mem.free(bytes) }
-    if not complete { ret Result.err(InputError.invalid) }
+    if not complete { ret InputError.invalid }
     if (number == 0 and syntax.unwrap()) or (number != 0 and number == number * (0.5 as T)) {
-        ret Result.err(InputError.out_of_range)
+        ret InputError.out_of_range
     }
-    Result.ok(number)
+    ret number
 }

@@ -1,18 +1,22 @@
-Choice :: @import("core").Choice
 Maybe :: @import("core").Maybe
+Err :: @import("core").Err
+NonNull :: @import("core").NonNull
 Arena :: @import("std").allocator.Arena
 
 Suite :: @import("test").Suite
 Test :: @import("test").Test
-assert_eq :: @import("test").assert_eq
-assert_false :: @import("test").assert_false
-assert_ne :: @import("test").assert_ne
-assert_str_eq :: @import("test").assert_str_eq
-assert_true :: @import("test").assert_true
 
 Point :: struct {
     x i32
     y i32
+}
+
+implicit_union_ok :: fn(x u64) u64 | Err(u64) {
+    x
+}
+
+implicit_union_err :: fn(x u64) u64 | Err(u64) {
+    Err(u64).new(x)
 }
 
 test_maybe_basic :: fn(t &Test) {
@@ -44,37 +48,40 @@ test_maybe_types :: fn(t &Test) {
     t.assert_eq(i32, p.y, 20, "")
 }
 
-test_choice_basic :: fn(t &Test) {
-    c_ok := Choice(i32, Str).ok(256)
-    t.assert_true(c_ok.is_ok, "")
-    t.assert_true(c_ok.is_success(), "")
-    t.assert_false(c_ok.is_error(), "")
-    t.assert_eq(i32, c_ok.unwrap_or(0), 256, "")
+test_err_distinct_and_niche :: fn(t &Test) {
+    ok_str: Str | Err(Str) = "ok"
+    err_str: Str | Err(Str) = Err(Str).new("boom")
+    t.assert_true(@is(ok_str, Str) and not @is(ok_str, Err(Str)), "Str ok")
+    t.assert_str_eq(ok_str as Str, "ok", "Str ok payload")
+    t.assert_true(@is(err_str, Err(Str)) and not @is(err_str, Str), "Str err")
+    t.assert_str_eq((err_str as Err(Str)).get(), "boom", "Str err payload")
 
-    c_err := Choice(i32, Str).err("error occurred")
-    t.assert_false(c_err.is_ok, "")
-    t.assert_false(c_err.is_success(), "")
-    t.assert_true(c_err.is_error(), "")
-    t.assert_eq(i32, c_err.unwrap_or(500), 500, "")
-}
+    ok_i64: i64 | Err(i64) = 0
+    err_i64: i64 | Err(i64) = Err(i64).new(42)
+    t.assert_true(@is(ok_i64, i64) and (ok_i64 as i64) == 0, "i64 ok 0")
+    t.assert_true(@is(err_i64, Err(i64)) and (err_i64 as Err(i64)).get() == 42, "i64 err 42")
 
-test_choice_edge_cases :: fn(t &Test) {
-    c_zero := Choice(i64, i64).ok(0)
-    t.assert_true(c_zero.is_success(), "")
-    t.assert_eq(i64, c_zero.unwrap_or(-1), 0, "")
+    t.assert_eq(u64, @sizeof(bool | Err(unit)), 1, "bool | Err(unit) == 1 byte")
+    t.assert_eq(u64, @sizeof(NonNull(i32) | Err(unit)), @sizeof(&i32), "NonNull | Err(unit) == ptr size")
+    t.assert_eq(u64, @sizeof(i8 | Err(i8)), 2, "i8 | Err(i8) == 2 bytes")
 
-    c_neg := Choice(i32, bool).err(false)
-    t.assert_true(c_neg.is_error(), "")
-    t.assert_eq(i32, c_neg.unwrap_or(-42), -42, "")
+    b_ok: bool | Err(unit) = false
+    b_err: bool | Err(unit) = Err(unit).new({})
+    t.assert_true(@is(b_ok, bool) and not (b_ok as bool), "bool | Err(unit) ok false")
+    t.assert_true(@is(b_err, Err(unit)) and not @is(b_err, bool), "bool | Err(unit) err")
+
+    r_ok := implicit_union_ok(7)
+    r_err := implicit_union_err(9)
+    t.assert_true(@is(r_ok, u64) and (r_ok as u64) == 7, "implicit tail union ok")
+    t.assert_true(@is(r_err, Err(u64)) and (r_err as Err(u64)).get() == 9, "implicit tail union err")
 }
 
 main :: fn() {
     arena := Arena.new(4096)
-    suite := Suite.new(&arena, "Core Maybe and Choice Test Suite")
+    suite := Suite.new(&arena, "Core Maybe and Err Test Suite")
     suite.add("maybe_basic", test_maybe_basic)
     suite.add("maybe_types", test_maybe_types)
-    suite.add("choice_basic", test_choice_basic)
-    suite.add("choice_edge_cases", test_choice_edge_cases)
+    suite.add("err_distinct_and_niche", test_err_distinct_and_niche)
     suite.run_and_exit()
     arena.destroy()
 }

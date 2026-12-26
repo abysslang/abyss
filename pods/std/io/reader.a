@@ -55,26 +55,26 @@ Reader :: struct {
     }
 
     --- Reads and returns the next byte from the stream.
-    read_byte :: fn(self &Self) Choice(u8, InputError) {
-        if not self.fill() { ret Choice(u8, InputError).err(self.terminal.unwrap()) }
+    read_byte :: fn(self &Self) u8 | InputError {
+        if not self.fill() { ret self.terminal.unwrap() }
         byte := self.buffer[self.cursor]
         self.cursor += 1
-        Choice(u8, InputError).ok(byte)
+        ret byte
     }
 
     --- Reads up to `dst.len` bytes into `dst`, returning the number of bytes copied.
-    read_bytes :: fn(self &Self, dst Slice(u8)) Choice(u64, InputError) {
-        if dst.len == 0 { ret Choice(u64, InputError).ok(0) }
-        if not self.fill() { ret Choice(u64, InputError).err(self.terminal.unwrap()) }
+    read_bytes :: fn(self &Self, dst Slice(u8)) u64 | InputError {
+        if dst.len == 0 { ret 0 }
+        if not self.fill() { ret self.terminal.unwrap() }
         available := self.end - self.cursor
         size := if available < dst.len { available } else { dst.len }
         @memcpy(dst.ptr, &self.buffer[self.cursor], size)
         self.cursor += size
-        Choice(u64, InputError).ok(size)
+        ret size
     }
 
     --- Reads either the next line (`token == false`) or whitespace-delimited token (`token == true`) into `out`.
-    take :: fn(self &Self, out &String(Arena), token bool) Choice(Str, InputError) {
+    take :: fn(self &Self, out &String(Arena), token bool) Str | InputError {
         out.len = 0
         if token {
             while self.fill() and text.space(self.buffer[self.cursor]) { self.cursor += 1 }
@@ -92,7 +92,7 @@ Reader :: struct {
                     out.len = 0
                     self.cursor = self.end
                     self.terminal = Maybe(InputError).some(InputError.out_of_memory)
-                    ret Choice(Str, InputError).err(InputError.out_of_memory)
+                    ret InputError.out_of_memory
                 }
                 @memcpy(out.ptr + out.len, &self.buffer[start], size)
                 out.len += size
@@ -102,48 +102,48 @@ Reader :: struct {
                     self.cursor += 1
                     if out.len != 0 and out.ptr[out.len - 1] == '\r' { out.len -= 1 }
                 }
-                ret Choice(Str, InputError).ok(out.as_str())
+                ret out.as_str()
             }
         }
         failure := self.terminal.unwrap()
         if failure == InputError.end_of_input and out.len != 0 {
-            ret Choice(Str, InputError).ok(out.as_str())
+            ret out.as_str()
         }
         out.len = 0
-        Choice(Str, InputError).err(failure)
+        ret failure
     }
 
     --- Reads the next line (stripping trailing `\n` or `\r\n`) into `out`.
-    read_line_into :: fn(self &Self, out &String(Arena)) Choice(Str, InputError) {
+    read_line_into :: fn(self &Self, out &String(Arena)) Str | InputError {
         self.take(out, false)
     }
 
     --- Reads the next whitespace-delimited token into `out`.
-    read_token_into :: fn(self &Self, out &String(Arena)) Choice(Str, InputError) {
+    read_token_into :: fn(self &Self, out &String(Arena)) Str | InputError {
         self.take(out, true)
     }
 
     --- Reads the next line into a newly allocated buffer in `arena`.
-    read_line :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
+    read_line :: fn(self &Self, arena &Arena) Str | InputError {
         out := String(Arena).new(arena)
         self.read_line_into(&out)
     }
 
     --- Reads the next whitespace-delimited token into a newly allocated buffer in `arena`.
-    read_token :: fn(self &Self, arena &Arena) Choice(Str, InputError) {
+    read_token :: fn(self &Self, arena &Arena) Str | InputError {
         out := String(Arena).new(arena)
         self.read_token_into(&out)
     }
 
     --- Reads the next token into `out` and parses it as type `T`.
-    read_into :: fn(self &Self, T type, out &String(Arena)) Choice(T, InputError) {
+    read_into :: fn(self &Self, T type, out &String(Arena)) T | InputError {
         token := self.read_token_into(out)
-        if token.is_error() { ret Choice(T, InputError).err(token.val as InputError) }
-        text.parse(T, token.val as Str)
+        if @is(token, InputError) { ret token as InputError }
+        text.parse(T, token as Str)
     }
 
     --- Reads the next token using `arena` and parses it as type `T`.
-    read :: fn(self &Self, T type, arena &Arena) Choice(T, InputError) {
+    read :: fn(self &Self, T type, arena &Arena) T | InputError {
         out := String(Arena).new(arena)
         self.read_into(T, &out)
     }
