@@ -97,6 +97,18 @@ if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/prob
             legacy_functions=false
             printf '%s\n' 'identity :: fn(value T: type) T { value }' 'main :: fn() i32 { identity(0) }' > "${WORK_DIR}/probe.a"
             if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/probe.log" 2>&1; then
+                if "${COMPILER}" "${ABYSS_DEV}/compiler/main.a" "${OUTPUT}" > "${WORK_DIR}/stage.log" 2>&1; then
+                    exit 0
+                fi
+                if ! grep -q 'reflection requires a fully resolved type' "${WORK_DIR}/stage.log" || ! grep -q 'core/maybe.a' "${WORK_DIR}/stage.log"; then
+                    cat "${WORK_DIR}/stage.log" >&2
+                    exit 1
+                fi
+                if [[ "${ABYSS_DEV}" == "${ROOT_DIR}" ]]; then
+                    STAGE="${WORK_DIR}/maybe"
+                    stage_sources
+                fi
+                cp "${ROOT_DIR}/scripts/seed_maybe.a" pods/core/maybe.a
                 "${COMPILER}" "${ABYSS_DEV}/compiler/main.a" "${OUTPUT}"
                 exit
             fi
