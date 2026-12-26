@@ -1,285 +1,66 @@
 --! Optional value type representing either a present value (`T`) or absence.
 --!
---! `Maybe(T)` applies pure compile-time niche optimization for `bool`,
---! `NonNull(U)`, `NonZero(U)`, and enums with an unused discriminant value,
---! keeping nullable `&T` and all other types safely tagged. Its internal
---! `storage` field uses private wrapper types so external code must go
---! through the public methods (`is_some`, `is_none`, `unwrap`, `unwrap_or`).
+--! `Maybe(T)` wraps its payload in a private `MaybeSome(T) | MaybeNone` union
+--! so the compiler automatically applies compact tags and recursive niche
+--! optimization (`bool`, `NonNull`, `NonZero`, sparse enums, nested `Maybe`,
+--! and custom `__niche__` types) while preventing nested flattening.
 --!
 --! ```abyss
 --! x := Maybe(i32).some(10)
 --! y := x.unwrap_or(0)
 --! ```
 
-TypeKind :: @import("core/reflection").TypeKind
+MaybeNone :: struct {}
 
--- Local byte comparisons break the Str <-> Maybe <-> TypeInfo comptime cycle
--- when MaybeStorage(T) runs while Str's methods are still deferred.
-str_eq_lit :: fn(a, b Str) bool {
-    if a.len != b.len { ret false }
-    i: u64 = 0
-    while i < a.len {
-        if a.ptr[i] != b.ptr[i] { ret false }
-        i = i + 1
-    }
-    true
-}
-
-str_starts_with_lit :: fn(a, prefix Str) bool {
-    if a.len < prefix.len { ret false }
-    i: u64 = 0
-    while i < prefix.len {
-        if a.ptr[i] != prefix.ptr[i] { ret false }
-        i = i + 1
-    }
-    true
-}
-
-is_zero_niche_type :: fn(T type) bool {
-    info := @type_info(T)
-    if info.kind != TypeKind.struct_ {
-        ret false
-    }
-    if str_starts_with_lit(info.name, "NonNull(") and
-        @has_method(T, "as_ptr") and
-        @has_method(T, "eq") {
-        -- Allow field_count == 0 so NonNull(PrivateType) still optimizes across modules.
-        if info.field_count == 0 {
-            ret true
-        }
-        if info.field_count == 1 and
-            str_eq_lit(info.fields[0].name, "ptr") and
-            info.fields[0].type_info.kind == TypeKind.ptr {
-            ret true
-        }
-    }
-    if str_starts_with_lit(info.name, "NonZero(") and
-        @has_method(T, "get") and
-        @has_method(T, "eq") and
-        info.field_count == 1 and
-        str_eq_lit(info.fields[0].name, "value") {
-        vk := info.fields[0].type_info.kind
-        ret vk == TypeKind.int or vk == TypeKind.uint
-    }
-    false
-}
-
-enum_has_value :: fn(info &TypeInfo(), target u64) bool {
-    i: u64 = 0
-    while i < info.field_count {
-        if info.fields[i].value == target {
-            ret true
-        }
-        i = i + 1
-    }
-    false
-}
-
-enum_free_sentinel :: fn(T type) (bool, u64) {
-    info := @type_info(T)
-    if info.kind != TypeKind.enum_ {
-        ret .(false, 0)
-    }
-    elem := info.element
-    bits := elem.bits
-    if bits == 0 or bits > 64 {
-        ret .(false, 0)
-    }
-    is_signed := elem.kind == TypeKind.int
-    all_ones: u64 = 0xffffffffffffffff as u64
-    max_u: u64 = if bits == 64 { all_ones } else { ((1 as u64) << (bits as u64)) - 1 }
-    if not is_signed {
-        -- Prefer max backing value (e.g. 255 for u8) to avoid colliding with 0-based variants.
-        if not enum_has_value(info, max_u) {
-            ret .(true, max_u)
-        }
-        c: u64 = 0
-        while c < max_u {
-            if not enum_has_value(info, c) {
-                ret .(true, c)
-            }
-            c = c + 1
-        }
-        ret .(false, 0)
-    }
-    -- Signed enum discriminants in FieldInfo.value are sign-extended to u64.
-    if not enum_has_value(info, all_ones) {
-        ret .(true, all_ones)
-    }
-    max_s: u64 = max_u >> 1
-    c: u64 = 0
-    while true {
-        if not enum_has_value(info, c) {
-            ret .(true, c)
-        }
-        if c == max_s {
-            break
-        }
-        c = c + 1
-    }
-    min_s: u64 = all_ones ^ max_s
-    neg: u64 = all_ones
-    while neg != min_s {
-        neg = neg - 1
-        if not enum_has_value(info, neg) {
-            ret .(true, neg)
-        }
-    }
-    .(false, 0)
-}
-
-has_niche_enum :: fn(T type) bool {
-    r := enum_free_sentinel(T)
-    r.0
-}
-
-niche_enum_sentinel :: fn(T type) u64 {
-    r := enum_free_sentinel(T)
-    r.1
-}
-
-MaybeBoolStorage :: struct {
-    raw u8
-}
-
-MaybeNicheStorage :: fn(T type) type {
+MaybeSome :: fn(T type) type {
     struct {
-        raw T
-    }
-}
-
-MaybeTaggedStorage :: fn(T type) type {
-    struct {
-        present bool
-        value   T
-    }
-}
-
-MaybeStorage :: fn(T type) type {
-    if cmpt { @type_info(T).kind == TypeKind.bool } {
-        MaybeBoolStorage
-    } else if cmpt { is_zero_niche_type(T) or has_niche_enum(T) } {
-        MaybeNicheStorage(T)
-    } else {
-        MaybeTaggedStorage(T)
-    }
-}
-
-assert_ref_safe :: fn(T type) {
-    if cmpt { @type_info(T).kind == TypeKind.bool } {
-        @compile_error("Maybe(bool) does not support unwrap_ref")
+        value T
     }
 }
 
 --- Generic optional container holding either a value of type `T` or nothing.
----
---- Uses zero-cost niche storage at compile time when `T` is `bool`, `NonNull(U)`,
---- `NonZero(U)`, or an `enum` with at least one unused discriminant value.
---- All other types (including nullable `&T` and `Str`) use a tagged struct.
 Maybe :: fn(T type) type {
     struct {
-        storage MaybeStorage(T)
+        value MaybeSome(T) | MaybeNone
 
         --- Constructs a present `Maybe` containing `value`.
         some :: fn(value T) Self {
-            if cmpt { @type_info(T).kind == TypeKind.bool } {
-                .{ storage: .{ raw: value as u8 } }
-            } else if cmpt { is_zero_niche_type(T) or has_niche_enum(T) } {
-                .{ storage: .{ raw: value } }
-            } else {
-                .{ storage: .{ present: true, value: value } }
-            }
+            .{ value: MaybeSome(T).{ value: value } }
         }
 
         --- Constructs an empty `Maybe`.
         none :: fn() Self {
-            if cmpt { @type_info(T).kind == TypeKind.bool } {
-                .{ storage: .{ raw: 2 } }
-            } else if cmpt { is_zero_niche_type(T) } {
-                empty: T
-                if cmpt { @sizeof(T) <= 8 } {
-                    zero: u64 = 0
-                    @memcpy(&empty as &u8, &zero as &u8, @sizeof(T))
-                } else {
-                    bytes := &empty as &u8
-                    i: u64 = 0
-                    while i < @sizeof(T) {
-                        bytes[i] = 0
-                        i = i + 1
-                    }
-                }
-                .{ storage: .{ raw: empty } }
-            } else if cmpt { has_niche_enum(T) } {
-                sentinel :: cmpt { niche_enum_sentinel(T) }
-                .{ storage: .{ raw: sentinel as T } }
-            } else {
-                empty_value: T
-                .{ storage: .{ present: false, value: empty_value } }
-            }
+            .{ value: MaybeNone.{} }
         }
 
         --- Returns `true` if a value is present.
         is_some :: fn(self &Self) bool {
-            if cmpt { @type_info(T).kind == TypeKind.bool } {
-                self.storage.raw != 2
-            } else if cmpt { is_zero_niche_type(T) } {
-                if cmpt { @sizeof(T) <= 8 } {
-                    bits: u64 = 0
-                    @memcpy(&bits as &u8, &self.storage.raw as &u8, @sizeof(T))
-                    bits != 0
-                } else {
-                    bytes := &self.storage.raw as &u8
-                    i: u64 = 0
-                    while i < @sizeof(T) {
-                        if bytes[i] != 0 {
-                            ret true
-                        }
-                        i = i + 1
-                    }
-                    false
-                }
-            } else if cmpt { has_niche_enum(T) } {
-                sentinel :: cmpt { niche_enum_sentinel(T) }
-                (self.storage.raw as u64) != sentinel
-            } else {
-                self.storage.present
-            }
+            @is(self.value, MaybeSome(T))
         }
 
         --- Returns `true` if no value is present.
         is_none :: fn(self &Self) bool {
-            not self.is_some()
+            @is(self.value, MaybeNone)
         }
 
-        --- Returns the stored value directly without checking presence.
+        --- Returns the stored value directly after verifying presence.
         ---
-        --- Callers should verify `is_some()` before calling `unwrap()`.
+        --- Traps if the `Maybe` is empty.
         unwrap :: fn(self &Self) T {
-            if cmpt { @type_info(T).kind == TypeKind.bool } {
-                self.storage.raw != 0
-            } else if cmpt { is_zero_niche_type(T) or has_niche_enum(T) } {
-                self.storage.raw
-            } else {
-                self.storage.value
-            }
+            (self.value as MaybeSome(T)).value
         }
 
-        --- Returns a pointer to the stored value without copying or checking presence.
+        --- Returns a pointer to the stored value without copying.
         ---
-        --- Not supported for `Maybe(bool)` because `bool` is stored as a `u8` niche.
+        --- Traps if the `Maybe` is empty.
         unwrap_ref :: fn(self &Self) &T {
-            assert_ref_safe(T)
-            if cmpt { is_zero_niche_type(T) or has_niche_enum(T) } {
-                &self.storage.raw
-            } else {
-                &self.storage.value
-            }
+            &(self.value as MaybeSome(T)).value
         }
 
         --- Returns the stored value when present, otherwise returns `fallback`.
         unwrap_or :: fn(self &Self, fallback T) T {
             if self.is_some() {
-                self.unwrap()
+                (self.value as MaybeSome(T)).value
             } else {
                 fallback
             }

@@ -1,3 +1,4 @@
+Choice :: @import("core").Choice
 Arena :: @import("std").allocator.Arena
 
 Suite :: @import("test").Suite
@@ -506,6 +507,181 @@ test_no_false_niche_spoofing_and_iterators :: fn(t &Test) {
     t.assert_eq(u64, chars, 5, "for Str.chars loop uses Maybe methods")
 }
 
+ErrA :: struct {}
+ErrB :: struct {}
+ErrC :: struct {}
+
+BoolWithPayload :: struct {
+    ok bool
+    x  i64
+}
+
+NonEmptyPtr :: struct {
+    ptr NonNull(i32)
+    len u64
+}
+
+Percent :: struct {
+    raw u8
+
+    __niche__ :: .(101, 155)
+}
+
+test_nested_maybe_and_unwrap_ref :: fn(t &Test) {
+    t.assert_eq(u64, @sizeof(Maybe(Maybe(bool))), 1, "Maybe(Maybe(bool)) == 1")
+    t.assert_eq(u64, @sizeof(Maybe(Maybe(Maybe(bool)))), 1, "Maybe(Maybe(Maybe(bool))) == 1")
+    t.assert_eq(u64, @sizeof(Maybe(Maybe(Maybe(Color)))), 1, "Maybe(Maybe(Maybe(Color))) == 1")
+
+    mm_none := Maybe(Maybe(bool)).none()
+    mm_inner_none := Maybe(Maybe(bool)).some(Maybe(bool).none())
+    mm_false := Maybe(Maybe(bool)).some(Maybe(bool).some(false))
+    mm_true := Maybe(Maybe(bool)).some(Maybe(bool).some(true))
+
+    t.assert_true(mm_none.is_none(), "mm_none is_none")
+    t.assert_true(mm_inner_none.is_some(), "mm_inner_none is_some")
+    t.assert_true(mm_inner_none.unwrap().is_none(), "mm_inner_none inner is_none")
+    t.assert_true(mm_false.is_some(), "mm_false is_some")
+    t.assert_true(mm_false.unwrap().is_some(), "mm_false inner is_some")
+    t.assert_false(mm_false.unwrap().unwrap(), "mm_false value is false")
+    t.assert_true(mm_true.is_some(), "mm_true is_some")
+    t.assert_true(mm_true.unwrap().is_some(), "mm_true inner is_some")
+    t.assert_true(mm_true.unwrap().unwrap(), "mm_true value is true")
+
+    mmm_none := Maybe(Maybe(Maybe(bool))).none()
+    mmm_mid := Maybe(Maybe(Maybe(bool))).some(Maybe(Maybe(bool)).none())
+    mmm_inner := Maybe(Maybe(Maybe(bool))).some(Maybe(Maybe(bool)).some(Maybe(bool).none()))
+    mmm_val := Maybe(Maybe(Maybe(bool))).some(Maybe(Maybe(bool)).some(Maybe(bool).some(false)))
+    t.assert_true(mmm_none.is_none(), "mmm_none")
+    t.assert_true(mmm_mid.is_some() and mmm_mid.unwrap().is_none(), "mmm_mid")
+    t.assert_true(mmm_inner.is_some() and mmm_inner.unwrap().is_some() and mmm_inner.unwrap().unwrap().is_none(), "mmm_inner")
+    t.assert_true(mmm_val.is_some() and mmm_val.unwrap().unwrap().unwrap() == false, "mmm_val")
+
+    -- Verify unwrap_ref works even on Maybe(bool) and returns live mutable addresses.
+    mb := Maybe(bool).some(true)
+    *mb.unwrap_ref() = false
+    t.assert_true(mb.is_some() and not mb.unwrap(), "unwrap_ref mutates Maybe(bool)")
+
+    mi := Maybe(i32).some(10)
+    *mi.unwrap_ref() = 99
+    t.assert_eq(i32, mi.unwrap(), 99, "unwrap_ref mutates tagged Maybe(i32)")
+
+    mc := Maybe(Color).some(Color.red)
+    *mc.unwrap_ref() = Color.blue
+    t.assert_true(mc.is_some() and mc.unwrap() == Color.blue, "unwrap_ref mutates Maybe(Color)")
+
+    -- Nested Maybe(i32) and Maybe(union) must never flatten.
+    mi_inner_none := Maybe(Maybe(i32)).some(Maybe(i32).none())
+    t.assert_true(mi_inner_none.is_some() and mi_inner_none.unwrap().is_none(), "Maybe(Maybe(i32)) distinct")
+
+    t.assert_eq(u64, @sizeof(Maybe(i32 | bool)), 8, "Maybe(i32 | bool) reuses inner u8 tag niche")
+    mu_int := Maybe(i32 | bool).some(42)
+    mu_bool := Maybe(i32 | bool).some(true)
+    mu_none := Maybe(i32 | bool).none()
+    t.assert_true(mu_int.is_some() and @is(mu_int.unwrap(), i32) and (mu_int.unwrap() as i32) == 42, "Maybe(union) int")
+    t.assert_true(mu_bool.is_some() and @is(mu_bool.unwrap(), bool) and (mu_bool.unwrap() as bool), "Maybe(union) bool")
+    t.assert_true(mu_none.is_none(), "Maybe(union) none")
+}
+
+test_general_union_niche_and_compact_tags :: fn(t &Test) {
+    t.assert_eq(u64, @sizeof(Maybe(i8)), 2, "Maybe(i8) uses compact u8 tag")
+    t.assert_eq(u64, @sizeof(Maybe(u8)), 2, "Maybe(u8) uses compact u8 tag")
+    t.assert_eq(u64, @sizeof(Maybe(i16)), 4, "Maybe(i16) uses compact u8 tag + align 2")
+    t.assert_eq(u64, @sizeof(Maybe(unit)), 1, "Maybe(unit) is tag_only 1 byte")
+    t.assert_true(Maybe(unit).some({}).is_some(), "Maybe(unit) some")
+    t.assert_true(Maybe(unit).none().is_none(), "Maybe(unit) none")
+
+    t.assert_eq(u64, @sizeof(ErrA | ErrB | ErrC), 1, "all-ZST union is 1 byte")
+    z1: ErrA | ErrB | ErrC = ErrA.{}
+    z2: ErrA | ErrB | ErrC = ErrB.{}
+    z3: ErrA | ErrB | ErrC = ErrC.{}
+    t.assert_true(@is(z1, ErrA) and not @is(z1, ErrB) and not @is(z1, ErrC), "z1 is ErrA")
+    t.assert_true(@is(z2, ErrB) and not @is(z2, ErrA), "z2 is ErrB")
+    t.assert_true(@is(z3, ErrC) and @tag(z1) != @tag(z2) and @tag(z2) != @tag(z3) and @tag(z1) == @tag(z1), "z3 tags distinct")
+
+    t.assert_eq(u64, @sizeof(bool | ErrA | ErrB | ErrC), 1, "bool + 3 ZSTs == 1 byte")
+    bf: bool | ErrA | ErrB | ErrC = false
+    bt: bool | ErrA | ErrB | ErrC = true
+    ba: bool | ErrA | ErrB | ErrC = ErrA.{}
+    bb: bool | ErrA | ErrB | ErrC = ErrB.{}
+    bc: bool | ErrA | ErrB | ErrC = ErrC.{}
+    t.assert_true(@is(bf, bool) and not (bf as bool), "bf false")
+    t.assert_true(@is(bt, bool) and (bt as bool), "bt true")
+    t.assert_true(@is(ba, ErrA) and not @is(ba, bool) and not @is(ba, ErrB), "ba ErrA")
+    t.assert_true(@is(bb, ErrB) and not @is(bb, ErrA) and not @is(bb, ErrC), "bb ErrB")
+    t.assert_true(@is(bc, ErrC) and not @is(bc, bool), "bc ErrC")
+    t.assert_true(@tag(bf) == @tag(bt) and @tag(bf) != @tag(ba) and @tag(ba) != @tag(bb) and @tag(bb) != @tag(bc), "all 5 tags distinct")
+
+    matched := match bb {
+        bool { 1 }
+        ErrA { 2 }
+        ErrB { 3 }
+        ErrC { 4 }
+    }
+    t.assert_eq(i32, matched, 3, "match on multi-ZST niche union")
+
+    t.assert_eq(u64, @sizeof(Color | ErrA | ErrB | ErrC), 1, "enum + 3 ZSTs == 1 byte")
+    ce: Color | ErrA | ErrB | ErrC = Color.green
+    cb: Color | ErrA | ErrB | ErrC = ErrB.{}
+    t.assert_true(@is(ce, Color) and (ce as Color) == Color.green, "enum niche payload")
+    t.assert_true(@is(cb, ErrB) and not @is(cb, Color), "enum niche ZST")
+
+    t.assert_eq(u64, @sizeof(i8 | ErrA), 2, "compact tagged i8 | ErrA == 2")
+    t.assert_eq(u64, @sizeof(bool | u8), 2, "compact tagged bool | u8 == 2")
+
+    -- Recursive struct and array niches.
+    t.assert_eq(u64, @sizeof(BoolWithPayload | ErrA), @sizeof(BoolWithPayload), "struct bool niche")
+    sp: BoolWithPayload | ErrA = BoolWithPayload.{ ok: false, x: 777 }
+    se: BoolWithPayload | ErrA = ErrA.{}
+    t.assert_true(@is(sp, BoolWithPayload) and (sp as BoolWithPayload).x == 777, "struct bool payload")
+    t.assert_true(@is(se, ErrA) and not @is(se, BoolWithPayload), "struct bool ZST")
+
+    t.assert_eq(u64, @sizeof(NonEmptyPtr | ErrA), @sizeof(NonEmptyPtr), "struct NonNull niche")
+    val: i32 = 55
+    np: NonEmptyPtr | ErrA = NonEmptyPtr.{ ptr: NonNull(i32).new_unchecked(&val), len: 1 }
+    ne: NonEmptyPtr | ErrA = ErrA.{}
+    t.assert_true(@is(np, NonEmptyPtr) and *(np as NonEmptyPtr).ptr.get() == 55, "struct NonNull payload")
+    t.assert_true(@is(ne, ErrA), "struct NonNull ZST")
+
+    BoolArr :: [4]bool
+    t.assert_eq(u64, @sizeof(BoolArr | ErrA), 4, "array bool niche == 4 bytes")
+    ab: BoolArr | ErrA = BoolArr.[true, false, true, false]
+    ae: BoolArr | ErrA = ErrA.{}
+    t.assert_true(@is(ab, BoolArr) and (ab as BoolArr)[2] == true and (ab as BoolArr)[3] == false, "array niche payload")
+    t.assert_true(@is(ae, ErrA), "array niche ZST")
+
+    -- When ZST count exceeds available niches, fall back to compact tagged layout.
+    t.assert_eq(u64, @sizeof(NonZero(u32) | ErrA | ErrB), 8, "NonZero(u32) + 2 ZSTs falls back to 8 bytes")
+    nf1: NonZero(u32) | ErrA | ErrB = NonZero(u32).new_unchecked(9)
+    nf2: NonZero(u32) | ErrA | ErrB = ErrA.{}
+    nf3: NonZero(u32) | ErrA | ErrB = ErrB.{}
+    t.assert_true(@is(nf1, NonZero(u32)) and (nf1 as NonZero(u32)).get() == 9, "fallback payload")
+    t.assert_true(@is(nf2, ErrA) and @is(nf3, ErrB) and @tag(nf2) != @tag(nf3), "fallback ZSTs")
+
+    -- Custom declarative __niche__ type with zero compiler hardcoding.
+    t.assert_eq(u64, @sizeof(Maybe(Percent)), 1, "custom __niche__ Maybe(Percent) == 1")
+    t.assert_eq(u64, @sizeof(Percent | ErrA | ErrB | ErrC), 1, "custom __niche__ + 3 ZSTs == 1")
+    p0: Percent | ErrA | ErrB | ErrC = Percent.{ raw: 0 }
+    p100: Percent | ErrA | ErrB | ErrC = Percent.{ raw: 100 }
+    pc: Percent | ErrA | ErrB | ErrC = ErrC.{}
+    t.assert_true(@is(p0, Percent) and (p0 as Percent).raw == 0, "Percent 0")
+    t.assert_true(@is(p100, Percent) and (p100 as Percent).raw == 100, "Percent 100")
+    t.assert_true(@is(pc, ErrC) and not @is(pc, Percent), "Percent ErrC")
+
+    -- Comptime evaluation with niche and compact tagged unions.
+    cm_bool :: cmpt { Maybe(Maybe(bool)).some(Maybe(bool).none()) }
+    t.assert_true(cm_bool.is_some() and cm_bool.unwrap().is_none(), "comptime Maybe(Maybe(bool))")
+
+    cm_multi :: cmpt {
+        u: bool | ErrA | ErrB = ErrB.{}
+        @is(u, ErrB)
+    }
+    t.assert_true(cm_multi, "comptime multi-ZST niche union")
+
+    -- Choice automatically benefits from compact u8 tags.
+    t.assert_eq(u64, @sizeof(Choice(i8, bool)), 3, "Choice(i8, bool) == 3 bytes")
+    t.assert_eq(u64, @sizeof(Choice(i32, bool)), 12, "Choice(i32, bool) == 12 bytes")
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Core Niche Maybe Test Suite")
@@ -514,6 +690,8 @@ main :: fn() {
     suite.add("nonzero_niche", test_nonzero_niche)
     suite.add("enum_niche_and_full_fallback", test_enum_niche_and_full_fallback)
     suite.add("no_false_niche_spoofing_and_iterators", test_no_false_niche_spoofing_and_iterators)
+    suite.add("nested_maybe_and_unwrap_ref", test_nested_maybe_and_unwrap_ref)
+    suite.add("general_union_niche_and_compact_tags", test_general_union_niche_and_compact_tags)
     suite.run_and_exit()
     arena.destroy()
 }
