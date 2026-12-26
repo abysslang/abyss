@@ -1,0 +1,360 @@
+Maybe :: @import("core").Maybe
+Err :: @import("core").Err
+err :: @import("core").err
+NonNull :: @import("core").NonNull
+NonZero :: @import("core").NonZero
+Arena :: @import("std").allocator.Arena
+
+Suite :: @import("test").Suite
+Test :: @import("test").Test
+
+MyErr :: struct {
+    code i32
+}
+
+EmptyMarker :: struct {}
+
+Point :: struct {
+    x i32
+    y i32
+}
+
+Mode :: enum u8 {
+    hot
+    cold
+}
+
+Wrap :: struct {
+    inner i32 | MyErr
+
+    as_union :: fn(self &Self) i32 | MyErr {
+        self.inner
+    }
+}
+
+OuterWrap :: struct {
+    mid Wrap
+
+    as_union :: fn(self &Self) Wrap {
+        self.mid
+    }
+}
+
+MaybeWrap :: struct {
+    opt Maybe(i32)
+
+    as_union :: fn(self &Self) Maybe(i32) {
+        self.opt
+    }
+}
+
+CustomOpt :: fn(T type) type {
+    struct {
+        ok  bool
+        val T
+
+        is_some :: fn(self &Self) bool { self.ok }
+        unwrap :: fn(self &Self) T { self.val }
+    }
+}
+
+generic_maybe_or :: fn(x Maybe(T: type), fallback T) T {
+    x or fallback
+}
+
+ret_from_union :: fn(u u32 | MyErr) u32 {
+    u or 99
+}
+
+ret_early_union :: fn(u u32 | MyErr) u32 {
+    x: u32 = u or { ret 55 }
+    x + 1
+}
+
+ret_early_maybe :: fn(m Maybe(i32)) i32 {
+    x := m or ret -7
+    x * 2
+}
+
+ret_unit_or :: fn(u unit | MyErr) unit {
+    u as unit or {}
+}
+
+take_u32 :: fn(v u32) u32 {
+    v + 10
+}
+
+side_effect_union :: fn(counter &i32, ok bool) i32 | MyErr {
+    *counter = *counter + 1
+    if ok { 21 } else { MyErr.{ code: 9 } }
+}
+
+side_effect_maybe :: fn(counter &i32, ok bool) Maybe(i32) {
+    *counter = *counter + 1
+    if ok { Maybe(i32).some(17) } else { Maybe(i32).none() }
+}
+
+side_effect_wrap :: fn(counter &i32, ok bool) OuterWrap {
+    *counter = *counter + 1
+    w: Wrap = .{ inner: if ok { 33 } else { MyErr.{ code: 2 } } }
+    .{ mid: w }
+}
+
+defer_on_or_fallback :: fn(flag &i32, u i32 | MyErr) i32 {
+    v: i32 = u or {
+        defer *flag = *flag * 10 + 2
+        defer *flag = *flag * 10 + 1
+        ret 99
+    }
+    v
+}
+
+test_maybe_or :: fn(t &Test) {
+    s := Maybe(i32).some(42)
+    n := Maybe(i32).none()
+    t.assert_eq(i32, s or 0, 42, "Maybe some")
+    t.assert_eq(i32, n or 7, 7, "Maybe none")
+    t.assert_eq(i32, s as i32 or 0, 42, "Maybe cast or some")
+    t.assert_eq(i32, n as i32 or 9, 9, "Maybe cast or none")
+
+    ps := &s
+    pn := &n
+    t.assert_eq(i32, ps or 0, 42, "&Maybe some")
+    t.assert_eq(i32, pn or 11, 11, "&Maybe none")
+
+    -- Maybe(bool) uses unwrap semantics, never logical OR.
+    mf := Maybe(bool).some(false)
+    mt := Maybe(bool).some(true)
+    mn := Maybe(bool).none()
+    t.assert_false(mf or true, "Maybe(bool).some(false) or true == false")
+    t.assert_true(mt or false, "Maybe(bool).some(true) or false == true")
+    t.assert_true(mn or true, "Maybe(bool).none() or true == true")
+    t.assert_false(mn or false, "Maybe(bool).none() or false == false")
+
+    -- Nested Maybe, Maybe(union), and Maybe(empty) must never flatten.
+    mm_inner_none := Maybe(Maybe(i32)).some(Maybe(i32).none())
+    mm_outer_none := Maybe(Maybe(i32)).none()
+    t.assert_true((mm_inner_none or Maybe(i32).some(5)).is_none(), "nested inner none kept")
+    t.assert_eq(i32, (mm_outer_none or Maybe(i32).some(5)).unwrap(), 5, "nested outer none fallback")
+
+    mu := Maybe(i32 | bool).some(true)
+    mu_val: i32 | bool = mu or 0
+    t.assert_true(@is(mu_val, bool) and (mu_val as bool), "Maybe(union) ok")
+
+    me := Maybe(EmptyMarker).some(EmptyMarker.{})
+    me_res := me or EmptyMarker.{}
+    t.assert_eq(u64, @sizeof(@typeof(me_res)), @sizeof(EmptyMarker), "Maybe(empty)")
+
+    -- Aggregates and Str.
+    mp := Maybe(Point).some(.{ x: 3, y: 4 })
+    mpn := Maybe(Point).none()
+    p1 := mp or .{ x: 9, y: 9 }
+    p2 := mpn or .{ x: 9, y: 9 }
+    t.assert_eq(i32, p1.x + p1.y, 7, "Maybe(Point) some")
+    t.assert_eq(i32, p2.x + p2.y, 18, "Maybe(Point) none")
+
+    ms := Maybe(Str).some("abyss")
+    msn := Maybe(Str).none()
+    t.assert_str_eq(ms or "fb", "abyss", "Maybe(Str) some")
+    t.assert_str_eq(msn or "fb", "fb", "Maybe(Str) none")
+
+    -- Early return, generic, and contextual dot.
+    t.assert_eq(i32, ret_early_maybe(s), 84, "ret_early_maybe some")
+    t.assert_eq(i32, ret_early_maybe(n), -7, "ret_early_maybe none")
+    t.assert_eq(i32, generic_maybe_or(s, 1), 42, "generic_maybe_or some")
+    t.assert_eq(i32, generic_maybe_or(n, 1), 1, "generic_maybe_or none")
+
+    mode_none := Maybe(Mode).none()
+    t.assert_true((mode_none or .cold) == Mode.cold, "Maybe contextual dot fallback")
+}
+
+test_union_or_and_inference :: fn(t &Test) {
+    u_ok: u32 | MyErr = 12
+    u_err: u32 | MyErr = MyErr.{ code: 4 }
+
+    -- Target inferred from annotation, rhs cast, unique literal, return, call arg, and LHS cast.
+    a1: u32 = u_ok or 42
+    a2: u32 = u_err or 42
+    t.assert_eq(u32, a1, 12, "annotated ok")
+    t.assert_eq(u32, a2, 42, "annotated err")
+
+    b1 := u_ok or 42 as u32
+    b2 := u_err or 42 as u32
+    t.assert_eq(u32, b1, 12, "rhs cast ok")
+    t.assert_eq(u32, b2, 42, "rhs cast err")
+
+    c1 := u_ok or 42
+    c2 := u_err or 42
+    t.assert_eq(u32, c1, 12, "unique untyped int ok")
+    t.assert_eq(u32, c2, 42, "unique untyped int err")
+
+    t.assert_eq(u32, u_ok as u32 or { 7 }, 12, "lhs cast block ok")
+    t.assert_eq(u32, u_err as u32 or { 7 }, 7, "lhs cast block err")
+    t.assert_eq(u32, ret_from_union(u_ok), 12, "return infer ok")
+    t.assert_eq(u32, ret_from_union(u_err), 99, "return infer err")
+    t.assert_eq(u32, ret_early_union(u_ok), 13, "early ret ok")
+    t.assert_eq(u32, ret_early_union(u_err), 55, "early ret err")
+    t.assert_eq(u32, take_u32(u_ok or 5), 22, "arg infer ok")
+    t.assert_eq(u32, take_u32(u_err or 5), 15, "arg infer err")
+
+    -- Reversed member order (MyErr | u32) behaves identically.
+    rev_ok: MyErr | u32 = 8
+    rev_err: MyErr | u32 = MyErr.{ code: 1 }
+    t.assert_eq(u32, rev_ok or 3 as u32, 8, "reversed ok")
+    t.assert_eq(u32, rev_err or 3 as u32, 3, "reversed err")
+
+    -- Multi-member union (3+ members) disambiguated cleanly.
+    multi_u32: i32 | u32 | Str | MyErr = 77 as u32
+    multi_err: i32 | u32 | Str | MyErr = MyErr.{ code: 5 }
+    m1: u32 = multi_u32 or 42
+    m2: u32 = multi_err or 42
+    m3 := multi_u32 or 9 as u32
+    m4 := multi_err as i32 or { -1 }
+    m5: Str = multi_err or "fallback"
+    t.assert_eq(u32, m1, 77, "multi annotated u32 ok")
+    t.assert_eq(u32, m2, 42, "multi annotated u32 err")
+    t.assert_eq(u32, m3, 77, "multi rhs cast")
+    t.assert_eq(i32, m4, -1, "multi lhs cast i32")
+    t.assert_str_eq(m5, "fallback", "multi Str")
+
+    -- Unique float and struct literal fallback.
+    fu: f64 | MyErr = MyErr.{ code: 1 }
+    t.assert_true((fu or 2.5) == 2.5, "unique float fallback")
+
+    pu: Point | MyErr = MyErr.{ code: 1 }
+    pt := pu or .{ x: 10, y: 20 }
+    t.assert_eq(i32, pt.x + pt.y, 30, "unique struct literal fallback")
+
+    -- Contextual dot fallback on union.
+    mu_mode: Mode | MyErr = MyErr.{ code: 0 }
+    md: Mode = mu_mode or .cold
+    t.assert_true(md == Mode.cold, "union contextual dot fallback")
+
+    -- Empty block on unit union.
+    ret_unit_or({})
+    ret_unit_or(MyErr.{ code: 1 })
+
+    -- Err(T) and niche-optimized unions.
+    es_ok: Str | Err(Str) = "good"
+    es_err: Str | Err(Str) = err("bad")
+    t.assert_str_eq(es_ok or "fb", "good", "Str | Err(Str) ok")
+    t.assert_str_eq(es_err or "fb", "fb", "Str | Err(Str) err")
+
+    ub_false: bool | Err(unit) = false
+    ub_err: bool | Err(unit) = err({})
+    t.assert_false(ub_false or true, "bool | Err(unit) false kept")
+    t.assert_true(ub_err or true, "bool | Err(unit) err fallback")
+
+    val: i32 = 88
+    nn_ok: NonNull(i32) | Err(unit) = NonNull(i32).new_unchecked(&val)
+    nn_err: NonNull(i32) | Err(unit) = err({})
+    fb_val: i32 = 11
+    nn_fb := NonNull(i32).new_unchecked(&fb_val)
+    t.assert_eq(i32, *(nn_ok or nn_fb).get(), 88, "NonNull niche or ok")
+    t.assert_eq(i32, *(nn_err or nn_fb).get(), 11, "NonNull niche or err")
+
+    nz_ok: NonZero(u32) | Err(unit) = NonZero(u32).new_unchecked(5)
+    nz_err: NonZero(u32) | Err(unit) = err({})
+    nz_fb := NonZero(u32).new_unchecked(6)
+    t.assert_eq(u32, (nz_ok or nz_fb).get(), 5, "NonZero niche or ok")
+    t.assert_eq(u32, (nz_err or nz_fb).get(), 6, "NonZero niche or err")
+}
+
+test_protocol_loops_defers_and_comptime :: fn(t &Test) {
+    -- Custom recursive as_union() wrappers.
+    w_ok: Wrap = .{ inner: 19 }
+    w_err: Wrap = .{ inner: MyErr.{ code: 3 } }
+    t.assert_eq(i32, w_ok or 0, 19, "Wrap ok")
+    t.assert_eq(i32, w_err or 5, 5, "Wrap err")
+    t.assert_eq(i32, w_err as i32 or 6, 6, "Wrap cast or")
+
+    ow_ok: OuterWrap = .{ mid: w_ok }
+    ow_err: OuterWrap = .{ mid: w_err }
+    t.assert_eq(i32, ow_ok or 0, 19, "OuterWrap recursive ok")
+    t.assert_eq(i32, ow_err or 8, 8, "OuterWrap recursive err")
+
+    mw_ok: MaybeWrap = .{ opt: Maybe(i32).some(29) }
+    mw_err: MaybeWrap = .{ opt: Maybe(i32).none() }
+    t.assert_eq(i32, mw_ok or 0, 29, "MaybeWrap ok")
+    t.assert_eq(i32, mw_err or 3, 3, "MaybeWrap err")
+
+    -- Custom optional implementing is_some() + unwrap() without Maybe.
+    co_ok: CustomOpt(i32) = .{ ok: true, val: 64 }
+    co_err: CustomOpt(i32) = .{ ok: false, val: 0 }
+    t.assert_eq(i32, co_ok or 1, 64, "CustomOpt ok")
+    t.assert_eq(i32, co_err or 1, 1, "CustomOpt err")
+
+    -- Single evaluation of side-effecting LHS.
+    c: i32 = 0
+    t.assert_eq(i32, side_effect_union(&c, true) or 0, 21, "side_effect_union ok")
+    t.assert_eq(i32, c, 1, "union evaluated once ok")
+    t.assert_eq(i32, side_effect_union(&c, false) or 99, 99, "side_effect_union err")
+    t.assert_eq(i32, c, 2, "union evaluated once err")
+    t.assert_eq(i32, side_effect_maybe(&c, true) or 0, 17, "side_effect_maybe ok")
+    t.assert_eq(i32, c, 3, "maybe evaluated once ok")
+    t.assert_eq(i32, side_effect_maybe(&c, false) or 88, 88, "side_effect_maybe err")
+    t.assert_eq(i32, c, 4, "maybe evaluated once err")
+    t.assert_eq(i32, side_effect_wrap(&c, true) or 0, 33, "side_effect_wrap ok")
+    t.assert_eq(i32, c, 5, "wrap evaluated once ok")
+    t.assert_eq(i32, side_effect_wrap(&c, false) or 77, 77, "side_effect_wrap err")
+    t.assert_eq(i32, c, 6, "wrap evaluated once err")
+
+    -- Defer inside or fallback block runs in LIFO order only on fallback.
+    flag: i32 = 0
+    t.assert_eq(i32, defer_on_or_fallback(&flag, 4), 4, "defer skipped on ok")
+    t.assert_eq(i32, flag, 0, "flag untouched on ok")
+    t.assert_eq(i32, defer_on_or_fallback(&flag, MyErr.{ code: 1 }), 99, "defer ran on fallback")
+    t.assert_eq(i32, flag, 12, "defer LIFO order")
+
+    -- break and cont inside or inside a loop.
+    items := [4]Maybe(i32).[
+        Maybe(i32).some(1)
+        Maybe(i32).none()
+        Maybe(i32).some(3)
+        Maybe(i32).some(4)
+    ]
+    sum: i32 = 0
+    for item in items {
+        v := item or cont
+        sum = sum + v
+    }
+    t.assert_eq(i32, sum, 8, "or cont")
+
+    stopped: i32 = 0
+    for item in items {
+        v := item or break
+        stopped = stopped + v
+    }
+    t.assert_eq(i32, stopped, 1, "or break")
+
+    -- Chaining and logical OR preservation.
+    t.assert_eq(i32, (Maybe(Maybe(i32)).none() or Maybe(i32).none()) or 9, 9, "chained maybe none")
+    t.assert_eq(i32, Maybe(i32).none() or (Maybe(i32).some(4) or 9), 4, "chained maybe ok")
+    t.assert_true((0 as bool) or true, "scalar cast to bool still uses logical or")
+    t.assert_false(false or false, "logical or false")
+    t.assert_true(true or false, "logical or true")
+
+    -- Compile-time evaluation.
+    cm_maybe :: cmpt { Maybe(i32).none() or 77 }
+    cm_union :: cmpt {
+        u: u32 | MyErr = MyErr.{ code: 1 }
+        u as u32 or 12
+    }
+    cm_infer :: cmpt {
+        u: u32 | MyErr = 44
+        u or 9 as u32
+    }
+    t.assert_eq(i32, cm_maybe, 77, "comptime maybe or")
+    t.assert_eq(u32, cm_union, 12, "comptime union cast or")
+    t.assert_eq(u32, cm_infer, 44, "comptime union infer or")
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Core or Unwrap Test Suite")
+    suite.add("maybe_or", test_maybe_or)
+    suite.add("union_or_and_inference", test_union_or_and_inference)
+    suite.add("protocol_loops_defers_and_comptime", test_protocol_loops_defers_and_comptime)
+    suite.run_and_exit()
+    arena.destroy()
+}

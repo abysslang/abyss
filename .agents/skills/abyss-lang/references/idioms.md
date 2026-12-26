@@ -162,6 +162,7 @@ Symbol | Source | Purpose
 :--- | :--- | :---
 `Maybe(T)` | `core/prelude` | Optional value container (`some`, `none`, `unwrap_or`, `unwrap`, `unwrap_ref`); backed by private `value` union (`MaybeSome(T) \| MaybeNone`) with automatic union niche optimization.
 `Err(T)` / `err(value)` | `core/prelude` | Nominal error wrapper and constructor helper for structural `T \| Err(E)` unions (e.g., `Str \| Err(Str)` with `err("boom")`).
+`or_step` | `core/prelude` | Structural unwrap helper enabling `or` on wrappers with `as_union()` or `is_some()`/`unwrap()`.
 `NonNull(T)` | `core/prelude` | Non-null pointer wrapper (`__niche__ :: .(0, 1)`) enabling zero-cost `Maybe(NonNull(T))` and `NonNull(T) \| Err(unit)`.
 `NonZero(T)` | `core/prelude` | Non-zero integer wrapper (`__niche__ :: .(0, 1)`) enabling zero-cost `Maybe(NonZero(T))` and `NonZero(T) \| Err(unit)`.
 `Str` | `core/prelude` | Native UTF-8 string slice struct.

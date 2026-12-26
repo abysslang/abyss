@@ -340,7 +340,7 @@ main :: fn() {
 }
 ```
 
-`match` reads a union more directly, optionally binding the unwrapped payload. See [Control Flow](02-control-flow.md) for the full pattern syntax:
+`match` reads a union more directly, optionally binding the unwrapped payload. See [Control Flow](02-control-flow.md) for the full pattern syntax and `or` unwrapping (`a: T = value or fallback`, `value as T or { ret }`):
 
 ```abyss
 print_value :: fn(value i32 | bool) {

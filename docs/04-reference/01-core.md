@@ -27,6 +27,7 @@ main :: fn() {
 | `NonNull(T)` | Non-null pointer wrapper enabling niche-optimized `Maybe(NonNull(T))`. |
 | `NonZero(T)` | Non-zero integer wrapper enabling niche-optimized `Maybe(NonZero(T))`. |
 | `Err(T)`, `err(value)` | Distinct error wrapper and constructor helper for structural tagged unions (e.g., `Str \| Err(Str)`). |
+| `or_step` | Structural unwrap helper used by the `or` operator (`as_union()` / `is_some()` + `unwrap()`). |
 | `Slice(T)` | Non-owning contiguous view. |
 | `range(first, end)` | Half-open range of inferred integer type. |
 | `count()`, `count_as(T)` | Zero-based counters. |

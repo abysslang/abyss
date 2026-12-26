@@ -445,7 +445,34 @@ The expected result type flows into each arm, independently of the subject type.
   │ non-exhaustive match; add the missing cases or else
 ```
 
-## 5. Early Return
+## 5. Unwrapping with `or`
+
+When `or` has a `bool` on the left, it performs short-circuit logical OR. When the left side is a tagged union or a type implementing the `core.or_step` protocol (`as_union()` or `is_some()`/`unwrap()` — including `Maybe(T)`), `or` evaluates the left side **once**, returns the unwrapped value on success, or evaluates the right-hand expression on failure.
+
+Braces are optional on the right side, just like `else`, and diverging expressions (`ret`, `break`, `cont`) work naturally:
+
+```abyss
+parse_or_default :: fn(res u32 | InputError) u32 {
+    res or 8080
+}
+
+double_or_exit :: fn(opt Maybe(i32)) i32 {
+    val := opt or ret -1
+    val * 2
+}
+```
+
+The compiler selects the union member bidirectionally with no left-vs-right bias:
+
+- **From context:** `a: u32 = res or { ret }` or `fn() u32 { res or 80 }`
+- **From the fallback type:** `a := res or 42 as u32`, `a := res or 42` (when only one integer member exists), or `a := res or .{ x: 1, y: 2 }`
+- **Explicitly with `as`:** `a := res as u32 or { ret }` (without trapping on mismatch; bare `opt as T` outside `or` remains disallowed)
+
+For `Maybe(bool)`, `or` uses unwrap semantics (`Maybe(bool).some(false) or true` yields `false`). When a union has multiple matching candidates or no target type can be inferred (e.g., `a := raw_union or { ret }`), the compiler reports an error rather than guessing. Use `match` whenever you need to inspect the error value itself.
+
+Custom wrapper types opt in without compiler special cases by defining `as_union(self &Self)` (unwrapped recursively through `core.or_step`, up to depth 16) or `is_some(self &Self) bool` and `unwrap(self &Self) T`.
+
+## 6. Early Return
 
 `ret` leaves the enclosing function immediately. With a value it returns that value; bare `ret` returns nothing:
 
@@ -470,7 +497,7 @@ main :: fn() {
 }
 ```
 
-## 6. Deferred Cleanup (`defer`)
+## 7. Deferred Cleanup (`defer`)
 
 `defer expr` schedules an expression to run when the enclosing block or branch exits — whether by reaching `}`, `ret`, `break`, or `cont`. Multiple defers in the same scope execute in LIFO (last-in, first-out) order:
 
@@ -493,7 +520,7 @@ Key rules:
 - **Single-check semantics**: The deferred expression has type `unit`, is parsed and type-checked once, and is pruned naturally when inside an eliminated `if cmpt` or `match` branch.
 - **Control boundaries**: `defer` is not allowed at top-level file scope. `ret`, `break`, and `cont` cannot exit a `defer` body, though a nested `fn` or loop inside `defer` keeps its own scope.
 
-## 7. Source Locations and Fatal Errors
+## 8. Source Locations and Fatal Errors
 
 `@source_location()` is a compile-time `SourceLocation` with the current file, line, and one-based byte column:
 
