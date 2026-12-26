@@ -202,11 +202,11 @@ Graph :: struct {
                 ret
             }
             i := program.instructions[pc]
-            if job.parent == null() {
+            if job.parent == null() and job.code.base == t.spec.body.address {
                 for cut in t.spec.cuts {
                     if cut.pc != pc { cont }
                     if f.active != null() and f.active.cut == cut { cutpoint.back(t, f), ret }
-                    cutpoint.enter(t, f, cut, i)
+                    cutpoint.enter(t, f, cut, program, block)
                     if t.e.failed() { ret }
                     self.loops.push(f.active)
                 }
@@ -215,6 +215,19 @@ Graph :: struct {
             match i.op {
                 .return_ { self.finish(job), ret }
                 .call { self.call(job, job.code.base + i.target), ret }
+                .tail {
+                    target := job.code.base + i.target
+                    part := elf.lookup(self.file, "", true, target)
+                    if target == 0 or part.is_none() or f.active != null() or
+                        job.code.base != t.spec.body.address {
+                        t.fail("cfg_target", "Use a unique direct function fragment outside loops.")
+                        ret
+                    }
+                    self.record(.{ pc: t.pc, target, name: "fragment", kind: "tail" })
+                    f.pc = 0
+                    self.queue(self.code(part.unwrap()), *f, job.parent)
+                    ret
+                }
                 .jump { f.pc = i.target, break }
                 .branch {
                     test := f.cpu.tests[i.pred]

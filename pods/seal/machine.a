@@ -81,6 +81,7 @@ saved :: fn(t &Context, f &Frame) {
 clobber :: fn(f &Frame) {
     for r in abi.volatile { f.cpu.write(r, c.input(0, 0), 64) }
     f.cpu.clear()
+    f.cpu.zeros = 0
 }
 write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
     if v.ptr != null() {
@@ -139,6 +140,14 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             ret false
         }
     }
+    if i.op == .vector_store {
+        if (s.zeros & ir.mask(i.mode)) == 0 { ret false }
+        for j in 2 {
+            dst := m.address(t.a, p.id, p.nil, t.add(off, c.constant(j as u64 * 8), false))
+            write(t, f, dst.ptr, 8, m.scalar(zero()))
+        }
+        ret true
+    }
     if i.op == .store {
         v := if i.b == ir.none { m.scalar(c.constant(i.target)) } else m.read(s, i.b)
         write(t, f, at.ptr, size, v)
@@ -158,6 +167,23 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         }
         if p.id != 1 { t.access(f, at.ptr, c.constant(size as u64), false) }
         data := t.load(f, at.ptr, size, false)
+        if i.op == .memop {
+            if data.ptr != null() { ret false }
+            x := c.extend(data.bits, i.from, false)
+            y := c.extend(
+                if i.b == ir.none { c.constant(i.target) } else s.regs[i.b]
+                i.from
+                false
+            )
+            if i.signed { .(x, y) = .(y, x) }
+            if i.mode == 7 { compare(t.g, s, x, y, i.from) } else {
+                flags: c.Flags
+                v := t.g.arithmetic(x, y, i.mode == 5, &flags, i.from)
+                write(t, f, at.ptr, size, m.scalar(v))
+                predicates(t.g, s, flags)
+            }
+            ret true
+        }
         if data.ptr != null() {
             if size != 8 { ret false }
             data.put(s, i.dst)
@@ -167,6 +193,43 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
 }
 predicates :: fn(g &c.Circuit, s &ir.State, flags c.Flags) {
     for j in 16 { s.tests[j] = if j >> 1 == 5 { c.unknown } else g.condition(j as u8, flags) }
+}
+compare :: fn(g &c.Circuit, s &ir.State, l, r Word, w u32) {
+    flags: c.Flags
+    g.arithmetic(l, r, true, &flags, w)
+    flags.zero = g.equal(l, r)
+    flags.carry = g.less(l, r)
+    predicates(g, s, flags)
+    s.tests[7] = g.less(r, l)
+    s.tests[6] = g.inv(s.tests[7])
+}
+repeat :: fn(t &Context, f &Frame, i &ir.Inst) bool {
+    s := &f.cpu
+    p := s.base[i.a]
+    count := m.literal(s.regs[i.index])
+    if count.is_none() or count.unwrap() > 4096 { ret false }
+    n := count.unwrap()
+    if n == 0 { ret true }
+    if p == null() or (p.id != 1 and p.id < 18) { ret false }
+    if p.id == 1 {
+        pos := m.literal(p.offset)
+        if pos.is_none() or pos.unwrap() as i64 < sp(t, f) or pos.unwrap() as i64 > -(n as i64) {
+            ret false
+        }
+    }
+    byte := s.regs[i.b]
+    at := p.offset
+    while n != 0 {
+        size := if n >= 8 { 8 as u32 } else 1
+        value := zero()
+        for bit in (size * 8) { value[bit] = byte[bit % 8] }
+        write(t, f, m.address(t.a, p.id, p.nil, at).ptr, size, m.scalar(value))
+        n -= size as u64
+        at = t.add(at, c.constant(size as u64), false)
+    }
+    m.address(t.a, p.id, p.nil, at).put(s, i.a)
+    s.write(i.index, zero(), 64)
+    true
 }
 execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     g := t.g
@@ -183,7 +246,9 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             if w == 64 { v.put(s, d) } else { s.write(d, a, w) }
         }
         .extend { s.write(d, c.extend(a, i.from, i.signed), w) }
-        .load, .store, .address { ret memory(t, f, i) }
+        .load, .store, .address, .vector_store, .memop { ret memory(t, f, i) }
+        .vector_zero { s.zeros |= ir.mask(i.mode), {} }
+        .repeat { ret repeat(t, f, i) }
         .push {
             adjust(t, f, sp(t, f) - 8)
             write(t, f, s.base[abi.stack], 8, m.read(s, i.a))
@@ -221,7 +286,14 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         }
         .compare {
             p := s.base[i.a]
-            if p != null() {
+            q: &m.Addr = null()
+            if i.b != ir.none { q = s.base[i.b] }
+            if p != null() and q != null() and p.id == q.id and p.nil == 0 and q.nil == 0 and
+                w == 64 {
+                t.access(f, p, zero(), false)
+                t.access(f, q, zero(), false)
+                compare(g, s, p.offset, q.offset, 64)
+            } else if p != null() {
                 if p.id < 18 or w != 64 or not m.same(p.offset, zero()) or not m.same(b, zero()) {
                     ret false
                 }
@@ -229,21 +301,21 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 s.tests[4] = p.nil
                 s.tests[5] = g.inv(p.nil)
                 {}
-            } else {
-                l := c.extend(a, w, false)
-                r := c.extend(b, w, false)
-                flags: c.Flags
-                g.arithmetic(l, r, true, &flags, w)
-                flags.zero = g.equal(l, r)
-                flags.carry = g.less(l, r)
-                predicates(g, s, flags)
-                s.tests[7] = g.less(r, l)
-                s.tests[6] = g.inv(s.tests[7])
-                {}
-            }
+            } else { compare(g, s, c.extend(a, w, false), c.extend(b, w, false), w) }
         }
         .alu {
             if i.mode == 0 or i.mode == 5 {
+                p := s.base[i.a]
+                if w == 64 and i.mode == 0 and i.b != ir.none and s.base[i.b] != null() {
+                    p = s.base[i.b]
+                    b = a
+                }
+                if w == 64 and p != null() and p.id >= 18 and m.known(b) {
+                    v := m.address(t.a, p.id, p.nil, t.add(p.offset, b, i.mode == 5))
+                    v.put(s, d)
+                    s.clear()
+                    ret true
+                }
                 flags: c.Flags
                 s.write(d, g.arithmetic(a, b, i.mode == 5, &flags, w), w)
                 if i.from == 0 { s.clear() } else { predicates(g, s, flags) }

@@ -4,6 +4,11 @@ allocate :: @import("./syntax").allocate
 none :: 255 as u8
 Op :: enum {
     invalid
+    tail
+    repeat
+    vector_zero
+    vector_store
+    memop
     nop
     constant
     copy
@@ -54,17 +59,20 @@ Inst :: struct {
     }
     ends :: fn(self &Self) bool {
         self.op == .branch or self.op == .jump or self.op == .call or self.op == .return_ or
-            self.op == .invalid
+            self.op == .invalid or
+            self.op == .tail
     }
 }
 State :: struct {
     regs  [16]c.Word
     base  [16]&mem.Address
     tests [16]u32
+    zeros u32
     clear :: fn(self &Self) { for i in 16 { self.tests[i] = c.unknown } }
     empty :: fn() Self {
         s: Self
         s.clear()
+        s.zeros = 0
         for i in 16 { s.regs[i] = c.input(0, 0), s.base[i] = null() }
         s
     }
@@ -141,6 +149,8 @@ Program :: struct {
                 reads := mask(i.a) | mask(i.b) | mask(i.index)
                 writes := mask(i.dst)
                 if i.width < 32 { reads |= writes }
+                if i.op == .tail { reads = 65535 }
+                if i.op == .repeat { writes = mask(i.a) | mask(i.index) }
                 if i.op == .call { reads = arguments, writes = clobbers }
                 if i.op == .return_ { reads = results }
                 if i.op == .divide { writes |= mask(i.index) }
@@ -148,7 +158,7 @@ Program :: struct {
                 b.defs |= writes
                 b.end = i.next
                 if i.op == .branch or i.op == .jump { self.link(b, i.target) }
-                if i.op == .return_ or i.op == .jump or i.op == .invalid { break }
+                if i.op == .return_ or i.op == .jump or i.op == .invalid or i.op == .tail { break }
                 if i.ends() or b.end == self.len or self.blocks[b.end] != null() {
                     self.link(b, b.end)
                     break

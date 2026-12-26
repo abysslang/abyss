@@ -28,14 +28,26 @@ Reader :: struct {
     }
     decode :: fn(self &Self, i &Inst) bool {
         op := self.byte()
+        repeated := op == 0xf3
+        if repeated {
+            op = self.byte()
+            if op == 0xaa { i.op = .repeat, i.a = 7, i.index = 1, i.b = 0, ret true }
+        }
         half := op == 0x66
         if half { op = self.byte() }
+        padded := false
+        while op == 0x66 or op == 0x2e {
+            padded = true
+            op = self.byte()
+        }
         rex: u8 = 0
         if op >> 4 == 4 { rex = op, op = self.byte() }
         if half and (rex & 8) != 0 { ret false }
         width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
         ext := op == 15
         if ext { op = self.byte() }
+        if padded and (not ext or op != 0x1f) { ret false }
+        if repeated and (not ext or op != 0x7f or half) { ret false }
         rbit := (rex & 1) << 3
         if not ext {
             if op == 0xc3 { i.op = .return_, ret not half }
@@ -75,6 +87,11 @@ Reader :: struct {
         r := group | ((rex & 4) << 1)
         rm := (modrm & 7) | rbit
         i.width = width
+        if mode == 3 and ext and half and op == 0xef and r == rm {
+            i.op = .vector_zero
+            i.mode = r
+            ret true
+        }
         if mode != 3 {
             i.a = rm
             if (modrm & 7) == 4 {
@@ -88,6 +105,28 @@ Reader :: struct {
             if ext and op == 0x1f and group == 0 { i.op = .nop, ret true }
             if not ext and op == 0x8d { i.op = .address, i.dst = r, ret r != stack }
             i.from = width
+            if ext and ((not half and op == 0x11) or (repeated and op == 0x7f)) {
+                i.op = .vector_store
+                i.mode = r
+                i.from = 128
+                ret true
+            }
+            if not ext and (op == 0x80 or op == 0x81 or op == 0x83) and
+                (group == 0 or group == 5 or group == 7) {
+                i.op = .memop
+                i.mode = group
+                if op == 0x80 { i.from = 8 }
+                i.target = self.signed(if op == 0x81 { if half { 2 } else 4 } else 1)
+                ret true
+            }
+            if not ext and op >= 0x38 and op <= 0x3b {
+                i.op = .memop
+                i.b = r
+                i.mode = 7
+                i.signed = (op & 2) != 0
+                if (op & 1) == 0 { if rex == 0 and r >= 4 { ret false }, i.from = 8 }
+                ret true
+            }
             if ext {
                 if (op & 0xf6) != 0xb6 { ret false }
                 i.from = if op & 1 == 0 { 8 } else 16
@@ -230,10 +269,11 @@ program :: fn(a &Arena, code Str) ir.Program {
             ok := r.decode(&i)
             if not ok or r.bad or r.pos - pc > 15 or i.dst == stack { i.op = .invalid }
             i.next = r.pos
+            if i.op == .jump and i.target >= code.len { i.op = .tail }
             for b in range(pc, r.pos) { if owners[b] != 0 { p.valid = false }, owners[b] = 1 }
             p.instructions[pc] = syn.allocate(a, i)
             if i.op == .branch or i.op == .jump { todo.push(i.target) }
-            if i.op == .invalid or i.op == .return_ or i.op == .jump { break }
+            if i.op == .invalid or i.op == .return_ or i.op == .jump or i.op == .tail { break }
             pc = i.next
             if i.ends() { p.leader(pc) }
         }
