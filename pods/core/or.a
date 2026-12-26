@@ -1,0 +1,22 @@
+--! Structural unwrap helpers for the `or` operator.
+--!
+--! Any tagged union works with `or` directly. Wrapper types can opt in by
+--! defining `as_union(self &Self)` (unwrapped recursively by the compiler until
+--! a union or optional is reached) or by providing `is_some(self &Self) bool`
+--! and `unwrap(self &Self) T`.
+
+TypeKind :: @import("./reflection").TypeKind
+
+--- Compile-time error emitted when `or_step` receives a non-unwrappable value.
+not_unwrappable :: `@compile_error("left operand of 'or' must be a bool, union, or type with as_union() or is_some()/unwrap()")`
+
+--- Comptime expression performing one structural `as_union()` unwrap step.
+or_step_expr :: `#(
+    if @type_info(T).kind == TypeKind.union_ { "*source" }
+    else if @has_method(T, "as_union") { "source.as_union()" }
+    else if @has_method(T, "is_some") and @has_method(T, "unwrap") { "*source" }
+    else not_unwrappable
+)`
+
+--- Performs one structural unwrap step on `source` via `as_union()`.
+or_step :: fn(source &T: type) #`@typeof(#or_step_expr)` { #or_step_expr }
