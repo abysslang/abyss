@@ -358,15 +358,51 @@ Try [transfer](../../pods/seal/examples/functions/transfer.spec.seal) for six ar
 
 For a failure, locate the reported virtual `pc` in the image. `call_pre` points to the caller's state, `frame` to a write permission, `abi_callee_saved` to a lost register and `variant` to a step that can fail to decrease. Parse `counterexample` values as unsigned decimal strings. They describe a symbolic state, which may be an arbitrary loop iteration. Preserve the specification when diagnosing a failing executable.
 
+### Produce and replay a certificate
+
+After linking the `tmp/functions` example, run the following with a new output file.
+
+```sh
+spec=pods/seal/examples/functions/mem_zero.spec.seal
+./seal prove tmp/functions "$spec" -o tmp/mem_zero.vc --json
+./seal check tmp/functions "$spec" tmp/mem_zero.vc --json
+```
+
+`prove` works on `fn` manifests. The proof script is optional, as in `binary`. Provide it before `-o` for custom tactics. The second command takes just the executable, independent specification and evidence. It does not evaluate the author's script. Require status zero, `mode` equal to `check`, `format` equal to `SEALVC04` and a proved `result`. Verify the input hashes against your own files. SHA-256 covers all ELF and specification bytes including whitespace and runtime clauses. The versioned model and trace are bound as well. A different ELF needs a new certificate even if only metadata changed. `S507` means the binding or evidence failed. Hashes provide integrity, with no identity guarantee. Pin the verifier and required contract independently.
+
+### Write a readable contract
+
+```text
+layout Ring { head:u64, count:u64, cap:u64 }
+
+fn ring_init(r:Ring, cap:u64)
+region(r,0x18)
+modifies(r,0,0x18)
+ensures r.head == 0 and r.count == 0 and r.cap == cap
+```
+
+Fields are naturally aligned unsigned integers. The layout determines offsets, so compare it to the ABI you intended. `r.cap` here reads eight little-endian bytes at offset 16. Prefix and infix expressions can be mixed. Use `=>` for implication, `and` and `or` for guarded predicates, and `&` and `|` for bit operations. Use parentheses around comparisons after `not`. Use `--` for a line comment. See [the full precedence table and semantics](../../pods/seal/README.md#writing-a-contract).
+
+```text
+fn accumulate(buf:ptr, n:u64) -> u64
+region(buf,n)
+invariant i fold(buf,n,0,acc * 31 + byte) variant n - i
+ensures fold(buf,n,0,acc * 31 + byte)
+```
+
+Here `acc` is the accumulator before a step, `byte` is the input at the current index and 0 is the seed. The checker verifies the step, the returned accumulator and the empty case. [The byte transform](../../pods/seal/examples/portable/transform.spec.seal) uses `map(dst,src,n,byte ^ key)` with disjoint regions. [Packet routing](../../pods/seal/examples/pktvault/route.spec.seal) uses a variable write range. Its bounds and frame are checked and the target remains opaque after the call. [The round trip](../../pods/seal/examples/pktvault/roundtrip.spec.seal) passes a bounded local object and verifies encoder and validator contracts separately.
+
+High optimization can change the proof problem. A direct call may become inline code, a jump to a fragment, or a call to a local stack-independent leaf. A loop might use an advancing pointer, vector operations and a scalar tail. Check each release ELF and inspect `calls` and `manifest`. Seal supports selected zero-vector stores and `rep stosb`. General SIMD loops with runtime alias checks may still fail. A passing scalar rebuild covers that rebuild alone.
+
 ### Trust boundary for function proofs
 
-The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), the x86-64 lifter into Seal’s internal bitvector IR, dominators, liveness, guarded SSA and memory phi joins, call handling, ABI, stack and object modeling, ELF mappings and runtime import resolution. Path pruning, arithmetic rewrites, slicing, projection and checking nonempty entry conditions are also trusted. The proof covers the remaining equations. Inspect `residual`, `joins` and `pruned` in each manifest entry. A zero residual count places the entire reduction in the trusted translation. The compiler backend supplies no proof facts. Machine semantics still depend on the target. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
+The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), the x86-64 lifter into Seal’s internal bitvector IR, dominators, liveness, guarded SSA and memory phi joins, call handling, ABI, stack and object modeling, ELF mappings and runtime import resolution. Arithmetic rewrites, projection, memory effects and the relationship between the generated conditions and the input remain trusted. Certificate replay checks local selector truth tables, propagation steps including comparison bounds, domain witnesses, and previously derived selector dependencies. This removes the proof script and search strategies from the acceptance decision. The replay rules, hash implementation, layout expansion and shared translation still belong to the TCB. The proof covers the remaining equations. Inspect `residual`, `joins` and `pruned` in each manifest entry. With zero residual nodes, local replay still checks reductions, while HOL certifies only the resulting equations. The compiler backend supplies no proof facts. Machine semantics still depend on the target. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
 
 ## What verification establishes
 
 Seal evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.
 
-`check` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract to the selected function in a linked ELF file.
+`check FILE` verifies statements in the author's own file. For an independent result, pin the checker and specification separately, run `verify` and confirm every expected goal. Choosing the name `Byte` for a type variable supplies no arithmetic or memory semantics. Use `binary` to connect a `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract to the selected function in a linked ELF file.
 
 See the [Seal reference](../../pods/seal/README.md#rules) for the full rule list, file limits and diagnostic fields.
 

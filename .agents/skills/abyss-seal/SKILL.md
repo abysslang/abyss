@@ -6,7 +6,8 @@ description: >-
   verify and symbolic BDD verification of linked x86-64 functions against
   independent .spec.seal contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
-  bounds, guarded stores, CFG cuts, SysV call summaries, object frames and Seal tactic imports.
+  bounds, guarded stores, CFG cuts, SysV call summaries, object frames, map and fold loops,
+  layouts, certificate production and script-free replay, and Seal tactic imports.
 ---
 
 # Proving goals with Seal
@@ -31,9 +32,24 @@ The kernel checks the original circuit equality conditional on three [selector l
 
 Run `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_seal_binary.py) include a contract differing at only one of 2^128 input pairs, a truncated 64-bit instruction, altered branches, malformed files and wrong proofs.
 
+### Produce and replay independent evidence
+
+For `fn` manifests including optional layouts, use a fresh output path and two processes.
+
+```sh
+./seal prove ELF SPEC -o CERT --json
+./seal check ELF SPEC CERT --json
+```
+
+An explicit proof script can precede `-o`. `binary ELF SPEC [PROOF]` accepts every contract form. The default script is `prove result by bdd(machine)` except for `byte`, which uses `normalize(machine)`. Supply custom loop definitions explicitly. The replay command takes no proof or module arguments. `check FILE` still checks an authored theorem file.
+
+1. Pin the specification, release ELF and trusted checker separately from the evidence. Compare `elf_sha256` and `spec_sha256` to independent hashes of the complete files. Inspect `model` and all `runtime(libc)` declarations. Require exit status zero, `mode` equal to `check`, `format` equal to `SEALVC04`, `ok`, the proved `result`, the expected ordered members and call edges. A digest binds data and conveys no author identity.
+2. On `S507` reject the trace. Keep the inputs and the exact checker revision. Regenerate on every changed ELF or specification. Do not retry on a different optimization level and attribute success to the failed image.
+3. Report the [shared trust boundary](../../../pods/seal/README.md#trust-boundary). Replay validates local selector truth tables, propagation reasons, high-bit bounds, guard witnesses or guard evidence, and a dependency-ordered BDD derivation using the HOL kernel. The script and proof search are outside acceptance. Replay, hashing, parsing, the lifter, CFG and SSA, ABI and memory effects, word identities, slicing and VC generation still require trust. Zero nodes can mean the shared translation simplified everything. A successful replay certifies the conditional residual equations under this model.
+
 ### Verify a manifest of linked functions
 
-Use [function manifests](../../../pods/seal/README.md#function-manifests) for stack frames, direct calls, multiple regions, wide operations and branched loops. Keep one `.spec.seal` file with callees first and the requested entry last. Supply `prove result by bdd(machine)`. Start from the [worked ELF examples](../../../pods/seal/examples/functions/).
+Use [function manifests](../../../pods/seal/README.md#function-manifests) for stack frames, direct calls, multiple regions, wide operations and branched loops. Keep one `.spec.seal` file with callees first and the requested entry last. Use the default proof or supply `prove result by bdd(machine)`. Start from the [worked ELF examples](../../../pods/seal/examples/functions/).
 
 1. Inspect actual linked symbols and disassembly. Declare up to six `u8`, `u16`, `u32`, `u64` or `ptr` arguments in SysV order. Verify the low result width in RAX. The symbol table cannot supply the source signature.
 2. Declare separated `region(p,n)` objects and `modifies(p,start,length)` for every permitted write. Use `requires`, `ensures` and `old(load64(p,0))`. Check alignment, nonwrapping lengths, exclusivity, initialized data and stack premises independently. Keep the existing `loop` mode for overlapping `mem_move`.
@@ -44,6 +60,13 @@ Use [function manifests](../../../pods/seal/README.md#function-manifests) for st
 4. Require `method` equal to `vcgen`, a proved `result`, the intended manifest members and the correct absolute call addresses. A `summary` target has an earlier certificate. `inline(new)` expands a particular linked constructor. `runtime(libc)` is an explicit external assumption for allocator imports. Report these distinctions.
 5. On rejection inspect `obligation` and absolute `pc`. Preserve decimal strings in the `counterexample` array. `call_pre` needs a valid incoming state, `frame` checks write permissions, `bounds` checks the entire operand and `abi_callee_saved` checks restored registers. An arbitrary loop state may indicate a weak invariant. Keep the required behavior fixed.
 6. State the trust boundary. The HOL kernel checks conditional equations for the residual circuit and numeric induction rules. The TCB includes the ELF and runtime models, SysV adapter, x86-to-IR lifter, CFG, dominance and liveness, guarded SSA and memory phi merges, call composition, range and list rules, word simplifications, pruning, obligation slicing, domain witnesses and VC generation. Inspect `blocks`, `joins`, `pruned` and `residual` per member. A zero residual count means translation discharged all checks. Keep the executable, ABI and caller assumptions with the result.
+
+### Write behavioral manifests
+
+- Use `layout Ring { head:u64, count:u64, cap:u64 }`, `r:Ring` and `r.cap` for naturally aligned unsigned fields. Check offsets against the ABI. Declare `region(r,0x18)` and explicit frames. Hex, infix operations and `--` line comments work in function manifests. Use `and` and `or` between predicates, `&` and `|` on bits, and `=>` for implication. Prefix calls remain supported. Parenthesize comparisons after `not`.
+- For one byte per iteration use `invariant i map(dst,src,n,byte ^ key) variant n - i` and the same `map` in `ensures`. Separate source and destination and declare `modifies(dst,0,n)`. For a live u64 accumulator use `fold(src,n,0,acc * 31 + byte)`, including the seed and result. Test an incorrect step and a wrong variant. See [the portable fixtures](../../../pods/seal/examples/portable/).
+- Separate the frame from the value guarantee. A wide or symbolic `modifies` clause alone permits arbitrary values. Symbolic ranges become opaque after the call. A scalar summary may borrow one fixed, initialized and aligned local object. Confirm the callee proves every property the caller needs, in both directions when appropriate.
+- Use `python3 scripts/test_seal_pktvault.py tmp/abyssc-current ./seal ../pktvault-seal` for the optional packet fixtures. Inspect `tail` and `leaf` edges for optimized function fragments. The model includes an advancing pointer cursor, selected zero-vector stores and `rep stosb` with the direction flag clear. Treat unsupported SIMD loops, alias guards or exhausted budgets as unproved. Report the exact builds and preconditions.
 
 ### Guard a property
 
@@ -120,7 +143,7 @@ Use the trusted executable specified by the user. For local work in an Abyss che
 
 - In a specification, declare free variables with `x: A`, `y: A` and `f: A -> B`. Uppercase type names introduce type variables. Use `bool` for propositions. Arrows group to the right. Apply a curried function with `f(x)(y)`.
 - Write `goal name : statement` in the specification and `prove name by proof` in the proof. Only a boolean term can be a goal. Enclose nested equalities in parentheses. Declare the binder of `lam(x, body)` before use.
-- A term `x = y` is a proposition. A rule such as `refl(x)` produces a proof. `lam(x, body)` forms a logical term. `fn(arg) expression` constructs a script closure. Keep reusable steps inside the proof file. There is no proof import mechanism.
+- A term `x = y` is a proposition. A rule such as `refl(x)` produces a proof. `lam(x, body)` forms a logical term. `fn(arg) expression` constructs a script closure. Keep local steps in the proof file or import explicit helper modules.
 
 ## Editor sync
 

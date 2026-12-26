@@ -20,7 +20,7 @@ From the repository root, run
 
 ## Keep the goal independent
 
-`check` checks a complete file containing its own theorem statements. Editing both sides of that file can change what has been proved. For automated verification, keep the specification under the verifier's control and give the proof author write access only to the proof file. Pin the checker binary separately.
+`check FILE` checks a complete file containing its own theorem statements. Editing both sides of that file can change what has been proved. For automated verification, keep the specification under the verifier's control and give the proof author write access only to the proof file. Pin the checker binary separately.
 
 The [specification](examples/spec.seal) declares typed variables and named goals.
 
@@ -324,7 +324,24 @@ region(d,n) modifies(d,0,n)
 ensures fill(d,0,n)
 ```
 
-The [manifest checker](manifest.a) looks up each local or global function and validates its kernel certificate before making a summary available. At a direct `E8` call the [graph walker](cfg.a) resolves the signed displacement in the linked image. [Call handling](calls.a) checks alignment, actual arguments, separated regions, lengths, preconditions and frame permissions. It invalidates caller-saved registers and flags. Exact scalar results can be substituted directly. For a relation, the checker creates independent return and modified values, then constrains them with the proved postconditions. `old` refers to memory on entry to that call. See [two dependent calls](examples/functions/advance_twice.spec.seal). Fixed call frames use slices of one to eight bytes. A procedure may forward a sequence of exact `fill` postconditions covering every declared modification. Summarized regions remain sealed until return. A loop step may call a previously proved scalar function without pointer arguments. See [walk](examples/portable/walk.spec.seal).
+The [manifest checker](manifest.a) looks up each local or global function and validates its kernel certificate before making a summary available. At a direct `E8` call the [graph walker](cfg.a) resolves the signed displacement in the linked image. [Call handling](calls.a) checks alignment, actual arguments, separated regions, lengths, preconditions and frame permissions. It invalidates caller-saved registers and flags. Exact scalar results can be substituted directly. For a relation, the checker creates independent return and modified values, then constrains them with the proved postconditions. `old` refers to memory on entry to that call. See [two dependent calls](examples/functions/advance_twice.spec.seal). Fixed `modifies` clauses up to 128 bytes are split internally into scalar chunks, subject to the symbolic input budget. Wider or symbolic lengths still require containment in the caller frame. The checker treats the affected object as opaque until return, so later reads require a more precise model. A procedure can forward exact fills or a single byte map covering the declared modifications. The map uses an intact source and a fresh arbitrary byte to compare the callee and caller expressions. A summary can borrow one initialized, eight-byte aligned, fixed local object up to 4 KiB, subject to scalar storage and symbolic budgets. The checker imports its contents, checks the frame and copies scalar cells back. Pointer returns and escaping private pointers are excluded. The summary conservatively rejects borrowing when a callee or a summarized dependency stores pointers outside its own stack. See [the local pair](examples/portable/through_local.spec.seal) and [the copy summary](examples/portable/transfer_bytes.spec.seal). A loop step may call a previously proved scalar function without pointer arguments. See [walk](examples/portable/walk.spec.seal).
+
+#### Replaying a certificate
+
+Build the example above and run these commands with an unused output path.
+
+```sh
+./seal prove tmp/functions pods/seal/examples/functions/mem_zero.spec.seal -o tmp/zero.vc --json
+./seal check tmp/functions pods/seal/examples/functions/mem_zero.spec.seal tmp/zero.vc --json
+```
+
+`prove` accepts an optional proof script before `-o`. Both commands here require a `fn` manifest. `binary ELF SPEC [PROOF]` works for every contract form. Its default script uses `bdd(machine)` or `normalize(machine)` for `byte`. Keep using an explicit script when supplying custom loop definitions. The single-file `check FILE` command retains its original meaning.
+
+[SEALVC04](certificate.a) starts with eight ASCII bytes followed by three 32-byte SHA-256 digests of the **entire ELF**, the unmodified specification including any `runtime(libc)` assumption, and the versioned model string. The little-endian 32-bit trace records checks at their instruction offsets, path deductions, unsigned bound propagation, evidence for a nonempty domain when available, the projected or full claim and ordered selector derivations. The final SHA-256 covers the header and trace. The limit is 64 MiB. Keep the ELF and specification alongside the certificate. Pin the checker version separately. These hashes detect changes to the supplied inputs and trace. They provide no signature or author identity.
+
+`check` reads no script or proof modules. It reconstructs the conditions from the supplied inputs, validates local selector rewrites by truth tables, checks deductions against previously established facts and evaluates the domain witness or checks the full guard. Each listed selector step must refer to existing nodes and use already derived subproofs. Missing steps fail instead of starting recursive BDD search. The checker reconstructs HOL theorems, validates conclusions, empty hypothesis sets, numeric induction and conjunction, and requires complete trace consumption. A certificate carries no trusted success flag. A different valid derivation of the same claim can also be accepted. See [the trust boundary](#trust-boundary) for the shared translation and unverified assumptions.
+
+Require exit status zero, `mode` equal to `check`, `ok`, the proved `result`, the intended manifest and `format` equal to `SEALVC04`. Compare `elf_sha256` and `spec_sha256` to independently pinned inputs. Inspect `model`, `certificate_bytes` and the call list. A checker with the wrong specification can prove the wrong requirement.
 
 #### Writing a contract
 
@@ -340,9 +357,23 @@ The [manifest checker](manifest.a) looks up each local or global function and va
 | `link(a,i,h,n)`, `backing(h,i,b,j)` | A nullable pointer field to an `n`-byte object and a backing pointer with capacity read from byte offset `j`. Absent objects have ghost entry fields. Every executed dereference requires a live object. |
 | `field(a,i)`, `base(p)`, `offset(p)`, `null(p)`, `fresh(p)`, `fits(p,n)`, `aligned(p)` | Inspect a pointer field, object identity, byte displacement, nullness, allocation provenance, remaining capacity or eight-byte alignment. Pointer alignment assumes aligned bases. |
 
+The prefix forms remain valid. Function contracts also accept hexadecimal integers, parentheses, `--` line comments and infix expressions. From weakest to strongest the levels are `=>` (right associative), `or`, `and`, comparisons (`== != < <= > >=`), `|`, `^`, `&`, `+ -`, `* / %` and unary `not`. Word arithmetic wraps modulo 2^64. Use unsigned comparisons. Use `and` and `or` between predicates for guarded evaluation. The prefix functions `and(x,y)` and `or(x,y)` retain their bitwise meaning. Write separate comparisons for both bounds.
+
+```text
+layout Ring { head:u64, count:u64, cap:u64 }
+fn ring_init(r:Ring, cap:u64)
+region(r,0x18)
+modifies(r,0,0x18)
+ensures r.head == 0 and r.count == 0 and r.cap == cap
+```
+
+A layout declares unsigned fields in order, each aligned to its byte width. `r:Ring` is a pointer argument. `r.cap` expands to `load64(r,16)`. The author still supplies region lengths, write permissions and the intended ABI layout. Packed or pointer fields require explicit observations. See [the packet examples](examples/pktvault/).
+
 The [lifter](lift.a) reads linked x86-64 bytes into [fixed-width operations and basic blocks](ir.a). It checks branch destinations and instruction boundaries. The [machine adapter](machine.a) models SysV slots, address formation, partial writes and condition predicates. It handles selected two- and three-operand `imul` forms and unsigned 64-bit `div` with high and low dividend words. Both the quotient and the remainder are available. Division requires the high half to be smaller than the divisor, ruling out zero and quotient overflow. Contract `mul` wraps at 64 bits and `div` and `rem` require a nonzero divisor. Signed division and arbitrary nonlinear identities remain outside the practical fragment.
 
-The machine adapter tracks all sixteen integer registers, stack-relative frame addresses, saved values, spills, pushes, pops, frame adjustments and `leave`. A return must restore RSP, RBX, RBP and R12–R15. The caller provides enough valid private stack, a protected return address and entry RSP congruent to 8 modulo 16. The checker excludes stack arguments, red-zone accesses, escaping frame pointers, indirect calls, recursion, SIMD and unsupported instruction forms. Partial pointer reads fail. The [memory model](model.a) shares symbolic input bytes for overlapping scalar reads and overlays writes along the current path. [Transfer](examples/functions/transfer.spec.seal) exercises six arguments and three objects.
+The machine adapter tracks all sixteen integer registers, stack-relative frame addresses, saved values, spills, pushes, pops, frame adjustments and `leave`. A return must restore RSP, RBX, RBP and R12–R15. The caller provides enough valid private stack, a protected return address and entry RSP congruent to 8 modulo 16. A leaf with no stack adjustment, calls or tail jumps may use the 128-byte SysV red zone. A direct tail transfer can continue into a uniquely resolved function fragment. A fragment may call a private local leaf without an ABI summary when Seal can check the whole leaf in the same machine state and verify that it does not use RSP, adjust the stack or make further calls. Ordinary calls still require alignment. Inspect `tail` and `leaf` edges separately.
+
+The instruction subset includes memory comparisons, selected memory arithmetic, and `rep stosb` under the SysV clear-direction assumption. Fixed counts up to 4096 expand into checked writes. Larger or symbolic counts require a tracked region base and yield a sealed fill. `pxor xmmN,xmmN` establishes a zero vector. `movups` and `movdqu` may store it, and `movaps` requires proven stack alignment. Calls and loop cuts clear zero facts, and joins intersect them. General vector computation, stack arguments, escaping frame pointers, indirect calls and recursion remain unsupported. Partial pointer reads fail. The [memory model](model.a) shares symbolic input bytes for overlapping scalar reads and overlays writes along the current path. [Transfer](examples/functions/transfer.spec.seal) exercises six arguments and three objects.
 
 #### Loop cuts and allocation
 
@@ -359,6 +390,8 @@ ensures fill(ys,0,n)
 
 The graph computes immediate dominators and live-in sets. A back edge to a dominating block identifies a natural header. Automatic cuts follow reverse postorder. The header must begin with a comparison using the counter on the left, a load from a tracked stack slot holding the counter, or an indexed load or store in a rotated loop. The rotated case also requires a nonzero rank on entry to each step. Other layouts can fail. The explicit form `invariant OFFSET(counter,live...) predicate variant rank` remains available for pinned builds. Prefer one form per manifest member. Entry establishes the invariant. An arbitrary iteration must preserve the live values, restore the invariant and decrease the unsigned rank on every back edge. Sequential cuts work. Nested cuts, changing unrelated stack slots and memory calls inside a step are unsupported.
 
+An automatic cut can also follow a pointer cursor in a rotated scalar loop. It checks object identity and uses the byte offset as the logical counter. `map(dst,src,n,byte ^ key)` checks an exact one-byte transform of a separate, intact input region. `fold(src,n,0,acc * 31 + byte)` requires one live 64-bit accumulator initialized to the seed and a 64-bit result. The checker generalizes the accumulator at the cut, verifies the recurrence on each back edge and checks the exit value, including the empty and rotated cases. Use the same rule in `invariant` and `ensures` with an explicit decreasing variant. See [the transform](examples/portable/transform.spec.seal) and [the accumulator](examples/portable/accumulate.spec.seal).
+
 Each simultaneous `fill` needs a distinct region, the same count and one checked byte write per iteration. `contains(xs,ys,n,x,y)` requires a Boolean result indicating whether a single index below `n` has both target bytes. A continuation proves a miss and an increment. A hit must return true. A negative result requires exhaustion. An empty rotated loop can bypass the header. See [paired](examples/portable/paired.spec.seal).
 
 The [range rules](cutpoint.a) check a zero-based prefix and an exact one-byte step for `fill`. For `equal(x,y,n)` a step requires equal input bytes, an early false result requires a mismatch at the cursor and true requires exhaustion. For `chain(a,0,h,32,0)` assume a finite acyclic list of separated 32-byte nodes rooted at offset zero, linked through offset zero. `cleared(h,16,0) variant tail` checks a single zero write to each node's offset field, preservation of links and advancement to the next suffix. The finite-list induction argument is part of the trusted translation.
@@ -368,6 +401,12 @@ The [range rules](cutpoint.a) check a zero-based prefix and an exact one-byte st
 Expect `method` equal to `vcgen`, the ordered `manifest` with addresses, bytes, instruction visits and check counts, and `calls` labeled `summary`, `inline` or `runtime`. Counts include checks simplified during generation. Each member reports `blocks`, successful `joins`, constant branch decisions in `pruned` and remaining obligations in `residual`. Use `let(name,load64(p,offset))` to label an entry word in diagnostic output. A symbolic failure provides the absolute `pc`, `obligation` and a `counterexample` array of names and lossless decimal strings. Auxiliary values can denote arbitrary loop states, memory words, allocation outcomes or call results. Structural errors can lack a witness. Inspect the failed member first.
 
 Budgets per function include 65,536 visited instructions, a 1 MiB local frame, 32 symbolic word slots including reserved slots, 131,072 circuit gates and 262,144 selector operations per batch of up to 64 remaining conditions. These are resource limits. Exhaustion leaves the claim unproved.
+
+### Replaying the packet case study
+
+Run `python3 scripts/test_seal_pktvault.py tmp/abyssc-current ./seal ../pktvault-seal` with the optional sibling checkout. The runner uses the two supplied ELFs, native `-O2` and `-O3` rebuilds, GCC `-O3` and a separate GCC scalar build. It reports unsupported vectorized loops separately. Each ELF needs its own proof. Optimizations can turn a call into a jump or inline body, spill a counter, split out a private helper or replace a scalar loop with an alias guard, a vector loop and a scalar tail. A contract describes behavior and cannot guarantee that every lowering is in the supported machine subset.
+
+The [round trip](examples/pktvault/roundtrip.spec.seal) assumes capacity of at least 16 bytes, verifies exact encoder fields and establishes the validator's success preconditions at the call. It checks both valid and invalid encodings. [Routing](examples/pktvault/route.spec.seal) has six arguments and five regions, assumes a frame of at least 16 bytes, ring capacity 1 through 1024 and the declared ring and statistics invariants. It checks return bounds, monotone counters and successful sequence updates. Slot contents after a variable write remain opaque. These contracts do not specify every possible packet behavior.
 
 ### Replaying the Snake case study
 
@@ -393,7 +432,7 @@ On disagreement Seal follows a differing branch to a witness and replays that in
 
 ### Trust boundary
 
-For `fn` the trusted computing base (TCB) includes ELF and PLT resolution, the ABI and new instruction semantics, object and stack modeling, the x86-to-IR lifter, dominators and liveness, guarded SSA and memory phi merges, call substitution, range and list rules, word identities, path specialization, projection, nonempty-domain checks and verification condition generation (VCGen). The kernel checks the resulting conditional circuit equations, the finite induction rule for numeric cuts and their conjunction. The correspondence between machine execution and those conditions remains trusted. A condition reduced to a constant by VCGen depends entirely on that translation. No new kernel axiom or external solver is used. Record any `runtime(libc)` assumption alongside the result.
+For `fn` the trusted computing base (TCB) includes ELF and PLT resolution, the ABI and new instruction semantics, object and stack modeling, the x86-to-IR lifter, dominators and liveness, guarded SSA and memory phi merges, call substitution, range and list rules, word identities, path specialization, projection, nonempty-domain checks and verification condition generation (VCGen). The kernel checks the resulting conditional circuit equations, the finite induction rule for numeric cuts and their conjunction. The correspondence between machine execution and those conditions remains trusted. Certificate replay removes proof scripts, path-fact discovery, witness search and recursive BDD search from the acceptance decision. The replay rules, hash implementation, manifest parser including layout expansion, arithmetic and range identities, slicing, original obligation generation and the checker executable remain trusted. Even with local truth-table checks, zero residual nodes give no independent HOL proof of the machine translation. The checker shares this front end with the prover. No new kernel axiom or external solver is used. Record any `runtime(libc)` assumption alongside the result.
 
 For `byte` and `pair` the claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair`, `read`, `buffer`, `loop` and `fn` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
 
@@ -416,7 +455,9 @@ The implementation draws on HOL Light's proof-producing conversions in [equal.ml
 | `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
 | `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
 | `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
-| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract and proof script | The extracted function meets the contract under the documented model. |
+| `prove ELF SPEC [PROOF] -o CERT` | ELF and function manifest | Generate replayable evidence at a fresh path. |
+| `check ELF SPEC CERT` | Pinned inputs and evidence | Reconstruct the claim and check the trace without a script. |
+| `binary ELF SPEC [PROOF]` | Linked executable, `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract and proof script | The extracted function meets the contract under the documented model. |
 
 The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Supply extra [tactic modules](#tactic-modules) explicitly on each invocation.
 
@@ -440,6 +481,7 @@ Seal stops at the first error. Read `file` first because verification can fail w
 | `S503` | Inspect the function at the reported byte offset. The model could not establish a result. |
 | `S504` | Certificate validation or witness replay failed. Reject the result and retain the inputs for investigation. |
 | `S505` | No input satisfies `requires`. Review the intended domain and word width. |
+| `S507` | Check the exact input hashes, model, proof dependencies and trace length. Regenerate after any change. |
 | `S506` | Check symbolic operand kinds and bit widths in custom loop invariants (`where` / `copied`). |
 
 JSON diagnostics include a stable code, file, one-based line and byte column, zero-based byte offset, byte length, source line, goal, target, expected and actual values, hint and closure call trace. Human diagnostics go to standard error. JSON uses standard output. Exit status 1 reports a rejected input and 2 reports a command or file error.
