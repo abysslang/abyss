@@ -57,7 +57,7 @@ core = root / 'pods/core'
 for path in core.rglob('*.a'):
     if 'tests' in path.relative_to(core).parts:
         continue
-    text = path.read_text()
+    text = re.sub(r'--.*', '', path.read_text())
     assert not re.search(r'@import\("(?:\.\./)?std(?:/|")', text), f'{path} depends on std'
     assert not re.search(r'\bextern\b', text), f'{path} declares a foreign symbol'
 PY

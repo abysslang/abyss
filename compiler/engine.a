@@ -171,6 +171,23 @@ Engine :: struct {
         db := &self.nexus
         outer_failed := db.type_failed
         db.type_failed = false
+        if db.type_specialization_depth > 0 and hir_end > hir_start {
+            root := hir_end - 1
+            if db.hir.kind(root) == hir.hir_kind.binding and
+                db.hir.kind(db.hir.extra(root)) == hir.hir_kind.struct_ and
+                db.hir.extra(db.hir.extra(root)) != hir.hir_none() {
+                value_node := db.hir.extra(root)
+                tyck.synth_node(self, value_node)
+                if not db.type_failed {
+                    tyck.synth_node(self, root)
+                }
+                if db.type_failed {
+                    db.poison(db.get_sym_hir(sym_id))
+                }
+                db.type_failed = outer_failed
+                ret
+            }
+        }
         tyck.type_check(self, hir_start, hir_end)
         global := self.nexus.global_var(sym_id)
         if global != hir.hir_none() and not db.type_failed {

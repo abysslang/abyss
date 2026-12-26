@@ -199,7 +199,20 @@ process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id SymbolId) u32 
                 expanded_methods.destroy()
             }
         } else {
-            synth_associated(eng, method)
+            value := tbl.extra(method)
+            ret_node := if tbl.kind(value) == hir.hir_kind.function {
+                tbl.rhs(value)
+            } else { hir.hir_none() }
+            is_type_fn := ret_node != hir.hir_none() and
+                tbl.kind(ret_node) == hir.hir_kind.ident and
+                db.interner.get(tbl.lhs(ret_node)).eq("type")
+            if db.type_specialization_depth > 0 and
+                tbl.kind(value) == hir.hir_kind.function and
+                not is_type_fn {
+                db.pending_methods.push(method)
+            } else {
+                synth_associated(eng, method)
+            }
             final_methods.push(method)
         }
         m_i = m_i + 1
@@ -615,7 +628,7 @@ synth_member :: fn(eng &Engine, id u32) {
     if is_type and kind == type_defs.TyKind.enum_ {
         value := types_ptr.variant_value(lhs_ty, name_id)
         if value.is_some() {
-            bits := value.value
+            bits := value.unwrap()
             db.bind_type(slot, lhs_ty)
             db.set_is_const(id, true)
             db.set_const_val(id, bits)

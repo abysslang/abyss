@@ -329,7 +329,20 @@ synth_for :: fn(eng &Engine, id u32) {
             wrapper := make_structural_iter(eng, iter)
             normalized.push(wrapper)
             next := tbl.rhs(wrapper)
-            maybe_item_type(eng, db.get_node_type(next), next)
+            unwrapped := maybe_item_type(eng, db.get_node_type(next), next)
+            if not db.type_failed {
+                file_id := db.get_hir_file(iter)
+                span := db.get_hir_span(iter)
+                item_name := db.interner.intern("$maybe")
+                item_node := tbl.push(hir.hir_kind.ident, item_name, hir.hir_none(), hir.ident_reference)
+                db.alloc_local_symbol(file_id, item_name, item_node)
+                db.set_node_loc(item_node, file_id, span.start, span.end)
+                db.bind_type(db.ensure_slot(item_node), db.get_node_type(next))
+                check_call := make_iter_call(eng, item_node, "is_some")
+                unwrap_call := make_iter_call(eng, item_node, "unwrap")
+                db.set_for_maybe(wrapper, item_node, check_call, unwrap_call)
+            }
+            unwrapped
         } else {
             normalized.push(iter)
             iterator_item_type(eng, iter_ty, iter)

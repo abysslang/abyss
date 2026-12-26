@@ -46,9 +46,27 @@ synth_lit_bool :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     db.set_const_val(id, b_val)
 }
 
+is_plain_import_lit :: fn(db &Nexus, id u32) bool {
+    next := id + 1
+    if next >= db.hir.len() { ret false }
+    if db.hir.kind(next) != hir.hir_kind.builtin_call { ret false }
+    if not db.interner.get(db.hir.lhs(next)).eq("import") { ret false }
+    args := db.get_list(db.hir.rhs(next))
+    if args.len != 1 or args.ptr[0] != id { ret false }
+    raw := db.interner.get(db.hir.lhs(id))
+    for ch in raw {
+        if ch == '\\' { ret false }
+    }
+    true
+}
+
 synth_lit_str :: fn(eng &Engine, id u32) {
     db := &(*eng).nexus
     slot := (&(*db).unify).new_slot(id)
+    if db.str_type == type_defs.ty_id_none() and is_plain_import_lit(db, id) {
+        db.set_is_const(id, true)
+        ret
+    }
     str_ty := eng.get_str_type()
     if str_ty != type_defs.ty_id_none() {
         (&(*db).unify).bind_type(&(*db).types, slot, str_ty)

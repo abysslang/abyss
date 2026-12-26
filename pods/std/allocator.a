@@ -41,6 +41,7 @@ info_is_atomic :: fn(info &TypeInfo()) bool {
             if info.length == 0 { true } else { info_is_atomic(info.element) }
         }
         .struct_, .nominal, .tuple {
+            if info.has_private_fields { ret false }
             for field in Slice(&FieldInfo()).new(info.fields, info.field_count) {
                 if not info_is_atomic(field.type_info) { ret false }
             }
@@ -63,7 +64,10 @@ is_atomic :: fn(T type) bool {
 
 --- Compile-time check returning `true` if allocator type `A` has zero fields.
 is_stateless :: fn(A type) bool {
-    cmpt { @type_info(A).field_count == 0 }
+    cmpt {
+        info := @type_info(A)
+        info.field_count == 0 and not info.has_private_fields
+    }
 }
 
 --- Allocates `size` bytes through `alloc.alloc`.

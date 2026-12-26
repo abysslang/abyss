@@ -119,7 +119,7 @@ splice_literal :: fn(db &Nexus, node u32) u32 {
         cond := tbl.lhs(node)
         bits := @import("compiler/air/eval").fold_hir(db, cond, 12)
         if bits.is_some() {
-            branch := if bits.value != 0 { tbl.rhs(node) } else { tbl.extra(node) }
+            branch := if bits.unwrap() != 0 { tbl.rhs(node) } else { tbl.extra(node) }
             if branch != hir.hir_none() { ret splice_literal(db, branch) }
         }
     }
@@ -475,7 +475,9 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
         synth_kind(eng, i, curr)
         if curr == k.function {
             func_ty := db.get_const_type(i)
-            if (func_ty != type_defs.ty_id_none()) and db.types.func_has_type_param(func_ty) {
+            if (func_ty != type_defs.ty_id_none()) and
+                (db.types.func_has_type_param(func_ty) or
+                    (db.types.func_return(func_ty) == type_defs.ty_id_type())) {
                 body := tbl.extra(i)
                 if (body != hir.hir_none()) and (body >= i) {
                     i = body + 1
@@ -657,6 +659,12 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     }
     mono_func_ty = resolve_ty_id(eng, mono_func_ty)
     if db.types.has_infer(mono_func_ty) {
+        ret
+    }
+    ctx_ty := db.mono_context(sym_id)
+    if ctx_ty != type_defs.ty_id_none() and
+        db.types.kind(ctx_ty) == type_defs.TyKind.nominal and
+        db.types.nominal_base(ctx_ty) == type_defs.ty_id_none() {
         ret
     }
     outer_failed := db.type_failed

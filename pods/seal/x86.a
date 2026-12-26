@@ -139,9 +139,10 @@ Decoder :: struct {
         if not s.has_flags { ret .none() }
         j := self.jump(pc)
         if j.is_none() { ret .none() }
-        cond := self.g.condition(j.value.test as u8, s.flags)
+        jb := j.unwrap()
+        cond := self.g.condition(jb.test as u8, s.flags)
         if cond == c.unknown { ret .none() }
-        .some(.{ take: j.value.take, skip: j.value.skip, test: cond })
+        .some(.{ take: jb.take, skip: jb.skip, test: cond })
     }
     jump :: fn(self &Self, pc u64) Maybe(Branch) {
         if pc >= self.code.len { ret .none() }
@@ -182,13 +183,14 @@ Decoder :: struct {
             if (p[0] == 0x0f and tail.len >= 6 and (p[1] & 0xf0) == 0x80) or (p[0] & 0xf0) == 0x70 {
                 j := self.branch(pc, &s)
                 if self.abi == .read or j.is_none() { ret .none() }
-                cond := j.value.test
+                jb := j.unwrap()
+                cond := jb.test
                 parent := self.mem.guard
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, cond, 0) }
-                yes := self.path(j.value.take, s, depth + 1)
+                yes := self.path(jb.take, s, depth + 1)
                 if yes.is_none() { ret .none() }
                 if self.abi == .buffer { self.mem.guard = g.mux(parent, g.inv(cond), 0) }
-                no := self.path(j.value.skip, s, depth + 1)
+                no := self.path(jb.skip, s, depth + 1)
                 self.mem.guard = parent
                 if no.is_none() { ret .none() }
                 ret .some(g.choose(cond, yes.unwrap(), no.unwrap(), g.width))

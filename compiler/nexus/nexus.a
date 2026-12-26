@@ -25,6 +25,12 @@ MonoFunc :: struct {
     failed   bool
 }
 
+ForMaybe :: struct {
+    item   u32
+    check  u32
+    unwrap u32
+}
+
 MonoNominal :: struct {
     sym    ids.SymbolId
     arg_id u32
@@ -151,6 +157,8 @@ Nexus :: struct {
     union_coerce              Map(u32, u64, HeapAlloc)
     auto_deref_depth          Map(u32, u32, HeapAlloc)
     for_sources               Map(u32, u32, HeapAlloc)
+    for_maybes                Map(u32, ForMaybe, HeapAlloc)
+    pending_methods           Vec(u32)
     extern_fns                Map(u32, u32, HeapAlloc)
     extern_modules            Map(u32, u32, HeapAlloc)
     extern_headers            Map(u32, u32, HeapAlloc)
@@ -238,6 +246,8 @@ Nexus :: struct {
             union_coerce: Map(u32, u64, HeapAlloc).new(allocator.heap())
             auto_deref_depth: Map(u32, u32, HeapAlloc).new(allocator.heap())
             for_sources: Map(u32, u32, HeapAlloc).new(allocator.heap())
+            for_maybes: Map(u32, ForMaybe, HeapAlloc).new(allocator.heap())
+            pending_methods: Vec(u32).new()
             str_type: type_defs.ty_id_none()
             const_status: SideTable(ids.HirId, u32).new()
             const_vals: SideTable(ids.HirId, u64).new()
@@ -301,6 +311,8 @@ Nexus :: struct {
         self.union_coerce.destroy()
         self.auto_deref_depth.destroy()
         self.for_sources.destroy()
+        self.for_maybes.destroy()
+        self.pending_methods.destroy()
         self.extern_fns.destroy()
         self.extern_modules.destroy()
         self.extern_headers.destroy()
@@ -1541,6 +1553,18 @@ Nexus :: struct {
         node := self.hir.body.find(id)
         if node != null() { node.for_sources = sources, ret }
         self.for_sources.insert(id, sources)
+    }
+
+    get_for_maybe :: fn(self &Self, id u32) ForMaybe {
+        entry := self.for_maybes.get(id)
+        if entry == null() {
+            ret .{ item: ids.id_none(), check: ids.id_none(), unwrap: ids.id_none() }
+        }
+        *entry
+    }
+
+    set_for_maybe :: fn(self &Self, id, item, check, unwrap u32) {
+        self.for_maybes.insert(id, .{ item: item, check: check, unwrap: unwrap })
     }
 
     reflection_name :: fn(self &Self, ty u32) Str {

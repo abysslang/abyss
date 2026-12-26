@@ -81,8 +81,6 @@ Module :: struct {
     sym_ptr_name     u32
     sym_len_name     u32
     sym_index_name   u32
-    sym_present_name u32
-    sym_value_name   u32
     sym_fields_name  u32
     sym_members_name u32
     sym_params_name  u32
@@ -141,8 +139,6 @@ Module :: struct {
             sym_ptr_name: db.interner.intern("ptr")
             sym_len_name: db.interner.intern("len")
             sym_index_name: db.interner.intern("index")
-            sym_present_name: db.interner.intern("present")
-            sym_value_name: db.interner.intern("value")
             sym_fields_name: db.interner.intern("fields")
             sym_members_name: db.interner.intern("members")
             sym_params_name: db.interner.intern("params")
@@ -2255,8 +2251,6 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     exit := loop_exit(ctx, node, result_type, dest, head, fallback != none())
     ctx.out.jump(head)
     ctx.out.begin(head)
-    present := ctx.module.sym_present_name
-    value_name := ctx.module.sym_value_name
     ptr_name := ctx.module.sym_ptr_name
     index_name := ctx.module.sym_index_name
     len_name := ctx.module.sym_len_name
@@ -2267,12 +2261,12 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
         if table.kind(iter) == k.for_iter {
             next := table.rhs(iter)
             result := call(ctx, next, Val.none)
-            ty := db.get_node_type(next)
-            condition := ctx.out.load(Ty.i1, record_field(ctx, result, ty, present, next))
+            hooks := db.get_for_maybe(iter)
+            ctx.bind_local(db.get_hir_symbol(hooks.item), result)
+            condition := expr(ctx, hooks.check)
             ctx.out.branch(condition, run, exit.exhausted)
             ctx.out.begin(run)
-            item := ctx.field(ty, value_name, next)
-            values[position] = ctx.read(item.ty, next, ctx.offset(result, item.offset), Val.none)
+            values[position] = expr(ctx, hooks.unwrap)
         } else {
             ty := db.types.unwrap_ptr(db.get_node_type(iter))
             index := ctx.field(ty, index_name, iter)
