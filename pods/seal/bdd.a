@@ -1,3 +1,4 @@
+transport :: @import("./certificate")
 h :: @import("./seal")
 sh :: @import("./shannon")
 c :: @import("./circuit")
@@ -24,10 +25,12 @@ Diagram :: struct {
     order      AList(u32)
     distribute [8]Thm
     fuel       u32
+    tape       &transport.Tape
 
     new :: fn(a &Arena, r sh.Rules, width, cells u32) Self {
         d: Self
         d.rules = r
+        d.tape = null()
         d.nodes = .new(a)
         d.unique = .new(a)
         d.computed = .new(a)
@@ -100,6 +103,11 @@ Diagram :: struct {
         key := .(t, a, b)
         prev := self.computed.get(key)
         if prev != null() { ret *prev }
+        if transport.checking(self.tape) { ret failed }
+        self.derive(t, a, b)
+    }
+    derive :: fn(self &Self, t, a, b u32) Result {
+        key := .(t, a, b)
         if self.fuel == 0 { ret failed }
         self.fuel -= 1
         r := &self.rules
@@ -150,8 +158,34 @@ Diagram :: struct {
             }
             result = .{ root: self.intern(v, l.root, m.root), proof: p }
         }
-        if result.proof != .invalid { self.computed.insert(key, result) }
+        if result.proof != .invalid {
+            self.computed.insert(key, result)
+            tape := self.tape
+            if tape != null() and not tape.reading {
+                tape.put(t)
+                tape.put(a)
+                tape.put(b)
+                tape.put(result.root)
+            }
+        }
         result
+    }
+    replay_steps :: fn(self &Self) bool {
+        tape := self.tape
+        n := tape.get()
+        if n > self.fuel { ret false }
+        for i in n {
+            t := tape.get()
+            x := tape.get()
+            y := tape.get()
+            root := tape.get()
+            limit := self.nodes.len as u32
+            if tape.failed or t >= limit or x >= limit or y >= limit or
+                self.computed.get(.(t, x, y)) != null() { ret false }
+            step := self.derive(t, x, y)
+            if step.proof == .invalid or step.root != root { ret false }
+        }
+        not tape.failed
     }
     witness :: fn(self &Self, a, b u32, values &u8) {
         for i in c.first_gate { values[i] = 0 }
@@ -206,6 +240,16 @@ verify :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim) Certificate {
     reduce(a, r, g, claim, 1)
 }
 reduce :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim, parts u32) Certificate {
+    record(a, r, g, claim, parts, null())
+}
+record :: fn(
+    a     &Arena
+    r     sh.Rules
+    g     &c.Circuit
+    claim c.Claim
+    parts u32
+    tape  &transport.Tape
+) Certificate {
     cert := Certificate.{
         complete: false
         equation: .invalid
@@ -260,6 +304,17 @@ reduce :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim, parts u32) Certi
         if levels[wire] == c.unknown { ret cert }
         results.push(d.input(levels[wire]))
     }
+    mark: u64 = 0
+    d.tape = tape
+    if tape != null() {
+        tape.put(claim.guard)
+        tape.put(claim.lanes)
+        for j in claim.lanes { tape.put(left[j]), tape.put(right[j]) }
+        mark = tape.pos
+        if tape.reading {
+            if not d.replay_steps() { tape.failed = true, ret cert }
+        } else { tape.put(0) }
+    }
     for i, gate in count(), g.gates {
         t := gate.test as u64
         l := gate.yes as u64
@@ -285,6 +340,7 @@ reduce :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim, parts u32) Certi
     }
     cert.nodes = d.nodes.len as u32 - 2
     cert.steps = d.computed.len as u32
+    if tape != null() and not tape.reading and not tape.failed { tape.words.ptr[mark] = cert.steps }
     ty := k.bool_ty()
     proof := k.REFL(k.mk_var("end", ty))
     for i in claim.lanes {

@@ -1,0 +1,60 @@
+digest :: @import("./sha256").digest
+magic :: "SEALVC04"
+model :: "seal/fn/4 sysv-amd64 little-endian flat-regions df-clear libc-if-declared hol-shannon-v1"
+limit :: 67108864 as u64
+header :: 104 as u64
+
+Tape :: struct {
+    a               &Arena
+    reading, failed bool
+    data            Str
+    words           AList(u32)
+    pos             u64
+    init :: fn(a &Arena, reading bool, data Str, elf, spec Str) Self {
+        out := AString.new(a)
+        out.push_str(magic)
+        for part in .[ elf, spec, model ] { out.push_str(digest(a, part)) }
+        bad := false
+        if reading {
+            bad = data.len < header + 32 or data.len > limit or data.len % 4 != 0 or
+                not data.sub(0, header).eq(out.as_str()) or
+                not digest(a, data.sub(0, data.len - 32)).eq(data.sub(data.len - 32, 32))
+        }
+        .{
+            a
+            reading
+            failed: bad
+            data:   if reading { data } else out.as_str()
+            words:  .new(a)
+            pos:    0
+        }
+    }
+    get :: fn(self &Self) u32 {
+        at := header + self.pos * 4
+        if self.failed or at + 36 > self.data.len { self.failed = true, ret 0 }
+        self.pos += 1
+        x: u32 = 0
+        for i in 4 { x = x | (self.data.ptr[at + i as u64] as u32 << (8 * i as u32)) }
+        x
+    }
+    put :: fn(self &Self, x u32) {
+        if self.failed { ret }
+        if self.reading {
+            if self.get() != x { self.failed = true }
+        } else if self.pos * 4 + header + 36 > limit { self.failed = true } else {
+            self.words.push(x)
+            self.pos += 1
+        }
+    }
+    complete :: fn(self &Self) bool {
+        not self.failed and (not self.reading or header + 4 * self.pos + 32 == self.data.len)
+    }
+    bytes :: fn(self &Self) Str {
+        out := AString.new(self.a)
+        out.push_str(self.data)
+        for w in self.words { for i in 4 { out.push_char((w >> (8 * i as u32)) as u8) } }
+        out.push_str(digest(self.a, out.as_str()))
+        out.as_str()
+    }
+}
+checking :: fn(t &Tape) bool { t != null() and t.reading }

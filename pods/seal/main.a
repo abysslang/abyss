@@ -1,4 +1,5 @@
 binary :: @import("./binary")
+transport :: @import("./certificate")
 bdd :: @import("./bdd")
 c :: @import("./circuit")
 loops :: @import("./loop")
@@ -15,7 +16,9 @@ quote :: @import("../json").write_string
 usage :: `seal check FILE [--json]
 seal goals SPEC [--json]
 seal verify SPEC PROOF [--json]
-seal binary ELF SPEC PROOF [--json]
+seal binary ELF SPEC [PROOF] [--json]
+seal prove ELF SPEC [PROOF] -o CERT [--json]
+seal check ELF SPEC CERT [--json]
 seal rules
 Proof commands accept repeated --module NAME.seal options.`
 rules :: `Terms       x: A   f: A -> B   f(x)   lam(x, body)   x = y   typeof(x)
@@ -567,6 +570,15 @@ main :: fn() i32 {
     path := "seal"
     image := binary.Image.empty()
     s.register("tactics", "std/tactics.seal", cmpt embedded("std/tactics.seal"))
+    checking := cmd.eq("check") and args.len == 4
+    writing := cmd.eq("prove")
+    if writing and args.len >= 5 and args.get(args.len - 2).eq("-o") {
+        args.ptr[args.len - 2] = args.get(args.len - 1)
+        args.len -= 1
+    }
+    if checking and modules.len != 0 {
+        e.fail("", "S000", "Certificate replay takes no modules", usage)
+    }
     if pending or modules.len > 16 or (cmd.eq("goals") and modules.len != 0) {
         e.fail("", "S000", "Expected up to 16 proof modules", usage)
     }
@@ -593,7 +605,15 @@ main :: fn() i32 {
             path = args.get(2)
             load(&s, path, .verify)
         }
-    } else if not e.failed() and args.len == 4 and cmd.eq("binary") {
+    } else if not e.failed() and
+        (
+            checking or (writing and (args.len == 4 or args.len == 5)) or
+                (cmd.eq("binary") and (args.len == 3 or args.len == 4))
+        ) {
+        certificate := args.get(args.len - 1)
+        scripted := if writing { args.len == 5 } else not checking and args.len == 4
+        proof_path := if scripted { args.get(3) } else "<default>"
+        standard := "prove result by bdd(machine)"
         path = args.get(1)
         file := read_input(&s, path, 64 * 1024 * 1024)
         if not e.failed() {
@@ -601,9 +621,34 @@ main :: fn() i32 {
             contract := read_input(&s, path, syn.max_bytes)
             header := syn.Parser.new(&a, &e, contract)
             looping := header.tok.eq("loop")
+            tape: transport.Tape
+            if (writing or checking) and not e.failed() {
+                if not header.tok.eq("fn") and not header.tok.eq("layout") {
+                    e.fail(
+                        header.tok
+                        "S501"
+                        "Certificates require a function manifest"
+                        "Use seal binary for legacy contracts."
+                    )
+                } else {
+                    if checking { path = certificate }
+                    data := if checking { read_input(&s, certificate, transport.limit) } else ""
+                    tape = transport.Tape.init(&a, checking, data, file, contract)
+                    if tape.failed {
+                        e.fail(
+                            ""
+                            "S506"
+                            "Certificate or input digest mismatch"
+                            "Regenerate the evidence for this exact ELF, contract and model."
+                        )
+                    }
+                    image.manifest = @import("./manifest").Report.new(&a)
+                    image.manifest.tape = &tape
+                }
+            }
             if looping and not e.failed() {
-                path = args.get(3)
-                script := read_input(&s, path, syn.max_bytes)
+                path = proof_path
+                script := if scripted { read_input(&s, path, syn.max_bytes) } else standard
                 if not e.failed() { s.prelude(script, cmpt embedded("std/loops.seal")) }
             }
             pending_proof := s.p
@@ -617,12 +662,40 @@ main :: fn() i32 {
                                 pending_proof.src.len
                         )
                 ) {
-                path = args.get(3)
+                path = proof_path
                 s.p = pending_proof
             }
-            if ready {
-                path = args.get(3)
-                accepted := if looping { s.resume(.verify) } else load(&s, path, .verify)
+            if checking and not e.failed() {
+                path = certificate
+                if not ready or not tape.complete() {
+                    e.fail(
+                        ""
+                        "S506"
+                        "Invalid or incomplete proof trace"
+                        "Supply exactly the evidence for all obligations."
+                    )
+                }
+            } else if ready and not checking {
+                path = proof_path
+                accepted := if looping { s.resume(.verify) } else if scripted {
+                    load(&s, path, .verify)
+                } else s.run(
+                    .verify
+                    if image.width == 0 { "prove result by normalize(machine)" } else standard
+                )
+                if accepted and writing and not e.failed() {
+                    path = certificate
+                    if not tape.complete() {
+                        e.fail("", "S010", "Certificate exceeds 64 MiB", "Split the manifest.")
+                    } else if File.exists(path) or not File.write_string(path, tape.bytes()) {
+                        e.fail(
+                            ""
+                            "S011"
+                            "Cannot create certificate"
+                            "Choose a fresh writable output path."
+                        )
+                    }
+                }
                 if accepted and image.example.found {
                     e.fail(
                         s.p.tok

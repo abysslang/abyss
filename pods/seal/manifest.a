@@ -16,7 +16,9 @@ Member :: struct {
     address, steps, checks, loops, blocks, joins, pruned, obligations u64
     bytes Str
 }
+transport :: @import("./certificate")
 Report :: struct {
+    tape                &transport.Tape
     members             AList(Member)
     edges               AList(cfg.Edge)
     kind                Str
@@ -28,6 +30,7 @@ Report :: struct {
         syn.allocate(
             a
             Self.{
+                tape:    null()
                 members: .new(a)
                 edges:   .new(a)
                 kind:    ""
@@ -61,6 +64,8 @@ join :: fn(r &sh.Rules, p, q hol.Thm) hol.Thm {
 verify :: fn(s &proof.Session, file Str, report &Report) bool {
     p := &s.p
     a := s.a
+    tape := report.tape
+    reading := transport.checking(tape)
     proven := AList(&ct.Spec).new(a)
     r := sh.Rules.new(&s.g)
     k := r.k
@@ -77,6 +82,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
             }
         }
         index := c.Index.new(a)
+        index.tape = tape
         g := c.Circuit.{ gates: .new(a), width: 64, cells: 8, index: &index }
         t := m.Context.new(p, &g, spec)
         graph := cfg.Graph.init(&t, file, proven.as_slice())
@@ -113,7 +119,21 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                 claim.left[i] = t.checks.get(start_index + i).reduced
                 claim.right[i] = 1
             }
-            cert := bdd.reduce(a, r, &g, claim, 4)
+            mark: u64 = 0
+            if tape != null() {
+                tape.put(t.count as u32)
+                tape.put(g.gates.len as u32)
+                mark = tape.pos
+                if reading {
+                    exact := tape.get()
+                    if exact > 1 { tape.failed = true, ret false }
+                    if exact == 1 {
+                        claim.guard = t.guard
+                        for i in n { claim.left[i] = t.checks.get(start_index + i).wire }
+                    }
+                } else { tape.put(0) }
+            }
+            cert := bdd.record(a, r, &g, claim, 4, tape)
             if cert.example.found {
                 values := cert.example.values
                 replayed := false
@@ -122,9 +142,14 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                     if values[item.wire] == 0 and values[t.guard] == 1 { replayed = true }
                     claim.left[i] = item.wire
                 }
-                if not replayed {
+                if not replayed and not reading {
                     claim.guard = t.guard
-                    cert = bdd.reduce(a, r, &g, claim, 4)
+                    if tape != null() and not tape.failed {
+                        tape.words.len = mark
+                        tape.pos = mark
+                        tape.put(1)
+                    }
+                    cert = bdd.record(a, r, &g, claim, 4, tape)
                 }
             }
             raw := r.raw(&g, claim)
@@ -243,6 +268,6 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
     s.g.aliases = labels.as_slice()
     s.env = s.bind(s.env, "machine", logic.Conversion.{ theorem: total, applied: false })
     s.env = s.bind(s.env, "bdd", "normalize")
-    s.goals.push(.{ name: "result", target, proved: false })
+    s.goals.push(.{ name: "result", target, proved: reading })
     true
 }

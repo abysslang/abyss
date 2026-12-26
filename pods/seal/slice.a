@@ -19,7 +19,42 @@ Facts :: struct {
         known[1] = 1
         .{ g, known, conflict: false }
     }
-    learn :: fn(self &Self, bit, value, depth u32) {
+    assume :: fn(self &Self, path u32) {
+        tape := self.g.index.tape
+        if tape == null() or not tape.reading {
+            self.learn(path, 1, 0, 0)
+            if tape != null() { tape.put(0) }
+            ret
+        }
+        self.known[path] = 1
+        while not tape.failed {
+            edge := tape.get()
+            if edge == 0 { break }
+            from := edge >> 2
+            if from < first or from - first >= self.g.gates.len as u32 or self.known[from] > 1 {
+                tape.failed = true
+                ret
+            }
+            gate := self.g.gates.get((from - first) as u64)
+            result := self.known[from]
+            side := edge & 1
+            arm := if side == 1 { gate.yes } else gate.no
+            bit := arm
+            value := result
+            if (edge & 2) == 0 {
+                if self.known[arm] != 1 - result { tape.failed = true, ret }
+                bit = gate.test
+                value = 1 - side
+            } else if self.known[gate.test] != side { tape.failed = true, ret }
+            if self.known[bit] == value { tape.failed = true, ret }
+            if self.known[bit] == 1 - value { self.conflict = true } else {
+                self.known[bit] = value
+            }
+        }
+    }
+    learn :: fn(self &Self, bit, value, depth, edge u32) {
+        if self.known[bit] == value { ret }
+        if edge != 0 and self.g.index.tape != null() { self.g.index.tape.put(edge) }
         if self.known[bit] != invalid {
             if self.known[bit] != value { self.conflict = true }
             ret
@@ -27,10 +62,10 @@ Facts :: struct {
         self.known[bit] = value
         if bit < first or depth >= 256 { ret }
         gate := self.g.gates.get((bit - first) as u64)
-        if self.known[gate.yes] == 1 - value { self.learn(gate.test, 0, depth + 1) }
-        if self.known[gate.no] == 1 - value { self.learn(gate.test, 1, depth + 1) }
-        if self.known[gate.test] == 1 { self.learn(gate.yes, value, depth + 1) }
-        if self.known[gate.test] == 0 { self.learn(gate.no, value, depth + 1) }
+        if self.known[gate.yes] == 1 - value { self.learn(gate.test, 0, depth + 1, (bit << 2) | 1) }
+        if self.known[gate.no] == 1 - value { self.learn(gate.test, 1, depth + 1, (bit << 2) | 0) }
+        if self.known[gate.test] == 1 { self.learn(gate.yes, value, depth + 1, (bit << 2) | 3) }
+        if self.known[gate.test] == 0 { self.learn(gate.no, value, depth + 1, (bit << 2) | 2) }
     }
     fold :: fn(self &Self, root, depth u32) u32 {
         if self.known[root] != invalid { ret self.known[root] }
@@ -47,7 +82,7 @@ Facts :: struct {
 specialize :: fn(g &Circuit, path, test u32) u32 {
     if path <= 1 or test <= 1 or path == invalid or test == invalid { ret test }
     facts := Facts.new(g)
-    facts.learn(path, 1, 0)
+    facts.assume(path)
     if facts.conflict { ret 1 }
     facts.fold(test, 0)
 }
@@ -58,7 +93,7 @@ consequence :: fn(g &Circuit, path, test u32) u32 {
     needed := g.support(reduced)
     guard: u32 = 1
     facts := Facts.new(g)
-    facts.learn(path, 1, 0)
+    facts.assume(path)
     for i in g.gates.len { facts.known[first as u64 + i] = invalid }
     while path > 1 {
         pair := g.index.paths.get(path)
@@ -81,6 +116,33 @@ inhabited :: fn(g &Circuit, guard u32) bool {
     bits := g.gates.alloc.alloc(first as u64 + g.gates.len)
     for i in first { bits[i] = 0 }
     bits[1] = 1
+    tape := g.index.tape
+    if tape != null() and tape.reading {
+        mode := tape.get()
+        if mode == 0 { ret false }
+        if mode != 1 { tape.failed = true, ret false }
+        for j in (first - 2) / 32 {
+            data := tape.get()
+            for b in 32 { bits[2 + j * 32 + b as u32] = ((data >> b as u32) & 1) as u8 }
+        }
+        evaluate(g, bits)
+        if bits[guard] != 1 { tape.failed = true }
+        ret not tape.failed
+    }
+    ok := search(g, guard, bits)
+    if tape != null() {
+        tape.put(ok as u32)
+        if ok {
+            for j in (first - 2) / 32 {
+                data: u32 = 0
+                for b in 32 { data = data | (bits[2 + j * 32 + b as u32] as u32 << b as u32) }
+                tape.put(data)
+            }
+        }
+    }
+    ok
+}
+search :: fn(g &Circuit, guard u32, bits &u8) bool {
     evaluate(g, bits)
     if bits[guard] == 1 { ret true }
     items := AList(u32).new(g.gates.alloc)
