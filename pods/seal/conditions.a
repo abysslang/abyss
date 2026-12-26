@@ -82,7 +82,19 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
         f.path = parent
         ret scalar(g.choose(pred, yes.bits, no.bits, 64))
     }
+    if op.eq("both") or op.eq("either") {
+        left := truth(t, a)
+        parent := f.path
+        both := op.eq("both")
+        f.path = g.assume(parent, if both { left } else g.inv(left))
+        right := truth(t, eval(t, f, e.arg(1), old))
+        f.path = parent
+        ret bit(if both { g.mux(left, right, 0) } else g.mux(left, 1, right))
+    }
+    parent_path := f.path
+    if op.eq("and") { f.path = g.assume(f.path, g.inv(g.equal(a.bits, zero()))) }
     b := eval(t, f, e.arg(1), old)
+    f.path = parent_path
     if op.eq("eq") { ret bit(t.eq(a, b)) }
     if op.eq("fits") {
         if a.ptr == null() { ret bit(0) }
@@ -139,6 +151,18 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
 }
 
 fact :: fn(t &Context, f &Frame, e &Expr) m.Fact {
+    if e.op.eq("fold") or e.op.eq("map") {
+        fold := e.op.eq("fold")
+        ret .{
+            op:    e.op
+            left:  eval(t, f, e.arg(0), true)
+            right: eval(t, f, e.arg(if fold { 2 } else 1), true)
+            n:     eval(t, f, e.arg(if fold { 1 } else 2), true).bits
+            x:     zero()
+            y:     zero()
+            rule:  e.arg(3)
+        }
+    }
     x := zero()
     y := zero()
     if e.op.eq("contains") {
@@ -150,13 +174,15 @@ fact :: fn(t &Context, f &Frame, e &Expr) m.Fact {
         x
         y
         op:    e.op
+        rule:  null()
         left:  eval(t, f, e.arg(0), true)
         right: eval(t, f, e.arg(1), true)
         n:     eval(t, f, e.arg(2), true).bits
     }
 }
 effect :: fn(e &Expr) bool {
-    (e.xs.len == 5 and e.op.eq("contains")) or
+    (e.xs.len == 4 and (e.op.eq("map") or e.op.eq("fold"))) or
+        (e.xs.len == 5 and e.op.eq("contains")) or
         (e.xs.len == 3 and (e.op.eq("fill") or e.op.eq("equal") or e.op.eq("cleared")))
 }
 store :: fn(e &Expr) bool {

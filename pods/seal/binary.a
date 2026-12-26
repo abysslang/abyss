@@ -28,24 +28,24 @@ Image :: struct {
     post bool
     empty :: fn() Self {
         .{
-            symbol: ""
+            symbol:   ""
             manifest: null()
-            buffer: null()
-            step: null()
-            address: 0
-            bytes: ""
+            buffer:   null()
+            step:     null()
+            address:  0
+            bytes:    ""
             contract: ""
-            width: 0
-            gates: 0
-            steps: 0
-            nodes: 0
-            example: bdd.empty
-            sample: bdd.empty
+            width:    0
+            gates:    0
+            steps:    0
+            nodes:    0
+            example:  bdd.empty
+            sample:   bdd.empty
             returned: 0
-            length: 0
-            offset: 0
-            access: 0
-            post: false
+            length:   0
+            offset:   0
+            access:   0
+            post:     false
         }
     }
 }
@@ -53,7 +53,7 @@ Image :: struct {
 prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
     s.p = syn.Parser.new(s.a, s.e, contract)
     p := &s.p
-    if p.tok.eq("fn") {
+    if p.tok.eq("fn") or p.tok.eq("layout") {
         rep := manifest.Report.new(s.a)
         image.manifest = rep
         ready := manifest.verify(s, file, rep)
@@ -169,7 +169,9 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             name
             "S502"
             "Cannot locate a unique executable function"
-            if looping { "Use a unique local or global function in an unstripped executable." } else "Use an unstripped x86-64 ELF executable with a global function in a read-only executable load segment."
+            if looping {
+                "Use a unique local or global function in an unstripped executable."
+            } else "Use an unstripped x86-64 ELF executable with a global function in a read-only executable load segment."
         )
         ret false
     }
@@ -220,7 +222,13 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
             name
             "S503"
             fmt(s.a, "Cannot model {} at byte +{}", .(name, decoder.fault)).as_str()
-            if looping { "Check the unsigned dispatch, counter, base registers, load and store, back edge and return sequence." } else if buffer { "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data." } else if read { "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL." } else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
+            if looping {
+                "Check the unsigned dispatch, counter, base registers, load and store, back edge and return sequence."
+            } else if buffer {
+                "Use forward branches and byte loads and stores through the original 64-bit pointer with initialized indices and data."
+            } else if read {
+                "Use one straight-line MOVZX byte read through the original 64-bit base and a known index. Return the result in AL."
+            } else "Check the opcode, initialized bits, operand widths and return register. Use bounded forward branches."
         )
         ret false
     }
@@ -257,9 +265,11 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
                 name
                 "S010"
                 "Symbolic reduction incomplete"
-                if parts ==
-                    2 { "Check the 131072 operation limit for both directions." } else if buffer or
-                    looping { "Check the 65536 operation limit or simplify the memory contract." } else "Check the 32768 operation limit or simplify the circuit."
+                if parts == 2 {
+                    "Check the 131072 operation limit for both directions."
+                } else if buffer or looping {
+                    "Check the 65536 operation limit or simplify the memory contract."
+                } else "Check the 32768 operation limit or simplify the circuit."
             )
             ret false
         }
@@ -340,15 +350,21 @@ prepare :: fn(s &proof.Session, file, contract Str, image &Image) bool {
         labels.push(
             .(
                 goal
-                if looping { "selector laws => well-founded induction over all 64-bit loop states" } else if buffer { fmt(
-                    s.a
-                    "selector laws => {} stays in bounds and satisfies the complete buffer update"
-                    .(name)
-                ).as_str() } else if read { fmt(
-                    s.a
-                    "selector laws => {} reads within {} bytes and satisfies contract"
-                    .(name, spec.length)
-                ).as_str() } else fmt(
+                if looping {
+                    "selector laws => well-founded induction over all 64-bit loop states"
+                } else if buffer {
+                    fmt(
+                        s.a
+                        "selector laws => {} stays in bounds and satisfies the complete buffer update"
+                        .(name)
+                    ).as_str()
+                } else if read {
+                    fmt(
+                        s.a
+                        "selector laws => {} reads within {} bytes and satisfies contract"
+                        .(name, spec.length)
+                    ).as_str()
+                } else fmt(
                     s.a
                     "selector laws => {} satisfies contract [u{}]"
                     .(name, width)

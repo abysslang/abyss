@@ -29,6 +29,24 @@ number :: fn(p &Parser) u64 {
     v: u64 = 0
     at := p.tok
     end := at.ptr
+    if at.eq("0") and p.pos < p.src.len and (p.src.ptr[p.pos] == 'x' or p.src.ptr[p.pos] == 'X') {
+        p.take()
+        token := p.take()
+        if token.len < 2 { invalid(p, at, "Expected hexadecimal digits."), ret 0 }
+        for i in range(1, token.len) {
+            digit := token.ptr[i]
+            n: u64 = 0
+            if digit >= '0' and digit <= '9' { n = (digit - '0') as u64 } else if (digit | 32) >=
+                'a' and
+                (digit | 32) <= 'f' { n = (digit | 32) as u64 - 87 } else {
+                invalid(p, at, "Invalid hex digit.")
+                ret 0
+            }
+            if v >> 60 != 0 { invalid(p, at, "Use an unsigned 64-bit literal."), ret 0 }
+            v = (v << 4) | n
+        }
+        ret v
+    }
     while p.tok.len != 0 and p.tok.ptr == end and end[0] >= '0' and end[0] <= '9' {
         n := (end[0] - '0') as u64
         if v > (~(0 as u64) - n) / 10 { invalid(p, at, "Use an unsigned 64-bit literal."), ret 0 }
@@ -59,24 +77,158 @@ width :: fn(p &Parser) u32 {
     }
 }
 
+Field :: struct {
+    owner, name, op Str
+    offset          u64
+}
+Layout :: struct {
+    fields AList(Field)
+    args   AList((Str, Str))
+    parse :: fn(p &Parser) Self {
+        s := Self.{ fields: .new(p.arena), args: .new(p.arena) }
+        while not p.error.failed() and p.eat("layout") {
+            name := p.name()
+            for field in s.fields {
+                if field.owner.eq(name) { invalid(p, name, "Duplicate layout."), ret s }
+            }
+            off: u64 = 0
+            p.need("{")
+            while not p.error.failed() {
+                field := p.name()
+                for prev in s.fields {
+                    if prev.owner.eq(name) and prev.name.eq(field) {
+                        invalid(p, field, "Duplicate field.")
+                        ret s
+                    }
+                }
+                p.need(":")
+                bits := width(p)
+                if bits == 0 or bits == 65 { invalid(p, field, "Use an unsigned field."), ret s }
+                bytes := bits as u64 / 8
+                off = (off + bytes - 1) & ~(bytes - 1)
+                op := match bits {
+                    8 { "load8" }
+                    16 { "load16" }
+                    32 { "load32" }
+                    else "load64"
+                }
+                s.fields.push(.{ owner: name, name: field, op, offset: off })
+                off += bytes
+                if not p.eat(",") or p.tok.eq("}") { break }
+            }
+            p.need("}")
+        }
+        s
+    }
+    argument :: fn(self &Self, p &Parser, id Str) u32 {
+        for field in self.fields {
+            if p.tok.eq(field.owner) {
+                self.args.push(.(id, p.take()))
+                ret 65
+            }
+        }
+        width(p)
+    }
+}
+precedence :: fn(op Str) u32 {
+    match op {
+        "=>" { 1 }
+        "or" { 2 }
+        "and" { 3 }
+        "==", "!=", "<", ">", "<=", ">=" { 4 }
+        "|" { 5 }
+        "^" { 6 }
+        "&" { 7 }
+        "+", "-" { 8 }
+        "*", "/", "%" { 9 }
+        else 0
+    }
+}
 Expr :: struct {
     op  Str
     num u64
     xs  Slice(&Expr)
+    equal :: fn(self &Self, other &Self) bool {
+        if self.num != other.num or not self.op.eq(other.op) or self.xs.len != other.xs.len {
+            ret false
+        }
+        for i in self.xs.len { if not self.arg(i).equal(other.arg(i)) { ret false } }
+        true
+    }
     arg :: fn(self &Self, i u64) &Self { self.xs.ptr[i] }
-    parse :: fn(p &Parser, depth u32) &Self {
+    make :: fn(p &Parser, op Str, l, r &Self) &Self {
+        xs := AList(&Self).new(p.arena)
+        xs.push(l)
+        if r != null() { xs.push(r) }
+        syn.allocate(p.arena, Self.{ op, num: 0, xs: xs.as_slice() })
+    }
+    parse :: fn(p &Parser, env &Layout, depth, minimum u32) &Self {
+        x := Self.atom(p, env, depth)
+        while not p.error.failed() {
+            if p.eat(".") {
+                field := p.name()
+                found := false
+                for .(id, owner) in env.args {
+                    if not id.eq(x.op) or x.xs.len != 0 { cont }
+                    for entry in env.fields {
+                        if entry.owner.eq(owner) and entry.name.eq(field) {
+                            off := syn.allocate(
+                                p.arena
+                                Self.{ op: "", num: entry.offset, xs: .empty() }
+                            )
+                            x = Self.make(p, entry.op, x, off)
+                            found = true
+                            break
+                        }
+                    }
+                    break
+                }
+                if not found { invalid(p, field, "Declare this field on a layout-typed argument.") }
+                cont
+            }
+            level := precedence(p.tok)
+            if level < minimum { break }
+            depth += 1
+            symbol := p.take()
+            y := Self.parse(p, env, depth, if level == 1 { level } else level + 1)
+            op := match symbol {
+                "==", "!=" { "eq" }
+                "<", ">" { "lt" }
+                "<=", ">=" { "le" }
+                "+" { "add" }
+                "-" { "sub" }
+                "*" { "mul" }
+                "/" { "div" }
+                "%" { "rem" }
+                "&" { "and" }
+                "|" { "or" }
+                "^" { "xor" }
+                "=>" { "implies" }
+                "and" { "both" }
+                "or" { "either" }
+                else ""
+            }
+            if symbol.eq(">") or symbol.eq(">=") { .(x, y) = .(y, x) }
+            x = Self.make(p, op, x, y)
+            if symbol.eq("!=") { x = Self.make(p, "not", x, null()) }
+        }
+        x
+    }
+    atom :: fn(p &Parser, env &Layout, depth u32) &Self {
         at := p.tok
         x := syn.allocate(p.arena, Self.{ op: at, num: 0, xs: .empty() })
         if depth >= 24 or p.error.failed() {
             invalid(p, at, "Keep expressions below 24 levels.")
             ret x
         }
+        if p.eat("(") { inner := Self.parse(p, env, depth + 1, 1), p.need(")"), ret inner }
+        if p.eat("not") { ret Self.make(p, "not", Self.parse(p, env, depth + 1, 10), null()) }
         if not syn.named(at) { x.num = number(p), x.op = "", ret x }
         p.take()
         if not p.eat("(") { ret x }
         items := AList(&Self).new(p.arena)
         while not p.error.failed() {
-            items.push(Self.parse(p, depth + 1))
+            items.push(Self.parse(p, env, depth + 1, 1))
             if not p.eat(",") { break }
         }
         p.need(")")
@@ -91,7 +243,7 @@ Expr :: struct {
             "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
                 3 as u64
             }
-            "link", "backing" { 4 as u64 }
+            "link", "backing", "map", "fold" { 4 as u64 }
             "chain", "contains" { 5 as u64 }
             else { invalid(p, at, "Use a supported expression or clause."), 0 as u64 }
         }
@@ -108,7 +260,7 @@ Cut :: struct {
     name       Str
     more       AList(&Expr)
     auto, used bool
-    parse :: fn(p &Parser) &Self {
+    parse :: fn(p &Parser, env &Layout) &Self {
         cut: Self
         cut.used = false
         cut.auto = syn.named(p.tok)
@@ -127,11 +279,11 @@ Cut :: struct {
             while p.eat(",") { cut.live[reg(p)] = true }
             p.need(")")
         }
-        cut.fact = Expr.parse(p, 0)
+        cut.fact = Expr.parse(p, env, 0, 1)
         cut.more = .new(p.arena)
-        while p.eat(",") { cut.more.push(Expr.parse(p, 0)) }
+        while p.eat(",") { cut.more.push(Expr.parse(p, env, 0, 1)) }
         p.need("variant")
-        cut.rank = Expr.parse(p, 0)
+        cut.rank = Expr.parse(p, env, 0, 1)
         syn.allocate(p.arena, cut)
     }
 }
@@ -147,7 +299,8 @@ Spec :: struct {
     setup, pre, post AList(&Expr)
     cuts             AList(&Cut)
     body             elf.Function
-    parse :: fn(p &Parser, file Str) &Self {
+    parse :: fn(p &Parser, file Str, env &Layout) &Self {
+        env.args.len = 0
         a := p.arena
         p.need("fn")
         name := p.name()
@@ -175,17 +328,17 @@ Spec :: struct {
                     invalid(p, id, "Use at most six arguments and reserve result.")
                 }
                 p.need(":")
-                s.formals.push(.{ name: id, bits: width(p) })
+                s.formals.push(.{ name: id, bits: env.argument(p, id) })
                 if not p.eat(",") { break }
             }
             p.need(")")
         }
         if p.eat("->") { s.output = width(p) }
         while not p.error.failed() and p.tok.len != 0 and not p.tok.eq("fn") {
-            if p.eat("requires") { s.pre.push(Expr.parse(p, 0)) } else if p.eat("ensures") {
-                s.post.push(Expr.parse(p, 0))
-            } else if p.eat("invariant") { s.cuts.push(Cut.parse(p)) } else {
-                item := Expr.parse(p, 0)
+            if p.eat("requires") { s.pre.push(Expr.parse(p, env, 0, 1)) } else if p.eat("ensures") {
+                s.post.push(Expr.parse(p, env, 0, 1))
+            } else if p.eat("invariant") { s.cuts.push(Cut.parse(p, env)) } else {
+                item := Expr.parse(p, env, 0, 1)
                 if item.xs.len == 0 { invalid(p, item.op, "Use a function clause with operands.") }
                 s.setup.push(item)
             }

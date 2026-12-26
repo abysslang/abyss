@@ -53,7 +53,21 @@ match_byte :: fn(t &Context, f &Frame) u32 {
     }
     t.eq(left, right)
 }
-enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
+transform :: fn(t &Context, f &Frame) m.Value {
+    l := f.active
+    fold := l.fact.op.eq("fold")
+    src := if fold { l.fact.left.ptr } else l.fact.right.ptr
+    byte := t.load(f, m.address(t.a, src.id, 0, l.cursor.bits).ptr, 1, true)
+    save := t.bindings.len
+    t.bind("byte", byte)
+    if fold { t.bind("acc", m.scalar(l.acc)) }
+    v := cond.eval(t, f, l.fact.rule, true)
+    t.bindings.len = save
+    if not m.known(v.bits) { t.fail("invariant", "Use a scalar transform.") }
+    v
+}
+enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Block) {
+    inst := program.instructions[f.pc]
     if f.active != null() {
         if f.active.fact.op.eq("equal") or f.active.fact.op.eq("contains") {
             t.fail("invariant", "Check equality at return.")
@@ -65,6 +79,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
     cut.used = true
     spill: &m.Addr = null()
     rotated := false
+    pointer: &m.Addr = null()
     if cut.auto {
         if inst.op == .compare {
             cut.counter = inst.a
@@ -78,11 +93,23 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
             spill = f.cpu.base[inst.a]
             cut.counter = inst.dst
         } else {
-            t.fail(
-                "invariant"
-                "Use a compared index, indexed operand or spilled counter at the header."
-            )
-            ret
+            pc := block.pc
+            while pc < block.end {
+                op := program.instructions[pc]
+                if (op.op == .memop or op.op == .load) and op.index == ir.none and
+                    f.cpu.base[op.a] != null() and
+                    f.cpu.base[op.a].id >= 18 {
+                    pointer = f.cpu.base[op.a]
+                    cut.counter = op.a
+                    rotated = true
+                    break
+                }
+                pc = op.next
+            }
+            if pointer == null() {
+                t.fail("invariant", "Expected a compared, indexed, spilled or pointer cursor.")
+                ret
+            }
         }
     }
     counter := cut.counter
@@ -94,7 +121,9 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
         }
     }
     v := if spill != null() { t.load(f, spill, 8, false) } else m.read(&f.cpu, counter)
+    if pointer != null() { v = m.scalar(pointer.offset) }
     info := m.Fact.{
+        rule:  null()
         op:    ""
         left:  m.scalar(zero())
         right: m.scalar(zero())
@@ -106,12 +135,15 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
         t.a
         m.Loop.{
             cut
-            head:   f.cpu
-            before: f.mem
-            stack:  f.stack
-            fact:   info
-            cursor: v
-            rank:   zero()
+            head:    f.cpu
+            before:  f.mem
+            stack:   f.stack
+            fact:    info
+            cursor:  v
+            rank:    zero()
+            acc:     zero()
+            carried: ir.none
+            pointer
             next:   null()
             writes: .new(t.a)
             spill
@@ -130,6 +162,34 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
         if not m.same(p.offset, zero()) or f.mem != null() {
             t.fail("invariant", "Begin a range proof on intact input objects.")
             ret
+        }
+        if l.fact.op.eq("map") {
+            q := cond.pointer(t, l.fact.right)
+            if q.id == p.id or not m.same(q.offset, zero()) {
+                t.fail("frame", "Use distinct map bases.")
+                ret
+            }
+            t.access(f, q, l.fact.n, false)
+            l.writes.push(l.fact)
+        }
+        if l.fact.op.eq("fold") {
+            if t.spec.output != 64 or not m.known(l.fact.right.bits) {
+                t.fail("invariant", "Use a scalar seed and u64 output.")
+                ret
+            }
+            for j in 16 {
+                if j as u8 != counter and cut.live[j] and f.cpu.base[j] == null() and
+                    m.same(f.cpu.regs[j], l.fact.right.bits) {
+                    if l.carried != ir.none { t.fail("invariant", "Ambiguous accumulator."), ret }
+                    l.carried = j as u8
+                }
+            }
+            if l.carried == ir.none {
+                t.fail("invariant", "No live accumulator initialized to the seed.")
+                ret
+            }
+            l.acc = t.input("acc", 64)
+            f.cpu.write(l.carried, l.acc, 64)
         }
         if l.fact.op.eq("fill") {
             l.writes.push(l.fact)
@@ -199,7 +259,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
                     t.fail("invariant", "Use region bases for equality.")
                     ret
                 }
-            } else if not m.known(l.fact.right.bits) {
+            } else if not l.fact.op.eq("map") and not m.known(l.fact.right.bits) {
                 t.fail("invariant", "Use a scalar fill value.")
                 ret
             }
@@ -211,7 +271,9 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
             t.inputs.push(.{ name: "index", bits: i })
         }
         l.cursor = m.scalar(i)
-        if spill == null() { l.cursor.put(&f.cpu, counter) } else {
+        if pointer != null() {
+            m.address(t.a, pointer.id, pointer.nil, i).put(&f.cpu, counter)
+        } else if spill == null() { l.cursor.put(&f.cpu, counter) } else {
             f.stack = t.slot(f.stack, 1, spill.offset, 8, l.cursor)
         }
         l.rank = cond.eval(t, f, cut.rank, false).bits
@@ -220,6 +282,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, inst &ir.Inst) {
         if not cut.live[i] and i as u8 != counter { f.cpu.write(i as u8, c.input(0, 0), 64) }
     }
     f.cpu.clear()
+    f.cpu.zeros = 0
     f.path = t.g.assume(f.path, predicate(t, f))
     l.head = f.cpu
 }
@@ -239,7 +302,9 @@ back :: fn(t &Context, f &Frame) {
     path := f.path
     for i in 16 {
         r := i as u8
-        if not l.cut.live[i] or (r == l.cut.counter and l.spill == null()) { cont }
+        if r == l.carried or not l.cut.live[i] or (r == l.cut.counter and l.spill == null()) {
+            cont
+        }
         a := m.read(&l.head, r)
         b := m.read(&f.cpu, r)
         if a.ptr == b.ptr and m.same(a.bits, b.bits) { cont }
@@ -264,7 +329,10 @@ back :: fn(t &Context, f &Frame) {
     }
     if l.fact.op.eq("equal") { t.check(path, "invariant_step", match_byte(t, f)) }
     if l.fact.op.eq("contains") { t.check(path, "invariant_step", g.inv(match_byte(t, f))) }
-    if l.fact.op.eq("fill") {
+    if l.carried != ir.none {
+        t.check(path, "fold_step", t.eq(m.read(&f.cpu, l.carried), transform(t, f)))
+    }
+    if l.writes.len != 0 {
         stores(t, f)
     } else if l.fact.op.eq("cleared") {
         w := f.mem
@@ -289,7 +357,8 @@ stores :: fn(t &Context, f &Frame) {
         while w != l.before and w.id != fact.left.ptr.id { w = w.prev }
         if w == l.before { t.check(f.path, "frame", 0), ret }
         t.check(f.path, "invariant_store", t.g.equal(w.off, l.cursor.bits))
-        t.check(f.path, "invariant_store", t.eq(w.value, cond.slice(fact.right, 8)))
+        expected := if fact.op.eq("map") { transform(t, f) } else fact.right
+        t.check(f.path, "invariant_store", t.eq(w.value, cond.slice(expected, 8)))
     }
 }
 finish :: fn(t &Context, f &Frame) {
@@ -308,7 +377,15 @@ finish :: fn(t &Context, f &Frame) {
     if l.fact.op.len != 0 {
         if l.next != null() { t.check(f.path, "loop_exit", l.cursor.ptr.nil) } else {
             end := t.g.equal(l.cursor.bits, l.fact.n)
-            if l.fact.op.eq("equal") or l.fact.op.eq("contains") {
+            if l.carried != ir.none {
+                expected := m.scalar(l.acc)
+                if l.rotated {
+                    end = t.g.equal(t.add(l.cursor.bits, c.constant(1), false), l.fact.n)
+                    expected = transform(t, f)
+                }
+                t.check(f.path, "fold_exit", t.eq(@import("./machine").returned(f), expected))
+                t.check(f.path, "loop_exit", end)
+            } else if l.fact.op.eq("equal") or l.fact.op.eq("contains") {
                 if t.spec.output == 0 or t.spec.output == 65 {
                     t.fail("ensures", "Return a scalar Boolean.")
                     ret

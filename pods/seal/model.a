@@ -59,6 +59,7 @@ Fact :: struct {
     op          Str
     left, right Value
     n, x, y     Word
+    rule        &Expr
 }
 Loop :: struct {
     cut           &ct.Cut
@@ -66,7 +67,9 @@ Loop :: struct {
     before, stack &Slot
     fact          Fact
     cursor        Value
-    rank          Word
+    rank, acc     Word
+    carried       u8
+    pointer       &Addr
     next, spill   &Addr
     writes        AList(Fact)
     rotated, back bool
@@ -199,7 +202,12 @@ Context :: struct {
     fits :: fn(self &Self, start, len, limit Word) u32 {
         g := self.g
         if same(start, zero()) { ret if same(len, limit) { 1 } else g.inv(g.less(limit, len)) }
-        if same(len, c.constant(1)) { ret g.less(start, limit) }
+        for bit in 4 {
+            if not same(len, c.constant(1 as u64 << bit as u64)) { cont }
+            aligned := true
+            for j in bit { if start[j] != 0 or limit[j] != 0 { aligned = false } }
+            if aligned { ret g.less(start, limit) }
+        }
         g.mux(g.less(limit, start), 0, g.inv(g.less(self.add(limit, start, true), len)))
     }
     access :: fn(self &Self, f &Frame, p &Addr, size Word, store bool) {
@@ -243,7 +251,16 @@ Context :: struct {
     }
     cursor :: fn(self &Self, f &Frame) Value {
         if f.active.spill != null() { ret self.load(f, f.active.spill, 8, false) }
-        read(&f.cpu, f.active.cut.counter)
+        v := read(&f.cpu, f.active.cut.counter)
+        p := f.active.pointer
+        if p != null() {
+            if v.ptr == null() or v.ptr.id != p.id or v.ptr.nil != p.nil {
+                self.fail("invariant", "Preserve the cursor object.")
+                ret scalar(zero())
+            }
+            ret scalar(v.ptr.offset)
+        }
+        v
     }
     find :: fn(self &Self, name Str) Value {
         for b in self.bindings { if b.name.eq(name) { ret b.v } }
@@ -282,6 +299,12 @@ Context :: struct {
                     }
                     a := literal(p.offset)
                     b := literal(slot.off)
+                    if hits.len == 0 and a.is_some() and b.is_some() and size <= slot.size and
+                        slot.value.ptr == null() and
+                        a.unwrap() - b.unwrap() <= (slot.size - size) as u64 {
+                        offset := (a.unwrap() - b.unwrap()) as i32 * 8
+                        ret scalar(c.extend(c.shift(slot.value.bits, 64, -offset), size * 8, false))
+                    }
                     if a.is_none() or b.is_none() or
                         (
                             a.unwrap() - b.unwrap() < slot.size as u64 or

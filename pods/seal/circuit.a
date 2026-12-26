@@ -18,6 +18,7 @@ Choice :: struct {
 Index :: struct {
     table    AMap((u32, u32, u32), u32)
     choices  AList(Choice)
+    sums     AList((Word, Word, Word))
     paths    AMap(u32, (u32, u32))
     support  AList(u32)
     scratch  &u32
@@ -26,6 +27,7 @@ Index :: struct {
         .{
             table:    .new(a)
             choices:  .new(a)
+            sums:     .new(a)
             paths:    .new(a)
             support:  .new(a)
             scratch:  null()
@@ -204,6 +206,20 @@ Circuit :: struct {
         self.compare(a, b)
     }
     compare :: fn(self &Self, a, b Word) u32 {
+        if self.index != null() {
+            for sum in self.index.sums {
+                .(out, x, y) := sum
+                if not same(a, out) { cont }
+                if same(b, y) { .(x, y) = .(y, x) }
+                if same(b, x) {
+                    for i in 64 { x[i] = self.inv(x[i]) }
+                    ret self.unsigned(x, y)
+                }
+            }
+        }
+        self.unsigned(a, b)
+    }
+    unsigned :: fn(self &Self, a, b Word) u32 {
         lower: u32 = 0
         for i in 64 { lower = self.mux(self.xor_bit(a[i], b[i]), b[i], lower) }
         lower
@@ -292,11 +308,21 @@ Circuit :: struct {
         flags.zero = zero
         flags.sign = out[width - 1]
         flags.less = self.xor_bit(flags.sign, flags.overflow)
+        if self.index != null() and not sub and width == 64 and self.index.sums.len < 128 {
+            self.index.sums.push(.(out, a, b))
+        }
         out
     }
     multiply :: fn(self &Self, a, b Word, width u32) Word {
         out := constant(0)
         flags: Flags
+        if width == 64 {
+            for j in range(2, 64) {
+                if same(b, constant((1 as u64 << j as u64) - 1)) {
+                    ret self.arithmetic(shift(a, 64, j as i32), a, true, &flags, 64)
+                }
+            }
+        }
         for i in width {
             if b[i] == 0 { cont }
             row := shift(a, width, i as i32)

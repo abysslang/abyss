@@ -1,0 +1,36 @@
+fn pkt_encode_header(buf:ptr, cap:u64, kind:u64, flags:u64, payload_len:u64, seq:u64) -> u64
+region(buf,cap)
+requires cap >= 16
+modifies(buf,0,16)
+let(valid,kind >= 1 and kind <= 3 and flags <= 7 and payload_len <= 1024)
+ensures result == select(valid,16,0)
+ensures store16(buf,0,select(valid,0xAB15,load16(buf,0)))
+ensures store8(buf,2,select(valid,1,load8(buf,2)))
+ensures store8(buf,3,select(valid,kind,load8(buf,3)))
+ensures store16(buf,4,select(valid,flags,load16(buf,4)))
+ensures store16(buf,6,select(valid,payload_len,load16(buf,6)))
+ensures store64(buf,8,select(valid,seq,load64(buf,8)))
+
+fn pkt_validate_header(buf:ptr, frame_len:u64, hdr:ptr) -> u64
+region(buf,16)
+region(hdr,16)
+disjoint(buf,hdr)
+modifies(hdr,0,16)
+let(kind,load8(buf,3))
+let(plen,load16(buf,6))
+requires frame_len >= 16
+requires load16(buf,0) == 0xAB15 and load8(buf,2) == 1
+requires kind >= 1 and kind <= 3 and load16(buf,4) <= 7
+requires plen <= 1024 and plen <= frame_len - 16
+ensures result == 0
+ensures store8(hdr,3,kind)
+ensures store16(hdr,4,load16(buf,4))
+ensures store16(hdr,6,plen)
+ensures store64(hdr,8,load64(buf,8))
+
+fn pkt_roundtrip(buf:ptr, cap:u64, kind:u64, flags:u64, payload_len:u64, seq:u64) -> u64
+region(buf,cap)
+modifies(buf,0,16)
+requires cap >= 16
+let(valid,kind >= 1 and kind <= 3 and flags <= 7 and payload_len <= 1024)
+ensures result == select(valid,1,0)
