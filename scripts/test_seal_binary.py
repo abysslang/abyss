@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -816,6 +817,108 @@ def exercise_functions(work):
     print("PASS  Seal linked call summaries, object frames, loop cuts and allocator paths")
 
 
+def exercise_string_ops(work):
+    assembly = work / "stores.S"
+    binary = work / "stores"
+    spec = work / "stores.spec.seal"
+
+    def link(body):
+        assembly.write_text(".text\n.globl stores\n.type stores,@function\nstores:\n"
+                            + body + "\nret\n.size stores,.-stores\n")
+        run("gcc", "-nostdlib", "-no-pie", "-Wl,-e,stores", assembly, "-o", binary)
+
+    proof = examples.parent / "words/proof.seal"
+    link("mov %rsi,%rcx\nmov %edx,%eax\nrep stosb")
+    fill = ("fn stores(p:ptr,n:u64,x:u8) region(p,n) modifies(p,0,n) "
+            "ensures fill(p,x,n)")
+    spec.write_text(fill)
+    verify(binary, spec, proof)
+    for wrong in (fill.replace("fill(p,x", "fill(p,0"), fill.replace("modifies(p,0,n)", "")):
+        spec.write_text(wrong)
+        verify(binary, spec, proof, "S402")
+    zero = ("fn stores(p:ptr) region(p,16) modifies(p,0,16) "
+            "ensures load64(p,0) == 0 and load64(p,8) == 0")
+    spec.write_text(zero)
+    for body in ("mov $16,%ecx\nxor %eax,%eax\nrep stosb", "pxor %xmm0,%xmm0\nmovups %xmm0,(%rdi)",
+                 "pxor %xmm12,%xmm12\nmovdqu %xmm12,(%rdi)"):
+        link(body)
+        assert verify(binary, spec, proof)["nodes"] == 0
+    spec.write_text(zero.replace("region(p,16)", "region(p,15)"))
+    verify(binary, spec, proof, "S402")
+    spec.write_text(zero)
+    for body in ("movups %xmm0,(%rdi)", "pxor %xmm1,%xmm1\nmovups %xmm0,(%rdi)",
+                 "pxor %xmm0,%xmm0\nmovaps %xmm0,(%rdi)"):
+        link(body)
+        verify(binary, spec, proof, "S503")
+    print("PASS  Seal symbolic REP, fixed fills, zero vectors and unsupported stores")
+
+
+def certificate_tests(work, image, folder):
+    def invoke(*args, expected=0):
+        proc = subprocess.run([seal, *args, "--json"], capture_output=True, timeout=15)
+        assert proc.returncode == expected, (args, proc)
+        data = json.loads(proc.stdout)
+        assert data["ok"] == (expected == 0) and data["mode"] == args[0], data
+        if not expected:
+            assert data["goals"][0]["proved"]
+        return data
+
+    def digest(data):
+        return hashlib.sha256(data).digest()
+
+    for name in ("through_local", "transfer_bytes", "accumulate"):
+        spec = folder / f"{name}.spec.seal"
+        cert = work / f"{name}.vc"
+        report = invoke("prove", image, spec, "-o", cert)
+        raw = cert.read_bytes()
+        assert report["format"] == "SEALVC04" and report["certificate_bytes"] == len(raw)
+        assert raw[8:40] == digest(image.read_bytes()) and raw[40:72] == digest(spec.read_bytes())
+        assert raw[72:104] == digest(report["model"].encode()) and raw[-32:] == digest(raw[:-32])
+        checked = invoke("check", image, spec, cert)
+        assert checked["manifest"] == report["manifest"] and checked["calls"] == report["calls"]
+        assert checked["steps"] == report["steps"]
+        if name == "transfer_bytes":
+            assert report["calls"][0]["target"] == "transform"
+    zero = work / "zero.spec.seal"
+    zero.write_text("fn product(x:u64,y:u64) -> u64 runtime(libc) requires x == 0 ensures result == 0")
+    small = work / "zero.vc"
+    assert invoke("prove", image, zero, "-o", small)["nodes"] == 0
+    invoke("check", image, zero, small)
+    zero.write_text(zero.read_text().replace("runtime(libc)", ""))
+    assert invoke("check", image, zero, small, expected=1)["code"] == "S507"
+    zero.write_text(zero.read_text().replace("result == 0", "result == 1"))
+    body = small.read_bytes()[:-32]
+    body = body[:40] + digest(zero.read_bytes()) + body[72:]
+    small.write_bytes(body + digest(body))
+    invoke("check", image, zero, small, expected=1)
+    assert report["nodes"] > 0
+    other = work / "again.vc"
+    invoke("prove", image, spec, examples.parent / "words/proof.seal", "-o", other)
+    assert other.read_bytes() == raw
+    invoke("prove", image, spec, "-o", other, expected=2)
+    assert other.read_bytes() == raw
+    changed = work / "changed-input"
+    changed.write_bytes(image.read_bytes()[:-1] + bytes([image.read_bytes()[-1] ^ 1]))
+    assert invoke("check", changed, spec, cert, expected=1)["code"] == "S507"
+    changed.write_bytes(spec.read_bytes() + b" ")
+    assert invoke("check", image, changed, cert, expected=1)["code"] == "S507"
+    for i in (0, 40, 72, 104, len(raw) - 33, len(raw) - 1):
+        changed.write_bytes(raw[:i] + bytes([raw[i] ^ 1]) + raw[i + 1:])
+        assert invoke("check", image, spec, changed, expected=1)["code"] == "S507"
+    for body in (raw[:104], raw[:-36], raw[:-32] + bytes(4), raw[:-36] + bytes([255]) * 4,
+                 raw[:104] + bytes([255]) * 4 + raw[108:-32]):
+        changed.write_bytes(body + digest(body))
+        invoke("check", image, spec, changed, expected=1)
+    invoke("check", image, spec, cert, "--module", proof, expected=2)
+    bad = work / "wrong-rule.spec.seal"
+    bad.write_text(spec.read_text().replace("* 31", "* 32"))
+    failed = work / "failed.vc"
+    invoke("prove", image, bad, "-o", failed, expected=1)
+    assert not failed.exists()
+    assert invoke("binary", image, spec)["symbol"] == "accumulate"
+    print("PASS  Seal independent replay, exact input digests, altered and rehashed traces")
+
+
 def exercise_portable(work):
     folder = examples.parent / "portable"
     src = folder / "portable.a"
@@ -848,6 +951,34 @@ def exercise_portable(work):
             assert result["obligation"] == obligation, result
         return result
 
+    certificate_tests(work, optimized, folder)
+    for name in ("transform", "accumulate"):
+        verify(gcc, folder / f"{name}.spec.seal", proof)
+    transform = (folder / "transform.spec.seal").read_text()
+    fold = (folder / "accumulate.spec.seal").read_text()
+    check(transform.replace("^ key", "^ 0"), "S402", "invariant_store")
+    check(transform.replace("map(dst,src", "map(dst,dst"), "S503", "frame")
+    check(transform.replace("modifies(dst,0,n)", ""), "S402", "frame")
+    check(fold.replace("* 31", "* 32"), "S402", "fold_step")
+    check(fold.replace("0,acc", "1,acc"), "S503", "invariant")
+    check(fold.replace("variant n - i", "variant i"), "S402", "variant")
+    check(fold.replace("ensures fold(buf,n,0,acc * 31", "ensures fold(buf,n,0,acc * 30"), "S402")
+    transfer = (folder / "transfer_bytes.spec.seal").read_text()
+    check(transfer.replace("n,byte)", "n,byte + 1)"), "S402", "ensures")
+    check(transfer.replace("modifies(dst,0,n)\nensures", "modifies(dst,0,0)\nensures"), "S402")
+    pair = (folder / "through_local.spec.seal").read_text().split("fn through_local")[0]
+    check(pair.replace("p.high", "p.missing"), "S501")
+    check(pair.replace("high:u64", "low:u64"), "S501")
+    check(pair.replace("0x10", "0x10000000000000000"), "S501")
+    check(pair.replace("0x10", "0xFG"), "S501")
+    check(pair.replace("0x10", "0xF"), "S402")
+    check(pair.replace("x + 1", "x + 2"), "S402")
+    check("fn product(x:u64,y:u64) -> u64 requires x == 0x0 -- zero\n"
+          "ensures x <= y and not (y < x) => result == 0 or y != y")
+    check("fn product(x:u64,y:u64) -> u64 requires x == 0x0 "
+          "ensures result + 2 * 3 == (0x01 | 2) ^ 5 and 14 / 3 == 4 and 14 % 3 == 2")
+    check("fn product(x:u64,y:u64) -> u64 requires x == 0 "
+          "ensures result == 0 and 0xffffffffffffffff & 7 == 7")
     wipe = (folder / "wipe.spec.seal").read_text()
     paired = (folder / "paired.spec.seal").read_text()
     check(wipe.replace("fill(ys,0,n)", "fill(ys,1,n)"), "S402", "invariant_store")
@@ -866,6 +997,11 @@ def exercise_portable(work):
     branch = check(prefix + "requires eq(prev,0) requires eq(x,1) ensures eq(result,x)")
     assert branch["manifest"][0]["pruned"] > 0
     check(prefix + "requires eq(x,0) ensures eq(result,prev)")
+    check(prefix + "requires prev <= 1024 requires x <= prev ensures result <= 1024")
+    check(prefix + "requires prev <= 1024 requires x <= prev ensures result < 1024", "S402")
+    check(prefix + "requires prev <= 0x8000000000000000 requires x <= prev "
+          "ensures result < 0x8000000000000000", "S402")
+    check(prefix + "ensures result == 0 ensures result == 0", "S402")
     check(prefix + "requires le(x,prev) ensures eq(result,prev)")
     check(prefix + "requires le(x,prev) ensures eq(result,x)", "S402", "ensures")
     check(prefix + "ensures le(prev,result) " * 65 + "ensures eq(prev,result)", "S402", "ensures")
@@ -875,6 +1011,7 @@ def exercise_portable(work):
 with tempfile.TemporaryDirectory() as work:
     work = Path(work)
     exercise_functions(work)
+    exercise_string_ops(work)
     exercise_portable(work)
     exercise_pairs(work)
     exercise_words(work)
