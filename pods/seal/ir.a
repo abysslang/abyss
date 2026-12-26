@@ -1,0 +1,201 @@
+c :: @import("./circuit")
+mem :: @import("./memory")
+allocate :: @import("./syntax").allocate
+none :: 255 as u8
+Op :: enum {
+    invalid
+    nop
+    constant
+    copy
+    extend
+    alu
+    shift
+    mul
+    divide
+    compare
+    select
+    condition
+    address
+    load
+    store
+    push
+    pop
+    restore
+    adjust
+    call
+    branch
+    jump
+    return_
+}
+Inst :: struct {
+    op Op
+    pc, next, target, imm u64
+    dst, a, b, index, scale, mode, pred u8
+    width, from u32
+    signed bool
+    new :: fn(pc u64) Self {
+        .{
+            op: .invalid
+            pc
+            next:   pc
+            target: 0
+            imm:    0
+            dst:    none
+            a:      none
+            b:      none
+            index:  none
+            scale:  0
+            mode:   0
+            pred:   none
+            width:  64
+            from:   64
+            signed: false
+        }
+    }
+    ends :: fn(self &Self) bool {
+        self.op == .branch or self.op == .jump or self.op == .call or self.op == .return_ or
+            self.op == .invalid
+    }
+}
+State :: struct {
+    regs  [16]c.Word
+    base  [16]&mem.Address
+    tests [16]u32
+    clear :: fn(self &Self) { for i in 16 { self.tests[i] = c.unknown } }
+    empty :: fn() Self {
+        s: Self
+        s.clear()
+        for i in 16 { s.regs[i] = c.input(0, 0), s.base[i] = null() }
+        s
+    }
+    write :: fn(self &Self, dst u8, v c.Word, w u32) {
+        self.base[dst] = null()
+        if w >= 32 { self.regs[dst] = c.extend(v, w, false) } else {
+            for bit in w { self.regs[dst][bit] = v[bit] }
+        }
+    }
+}
+mask :: fn(slot u8) u32 { if slot == none { 0 } else { 1 as u32 << slot as u32 } }
+Block :: struct {
+    pc, end, order   u64
+    succ, pred       AList(&Block)
+    dom              &Block
+    live, uses, defs u32
+    header           bool
+    dominates :: fn(self &Self, b &Self) bool {
+        while b != null() and b.order > self.order { b = b.dom }
+        b == self
+    }
+    intersect :: fn(a, b &Self) &Self {
+        while a != b {
+            if a.order > b.order { a = a.dom } else { b = b.dom }
+        }
+        a
+    }
+}
+Program :: struct {
+    a            &Arena
+    instructions &&Inst
+    blocks       &&Block
+    order        AList(&Block)
+    len          u64
+    valid        bool
+    new :: fn(a &Arena, len u64) Self {
+        ins := a.alloc(len * @sizeof(&Inst)) as &&Inst
+        bs := a.alloc(len * @sizeof(&Block)) as &&Block
+        for i in len { ins[i] = null(), bs[i] = null() }
+        .{ a, instructions: ins, blocks: bs, len, order: .new(a), valid: true }
+    }
+    leader :: fn(self &Self, pc u64) &Block {
+        if pc >= self.len { self.valid = false, ret null() }
+        if self.blocks[pc] == null() {
+            self.blocks[pc] = allocate(
+                self.a
+                Block.{
+                    pc
+                    end:    pc
+                    order:  0
+                    succ:   .new(self.a)
+                    pred:   .new(self.a)
+                    dom:    null()
+                    live:   0
+                    uses:   0
+                    defs:   0
+                    header: false
+                }
+            )
+        }
+        self.blocks[pc]
+    }
+    link :: fn(self &Self, b &Block, pc u64) {
+        dest := self.leader(pc)
+        if dest != null() { b.succ.push(dest), dest.pred.push(b) }
+    }
+    analyse :: fn(self &Self, results, clobbers, arguments u32) {
+        for pc in self.len {
+            b := self.blocks[pc]
+            if b == null() { cont }
+            while b.end < self.len {
+                i := self.instructions[b.end]
+                if i == null() { self.valid = false, ret }
+                reads := mask(i.a) | mask(i.b) | mask(i.index)
+                writes := mask(i.dst)
+                if i.width < 32 { reads |= writes }
+                if i.op == .call { reads = arguments, writes = clobbers }
+                if i.op == .return_ { reads = results }
+                if i.op == .divide { writes |= mask(i.index) }
+                b.uses |= reads & ~b.defs
+                b.defs |= writes
+                b.end = i.next
+                if i.op == .branch or i.op == .jump { self.link(b, i.target) }
+                if i.op == .return_ or i.op == .jump or i.op == .invalid { break }
+                if i.ends() or b.end == self.len or self.blocks[b.end] != null() {
+                    self.link(b, b.end)
+                    break
+                }
+            }
+        }
+        if not self.valid { ret }
+        entry := self.blocks[0]
+        todo := AList(&Block).new(self.a)
+        todo.push(entry)
+        while todo.len != 0 {
+            b := todo.get(todo.len - 1)
+            todo.len -= 1
+            if b.order == 2 { cont }
+            if b.order == 1 { b.order = 2, self.order.push(b), cont }
+            b.order = 1
+            todo.push(b)
+            for s in b.succ { if s.order == 0 { todo.push(s) } }
+        }
+        for i, b in count(), self.order { b.order = self.order.len - i }
+        entry.dom = entry
+        changed := true
+        while changed {
+            changed = false
+            for i in self.order.len {
+                b := self.order.get(self.order.len - i - 1)
+                if b == entry { cont }
+                parent: &Block = null()
+                for prev in b.pred {
+                    if prev.dom == null() { cont }
+                    parent = if parent == null() { prev } else Block.intersect(parent, prev)
+                }
+                if parent != b.dom { b.dom = parent, changed = true }
+            }
+        }
+        changed = true
+        while changed {
+            changed = false
+            for b in self.order {
+                out: u32 = 0
+                for dest in b.succ {
+                    out |= dest.live
+                    if dest.dominates(b) { dest.header = true }
+                }
+                live := b.uses | (out & ~b.defs)
+                if live != b.live { b.live = live, changed = true }
+            }
+        }
+    }
+}

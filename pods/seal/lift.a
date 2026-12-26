@@ -1,0 +1,251 @@
+ir :: @import("./ir")
+elf :: @import("./elf")
+syn :: @import("./syntax")
+Inst :: ir.Inst
+none :: ir.none
+args :: [6]u8.[ 7, 6, 2, 1, 8, 9 ]
+preserved :: [6]u8.[ 3, 5, 12, 13, 14, 15 ]
+volatile :: [9]u8.[ 0, 1, 2, 6, 7, 8, 9, 10, 11 ]
+stack :: 4 as u8
+frame :: 5 as u8
+result :: 0 as u8
+
+Reader :: struct {
+    code Str
+    pos  u64
+    bad  bool
+    read :: fn(self &Self, bytes u64) u64 {
+        if self.pos > self.code.len or bytes > self.code.len - self.pos { self.bad = true, ret 0 }
+        v := elf.word(self.code.ptr + self.pos, bytes)
+        self.pos += bytes
+        v
+    }
+    byte :: fn(self &Self) u8 { self.read(1) as u8 }
+    signed :: fn(self &Self, n u64) u64 {
+        v := self.read(n)
+        shift := 64 - 8 * n
+        ((v << shift) as i64 >> shift as i64) as u64
+    }
+    decode :: fn(self &Self, i &Inst) bool {
+        op := self.byte()
+        half := op == 0x66
+        if half { op = self.byte() }
+        rex: u8 = 0
+        if op >> 4 == 4 { rex = op, op = self.byte() }
+        if half and (rex & 8) != 0 { ret false }
+        width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
+        ext := op == 15
+        if ext { op = self.byte() }
+        rbit := (rex & 1) << 3
+        if not ext {
+            if op == 0xc3 { i.op = .return_, ret not half }
+            if op == 0xc9 { i.op = .restore, i.a = frame, i.dst = frame, ret not half }
+            if op == 0x90 and rbit == 0 { i.op = .nop, ret true }
+            if op >> 4 == 5 {
+                r := (op & 7) | rbit
+                if half or r == stack { ret false }
+                if op < 0x58 { i.op = .push, i.a = r } else { i.op = .pop, i.dst = r }
+                ret true
+            }
+            if op == 0xe8 or op == 0xe9 or op == 0xeb {
+                i.op = if op == 0xe8 { .call } else .jump
+                delta := self.signed(if op == 0xeb { 1 } else 4)
+                i.target = self.pos + delta
+                ret not half
+            }
+            if op >> 4 == 11 {
+                i.op = .constant
+                i.dst = (op & 7) | rbit
+                i.width = if op < 0xb8 { 8 } else width
+                if i.width == 8 and rex == 0 and i.dst >= 4 { ret false }
+                i.imm = self.read(i.width as u64 / 8)
+                ret true
+            }
+        }
+        if (ext and op >> 4 == 8) or (not ext and op >> 4 == 7) {
+            i.op = .branch
+            i.pred = op & 15
+            delta := self.signed(if ext { 4 } else 1)
+            i.target = self.pos + delta
+            ret i.pred >> 1 != 5 and not half
+        }
+        modrm := self.byte()
+        mode := modrm >> 6
+        group := (modrm >> 3) & 7
+        r := group | ((rex & 4) << 1)
+        rm := (modrm & 7) | rbit
+        i.width = width
+        if mode != 3 {
+            i.a = rm
+            if (modrm & 7) == 4 {
+                sib := self.byte()
+                i.a = (sib & 7) | rbit
+                idx := ((sib >> 3) & 7) | ((rex & 2) << 2)
+                if idx != stack { i.index = idx, i.scale = sib >> 6 }
+            }
+            if mode == 0 and (i.a & 7) == 5 { ret false }
+            if mode != 0 { i.imm = self.signed(if mode == 1 { 1 } else 4) }
+            if ext and op == 0x1f and group == 0 { i.op = .nop, ret true }
+            if not ext and op == 0x8d { i.op = .address, i.dst = r, ret r != stack }
+            i.from = width
+            if ext {
+                if (op & 0xf6) != 0xb6 { ret false }
+                i.from = if op & 1 == 0 { 8 } else 16
+                i.signed = op & 8 != 0
+                if width <= i.from { ret false }
+            } else if op == 0x88 or op == 0x8a or op == 0xc6 {
+                if rex == 0 and r >= 4 { ret false }
+                i.width = 8
+                i.from = 8
+            }
+            if ext or op == 0x8b or op == 0x8a { i.op = .load, i.dst = r, ret r != stack }
+            if op == 0x89 or op == 0x88 { i.op = .store, i.b = r, ret true }
+            if (op == 0xc6 or op == 0xc7) and group == 0 {
+                i.op = .store
+                i.target = self.signed(if i.width == 64 { 4 } else i.width as u64 / 8)
+                ret true
+            }
+            ret false
+        }
+        if ext {
+            if op >> 4 == 9 or op >> 4 == 4 {
+                i.pred = op & 15
+                if i.pred >> 1 == 5 { ret false }
+                if op >> 4 == 9 {
+                    i.op = .condition
+                    i.dst = rm
+                    i.width = 8
+                    ret rex != 0 or rm < 4
+                }
+                i.op = .select
+                i.dst = r
+                i.a = rm
+                i.b = r
+                ret true
+            }
+            if op == 0xaf { i.op = .mul, i.dst = r, i.a = r, i.b = rm, ret true }
+            if (op & 0xf6) != 0xb6 { ret false }
+            i.op = .extend
+            i.dst = r
+            i.a = rm
+            i.from = if op & 1 == 0 { 8 } else 16
+            i.signed = op & 8 != 0
+            ret width > i.from and (rex != 0 or i.from != 8 or rm < 4)
+        }
+        if op == 0x89 or op == 0x8b or op == 0x88 or op == 0x8a {
+            if (op & 1) == 0 { if rex == 0 and (r >= 4 or rm >= 4) { ret false }, i.width = 8 }
+            i.op = .copy
+            i.dst = if op & 2 == 0 { rm } else r
+            i.a = if op & 2 == 0 { r } else rm
+            ret true
+        }
+        if op == 0x63 and width == 64 {
+            i.op = .extend
+            i.a = rm
+            i.dst = r
+            i.from = 32
+            i.signed = true
+            ret true
+        }
+        if op == 0x85 and rm == r { i.op = .compare, i.a = rm, ret true }
+        if op == 0xf7 and group == 6 and width == 64 {
+            i.op = .divide
+            i.a = 0
+            i.index = 2
+            i.b = rm
+            i.dst = 0
+            ret true
+        }
+        if op == 0xf7 and group == 2 {
+            i.op = .alu
+            i.mode = 6
+            i.a = rm
+            i.dst = rm
+            i.imm = ~(0 as u64)
+            i.signed = true
+            ret true
+        }
+        if op == 0x69 or op == 0x6b {
+            i.op = .mul
+            i.a = rm
+            i.dst = r
+            i.imm = self.signed(if op == 0x6b { 1 } else if half { 2 } else 4)
+            ret true
+        }
+        if (op == 0xc1 or op == 0xc0 or op == 0xd1) and (group == 4 or group == 5) {
+            if op == 0xc0 { if rex == 0 and rm >= 4 { ret false }, i.width = 8 }
+            i.op = .shift
+            i.mode = group
+            i.a = rm
+            i.dst = rm
+            i.imm = if op == 0xd1 { 1 } else self.byte() as u64 & (if width == 64 { 63 } else 31)
+            ret true
+        }
+        if op == 0xff and group < 2 {
+            i.op = .alu
+            i.a = rm
+            i.dst = rm
+            i.mode = if group == 0 { 0 } else 5
+            i.imm = 1
+            i.from = 0
+            ret true
+        }
+        if op == 0x81 or op == 0x83 or op == 0xc7 {
+            i.imm = self.signed(if op == 0x83 { 1 } else if half { 2 } else 4)
+            if op == 0xc7 { i.op = .constant, i.dst = rm, ret group == 0 }
+            if rm == stack and width == 64 and (group == 0 or group == 5) {
+                i.op = .adjust
+                if group == 5 { i.imm = 0 - i.imm }
+                ret true
+            }
+            i.mode = group
+            i.a = rm
+        } else {
+            if op & 0xc4 != 0 { ret false }
+            if op & 1 == 0 { if rex == 0 and (r >= 4 or rm >= 4) { ret false }, i.width = 8 }
+            i.mode = (op >> 3) & 7
+            i.a = if op & 2 == 0 { rm } else r
+            i.b = if op & 2 == 0 { r } else rm
+        }
+        if i.mode == 7 { i.op = .compare, ret true }
+        if i.mode == 2 or i.mode == 3 { ret false }
+        i.dst = i.a
+        i.op = .alu
+        ret true
+    }
+}
+program :: fn(a &Arena, code Str) ir.Program {
+    p := ir.Program.new(a, code.len)
+    owners := a.alloc(code.len)
+    for i in code.len { owners[i] = 0 }
+    todo := AList(u64).new(a)
+    todo.push(0)
+    while todo.len > 0 and p.valid {
+        pc := todo.get(todo.len - 1)
+        todo.len -= 1
+        p.leader(pc)
+        while pc < code.len and p.instructions[pc] == null() {
+            r := Reader.{ code, pos: pc, bad: false }
+            i := Inst.new(pc)
+            ok := r.decode(&i)
+            if not ok or r.bad or r.pos - pc > 15 or i.dst == stack { i.op = .invalid }
+            i.next = r.pos
+            for b in range(pc, r.pos) { if owners[b] != 0 { p.valid = false }, owners[b] = 1 }
+            p.instructions[pc] = syn.allocate(a, i)
+            if i.op == .branch or i.op == .jump { todo.push(i.target) }
+            if i.op == .invalid or i.op == .return_ or i.op == .jump { break }
+            pc = i.next
+            if i.ends() { p.leader(pc) }
+        }
+    }
+    if p.valid {
+        saved := ir.mask(result) | ir.mask(stack)
+        for r in preserved { saved |= ir.mask(r) }
+        kills: u32 = 0
+        for r in volatile { kills |= ir.mask(r) }
+        params: u32 = 0
+        for r in args { params |= ir.mask(r) }
+        p.analyse(saved, kills, params)
+    }
+    p
+}

@@ -1,8 +1,23 @@
 m :: @import("./model")
 c :: @import("./circuit")
-x :: @import("./x86")
-ct :: @import("./contract")
-word :: @import("./elf").word
+ir :: @import("./ir")
+abi :: @import("./lift")
+program :: abi.program
+aligned :: fn(t &Context, f &Frame) bool { (sp(t, f) & 15) == 8 }
+argument :: fn(f &Frame, i u64) Value { m.read(&f.cpu, abi.args[i]) }
+returned :: fn(f &Frame) Value { m.read(&f.cpu, abi.result) }
+place :: fn(f &Frame, slot u8, v Value, width u32) {
+    v.put(&f.cpu, slot)
+    if width < 64 { for j in range(width as u64, 64) { f.cpu.regs[slot][j] = c.unknown } }
+}
+parameter :: fn(f &Frame, i u64, v Value, width u32) { place(f, abi.args[i], v, width) }
+output :: fn(f &Frame, v Value, width u32) { place(f, abi.result, v, width) }
+pass :: fn(outer, inner &Frame) {
+    for slot in abi.args {
+        v := m.read(&outer.cpu, slot)
+        if v.ptr == null() or v.ptr.id >= 18 { v.put(&inner.cpu, slot) }
+    }
+}
 Context :: m.Context
 Frame :: m.Frame
 Value :: m.Value
@@ -10,18 +25,18 @@ Word :: c.Word
 zero :: m.zero
 
 start :: fn(t &Context) Frame {
-    cpu := x.State.empty()
-    for r in ct.preserved { m.address(t.a, 2 + r as u32, 0, zero()).put(&cpu, r) }
+    cpu := ir.State.empty()
+    for r in abi.preserved { m.address(t.a, 2 + r as u32, 0, zero()).put(&cpu, r) }
     m.address(t.a, 1, 0, zero()).put(&cpu, 4)
     .{
         cpu
-        mem: null()
-        stack: null()
+        mem:      null()
+        stack:    null()
         released: null()
-        path: 1
-        active: null()
-        effects: null()
-        pc: 0
+        path:     1
+        active:   null()
+        effects:  null()
+        pc:       0
     }
 }
 sp :: fn(t &Context, f &Frame) i64 {
@@ -56,7 +71,7 @@ adjust :: fn(t &Context, f &Frame, n i64) {
 }
 saved :: fn(t &Context, f &Frame) {
     if sp(t, f) != 0 { t.check(f.path, "abi_stack", 0) }
-    for r in ct.preserved {
+    for r in abi.preserved {
         p := f.cpu.base[r]
         if p == null() or p.id != 2 + r as u32 or not m.same(p.offset, zero()) {
             t.check(f.path, "abi_callee_saved", 0)
@@ -64,8 +79,8 @@ saved :: fn(t &Context, f &Frame) {
     }
 }
 clobber :: fn(f &Frame) {
-    for r in [9]u8.[ 0, 1, 2, 6, 7, 8, 9, 10, 11 ] { f.cpu.write(r, c.input(0, 0), 64) }
-    f.cpu.has_flags = false
+    for r in abi.volatile { f.cpu.write(r, c.input(0, 0), 64) }
+    f.cpu.clear()
 }
 write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
     if v.ptr != null() {
@@ -81,7 +96,8 @@ write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
         ret
     }
     if v.ptr == null() { v.bits = c.extend(v.bits, size * 8, false) }
-    if p.id == 1 and f.active != null() {
+    if p.id == 1 and f.active != null() and
+        (f.active.spill == null() or not m.same(p.offset, f.active.spill.offset) or size != 8) {
         t.fail("invariant", "Keep stack slots immutable during the step.")
         ret
     }
@@ -96,138 +112,160 @@ pop :: fn(t &Context, f &Frame, r u8) {
     mval.put(&f.cpu, r)
     adjust(t, f, n + 8)
 }
-operand :: fn(t &Context, f &Frame, tail Str, n u64, rex, op, modrm u8, ext bool, width u32) u64 {
-    mode := modrm >> 6
-    base := (modrm & 7) | ((rex & 1) << 3)
-    reg := ((modrm >> 3) & 7) | ((rex & 4) << 1)
+
+memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     s := &f.cpu
-    off := zero()
-    if (modrm & 7) == 4 {
-        if n >= tail.len { ret 0 }
-        sib := tail.ptr[n]
-        n += 1
-        base = (sib & 7) | ((rex & 1) << 3)
-        idx := ((sib >> 3) & 7) | ((rex & 2) << 2)
-        if idx != 4 { off = c.shift(s.regs[idx], 64, (sib >> 6) as i32) }
-    }
-    if mode == 0 and (base & 7) == 5 { ret 0 }
-    bytes := if mode == 0 { 0 as u64 } else if mode == 1 { 1 } else 4
-    if n + bytes > tail.len { ret 0 }
-    if bytes != 0 {
-        disp := c.extend(c.constant(word(tail.ptr + n, bytes)), (bytes * 8) as u32, true)
-        off = t.add(off, disp, false)
-        n += bytes
-    }
-    p := s.base[base]
+    off := c.constant(i.imm)
+    if i.index != ir.none { off = t.add(off, c.shift(s.regs[i.index], 64, i.scale as i32), false) }
+    p := s.base[i.a]
     if p == null() {
-        if op == 0x8d and not ext { s.write(reg, t.add(s.regs[base], off, false), width), ret n }
-        ret 0
+        if i.op != .address { ret false }
+        s.write(i.dst, t.add(s.regs[i.a], off, false), i.width)
+        ret true
     }
-    if p.id != 1 and p.id < 18 or not m.known(off) { ret 0 }
+    if (p.id != 1 and p.id < 18) or not m.known(off) { ret false }
     off = t.add(p.offset, off, false)
     at := m.address(t.a, p.id, p.nil, off)
-    if not ext and op == 0x8d and width == 64 and reg != 4 {
-        at.put(s, reg)
-        ret n
+    if i.op == .address {
+        if i.width != 64 { ret false }
+        at.put(s, i.dst)
+        ret true
     }
-    size := width / 8
-    if ext {
-        if (op & 0xf6) != 0xb6 { ret 0 }
-        size = if (op & 1) == 0 { 1 } else 2
-        if width <= size * 8 { ret 0 }
-    } else if op == 0x88 or op == 0x8a or op == 0xc6 {
-        if rex == 0 and reg >= 4 { ret 0 }
-        size = 1
-        width = 8
-    }
+    size := i.from / 8
     if p.id == 1 {
         pos := m.literal(off)
         if pos.is_none() or pos.unwrap() as i64 < sp(t, f) or pos.unwrap() as i64 > -(size as i64) {
             t.fail("stack_bounds", "Keep the entire operand inside the live frame.")
-            ret 0
+            ret false
         }
     }
-    if ext or op == 0x8b or op == 0x8a {
-        if reg == 4 { ret 0 }
-        if f.active != null() and f.active.fact.op.eq("fill") and
-            p.id == f.active.fact.left.ptr.id {
-            t.fail("invariant", "Do not read a partially filled range.")
-            ret 0
-        }
-        if f.active != null() and f.active.next != null() and
-            (p.id as u64 != t.chain or not m.same(off, c.constant(t.link_offset))) {
-            t.fail("invariant", "Traverse a finite chain using only its next link.")
-            ret 0
+    if i.op == .store {
+        v := if i.b == ir.none { m.scalar(c.constant(i.target)) } else m.read(s, i.b)
+        write(t, f, at.ptr, size, v)
+    } else {
+        if f.active != null() {
+            for effect in f.active.writes {
+                if p.id == effect.left.ptr.id {
+                    t.fail("invariant", "Read only stable ranges during a fill.")
+                    ret false
+                }
+            }
+            if f.active.next != null() and
+                (p.id as u64 != t.chain or not m.same(off, c.constant(t.link_offset))) {
+                t.fail("invariant", "Traverse a finite chain using only its next link.")
+                ret false
+            }
         }
         if p.id != 1 { t.access(f, at.ptr, c.constant(size as u64), false) }
         data := t.load(f, at.ptr, size, false)
         if data.ptr != null() {
-            if size != 8 { ret 0 }
-            data.put(s, reg)
-        } else {
-            bits := if ext { c.extend(data.bits, size * 8, (op & 8) != 0) } else data.bits
-            s.write(reg, bits, width)
-        }
-    } else if op == 0x89 or op == 0x88 {
-        write(t, f, at.ptr, size, m.read(s, reg))
-    } else if op == 0xc6 or op == 0xc7 {
-        count := if size == 8 { 4 as u64 } else size as u64
-        if reg != 0 or n + count > tail.len { ret 0 }
-        v := c.extend(c.constant(word(tail.ptr + n, count)), count as u32 * 8, true)
-        n += count
-        write(t, f, at.ptr, size, m.scalar(v))
-    } else { ret 0 }
-    n
+            if size != 8 { ret false }
+            data.put(s, i.dst)
+        } else { s.write(i.dst, c.extend(data.bits, i.from, i.signed), i.width) }
+    }
+    true
 }
-step :: fn(t &Context, d &x.Decoder, f &Frame, tail Str) u64 {
-    p := tail.ptr
+predicates :: fn(g &c.Circuit, s &ir.State, flags c.Flags) {
+    for j in 16 { s.tests[j] = if j >> 1 == 5 { c.unknown } else g.condition(j as u8, flags) }
+}
+execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
+    g := t.g
     s := &f.cpu
-    if p[0] == 0x90 { ret 1 }
-    if p[0] == 0xc9 {
-        bp := s.base[5]
-        if bp == null() or bp.id != 1 or m.literal(bp.offset).is_none() { ret 0 }
-        n := m.literal(bp.offset).unwrap() as i64
-        if n < sp(t, f) { ret 0 }
-        adjust(t, f, n)
-        pop(t, f, 5)
-        ret 1
-    }
-    half := p[0] == 0x66
-    i := if half { 1 as u64 } else 0
-    if i >= tail.len { ret 0 }
-    rex := if p[i] >> 4 == 4 { p[i] } else 0
-    if rex != 0 { i += 1 }
-    if i >= tail.len or (half and (rex & 8) != 0) { ret 0 }
-    if not half and p[i] >> 4 == 5 {
-        r := (p[i] & 7) | ((rex & 1) << 3)
-        if r == 4 { ret 0 }
-        if (p[i] & 8) == 0 {
+    w := i.width
+    d := i.dst
+    a := if i.a == ir.none { zero() } else s.regs[i.a]
+    b := if i.b == ir.none { c.constant(i.imm) } else s.regs[i.b]
+    match i.op {
+        .nop {}
+        .constant { s.write(d, b, w) }
+        .copy {
+            v := m.read(s, i.a)
+            if w == 64 { v.put(s, d) } else { s.write(d, a, w) }
+        }
+        .extend { s.write(d, c.extend(a, i.from, i.signed), w) }
+        .load, .store, .address { ret memory(t, f, i) }
+        .push {
             adjust(t, f, sp(t, f) - 8)
-            write(t, f, s.base[4], 8, m.read(s, r))
-        } else { pop(t, f, r) }
-        ret i + 1
+            write(t, f, s.base[abi.stack], 8, m.read(s, i.a))
+        }
+        .pop { pop(t, f, d) }
+        .restore {
+            bp := s.base[i.a]
+            if bp == null() or bp.id != 1 or m.literal(bp.offset).is_none() { ret false }
+            n := m.literal(bp.offset).unwrap() as i64
+            if n < sp(t, f) { ret false }
+            adjust(t, f, n)
+            pop(t, f, d)
+        }
+        .adjust { adjust(t, f, sp(t, f) + i.imm as i64), s.clear() }
+        .shift {
+            n := i.imm as i32
+            s.write(d, c.shift(a, w, if i.mode == 4 { n } else { -n }), w)
+            s.clear()
+        }
+        .condition, .select {
+            test := s.tests[i.pred]
+            if test == c.unknown { ret false }
+            if i.op == .condition { s.write(d, m.bit(test).bits, 8) } else {
+                s.write(d, g.choose(test, a, b, w), w)
+            }
+        }
+        .mul { s.write(d, g.multiply(a, b, w), w), s.clear() }
+        .divide {
+            hi := s.regs[i.index]
+            t.check(f.path, "division", g.less(hi, b))
+            .(q, rest) := g.divide(hi, a, b)
+            s.write(d, q, w)
+            s.write(i.index, rest, w)
+            s.clear()
+        }
+        .compare {
+            p := s.base[i.a]
+            if p != null() {
+                if p.id < 18 or w != 64 or not m.same(p.offset, zero()) or not m.same(b, zero()) {
+                    ret false
+                }
+                s.clear()
+                s.tests[4] = p.nil
+                s.tests[5] = g.inv(p.nil)
+                {}
+            } else {
+                l := c.extend(a, w, false)
+                r := c.extend(b, w, false)
+                flags: c.Flags
+                g.arithmetic(l, r, true, &flags, w)
+                flags.zero = g.equal(l, r)
+                flags.carry = g.less(l, r)
+                predicates(g, s, flags)
+                s.tests[7] = g.less(r, l)
+                s.tests[6] = g.inv(s.tests[7])
+                {}
+            }
+        }
+        .alu {
+            if i.mode == 0 or i.mode == 5 {
+                flags: c.Flags
+                s.write(d, g.arithmetic(a, b, i.mode == 5, &flags, w), w)
+                if i.from == 0 { s.clear() } else { predicates(g, s, flags) }
+            } else {
+                v := if i.mode == 6 and i.a == i.b { zero() } else g.logic(i.mode, a, b, w)
+                s.write(d, v, w)
+                if not i.signed {
+                    predicates(
+                        g
+                        s
+                        .{
+                            carry:    0
+                            zero:     g.equal(v, zero())
+                            sign:     v[w - 1]
+                            overflow: 0
+                            less:     v[w - 1]
+                        }
+                    )
+                }
+            }
+        }
+        else { ret false }
     }
-    ext := p[i] == 0x0f
-    if ext { i += 1 }
-    if i + 2 > tail.len { ret 0 }
-    op := p[i]
-    modrm := p[i + 1]
-    width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
-    if not ext and width == 64 and (rex & 1) == 0 and (op == 0x83 or op == 0x81) and
-        (modrm == 0xec or modrm == 0xc4) {
-        bytes := if op == 0x83 { 1 as u64 } else 4
-        if i + 2 + bytes > tail.len { ret 0 }
-        n := word(p + i + 2, bytes) as i64
-        if n >= (1 as i64 << (bytes * 8 - 1) as i64) { ret 0 }
-        adjust(t, f, sp(t, f) + (if modrm == 0xec { -n } else n))
-        s.has_flags = false
-        ret i + 2 + bytes
-    }
-    if (modrm >> 6) != 3 and (ext or op >> 4 != 11) {
-        ret operand(t, f, tail, i + 2, rex, op, modrm, ext, width)
-    }
-    prior := s.base[4]
-    size := d.step(tail, s)
-    if s.base[4] != prior { ret 0 }
-    size
+    true
 }

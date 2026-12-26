@@ -1,8 +1,7 @@
 syn :: @import("./syntax")
 elf :: @import("./elf")
 Parser :: syn.Parser
-args :: [6]u8.[ 7, 6, 2, 1, 8, 9 ]
-preserved :: [6]u8.[ 3, 5, 12, 13, 14, 15 ]
+abi :: @import("./lift")
 names :: .[
     "rax"
     "rcx"
@@ -86,14 +85,14 @@ Expr :: struct {
             "old", "null", "not", "aligned", "fresh", "base", "inline", "runtime", "offset" {
                 1 as u64
             }
-            "let", "region", "disjoint", "add", "sub", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
+            "let", "region", "disjoint", "add", "sub", "mul", "div", "rem", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
                 2 as u64
             }
             "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
                 3 as u64
             }
             "link", "backing" { 4 as u64 }
-            "chain" { 5 as u64 }
+            "chain", "contains" { 5 as u64 }
             else { invalid(p, at, "Use a supported expression or clause."), 0 as u64 }
         }
         if items.len != arity { invalid(p, at, "Check the number of operands.") }
@@ -106,19 +105,31 @@ Cut :: struct {
     counter    u8
     live       [16]bool
     fact, rank &Expr
-    used       bool
+    name       Str
+    more       AList(&Expr)
+    auto, used bool
     parse :: fn(p &Parser) &Self {
         cut: Self
-        cut.pc = number(p)
         cut.used = false
-        p.need("(")
-        cut.counter = reg(p)
+        cut.auto = syn.named(p.tok)
         for i in 16 { cut.live[i] = false }
-        for r in preserved { cut.live[r] = true }
-        cut.live[4] = true
-        while p.eat(",") { cut.live[reg(p)] = true }
-        p.need(")")
+        for r in abi.preserved { cut.live[r] = true }
+        cut.live[abi.stack] = true
+        if cut.auto {
+            cut.name = p.name()
+            cut.pc = ~(0 as u64)
+            cut.counter = 0
+        } else {
+            cut.pc = number(p)
+            p.need("(")
+            cut.counter = reg(p)
+            cut.name = names[cut.counter]
+            while p.eat(",") { cut.live[reg(p)] = true }
+            p.need(")")
+        }
         cut.fact = Expr.parse(p, 0)
+        cut.more = .new(p.arena)
+        while p.eat(",") { cut.more.push(Expr.parse(p, 0)) }
         p.need("variant")
         cut.rank = Expr.parse(p, 0)
         syn.allocate(p.arena, cut)
@@ -145,12 +156,12 @@ Spec :: struct {
             Self.{
                 name
                 formals: .new(a)
-                output: 0
-                setup: .new(a)
-                pre: .new(a)
-                post: .new(a)
-                cuts: .new(a)
-                body: .{ address: 0, code: "" }
+                output:  0
+                setup:   .new(a)
+                pre:     .new(a)
+                post:    .new(a)
+                cuts:    .new(a)
+                body:    .{ address: 0, code: "" }
             }
         )
         p.need("(")

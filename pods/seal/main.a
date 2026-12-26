@@ -187,11 +187,13 @@ buffer_failure :: fn(s &proof.Session, image binary.Image) {
         e.actual = formatting.fmt(s.a, "{}", .(b.actual)).as_str()
         e.hint = "Inspect the initial bytes and the order of writes. Bytes omitted from the contract must retain their initial values."
     } else {
-        source := if b.failure.eq("read") or b.failure.eq("write") { formatting.fmt(
-            s.a
-            "instruction +{}"
-            .(b.pc)
-        ).as_str() } else "contract"
+        source := if b.failure.eq("read") or b.failure.eq("write") {
+            formatting.fmt(
+                s.a
+                "instruction +{}"
+                .(b.pc)
+            ).as_str()
+        } else "contract"
         e.message = formatting.fmt(
             s.a
             "Out-of-bounds {} in {} for indices ({}, {})"
@@ -240,6 +242,11 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                         `,"address":{},"instructions":{},"checks":{},"loops":{}`
                         .(item.address, item.steps, item.checks, item.loops)
                     )
+                    format(
+                        &out
+                        `,"blocks":{},"joins":{},"pruned":{},"residual":{}`
+                        .(item.blocks, item.joins, item.pruned, item.obligations)
+                    )
                     field(&out, "bytes", item.bytes)
                     out.push_char('}')
                 }
@@ -271,8 +278,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             } else if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(
-                    if transfer { "18446744073709551616" } else if memory or
-                        looping { "4722366482869645213696" } else match image.width {
+                    if transfer { "18446744073709551616" } else if memory or looping {
+                        "4722366482869645213696"
+                    } else match image.width {
                         8 { "65536" }
                         16 { "4294967296" }
                         32 { "18446744073709551616" }
@@ -352,7 +360,9 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             .(
                 image.contract
                 input_bits
-                if transfer { "lengths" } else if looping { "length and byte pairs" } else if buffer { "index pairs" } else "inputs"
+                if transfer { "lengths" } else if looping {
+                    "length and byte pairs"
+                } else if buffer { "index pairs" } else "inputs"
                 image.gates
                 image.steps
                 image.nodes
@@ -622,8 +632,9 @@ main :: fn() i32 {
                     )
                 }
                 if e.code.eq("S400") {
-                    e.hint = if image.width ==
-                        0 { "Try prove result by normalize(machine)." } else "Try prove result by bdd(machine)."
+                    e.hint = if image.width == 0 {
+                        "Try prove result by normalize(machine)."
+                    } else "Try prove result by bdd(machine)."
                 }
                 if image.width == 0 and e.code.eq("S402") {
                     e.hint = "Compare output bits from high to low. Check the symbol, immediates and proof against the fixed contract."

@@ -1,7 +1,8 @@
 m :: @import("./model")
 cond :: @import("./conditions")
 ct :: @import("./contract")
-x :: @import("./x86")
+ir :: @import("./ir")
+phi :: @import("./phi")
 elf :: @import("./elf")
 c :: @import("./circuit")
 syn :: @import("./syntax")
@@ -13,9 +14,9 @@ Frame :: m.Frame
 alloc :: syn.allocate
 
 Code :: struct {
-    base u64
-    d    x.Decoder
-    name Str
+    base    u64
+    program ir.Program
+    name    Str
 }
 Task :: struct {
     code   &Code
@@ -27,49 +28,76 @@ Edge :: struct {
     name, kind Str
 }
 Graph :: struct {
-    t            &Context
-    file         Str
-    proven       Slice(&ct.Spec)
-    inline_code  AList(&Code)
-    work         AList(&Task)
-    loops        AList(&m.Loop)
-    edges        AList(Edge)
-    libc         bool
-    steps, exits u64
+    t &Context
+    file Str
+    proven Slice(&ct.Spec)
+    inline_code AList(&Code)
+    work AList(&Task)
+    loops AList(&m.Loop)
+    edges AList(Edge)
+    libc bool
+    steps, exits, blocks, joins, pruned u64
     init :: fn(t &Context, file Str, proven Slice(&ct.Spec)) Self {
         .{
             t
             file
             proven
             inline_code: .new(t.a)
-            work: .new(t.a)
-            loops: .new(t.a)
-            edges: .new(t.a)
-            libc: false
-            steps: 0
-            exits: 0
+            work:        .new(t.a)
+            loops:       .new(t.a)
+            edges:       .new(t.a)
+            libc:        false
+            steps:       0
+            blocks:      0
+            joins:       0
+            pruned:      0
+            exits:       0
         }
     }
     code :: fn(self &Self, body elf.Function) &Code {
-        d := x.Decoder.new(body.code, self.t.g)
-        d.wide = true
-        alloc(self.t.a, Code.{ base: body.address, d, name: "" })
+        program := abi.program(self.t.a, body.code)
+        self.blocks += program.order.len
+        if not program.valid {
+            self.t.fail("cfg_target", "Check instruction boundaries and branch targets.")
+        }
+        alloc(self.t.a, Code.{ base: body.address, program, name: "" })
     }
     queue :: fn(self &Self, code &Code, f Frame, parent &Task) {
         if self.work.len > 1024 {
             self.t.fail("cfg_budget", "Split the function or add a call contract.")
             ret
         }
-        self.work.push(alloc(self.t.a, Task.{ code, frame: f, parent }))
+        if f.path == 0 or self.t.e.failed() { ret }
+        if f.path == c.unknown {
+            self.t.fail("cfg_budget", "Undefined guard or exhausted gate budget.")
+            ret
+        }
+        block := code.program.blocks[f.pc]
+        if block.header and (parent != null() or self.t.spec.cuts.len == 0) {
+            self.t.fail("invariant", "Give a decreasing invariant for each reachable loop.")
+            ret
+        }
+        for other in self.work {
+            if other.code == code and other.frame.pc == f.pc and other.parent == parent and
+                phi.merge(self.t, &other.frame, &f, block.live) { self.joins += 1, ret }
+        }
+        next := alloc(self.t.a, Task.{ code, frame: f, parent })
+        n := self.work.len
+        self.work.push(next)
+        while n > 0 {
+            prev := self.work.get(n - 1)
+            if prev.code != code or code.program.blocks[prev.frame.pc].order >= block.order {
+                break
+            }
+            self.work.ptr[n] = prev
+            n -= 1
+        }
+        self.work.ptr[n] = next
     }
     call :: fn(self &Self, job &Task, target u64) {
         t := self.t
         f := &job.frame
-        if f.active != null() {
-            t.fail("invariant", "Calls inside induction steps need a frame invariant.")
-            ret
-        }
-        if (abi.sp(t, f) & 15) != 8 {
+        if not abi.aligned(t, f) {
             t.fail("abi_alignment", "Align rsp to 16 bytes before call.")
             ret
         }
@@ -80,6 +108,10 @@ Graph :: struct {
                 self.queue(job.code, *f, job.parent)
                 ret
             }
+        }
+        if f.active != null() {
+            t.fail("invariant", "Prove a scalar summary before calling inside a loop.")
+            ret
         }
         if job.parent == null() {
             for e in t.spec.setup {
@@ -104,10 +136,7 @@ Graph :: struct {
                 ret
             }
             inner := abi.start(t)
-            for r in ct.args {
-                arg := m.read(&f.cpu, r)
-                if arg.ptr == null() or arg.ptr.id >= 18 { arg.put(&inner.cpu, r) }
-            }
+            abi.pass(f, &inner)
             inner.path = f.path
             inner.mem = f.mem
             inner.effects = f.effects
@@ -141,12 +170,12 @@ Graph :: struct {
             abi.saved(t, f)
             caller := job.parent.frame
             abi.clobber(&caller)
-            result := m.read(&f.cpu, 0)
+            result := abi.returned(f)
             if result.ptr != null() and result.ptr.id < 18 {
                 t.fail("escape", "Keep callee stack pointers local.")
                 ret
             }
-            result.put(&caller.cpu, 0)
+            abi.output(&caller, result, 64)
             caller.mem = f.mem
             caller.effects = f.effects
             caller.released = f.released
@@ -156,9 +185,10 @@ Graph :: struct {
     }
     walk :: fn(self &Self, job &Task) {
         t := self.t
-        d := &job.code.d
+        program := &job.code.program
         f := &job.frame
-        while not t.e.failed() and f.path != 0 {
+        block := program.blocks[f.pc]
+        while not t.e.failed() and f.pc < block.end {
             self.steps += 1
             pc := f.pc
             t.pc = job.code.base + pc
@@ -166,64 +196,48 @@ Graph :: struct {
                 t.fail("cfg_budget", "Add a cut at each loop header or split the manifest.")
                 ret
             }
-            if pc >= d.code.len {
-                t.fail("cfg_target", "Keep jumps within the selected function.")
-                ret
-            }
+            i := program.instructions[pc]
             if job.parent == null() {
                 for cut in t.spec.cuts {
                     if cut.pc != pc { cont }
                     if f.active != null() and f.active.cut == cut { cutpoint.back(t, f), ret }
-                    cutpoint.enter(t, f, cut)
+                    cutpoint.enter(t, f, cut, i)
                     if t.e.failed() { ret }
                     self.loops.push(f.active)
                 }
             }
-            tail := d.code.sub(pc, d.code.len - pc)
-            op := tail.ptr[0]
-            if op == 0xc3 {
-                if not d.mark(pc, 1) { break }
-                self.finish(job)
-                ret
-            }
-            if op == 0xe8 or op == 0xe9 or op == 0xeb or op >> 4 == 7 or
-                (op == 15 and tail.len > 1 and tail.ptr[1] >> 4 == 8) {
-                size := if op == 15 { 6 as u64 } else if op == 0xe8 or op == 0xe9 { 5 } else 2
-                if not d.mark(pc, size) { break }
-                delta := if size == 2 { tail.ptr[1] as i8 as i64 } else elf.word(
-                    tail.ptr + size - 4
-                    4
-                ) as i32 as i64
-                f.pc += size
-                target := f.pc + delta as u64
-                if op == 0xe8 { self.call(job, job.code.base + target), ret }
-                if target >= d.code.len {
-                    t.fail("cfg_target", "Branch target outside the selected function.")
-                    ret
-                }
-                if op != 0xeb and op != 0xe9 {
-                    cc := (if op == 15 { tail.ptr[1] } else op) & 15
-                    if not f.cpu.has_flags or cc >> 1 == 5 { break }
-                    test := t.g.condition(cc, f.cpu.flags)
-                    if test == c.unknown { break }
+            f.pc = i.next
+            match i.op {
+                .return_ { self.finish(job), ret }
+                .call { self.call(job, job.code.base + i.target), ret }
+                .jump { f.pc = i.target, break }
+                .branch {
+                    test := f.cpu.tests[i.pred]
+                    if test == c.unknown {
+                        t.fail("decode", "Define the branch predicate before use.")
+                        ret
+                    }
+                    reduced := @import("./slice").specialize(t.g, f.path, test)
+                    if reduced <= 1 { test = reduced, self.pruned += 1 }
                     skip := *f
-                    skip.path = t.g.mux(f.path, t.g.inv(test), 0)
-                    if skip.path != 0 { self.queue(job.code, skip, job.parent) }
-                    f.path = t.g.mux(f.path, test, 0)
+                    skip.path = t.g.assume(f.path, t.g.inv(test))
+                    self.queue(job.code, skip, job.parent)
+                    f.path = t.g.assume(f.path, test)
+                    f.pc = i.target
+                    break
                 }
-                f.pc = target
-                cont
+                else {
+                    if not abi.execute(t, f, i) {
+                        t.fail(
+                            "decode"
+                            "Check instruction boundaries, initialized values, stack and pointer operands."
+                        )
+                        ret
+                    }
+                }
             }
-            n := abi.step(t, d, f, tail)
-            if n == 0 or not d.mark(pc, n) { break }
-            f.pc += n
         }
-        if f.path != 0 {
-            t.fail(
-                "decode"
-                "Check instruction boundaries, initialized flags, stack and pointer operands."
-            )
-        }
+        self.queue(job.code, *f, job.parent)
     }
     record :: fn(self &Self, edge Edge) {
         for prev in self.edges { if prev.pc == edge.pc { ret } }
@@ -243,7 +257,10 @@ Graph :: struct {
                 self.libc = true
             }
         }
-        self.queue(self.code(t.spec.body), f, null())
+        root := self.code(t.spec.body)
+        if t.e.failed() { ret }
+        cutpoint.locate(t, &root.program)
+        self.queue(root, f, null())
         while not t.e.failed() and self.work.len != 0 {
             job := self.work.get(self.work.len - 1)
             self.work.len -= 1

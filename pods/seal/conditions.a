@@ -1,7 +1,7 @@
+abi :: @import("./machine")
 m :: @import("./model")
 c :: @import("./circuit")
 ct :: @import("./contract")
-x :: @import("./x86")
 Expr :: ct.Expr
 Word :: c.Word
 Value :: m.Value
@@ -39,10 +39,10 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
     if op.len == 0 { ret scalar(c.constant(e.num)) }
     if e.xs.len == 0 {
         if op.eq("result") and not old and t.spec.output != 0 and f.active == null() {
-            ret slice(m.read(&f.cpu, 0), t.spec.output)
+            ret slice(abi.returned(f), t.spec.output)
         }
         if f.active != null() {
-            if op.eq(ct.names[f.active.cut.counter]) { ret m.read(&f.cpu, f.active.cut.counter) }
+            if not old and op.eq(f.active.cut.name) { ret t.cursor(f) }
         }
         ret t.find(op)
     }
@@ -74,7 +74,9 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
         yes := eval(t, f, e.arg(1), old)
         f.path = parent
         if pred == 1 { ret yes }
-        if op.eq("implies") { ret bit(g.mux(pred, truth(t, yes), 1)) }
+        if op.eq("implies") {
+            ret bit(g.mux(pred, @import("./slice").specialize(g, pred, truth(t, yes)), 1))
+        }
         f.path = g.mux(parent, g.inv(pred), 0)
         no := eval(t, f, e.arg(2), old)
         f.path = parent
@@ -119,6 +121,12 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
     l := a.bits
     r := b.bits
     match op {
+        "mul" { scalar(g.multiply(l, r, 64)) }
+        "div", "rem" {
+            t.check(f.path, "division", g.inv(g.equal(r, zero())))
+            .(q, rest) := g.divide(zero(), l, r)
+            scalar(if op.eq("div") { q } else rest)
+        }
         "lt" { bit(g.less(l, r)) }
         "le" { bit(g.inv(g.less(r, l))) }
         "max" { scalar(g.choose(g.less(l, r), r, l, 64)) }
@@ -131,15 +139,25 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
 }
 
 fact :: fn(t &Context, f &Frame, e &Expr) m.Fact {
+    x := zero()
+    y := zero()
+    if e.op.eq("contains") {
+        x = eval(t, f, e.arg(3), true).bits
+        y = eval(t, f, e.arg(4), true).bits
+        if not m.known(x) or not m.known(y) { t.fail("contract", "Use scalar search values.") }
+    }
     .{
-        op: e.op
-        left: eval(t, f, e.arg(0), true)
+        x
+        y
+        op:    e.op
+        left:  eval(t, f, e.arg(0), true)
         right: eval(t, f, e.arg(1), true)
-        n: eval(t, f, e.arg(2), true).bits
+        n:     eval(t, f, e.arg(2), true).bits
     }
 }
 effect :: fn(e &Expr) bool {
-    e.xs.len == 3 and (e.op.eq("fill") or e.op.eq("equal") or e.op.eq("cleared"))
+    (e.xs.len == 5 and e.op.eq("contains")) or
+        (e.xs.len == 3 and (e.op.eq("fill") or e.op.eq("equal") or e.op.eq("cleared")))
 }
 store :: fn(e &Expr) bool {
     if e.xs.len != 3 { ret false }
@@ -150,12 +168,11 @@ store :: fn(e &Expr) bool {
 }
 setup :: fn(t &Context, f &Frame) {
     for i, arg in count(), t.spec.formals {
-        v := if arg.bits == 65 { t.object(zero(), 0, false) } else scalar(t.input(arg.name, arg.bits))
+        v := if arg.bits == 65 { t.object(zero(), 0, false) } else scalar(
+            t.input(arg.name, arg.bits)
+        )
         t.bind(arg.name, v)
-        v.put(&f.cpu, ct.args[i])
-        if arg.bits < 64 {
-            for j in range(arg.bits as u64, 64) { f.cpu.regs[ct.args[i]][j] = c.unknown }
-        }
+        abi.parameter(f, i, v, arg.bits)
     }
     declared := ASet(u32).new(t.a)
     for e in t.spec.setup {
@@ -260,7 +277,11 @@ setup :: fn(t &Context, f &Frame) {
     }
     for e in t.spec.pre {
         v := truth(t, eval(t, f, e, true))
-        t.guard = t.g.mux(t.guard, v, 0)
+        t.guard = t.g.assume(t.guard, v)
+        if t.guard == c.unknown {
+            t.fail("requires", "Undefined guard or exhausted gate budget.")
+            ret
+        }
     }
     f.path = t.guard
 }

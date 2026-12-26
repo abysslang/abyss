@@ -1,7 +1,6 @@
 m :: @import("./model")
 cond :: @import("./conditions")
 c :: @import("./circuit")
-x :: @import("./x86")
 ct :: @import("./contract")
 syn :: @import("./syntax")
 abi :: @import("./machine")
@@ -15,7 +14,7 @@ pure :: fn(e &ct.Expr) bool {
     true
 }
 summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
-    if f.effects != null() {
+    if f.effects != null() or f.active != null() {
         for arg in s.formals {
             if arg.bits == 65 {
                 t.fail("call_pre", "Use an intact input region for a memory summary.")
@@ -23,11 +22,13 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
         }
     }
+    active := f.active
+    f.active = null()
     t.prior = f.mem
     original := t.bindings
     t.bindings = .new(t.a)
     for i, arg in count(), s.formals {
-        v := cond.slice(m.read(&f.cpu, ct.args[i]), arg.bits)
+        v := cond.slice(abi.argument(f, i), arg.bits)
         if arg.bits == 65 {
             p := cond.pointer(t, v)
             t.check(f.path, "call_pre", t.g.inv(p.nil))
@@ -80,13 +81,37 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         s.output != 0 {
         result := cond.slice(cond.eval(t, f, e.arg(1), true), s.output)
         abi.clobber(f)
-        result.put(&f.cpu, 0)
-        if s.output < 64 { for i in range(s.output as u64, 64) { f.cpu.regs[0][i] = c.unknown } }
-    } else if s.post.len == 1 and e.op.eq("fill") and e.xs.len == 3 and s.output == 0 and pure(e) {
-        fact := cond.fact(t, f, e)
-        p := cond.pointer(t, fact.left)
-        t.access(f, p, fact.n, true)
-        f.effects = syn.allocate(t.a, m.Effect.{ fact, prev: f.effects })
+        abi.output(f, result, s.output)
+    } else if e.op.eq("fill") and s.output == 0 {
+        effects := AList(m.Fact).new(t.a)
+        for post in s.post {
+            if not cond.effect(post) or not post.op.eq("fill") or not pure(post) {
+                t.fail("call_summary", "Use a sequence of exact fill postconditions.")
+                ret
+            }
+            fact := cond.fact(t, f, post)
+            p := cond.pointer(t, fact.left)
+            if not m.same(p.offset, zero()) {
+                t.fail("call_summary", "Fill from the region base.")
+                ret
+            }
+            t.access(f, p, fact.n, true)
+            effects.push(fact)
+        }
+        for item in s.setup {
+            if not item.op.eq("modifies") { cont }
+            p := cond.pointer(t, cond.eval(t, f, item.arg(0), true))
+            off := cond.eval(t, f, item.arg(1), true).bits
+            size := cond.eval(t, f, item.arg(2), true).bits
+            covered: u32 = 0
+            for effect in effects {
+                if effect.left.ptr.id == p.id {
+                    covered = t.g.mux(t.fits(off, size, effect.n), 1, covered)
+                }
+            }
+            t.check(f.path, "call_frame", covered)
+        }
+        for fact in effects { f.effects = syn.allocate(t.a, m.Effect.{ fact, prev: f.effects }) }
         abi.clobber(f)
     } else {
         if s.output == 65 {
@@ -112,7 +137,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         abi.clobber(f)
         if s.output != 0 {
             v := t.input("returned", s.output)
-            for i in s.output { f.cpu.regs[0][i] = v[i] }
+            abi.output(f, m.scalar(v), s.output)
         }
         parent := t.spec
         t.spec = s
@@ -122,20 +147,21 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 ret
             }
             assumption := postcondition(t, f, post)
-            f.path = t.g.mux(f.path, assumption, 0)
+            f.path = t.g.assume(f.path, assumption)
         }
         t.spec = parent
     }
+    f.active = active
     t.prior = null()
     t.bindings = original
 }
 runtime :: fn(t &Context, f &Frame, name Str) {
-    arg := m.read(&f.cpu, 7)
+    arg := abi.argument(f, 0)
     abi.clobber(f)
     if name.eq("malloc") {
         if not m.known(arg.bits) { t.fail("call_pre", "Pass an initialized allocation size."), ret }
         p := t.object(arg.bits, t.input("allocation_failed", 1)[0], true)
-        p.put(&f.cpu, 0)
+        abi.output(f, p, 65)
     } else if name.eq("free") {
         p := cond.pointer(t, arg)
         if not t.region(p.id).fresh or not m.same(p.offset, zero()) {
@@ -149,7 +175,7 @@ runtime :: fn(t &Context, f &Frame, name Str) {
 finish :: fn(t &Context, f &Frame) {
     abi.saved(t, f)
     if t.spec.output != 0 {
-        v := cond.slice(m.read(&f.cpu, 0), t.spec.output)
+        v := cond.slice(abi.returned(f), t.spec.output)
         if t.spec.output == 65 {
             if v.ptr == null() {
                 if not m.same(v.bits, zero()) {
@@ -160,15 +186,22 @@ finish :: fn(t &Context, f &Frame) {
             t.fail("abi_return", "Initialize all declared return bits.")
         }
     }
-    if f.effects != null() and f.effects.fact.op.eq("fill") and
-        (f.effects.prev != null() or f.mem != null()) {
+    if f.effects != null() and f.effects.fact.op.eq("fill") and f.mem != null() {
         t.fail("frame", "Keep summarized fills separate from other effects.")
         ret
     }
     for e in t.spec.post {
         if cond.effect(e) {
             expected := cond.fact(t, f, e)
-            hit: u32 = 0
+            hit: u32 = if e.op.eq("fill") { t.g.equal(expected.n, zero()) } else 0
+            if e.op.eq("contains") {
+                if t.spec.output == 0 or t.spec.output == 65 {
+                    t.fail("ensures", "Return a scalar search result.")
+                    ret
+                }
+                result := cond.slice(abi.returned(f), t.spec.output)
+                hit = t.g.mux(t.g.equal(expected.n, zero()), t.eq(result, m.scalar(zero())), 0)
+            }
             item := f.effects
             while item != null() {
                 actual := item.fact
@@ -176,10 +209,16 @@ finish :: fn(t &Context, f &Frame) {
                     expected.left.ptr != null() and
                     actual.left.ptr.id == expected.left.ptr.id {
                     a := t.eq(actual.left, expected.left)
-                    b := if e.op.eq("fill") { t.eq(
-                        cond.slice(actual.right, 8)
-                        cond.slice(expected.right, 8)
-                    ) } else t.eq(actual.right, expected.right)
+                    b := if e.op.eq("fill") {
+                        t.eq(
+                            cond.slice(actual.right, 8)
+                            cond.slice(expected.right, 8)
+                        )
+                    } else t.eq(actual.right, expected.right)
+                    if e.op.eq("contains") {
+                        a = t.g.mux(a, t.g.equal(actual.x, expected.x), 0)
+                        b = t.g.mux(b, t.g.equal(actual.y, expected.y), 0)
+                    }
                     hit = t.g.mux(a, t.g.mux(b, t.g.equal(actual.n, expected.n), hit), hit)
                 }
                 item = item.prev

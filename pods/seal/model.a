@@ -1,5 +1,5 @@
 c :: @import("./circuit")
-x :: @import("./x86")
+ir :: @import("./ir")
 ct :: @import("./contract")
 syn :: @import("./syntax")
 Addr :: @import("./memory").Address
@@ -19,14 +19,14 @@ literal :: fn(v Word) Maybe(u64) {
 Value :: struct {
     bits Word
     ptr  &Addr
-    put :: fn(self &Self, s &x.State, r u8) {
+    put :: fn(self &Self, s &ir.State, r u8) {
         s.write(r, self.bits, 64)
         s.base[r] = self.ptr
     }
 }
 scalar :: fn(bits Word) Value { .{ bits, ptr: null() } }
 bit :: fn(w u32) Value { v := zero(), v[0] = w, scalar(v) }
-read :: fn(s &x.State, r u8) Value { .{ bits: s.regs[r], ptr: s.base[r] } }
+read :: fn(s &ir.State, r u8) Value { .{ bits: s.regs[r], ptr: s.base[r] } }
 address :: fn(a &Arena, id, nil u32, offset Word) Value {
     .{ bits: c.input(0, 0), ptr: alloc(a, Addr.{ region: .destination, id, nil, offset }) }
 }
@@ -51,27 +51,28 @@ Slot :: struct {
     prev  &Slot
 }
 Check :: struct {
-    at   u64
-    kind Str
-    wire u32
+    at            u64
+    kind          Str
+    wire, reduced u32
 }
 Fact :: struct {
     op          Str
     left, right Value
-    n           Word
+    n, x, y     Word
 }
 Loop :: struct {
     cut           &ct.Cut
-    head          x.State
+    head          ir.State
     before, stack &Slot
     fact          Fact
     cursor        Value
     rank          Word
-    next          &Addr
-    back          bool
+    next, spill   &Addr
+    writes        AList(Fact)
+    rotated, back bool
 }
 Frame :: struct {
-    cpu        x.State
+    cpu        ir.State
     mem, stack &Slot
     released   &Slot
     path       u32
@@ -111,21 +112,21 @@ Context :: struct {
             e: p.error
             g
             spec
-            pc: spec.body.address
-            kind: ""
-            objects: .new(a)
-            ranges: .new(a)
-            bindings: .new(a)
-            initial: null()
-            prior: null()
-            checks: .new(a)
-            inputs: .new(a)
-            guard: 1
-            wires: 2
-            count: 0
-            chain: 0
+            pc:          spec.body.address
+            kind:        ""
+            objects:     .new(a)
+            ranges:      .new(a)
+            bindings:    .new(a)
+            initial:     null()
+            prior:       null()
+            checks:      .new(a)
+            inputs:      .new(a)
+            guard:       1
+            wires:       2
+            count:       0
+            chain:       0
             link_offset: 0
-            chain_next: null()
+            chain_next:  null()
         }
     }
     fail :: fn(self &Self, kind, hint Str) {
@@ -146,7 +147,12 @@ Context :: struct {
         self.count += 1
         if test == 1 or path == 0 or path == test { ret }
         w := self.g.mux(path, test, 1)
-        if w != 1 { self.checks.push(.{ at: self.pc, kind, wire: w }) }
+        if w == c.unknown { self.fail(kind, "Exhausted gate budget."), ret }
+        if w != 1 {
+            reduced := @import("./slice").consequence(self.g, path, test)
+            if reduced == c.unknown { self.fail(kind, "Exhausted reduction budget."), ret }
+            if reduced != 1 { self.checks.push(.{ at: self.pc, kind, wire: w, reduced }) }
+        }
     }
     input :: fn(self &Self, name Str, width u32) Word {
         if self.wires == 66 { self.wires += 64 }
@@ -233,7 +239,16 @@ Context :: struct {
             self.fail("contract", "Use a distinct binding name.")
             ret
         }
+        if v.ptr == null() {
+            for i, input in count(), self.inputs {
+                if same(input.bits, v.bits) { self.inputs.ptr[i].name = name, break }
+            }
+        }
         self.bindings.push(.{ name, v })
+    }
+    cursor :: fn(self &Self, f &Frame) Value {
+        if f.active.spill != null() { ret self.load(f, f.active.spill, 8, false) }
+        read(&f.cpu, f.active.cut.counter)
     }
     find :: fn(self &Self, name Str) Value {
         for b in self.bindings { if b.name.eq(name) { ret b.v } }
