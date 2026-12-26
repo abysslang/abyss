@@ -389,11 +389,251 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     }
 }
 
+has_optional_methods :: fn(db &Nexus, ty u32) bool {
+    base := db.types.unwrap_ptr(ty)
+    if base == type_defs.ty_id_none() { ret false }
+    k := db.types.kind(base)
+    if k != type_defs.TyKind.nominal and k != type_defs.TyKind.struct_ { ret false }
+    is_some_id := db.interner.intern("is_some")
+    unwrap_id := db.interner.intern("unwrap")
+    type_common.has_member(db, base, is_some_id) and type_common.has_member(db, base, unwrap_id)
+}
+
+has_as_union_method :: fn(db &Nexus, ty u32) bool {
+    base := db.types.unwrap_ptr(ty)
+    if base == type_defs.ty_id_none() { ret false }
+    k := db.types.kind(base)
+    if k != type_defs.TyKind.nominal and k != type_defs.TyKind.struct_ { ret false }
+    type_common.has_member(db, base, db.interner.intern("as_union"))
+}
+
+has_unwrap_protocol :: fn(db &Nexus, ty u32) bool {
+    if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_error() { ret false }
+    if db.types.kind(ty) == type_defs.TyKind.union_ { ret true }
+    has_as_union_method(db, ty) or has_optional_methods(db, ty)
+}
+
+make_or_method_call :: fn(eng &Engine, source u32, name Str) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    k := hir.hir_kind
+    name_id := db.interner.intern(name)
+    rhs := tbl.push(k.ident, name_id, hir.hir_none(), hir.hir_none())
+    member := tbl.push(k.member, source, rhs, hir.hir_none())
+    empty: Slice(u32) = .{ ptr: null(), len: 0 }
+    args := db.add_list(empty)
+    call := tbl.push(k.call, member, args, hir.hir_none())
+    file_id := db.get_hir_file(source)
+    span := db.get_hir_span(source)
+    db.set_node_loc(rhs, file_id, span.start, span.end)
+    db.set_node_loc(member, file_id, span.start, span.end)
+    db.set_node_loc(call, file_id, span.start, span.end)
+    tyck.synth_node(eng, member)
+    tyck.synth_node(eng, call)
+    call
+}
+
+adapt_or_source :: fn(eng &Engine, source u32) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    k := hir.hir_kind
+    cur := source
+    depth: u32 = 0
+    while depth < 16 {
+        ty := db.get_node_type(cur)
+        if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_error() { ret hir.hir_none() }
+        if db.types.kind(ty) == type_defs.TyKind.union_ { ret cur }
+        if not has_as_union_method(db, ty) { ret cur }
+        file := db.get_hir_file(cur)
+        span := db.get_hir_span(cur)
+        arg := type_common.adjust_pointer_depth(db, cur, ty, 1)
+        name := db.interner.intern("or_step")
+        callee := tbl.push(k.ident, name, hir.hir_none(), hir.ident_reference)
+        db.set_hir_symbol(callee, db.find_local_symbol(db.core_prelude, name))
+        db.set_node_loc(callee, file, span.start, span.end)
+        call := tbl.push(k.call, callee, db.add_list(Slice(u32).new(&arg, 1)), hir.hir_none())
+        db.set_node_loc(call, file, span.start, span.end)
+        tyck.synth_node(eng, call)
+        if db.type_failed { ret hir.hir_none() }
+        cur = call
+        depth = depth + 1
+    }
+    db.type_error(source, "recursive as_union() exceeded depth limit in 'or'")
+    hir.hir_none()
+}
+
+make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
+    db := &eng.nexus
+    tbl := &db.hir
+    file_id := db.get_hir_file(adapted)
+    span := db.get_hir_span(adapted)
+    item_name := db.interner.intern("$or_item")
+    item_node := tbl.push(hir.hir_kind.ident, item_name, hir.hir_none(), hir.ident_reference)
+    db.alloc_local_symbol(file_id, item_name, item_node)
+    db.set_node_loc(item_node, file_id, span.start, span.end)
+    db.bind_type(db.ensure_slot(item_node), db.get_node_type(adapted))
+    check_call := make_or_method_call(eng, item_node, "is_some")
+    unwrap_call := make_or_method_call(eng, item_node, "unwrap")
+    if db.type_failed { ret }
+    check_ty := db.get_node_type(check_call)
+    if check_ty != type_defs.ty_id_bool() {
+        db.type_error(adapted, "is_some() must return bool for 'or'")
+        ret
+    }
+    target_ty := db.get_node_type(unwrap_call)
+    if target_ty == type_defs.ty_id_none() or target_ty == type_defs.ty_id_error() {
+        db.type_error(adapted, "unwrap() return type is unresolved")
+        ret
+    }
+    if expected != type_defs.ty_id_none() and expected != target_ty {
+        db.type_error(id, "unwrapped type does not match cast target in 'or'")
+        ret
+    }
+    db.set_or_unwrap(
+        id
+        .{
+            source: adapted
+            item: item_node
+            check: check_call
+            unwrap: unwrap_call
+            target_ty: target_ty
+        }
+    )
+    rhs_ty := db.get_node_type(rhs)
+    if rhs_ty != type_defs.ty_id_never() {
+        type_common.check_value(eng, rhs, target_ty)
+    }
+    db.bind_type(db.ensure_slot(id), target_ty)
+}
+
+pick_union_member_from_rhs :: fn(db &Nexus, union_ty, rhs u32) u32 {
+    rhs_ty := db.get_node_type(rhs)
+    if rhs_ty == type_defs.ty_id_none() or rhs_ty == type_defs.ty_id_never() or
+        rhs_ty == type_defs.ty_id_error() {
+        ret type_defs.ty_id_none()
+    }
+    if db.types.union_contains(union_ty, rhs_ty) { ret rhs_ty }
+    k := type_defs.TyKind
+    rk := db.types.kind(rhs_ty)
+    match_ty := type_defs.ty_id_none()
+    ambiguous := false
+    for candidate in db.types.union_members(union_ty) {
+        ck := db.types.kind(candidate)
+        fits := (rk == k.untyped_int and (ck == k.int or ck == k.uint)) or
+            (rk == k.untyped_float and ck == k.float) or
+            type_common.literal_fits(db, rhs, candidate)
+        if fits {
+            if match_ty != type_defs.ty_id_none() {
+                ambiguous = true
+            } else {
+                match_ty = candidate
+            }
+        }
+    }
+    if ambiguous { ret type_defs.ty_id_none() }
+    match_ty
+}
+
+bind_or_union :: fn(eng &Engine, id, adapted, rhs, target_ty u32) {
+    db := &eng.nexus
+    union_ty := db.get_node_type(adapted)
+    if not db.types.union_contains(union_ty, target_ty) {
+        db.type_error(id, "target type is not a member of union in 'or'")
+        ret
+    }
+    db.set_or_unwrap(
+        id
+        .{
+            source: adapted
+            item: hir.hir_none()
+            check: hir.hir_none()
+            unwrap: hir.hir_none()
+            target_ty: target_ty
+        }
+    )
+    rhs_ty := db.get_node_type(rhs)
+    if rhs_ty != type_defs.ty_id_never() {
+        type_common.check_value(eng, rhs, target_ty)
+    }
+    db.bind_type(db.ensure_slot(id), target_ty)
+}
+
+check_or_unwrap :: fn(eng &Engine, id, expected u32) {
+    db := &eng.nexus
+    if expected == type_defs.ty_id_none() or expected == type_defs.ty_id_error() { ret }
+    info := db.get_or_unwrap(id)
+    if info.target_ty != type_defs.ty_id_none() { ret }
+    union_ty := db.get_node_type(info.source)
+    if db.types.kind(union_ty) != type_defs.TyKind.union_ { ret }
+    if db.types.kind(expected) == type_defs.TyKind.union_ and
+        not db.types.union_contains(union_ty, expected) {
+        db.type_error(id, "cannot infer target member from union in 'or'; use 'as T'")
+        ret
+    }
+    bind_or_union(eng, id, info.source, db.hir.rhs(id), expected)
+}
+
 synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     db := &eng.nexus
     slot := db.unify.new_slot(id)
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
+    if tbl.kind(id) == hir.hir_kind.binary_or {
+        explicit_target := type_defs.ty_id_none()
+        source := lhs
+        is_unwrap := false
+        if tbl.kind(lhs) == hir.hir_kind.cast {
+            inner := tbl.lhs(lhs)
+            inner_ty := db.get_node_type(inner)
+            if has_unwrap_protocol(db, inner_ty) {
+                source = inner
+                explicit_target = db.get_node_type(lhs)
+                is_unwrap = true
+            }
+        } else {
+            lhs_ty := db.get_node_type(lhs)
+            if lhs_ty != type_defs.ty_id_none() and lhs_ty != type_defs.ty_id_bool() and
+                has_unwrap_protocol(db, lhs_ty) {
+                is_unwrap = true
+            }
+        }
+        if is_unwrap {
+            adapted := adapt_or_source(eng, source)
+            if db.type_failed or adapted == hir.hir_none() { ret }
+            adapted_ty := db.get_node_type(adapted)
+            if db.types.kind(adapted_ty) == type_defs.TyKind.union_ {
+                target := explicit_target
+                if target == type_defs.ty_id_none() and not type_common.needs_context(db, rhs) {
+                    target = pick_union_member_from_rhs(db, adapted_ty, rhs)
+                }
+                if target != type_defs.ty_id_none() {
+                    bind_or_union(eng, id, adapted, rhs, target)
+                    ret
+                }
+                db.set_or_unwrap(
+                    id
+                    .{
+                        source: adapted
+                        item: hir.hir_none()
+                        check: hir.hir_none()
+                        unwrap: hir.hir_none()
+                        target_ty: type_defs.ty_id_none()
+                    }
+                )
+                eng.pending.push(slot)
+                ret
+            }
+            if has_optional_methods(db, adapted_ty) {
+                make_or_optional(eng, id, adapted, rhs, explicit_target)
+                ret
+            }
+            db.type_error(
+                lhs
+                "left operand of 'or' must be a bool, union, or type with as_union() or is_some()/unwrap()"
+            )
+            ret
+        }
+    }
     type_common.check_bool_operand(eng, lhs, c"logical operator operand")
     type_common.check_bool_operand(eng, rhs, c"logical operator operand")
     db.bind_type(slot, type_defs.ty_id_bool())
@@ -460,6 +700,24 @@ synth_cast :: fn(eng &Engine, id u32) {
             }
             db.type_error(id, "union does not contain target type in cast")
             ret
+        }
+        if tbl.extra(id) == 1 and has_unwrap_protocol(db, lhs_type) and
+            not (src_num and dst_num) {
+            adapted := adapt_or_source(eng, lhs)
+            if db.type_failed or adapted == hir.hir_none() { ret }
+            adapted_ty := db.get_node_type(adapted)
+            if types.kind(adapted_ty) == type_defs.TyKind.union_ {
+                if types.union_contains(adapted_ty, rhs_type) {
+                    db.bind_type(slot, rhs_type)
+                    ret
+                }
+                db.type_error(id, "union does not contain target type in 'or'")
+                ret
+            }
+            if has_optional_methods(db, adapted_ty) {
+                db.bind_type(slot, rhs_type)
+                ret
+            }
         }
         if (src == type_defs.TyKind.enum_) or (dst == type_defs.TyKind.enum_) {
             src_valid := src_int or (src == type_defs.TyKind.enum_)

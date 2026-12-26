@@ -821,6 +821,91 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     result
 }
 
+or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
+    db := ctx.db
+    info := db.get_or_unwrap(node)
+    result_ty := info.target_ty
+    is_agg := storage.aggregate(db, result_ty)
+    agg_dest := if is_agg {
+        if dest != Val.none { dest } else { ctx.slot(result_ty, node) }
+    } else {
+        Val.none
+    }
+    scalar_ty := if is_agg { Ty.void_ } else { storage.scalar(db, result_ty, node) }
+    pass := ctx.out.block()
+    fail := ctx.out.block()
+    end := join(ctx, scalar_ty)
+    if info.item != none() {
+        item_ty := db.get_node_type(info.item)
+        item_slot := ctx.slot(item_ty, info.item)
+        source_val := expr_into(ctx, info.source, item_slot)
+        if not ctx.open() { ret Val.none }
+        if source_val != item_slot and source_val != Val.none {
+            if storage.aggregate(db, item_ty) {
+                ctx.copy(item_ty, info.item, item_slot, source_val)
+            } else {
+                ctx.write(item_ty, info.item, item_slot, source_val)
+            }
+        }
+        ctx.bind_local(db.get_hir_symbol(info.item), item_slot)
+        test := expr(ctx, info.check)
+        if not ctx.open() { ret Val.none }
+        ctx.out.branch(test, pass, fail)
+        ctx.out.begin(pass)
+        ok_val := expr_into(ctx, info.unwrap, agg_dest)
+        if ctx.open() and is_agg and ok_val != agg_dest and ok_val != Val.none {
+            ctx.copy(result_ty, node, agg_dest, ok_val)
+        }
+        pass_open := ctx.open()
+        jump_to(ctx, end, scalar_ty, ok_val)
+        ctx.out.begin(fail)
+        fail_mark := ctx.defers.len
+        fb_val := expr_into(ctx, right, agg_dest)
+        fb_val = finish_scope(ctx, fail_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, fb_val, agg_dest)
+        if ctx.open() and is_agg and fb_val != agg_dest and fb_val != Val.none {
+            ctx.copy(result_ty, node, agg_dest, fb_val)
+        }
+        fail_open := ctx.open()
+        jump_to(ctx, end, scalar_ty, fb_val)
+        result := open_join(ctx, end, scalar_ty)
+        if not pass_open and not fail_open {
+            ctx.out.trap()
+            ret Val.none
+        }
+        if is_agg { ret agg_dest }
+        ret result
+    }
+    union_ty := db.get_node_type(info.source)
+    value := expr(ctx, info.source)
+    if not ctx.open() { ret Val.none }
+    chosen := db.types.union_member_index(union_ty, result_ty)
+    test := load_union_is(ctx, value, union_ty, node, chosen)
+    ctx.out.branch(test, pass, fail)
+    ctx.out.begin(pass)
+    ok_val := ctx.read(result_ty, node, ctx.union_payload(value, union_ty, node), agg_dest)
+    if ctx.open() and is_agg and ok_val != agg_dest and ok_val != Val.none {
+        ctx.copy(result_ty, node, agg_dest, ok_val)
+    }
+    pass_open := ctx.open()
+    jump_to(ctx, end, scalar_ty, ok_val)
+    ctx.out.begin(fail)
+    fail_mark := ctx.defers.len
+    fb_val := expr_into(ctx, right, agg_dest)
+    fb_val = finish_scope(ctx, fail_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, fb_val, agg_dest)
+    if ctx.open() and is_agg and fb_val != agg_dest and fb_val != Val.none {
+        ctx.copy(result_ty, node, agg_dest, fb_val)
+    }
+    fail_open := ctx.open()
+    jump_to(ctx, end, scalar_ty, fb_val)
+    result := open_join(ctx, end, scalar_ty)
+    if not pass_open and not fail_open {
+        ctx.out.trap()
+        ret Val.none
+    }
+    if is_agg { ret agg_dest }
+    result
+}
+
 logical :: fn(ctx &Context, kind HirExprKind, left, right u32) Val {
     lhs := expr(ctx, left)
     if not ctx.open() { ret Val.none }
@@ -1903,7 +1988,11 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
         .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr {
             ret binary_expr(ctx, node, left, right)
         }
-        .binary_and, .binary_or { ret logical(ctx, kind, left, right) }
+        .binary_and { ret logical(ctx, kind, left, right) }
+        .binary_or {
+            if db.has_or_unwrap(node) { ret or_unwrap(ctx, node, right, dest) }
+            ret logical(ctx, kind, left, right)
+        }
         .unary_neg, .unary_not, .unary_bit_not {
             value := expr(ctx, left)
             if not ctx.open() { ret Val.none }
@@ -2168,7 +2257,19 @@ mark_addressed :: fn(ctx &Context, node u32) {
             mark_addressed(ctx, extra)
         }
         .var, .splice { mark_addressed(ctx, extra) }
-        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_or, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .index {
+        .binary_or {
+            if db.has_or_unwrap(node) {
+                info := db.get_or_unwrap(node)
+                mark_addressed(ctx, info.source)
+                if info.check != none() { mark_addressed(ctx, info.check) }
+                if info.unwrap != none() { mark_addressed(ctx, info.unwrap) }
+                mark_addressed(ctx, right)
+            } else {
+                mark_addressed(ctx, left)
+                mark_addressed(ctx, right)
+            }
+        }
+        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .index {
             mark_addressed(ctx, left)
             mark_addressed(ctx, right)
         }

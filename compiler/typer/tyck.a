@@ -366,6 +366,15 @@ finish_pending :: fn(eng &Engine, slot SlotId) {
         }
         .k_loop { db.type_error(node, "loop exits have incompatible result types") }
         .k_match { db.type_error(node, "match arms have incompatible result types") }
+        .binary_or {
+            if db.has_or_unwrap(node) and
+                db.get_or_unwrap(node).target_ty == type_defs.ty_id_none() {
+                db.type_error(
+                    node
+                    "cannot infer target type from union in 'or'; add a type annotation or use 'as T'"
+                )
+            }
+        }
         .array_init { db.type_error(node, "array elements have incompatible types") }
         else {}
     }
@@ -596,6 +605,22 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
                 )
             }
             db.set_const_type(node, resolved)
+        }
+        if db.has_or_unwrap(node) {
+            info := db.get_or_unwrap(node)
+            if info.target_ty != type_defs.ty_id_none() {
+                resolved_target := resolve_ty_id(eng, info.target_ty)
+                db.set_or_unwrap(
+                    node
+                    .{
+                        source: info.source
+                        item: info.item
+                        check: info.check
+                        unwrap: info.unwrap
+                        target_ty: resolved_target
+                    }
+                )
+            }
         }
         if db.has_union_coerce(node) {
             coercion := profile.enter(Phase.type_infer_union)

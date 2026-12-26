@@ -277,6 +277,10 @@ result_node :: fn(db &Nexus, expr u32) u32 {
 needs_context :: fn(db &Nexus, expr u32) bool {
     while expr != hir.hir_none() {
         if db.hir.kind(expr) == hir.hir_kind.k_match { ret true }
+        if db.hir.kind(expr) == hir.hir_kind.binary_or and db.has_or_unwrap(expr) and
+            db.get_or_unwrap(expr).target_ty == type_defs.ty_id_none() {
+            ret true
+        }
         if context_base(&db.hir, expr) != hir.hir_none() { ret true }
         expr = result_node(db, expr)
     }
@@ -359,6 +363,11 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         ret
     }
     kind := tbl.kind(expr)
+    if kind == hir.hir_kind.binary_or and db.has_or_unwrap(expr) and
+        db.get_or_unwrap(expr).target_ty == type_defs.ty_id_none() {
+        @import("./expr").check_or_unwrap(eng, expr, expected)
+        ret
+    }
     if kind == hir.hir_kind.call or kind == hir.hir_kind.member {
         if types.kind(expected) == type_defs.TyKind.union_ and
             unify_ptr.resolve_type(slot) != type_defs.ty_id_none() {
