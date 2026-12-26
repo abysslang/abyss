@@ -329,7 +329,7 @@ The manifest declares the callee first. Its proof covers a symbolic 64-bit lengt
 ```text
 fn mem_set(d:ptr, value:u8, n:u64)
 region(d,n) modifies(d,0,n)
-invariant 27(r11,r10,r8,r9) fill(d,value,n) variant sub(n,r11)
+invariant i fill(d,value,n) variant sub(n,i)
 ensures fill(d,value,n)
 
 fn mem_zero(d:ptr, n:u64)
@@ -337,7 +337,20 @@ region(d,n) modifies(d,0,n)
 ensures fill(d,0,n)
 ```
 
-Use `prove result by bdd(machine)`. Require a successful exit, `ok` true and one proved `result`. Inspect the entries in `manifest` and require a `summary` call to `mem_set` at its verified address. A relink may change offsets and register allocation. Derive the header and live registers again from the exact executable. The two calls in [advance_twice](../../pods/seal/examples/functions/advance_twice.spec.seal) demonstrate a precondition established by the previous call's memory postcondition.
+Use `prove result by bdd(machine)`. Require a successful exit, `ok` true and one proved `result`. Inspect the entries in `manifest` and require a `summary` call to `mem_set` at its verified address. The counter `i` is local to the invariant. Seal discovers the loop header by dominance, computes live values and locates the counter in a compared value, a stack spill or a rotated indexed operand. Recheck each final executable. Explicit offsets and register lists remain supported for build-specific contracts.
+
+The [portable fixtures](../../pods/seal/examples/portable/) include simultaneous writes, search, a scalar call in the loop and unsigned `mul`, `div` and `rem`. Require a nonzero divisor. The checker also checks machine quotient overflow. Use `let(previous,load64(cell,0))` to name entry values in failure reports.
+
+```text
+fn paired(xs:ptr, ys:ptr, n:u64, x:u64, y:u64) -> u8
+region(xs,n) region(ys,n) disjoint(xs,ys)
+invariant i contains(xs,ys,n,x,y) variant sub(n,i)
+ensures contains(xs,ys,n,x,y)
+```
+
+This search must find both bytes at the same index. For a procedure writing two buffers, use `invariant i fill(xs,0,n), fill(ys,0,n) variant sub(n,i)` with separate `modifies` and `ensures` clauses. Use [the Snake runner](../../pods/seal/README.md#replaying-the-snake-case-study) to compare the same loop specifications across builds. The supported shapes exclude nested cuts and general memory-mutating calls in the induction step.
+
+The two calls in [advance_twice](../../pods/seal/examples/functions/advance_twice.spec.seal) demonstrate a precondition established by the previous call's memory postcondition.
 
 Try [transfer](../../pods/seal/examples/functions/transfer.spec.seal) for six arguments, separate regions, field widths and `old`. [mem_eq](../../pods/seal/examples/functions/mem_eq.spec.seal) proves an early false return at a mismatch. [passes](../../pods/seal/examples/functions/passes.spec.seal) has two sequential loop cuts. Use the [contract reference](../../pods/seal/README.md#function-manifests) for frame rules, supported instructions and budgets.
 
@@ -347,7 +360,7 @@ For a failure, locate the reported virtual `pc` in the image. `call_pre` points 
 
 ### Trust boundary for function proofs
 
-The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), CFG and call handling, instruction decoding and semantics, ABI, stack and object modeling, circuit simplifications, ELF mappings and runtime import resolution. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
+The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), the x86-64 lifter into Seal’s internal bitvector IR, dominators, liveness, guarded SSA and memory phi joins, call handling, ABI, stack and object modeling, ELF mappings and runtime import resolution. Path pruning, arithmetic rewrites, slicing, projection and checking nonempty entry conditions are also trusted. The proof covers the remaining equations. Inspect `residual`, `joins` and `pruned` in each manifest entry. A zero residual count places the entire reduction in the trusted translation. The compiler backend supplies no proof facts. Machine semantics still depend on the target. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
 
 ## What verification establishes
 

@@ -316,7 +316,7 @@ bash scripts/link_object.sh tmp/functions.o -o tmp/functions
 ```text
 fn mem_set(d:ptr, value:u8, n:u64)
 region(d,n) modifies(d,0,n)
-invariant 27(r11,r10,r8,r9) fill(d,value,n) variant sub(n,r11)
+invariant i fill(d,value,n) variant sub(n,i)
 ensures fill(d,value,n)
 
 fn mem_zero(d:ptr, n:u64)
@@ -324,7 +324,7 @@ region(d,n) modifies(d,0,n)
 ensures fill(d,0,n)
 ```
 
-The [manifest checker](manifest.a) looks up each local or global function and validates its kernel certificate before making a summary available. At a direct `E8` call the [graph walker](cfg.a) resolves the signed displacement in the linked image. [Call handling](calls.a) checks alignment, actual arguments, separated regions, lengths, preconditions and frame permissions. It invalidates caller-saved registers and flags. Exact scalar results can be substituted directly. For a relation, the checker creates independent return and modified values, then constrains them with the proved postconditions. `old` refers to memory on entry to that call. See [two dependent calls](examples/functions/advance_twice.spec.seal). Fixed call frames use slices of one to eight bytes. A single whole-range `fill` can be forwarded without expanding the range. That summary seals the range until return. Use a single fill effect per function.
+The [manifest checker](manifest.a) looks up each local or global function and validates its kernel certificate before making a summary available. At a direct `E8` call the [graph walker](cfg.a) resolves the signed displacement in the linked image. [Call handling](calls.a) checks alignment, actual arguments, separated regions, lengths, preconditions and frame permissions. It invalidates caller-saved registers and flags. Exact scalar results can be substituted directly. For a relation, the checker creates independent return and modified values, then constrains them with the proved postconditions. `old` refers to memory on entry to that call. See [two dependent calls](examples/functions/advance_twice.spec.seal). Fixed call frames use slices of one to eight bytes. A procedure may forward a sequence of exact `fill` postconditions covering every declared modification. Summarized regions remain sealed until return. A loop step may call a previously proved scalar function without pointer arguments. See [walk](examples/portable/walk.spec.seal).
 
 #### Writing a contract
 
@@ -336,25 +336,50 @@ The [manifest checker](manifest.a) looks up each local or global function and va
 | `let(name,e)`, `requires e`, `ensures e` | Name an entry expression, restrict inputs or require a postcondition. Repeated conditions conjoin. Truth means the word 1. Unsatisfiable preconditions fail. |
 | `load8(p,i)` through `load64(p,i)`, `old(e)` | Little-endian observations at byte offsets, with widths 8, 16, 32 or 64. Use `old` for the entry state. |
 | `ensures store32(p,i,e)` | Require the selected final bytes to equal the low 32 bits of the entry expression. Other widths follow the same rule. Use `modifies` to restrict all writes. |
-| `add sub and or xor max eq lt le not select implies` | Function syntax, unsigned 64-bit arithmetic, bitwise operations, comparisons and conditionals. For example `eq(result,add(x,1))`. Mask explicitly for narrow wraparound. |
+| `add sub mul div rem and or xor max eq lt le not select implies` | Function syntax, unsigned 64-bit arithmetic, bitwise operations, comparisons and conditionals. For example `eq(result,add(x,1))`. Mask explicitly for narrow wraparound. |
 | `link(a,i,h,n)`, `backing(h,i,b,j)` | A nullable pointer field to an `n`-byte object and a backing pointer with capacity read from byte offset `j`. Absent objects have ghost entry fields. Every executed dereference requires a live object. |
 | `field(a,i)`, `base(p)`, `offset(p)`, `null(p)`, `fresh(p)`, `fits(p,n)`, `aligned(p)` | Inspect a pointer field, object identity, byte displacement, nullness, allocation provenance, remaining capacity or eight-byte alignment. Pointer alignment assumes aligned bases. |
 
-The [machine model](machine.a) tracks all sixteen integer registers, stack-relative frame addresses, saved values, spills, pushes, pops, frame adjustments and `leave`. A return must restore RSP, RBX, RBP and R12–R15. The caller provides enough valid private stack, a protected return address and entry RSP congruent to 8 modulo 16. The checker excludes stack arguments, red-zone accesses, escaping frame pointers, indirect calls, recursion, SIMD and unsupported instruction forms. Partial pointer reads fail. The [memory model](model.a) shares symbolic input bytes for overlapping scalar reads and overlays writes along the current path. [Transfer](examples/functions/transfer.spec.seal) exercises six arguments and three objects.
+The [lifter](lift.a) reads linked x86-64 bytes into [fixed-width operations and basic blocks](ir.a). It checks branch destinations and instruction boundaries. The [machine adapter](machine.a) models SysV slots, address formation, partial writes and condition predicates. It handles selected two- and three-operand `imul` forms and unsigned 64-bit `div` with high and low dividend words. Both the quotient and the remainder are available. Division requires the high half to be smaller than the divisor, ruling out zero and quotient overflow. Contract `mul` wraps at 64 bits and `div` and `rem` require a nonzero divisor. Signed division and arbitrary nonlinear identities remain outside the practical fragment.
+
+The machine adapter tracks all sixteen integer registers, stack-relative frame addresses, saved values, spills, pushes, pops, frame adjustments and `leave`. A return must restore RSP, RBX, RBP and R12–R15. The caller provides enough valid private stack, a protected return address and entry RSP congruent to 8 modulo 16. The checker excludes stack arguments, red-zone accesses, escaping frame pointers, indirect calls, recursion, SIMD and unsupported instruction forms. Partial pointer reads fail. The [memory model](model.a) shares symbolic input bytes for overlapping scalar reads and overlays writes along the current path. [Transfer](examples/functions/transfer.spec.seal) exercises six arguments and three objects.
 
 #### Loop cuts and allocation
 
-Use `invariant OFFSET(counter,live...) predicate variant rank` for each single-entry cut. Read the decimal byte offset from the linked function, then select live registers. Frame and callee-saved registers are retained automatically. Other scratch registers and flags become unknown. Entry must establish the predicate. At an arbitrary counter the graph may branch to a return, another cut or a back edge. A back edge must preserve the live state, re-establish the invariant and decrease the unsigned rank. [Two sequential loops](examples/functions/passes.spec.seal) use separate counters. The current model excludes nested cuts, calls inside a step and changes to live stack slots.
+Write a logical counter name in each `fn` cut. The [portable examples](examples/portable/) exercise indexed loops on native `-O0`, native `-O2` and GCC `-O2 -fno-tree-loop-distribute-patterns`.
+
+```text
+fn wipe(xs:ptr, ys:ptr, n:u64)
+region(xs,n) region(ys,n) disjoint(xs,ys)
+modifies(xs,0,n) modifies(ys,0,n)
+invariant i fill(xs,0,n), fill(ys,0,n) variant sub(n,i)
+ensures fill(xs,0,n)
+ensures fill(ys,0,n)
+```
+
+The graph computes immediate dominators and live-in sets. A back edge to a dominating block identifies a natural header. Automatic cuts follow reverse postorder. The header must begin with a comparison using the counter on the left, a load from a tracked stack slot holding the counter, or an indexed load or store in a rotated loop. The rotated case also requires a nonzero rank on entry to each step. Other layouts can fail. The explicit form `invariant OFFSET(counter,live...) predicate variant rank` remains available for pinned builds. Prefer one form per manifest member. Entry establishes the invariant. An arbitrary iteration must preserve the live values, restore the invariant and decrease the unsigned rank on every back edge. Sequential cuts work. Nested cuts, changing unrelated stack slots and memory calls inside a step are unsupported.
+
+Each simultaneous `fill` needs a distinct region, the same count and one checked byte write per iteration. `contains(xs,ys,n,x,y)` requires a Boolean result indicating whether a single index below `n` has both target bytes. A continuation proves a miss and an increment. A hit must return true. A negative result requires exhaustion. An empty rotated loop can bypass the header. See [paired](examples/portable/paired.spec.seal).
 
 The [range rules](cutpoint.a) check a zero-based prefix and an exact one-byte step for `fill`. For `equal(x,y,n)` a step requires equal input bytes, an early false result requires a mismatch at the cursor and true requires exhaustion. For `chain(a,0,h,32,0)` assume a finite acyclic list of separated 32-byte nodes rooted at offset zero, linked through offset zero. `cleared(h,16,0) variant tail` checks a single zero write to each node's offset field, preservation of links and advancement to the next suffix. The finite-list induction argument is part of the trusted translation.
 
 [Allocator verification](examples/functions/alloc.spec.seal) checks the real local `alloc` symbol. It assumes an aligned current offset within capacity, and valid aligned backing storage when present. It checks the size guard, in-place success, null failure preserving the current pointer and offset, and the fresh chunk's link, capacity, offset and return range. `inline(new)` follows the resolved call into the actual chunk constructor, including its private frame. This permits one level of body expansion. `runtime(libc)` explicitly enables modeled `malloc` and `free` through recognized PLT jump slots. Allocation can fail or provide fresh, aligned, disjoint uninitialized storage of the requested length. Deallocation consumes a fresh base. The loader, runtime implementation, absence of leaks and behavior of other allocator methods are outside this result. [Reset](examples/functions/reset.spec.seal) checks the chain separately.
 
-Expect `method` equal to `vcgen`, the ordered `manifest` with addresses, bytes, instruction visits and check counts, and `calls` labeled `summary`, `inline` or `runtime`. Counts include checks simplified during generation. A symbolic failure provides the absolute `pc`, `obligation` and a `counterexample` array of names and lossless decimal strings. Auxiliary values can denote arbitrary loop states, memory words, allocation outcomes or call results. Structural errors can lack a witness. Inspect the failed member first.
+Expect `method` equal to `vcgen`, the ordered `manifest` with addresses, bytes, instruction visits and check counts, and `calls` labeled `summary`, `inline` or `runtime`. Counts include checks simplified during generation. Each member reports `blocks`, successful `joins`, constant branch decisions in `pruned` and remaining obligations in `residual`. Use `let(name,load64(p,offset))` to label an entry word in diagnostic output. A symbolic failure provides the absolute `pc`, `obligation` and a `counterexample` array of names and lossless decimal strings. Auxiliary values can denote arbitrary loop states, memory words, allocation outcomes or call results. Structural errors can lack a witness. Inspect the failed member first.
 
-Budgets per function include 65,536 visited instructions, a 1 MiB local frame, 32 symbolic word slots including reserved slots, 16,384 circuit gates and 262,144 selector operations. These are resource limits. Exhaustion leaves the claim unproved.
+Budgets per function include 65,536 visited instructions, a 1 MiB local frame, 32 symbolic word slots including reserved slots, 131,072 circuit gates and 262,144 selector operations per batch of up to 64 remaining conditions. These are resource limits. Exhaustion leaves the claim unproved.
+
+### Replaying the Snake case study
+
+With an existing sibling `snake-seal` project, run `python3 scripts/test_seal_snake.py tmp/abyssc-current seal ../snake-seal` after `./abyss b-seal`. The optional Linux runner checks the supplied `snake` ELF with its original `init`, `hit_wall` and `step_core` contracts. The same three files also run against native `-O0` and `-O2` builds. The `-O0` step checks all four distinct summary targets. The runner also checks `hit_wall` on GCC and the [two loop contracts](examples/snake/) against all four images. It never executes the game. Timings and peak process RSS depend on the machine. The standard test suite uses the self-contained portable fixtures.
 
 ### How binary verification works
+
+For `fn`, the [worklist](cfg.a) schedules blocks in reverse postorder and defers back edges. Each assignment produces an immutable bitvector value. At a join, [guarded phi operations](phi.a) select live values and compatible fixed-offset scalar writes, including local spills initialized on both paths. Incompatible pointer histories, effects or stack states retain separate paths. A constant predicate drops the infeasible edge. This is symbolic SSA over a slot-based IR. There is no dependency on Keel, source metadata or the compiler register allocator.
+
+The [slicer](slice.a) propagates facts under a path condition, projects assumptions to relevant symbolic words and sends each surviving obligation as a separate equation lane. Both the HOL goal builder and BDD reducer traverse the reachable gate cone. An over-strong projection that yields a spurious witness triggers a retry with the full guards. Precondition satisfiability requires a replayed input or BDD evidence. A failed projection never suffices to report a counterexample. A zero-node result can mean every obligation simplified in translation.
+
+The original contract modes use their existing pipeline.
 
 1. The [ELF reader](elf.a) reads a little-endian x86-64 `ET_EXEC` file up to 64 MiB. It requires a function of 1–65,536 bytes in the static symbol table. The symbol must be unique and global except that `loop` and `fn` also accept unique local functions. An explicit inline target uses both name and call address. The executable section and a single read-only executable load segment must map its address to the same file offset.
 2. For the original contracts the [decoder](x86.a) tracks individual register bits, including unknown upper bits, partial writes, 32-bit zero extension and flags. It accepts selected register and immediate encodings of `MOV`, `MOVZX`, `MOVSX`, `LEA`, `NOT`, `AND`, `OR`, `XOR`, shifts, `ADD`, `INC`, `SUB`, `CMP`, `SETcc` and `CMOVcc`. It explores both sides of supported forward conditional jumps, then combines their returns in a [selector circuit](circuit.a). Each path must reach `RET`. Unknown instructions, uninitialized reads, overlapping instructions, uncovered bytes, parity conditions, calls and cycles outside the supported loop shape fail verification. Buffer paths can use direct jumps to shared blocks that precede the jump in the file. Only `read`, `buffer` and `loop` permit explicit memory operands. The legacy path decoder budgets 256 visits plus 16 per code byte and limits branch nesting to 64. Ordinary contracts have an 8,192 gate limit.
@@ -368,7 +393,7 @@ On disagreement Seal follows a differing branch to a witness and replays that in
 
 ### Trust boundary
 
-For `fn` the trusted computing base (TCB) includes ELF and PLT resolution, the ABI and new instruction semantics, object and stack modeling, the manifest algorithm, CFG traversal, call substitution, range and list rules, circuit simplification and verification condition generation (VCGen). The kernel checks the resulting conditional circuit equations, the finite induction rule for numeric cuts and their conjunction. The correspondence between machine execution and those conditions remains trusted. A condition reduced to a constant by VCGen depends entirely on that translation. No new kernel axiom or external solver is used. Record any `runtime(libc)` assumption alongside the result.
+For `fn` the trusted computing base (TCB) includes ELF and PLT resolution, the ABI and new instruction semantics, object and stack modeling, the x86-to-IR lifter, dominators and liveness, guarded SSA and memory phi merges, call substitution, range and list rules, word identities, path specialization, projection, nonempty-domain checks and verification condition generation (VCGen). The kernel checks the resulting conditional circuit equations, the finite induction rule for numeric cuts and their conjunction. The correspondence between machine execution and those conditions remains trusted. A condition reduced to a constant by VCGen depends entirely on that translation. No new kernel axiom or external solver is used. Record any `runtime(libc)` assumption alongside the result.
 
 For `byte` and `pair` the claim covers the low `w` bits of `RAX` at return under the supplied register contract. For `byte` this means `DIL` to `AL`. For `pair`, `read`, `buffer`, `loop` and `fn` the theorem is conditional on three explicit laws of binary selection. Writing `m` for the selector and `T` and `F` for its two values, the laws are
 
@@ -391,7 +416,7 @@ The implementation draws on HOL Light's proof-producing conversions in [equal.ml
 | `check FILE` | Variables, bindings and `theorem` declarations | All statements in this file were proved. |
 | `goals SPEC` | Variables and `goal` declarations | The specification was read. Every entry still has `proved: false`. |
 | `verify SPEC PROOF` | The same specification plus a separate file with `prove` declarations | Every goal in the specification was proved exactly once. |
-| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair`, `read`, `buffer` or `loop` contract and proof script | The extracted function meets the contract under the documented model. |
+| `binary ELF SPEC PROOF` | Linked executable, `byte`, `pair`, `read`, `buffer`, `loop` or `fn` contract and proof script | The extracted function meets the contract under the documented model. |
 
 The proof file inherits the variables and types declared in the specification. Use `fn` and `:=` in the proof file for local abstractions. Each invocation starts fresh. Supply extra [tactic modules](#tactic-modules) explicitly on each invocation.
 
