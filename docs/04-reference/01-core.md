@@ -26,7 +26,7 @@ main :: fn() {
 | `Maybe(T)` | Optional value with comptime niche optimization. |
 | `NonNull(T)` | Non-null pointer wrapper enabling niche-optimized `Maybe(NonNull(T))`. |
 | `NonZero(T)` | Non-zero integer wrapper enabling niche-optimized `Maybe(NonZero(T))`. |
-| `Err(T)` | Distinct error wrapper for structural tagged unions (e.g., `Str \| Err(Str)`). |
+| `Err(T)`, `err(value)` | Distinct error wrapper and constructor helper for structural tagged unions (e.g., `Str \| Err(Str)`). |
 | `Slice(T)` | Non-owning contiguous view. |
 | `range(first, end)` | Half-open range of inferred integer type. |
 | `count()`, `count_as(T)` | Zero-based counters. |
@@ -165,14 +165,14 @@ Nullable raw pointers (`&T`), `Str`, integers, floats, structs without niches, a
 | `get` | `fn(self &Self) T` | Returns the underlying non-zero integer. |
 | `eq` | `fn(self &Self, other Self) bool` | Integer equality. |
 
-## 4. `Err(T)`
+## 4. `Err(T)` and `err(value)`
 
-Return errors directly inside structural tagged unions (`T | InputError`). When the error payload could collide with the success type (such as `Str` and `Str`, or `i64` and `i64`), wrap the error type in `Err(T)`:
+Return errors directly inside structural tagged unions (`T | InputError`). When the error payload could collide with the success type (such as `Str` and `Str`, or `i64` and `i64`), wrap the error type in `Err(T)` and construct it with the prelude helper `err(value)`:
 
 ```abyss
 parse_port :: fn(port_str Str) u16 | Err(Str) {
     if port_str.len == 0 {
-        ret Err(Str).new("empty")
+        ret err("empty")
     }
     8080
 }
@@ -185,14 +185,13 @@ main :: fn() {
 }
 ```
 
-| Member | Signature | Notes |
+| Symbol / Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn(value T) Self` | Wrap an error payload `T`. |
-| `get` | `fn(self &Self) T` | Return the wrapped error payload. |
+| `err` | `fn(value T: type) Err(T)` | Construct an `Err(T)` with `T` inferred from `value`. |
+| `Err(T).new` | `fn(value T) Self` | Wrap an explicit error payload `T`. |
+| `Err(T).get` | `fn(self &Self) T` | Return the wrapped error payload. |
 
-Because `Err(unit)` is zero-sized, unions such as `bool | Err(unit)` (`1` byte) and `NonNull(T) | Err(unit)` (`@sizeof(&T)`) automatically receive niche optimization.
-
-The fields are `is_ok bool` and `val T | E`. There is no checking `unwrap`/`unwrap_err`: read the payload through a `match` or `@is` when you need the value itself.
+Because `Err(unit)` is zero-sized, unions such as `bool | Err(unit)` (`1` byte) and `NonNull(T) | Err(unit)` (`@sizeof(&T)`) automatically receive niche optimization. Read the payload with `match` or `@is` followed by `as`.
 
 ## 5. `Slice(T)`
 

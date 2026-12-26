@@ -274,7 +274,11 @@ main :: fn() {
 
 ## 5. Tagged Unions
 
-A tagged union is written as the set of types it may hold, joined with `|`. The value carries a hidden `u32` tag alongside the payload:
+A tagged union is written as the set of types it may hold, joined with `|`. The compiler automatically picks the most compact layout:
+
+- **Tag-only** when every member is zero-sized (e.g., `ErrA | ErrB | ErrC` is `1` byte up to 256 members).
+- **Niche-optimized** when a single payloadful member has enough invalid bit patterns (niches) to hold all zero-sized members with zero extra bytes (e.g., `bool | None` is `1` byte, `NonNull(T) | None` matches `&T`).
+- **Compact tagged** otherwise, using the smallest tag (`u8` up to 256 members, `u16` up to 65,536, else `u32`).
 
 ```abyss
 Number :: i32 | bool
@@ -290,7 +294,33 @@ main :: fn() {
 }
 ```
 
-There is no `union` keyword; the `|` type form is the tagged union. An unannotated value coerces into the union automatically, and every payload shares the same aligned storage.
+There is no `union` keyword; the `|` type form is the tagged union. An unannotated value coerces into the union automatically (including implicit tail returns), and every payload shares the same aligned storage. When an error and success share the same type, wrap the error in `Err(T)` using the prelude helper `err(value)`:
+
+```abyss
+parse_name :: fn(raw Str) Str | Err(Str) {
+    if raw.len == 0 { ret err("empty") }
+    raw
+}
+```
+
+### Niche Optimization & `__niche__`
+
+The compiler discovers invalid bit patterns recursively across:
+
+- `bool` (`2..255`, giving 254 free niches),
+- sparse `enum` types (largest unused gap in the backing integer),
+- inner tagged unions (unused niche slots or unused tag values),
+- structs/tuples (best niche among their non-zero-sized fields) and fixed arrays (element 0's niche), and
+- custom single-field wrappers that declare `__niche__ :: .(start, count)` as a compile-time `(u64, u64)` tuple:
+
+```abyss
+Percent :: struct {
+    raw u8
+    __niche__ :: .(101, 155)
+}
+```
+
+Because `NonNull(T)` and `NonZero(T)` declare `__niche__ :: .(0, 1)`, unions like `NonNull(T) | Err(unit)` and `Maybe(NonZero(u32))` have zero tag overhead without hardcoding them in the compiler.
 
 Introspect a union value with three builtins:
 
