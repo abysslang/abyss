@@ -82,6 +82,54 @@ Flags :: struct {
     carry, zero, sign, overflow, less u32
 }
 
+Truth :: struct {
+    roots [4]u32
+    atoms [6]u32
+    len   u32
+    value :: fn(self &Self, g &Circuit, wire u32) u64 {
+        if wire < 2 { ret 0 - wire as u64 }
+        if wire >= first_gate {
+            for root in self.roots {
+                if wire != root { cont }
+                gate := g.gates.get((wire - first_gate) as u64)
+                t := self.value(g, gate.test)
+                y := self.value(g, gate.yes)
+                n := self.value(g, gate.no)
+                ret (t & y) | (~t & n)
+            }
+        }
+        patterns := [6]u64.[
+            0xaaaaaaaaaaaaaaaa
+            0xcccccccccccccccc
+            0xf0f0f0f0f0f0f0f0
+            0xff00ff00ff00ff00
+            0xffff0000ffff0000
+            0xffffffff00000000
+        ]
+        for j in self.len { if j < 6 and self.atoms[j] == wire { ret patterns[j] } }
+        if self.len >= 6 { self.len = 7, ret 0 }
+        self.atoms[self.len] = wire
+        self.len += 1
+        patterns[self.len - 1]
+    }
+    valid :: fn(g &Circuit, test, yes, no, out u32) bool {
+        if test == 0 { ret out == no }
+        if test == 1 or yes == no { ret out == yes }
+        if yes == 1 and no == 0 { ret out == test }
+        if out >= first_gate {
+            gate := g.gates.get((out - first_gate) as u64)
+            if gate.test == test and gate.yes == yes and gate.no == no { ret true }
+        }
+        table: Self
+        table.roots = .[ test, yes, no, out ]
+        table.len = 0
+        t := table.value(g, test)
+        y := table.value(g, yes)
+        n := table.value(g, no)
+        v := table.value(g, out)
+        table.len <= 6 and ((t & y) | (~t & n)) == v
+    }
+}
 Circuit :: struct {
     gates        AList(Gate)
     width, cells u32
@@ -141,6 +189,14 @@ Circuit :: struct {
         next
     }
     mux :: fn(self &Self, test, yes, no u32) u32 {
+        out := self.reduce(test, yes, no)
+        if self.index != null() and self.index.tape != null() and out != unknown and
+            not Truth.valid(self, test, yes, no, out) {
+            self.index.tape.failed = true
+        }
+        out
+    }
+    reduce :: fn(self &Self, test, yes, no u32) u32 {
         if test == unknown or yes == unknown or no == unknown or
             self.gates.len >= (if self.index == null() { limit * 2 } else word_limit) {
             ret unknown

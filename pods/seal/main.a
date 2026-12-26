@@ -41,6 +41,8 @@ Loop        loop mem_set invariant prefix(r11) ensures fill(value)
 Transfer    loop mem_copy invariant prefix(r11) ensures copy
 Overlap     loop move_bytes invariant prefix(rax),suffix(rdx) ensures move returns dest
 Invariant   fn(i,n,q,old,value) select(lt(q,i),value,old)    optional where fn(i,n)
+Manifest    layout Cell {value:u64} fn read(c:Cell) -> u64 region(c,8) ensures result == c.value
+Transforms  map(dst,src,n,byte ^ key)    fold(src,n,0,acc * 31 + byte)
 Widths      u8 (default) u16 u32 u64
 Operands    x y zero one full unsigned-decimal
 Operations  add sub carry borrow overflow sub_overflow eq lt slt and or xor select`
@@ -230,6 +232,18 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
             format(&out, `,"address":{}`, .(image.address))
             if image.manifest != null() {
                 rep := image.manifest
+                if rep.tape != null() and not e.failed() {
+                    tape := rep.tape
+                    field(&out, "format", transport.magic)
+                    field(&out, "elf_sha256", @import("./manifest").hex(s.a, tape.data.sub(8, 32)))
+                    field(
+                        &out
+                        "spec_sha256"
+                        @import("./manifest").hex(s.a, tape.data.sub(40, 32))
+                    )
+                    field(&out, "model", transport.model)
+                    format(&out, `,"certificate_bytes":{}`, .(transport.header + 32 + 4 * tape.pos))
+                }
                 format(
                     &out
                     `,"method":"vcgen","steps":{},"nodes":{},"gates":{}`
@@ -520,7 +534,7 @@ read_input :: fn(s &proof.Session, path Str, limit u64) Str {
             ""
             "S010"
             "File exceeds size limit"
-            "Use an ELF up to 64 MiB or a text file up to 64 KiB."
+            "Use an ELF or certificate up to 64 MiB or a text file up to 64 KiB."
         )
         ret ""
     }
@@ -572,6 +586,9 @@ main :: fn() i32 {
     s.register("tactics", "std/tactics.seal", cmpt embedded("std/tactics.seal"))
     checking := cmd.eq("check") and args.len == 4
     writing := cmd.eq("prove")
+    if writing and args.get(args.len - 1).eq("-o") {
+        e.fail("", "S000", "Missing certificate path", usage)
+    }
     if writing and args.len >= 5 and args.get(args.len - 2).eq("-o") {
         args.ptr[args.len - 2] = args.get(args.len - 1)
         args.len -= 1
@@ -637,7 +654,7 @@ main :: fn() i32 {
                     if tape.failed {
                         e.fail(
                             ""
-                            "S506"
+                            "S507"
                             "Certificate or input digest mismatch"
                             "Regenerate the evidence for this exact ELF, contract and model."
                         )
@@ -670,7 +687,7 @@ main :: fn() i32 {
                 if not ready or not tape.complete() {
                     e.fail(
                         ""
-                        "S506"
+                        "S507"
                         "Invalid or incomplete proof trace"
                         "Supply exactly the evidence for all obligations."
                     )

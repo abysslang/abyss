@@ -7,6 +7,7 @@ Facts :: struct {
     g        &Circuit
     known    &u32
     conflict bool
+    proof    &@import("./certificate").Tape
     new :: fn(g &Circuit) Self {
         n := g.gates.len + first as u64
         if n > g.index.capacity {
@@ -17,11 +18,12 @@ Facts :: struct {
         for i in n { known[i] = invalid }
         known[0] = 0
         known[1] = 1
-        .{ g, known, conflict: false }
+        .{ g, known, conflict: false, proof: null() }
     }
     assume :: fn(self &Self, path u32) {
         tape := self.g.index.tape
         if tape == null() or not tape.reading {
+            self.proof = tape
             self.learn(path, 1, 0, 0)
             if tape != null() { tape.put(0) }
             ret
@@ -54,7 +56,7 @@ Facts :: struct {
     }
     learn :: fn(self &Self, bit, value, depth, edge u32) {
         if self.known[bit] == value { ret }
-        if edge != 0 and self.g.index.tape != null() { self.g.index.tape.put(edge) }
+        if edge != 0 and self.proof != null() { self.proof.put(edge) }
         if self.known[bit] != invalid {
             if self.known[bit] != value { self.conflict = true }
             ret
@@ -143,6 +145,12 @@ inhabited :: fn(g &Circuit, guard u32) bool {
     ok
 }
 search :: fn(g &Circuit, guard u32, bits &u8) bool {
+    evaluate(g, bits)
+    if bits[guard] == 1 { ret true }
+    facts := Facts.new(g)
+    facts.learn(guard, 1, 0, 0)
+    if facts.conflict { ret false }
+    for i in first { if facts.known[i] == 1 { bits[i] = 1 } }
     evaluate(g, bits)
     if bits[guard] == 1 { ret true }
     items := AList(u32).new(g.gates.alloc)
