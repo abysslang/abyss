@@ -377,12 +377,33 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
         ret dest as u64
     }
     if kind == types.TyKind.union_ {
+        plan := module.layout.union_plan(db, ty, node)
         tag: u32 = 0
-        @memcpy(&tag as &u8, address, 4)
+        if plan.kind == storage.UnionKind.niche {
+            niche_addr := address + plan.niche_offset as u64
+            raw: u64 = 0
+            if plan.niche_width == 16 {
+                lo: u64 = 0
+                hi: u64 = 0
+                @memcpy(&lo as &u8, niche_addr, 8)
+                @memcpy(&hi as &u8, niche_addr + 8, 8)
+                if lo != 0 or hi != 0 { raw = 1 }
+            } else {
+                @memcpy(&raw as &u8, niche_addr, plan.niche_width as u64)
+            }
+            if raw >= plan.niche_start and raw - plan.niche_start < plan.zst_count as u64 {
+                slot := (raw - plan.niche_start) as u32
+                tag = slot + (if slot >= plan.payload_idx { 1 as u32 } else { 0 as u32 })
+            } else {
+                tag = plan.payload_idx
+            }
+        } else {
+            @memcpy(&tag as &u8, address, plan.tag_bytes as u64)
+        }
         member := db.types.union_members(ty).get(tag as u64)
         result := module.arena.alloc(16) as &u64
         result[0] = tag as u64
-        result[1] = pack(module, member, node, address + module.union_offset(ty, node) as u64)
+        result[1] = pack(module, member, node, address + plan.payload_offset as u64)
         ret result as u64
     }
     fields := db.types.get_struct_fields(ty)

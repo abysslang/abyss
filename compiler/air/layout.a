@@ -7,6 +7,11 @@ Ty :: keel.Ty
 Kind :: types.TyKind
 Arch :: @import("core").target.Arch
 topo :: @import("compiler/topo_sort")
+ul :: @import("./union_layout")
+
+Niche :: ul.Niche
+UnionKind :: ul.UnionKind
+UnionPlan :: ul.UnionPlan
 
 Shape :: struct {
     size, align u32
@@ -33,6 +38,9 @@ LayoutCache :: struct {
     pointer_bytes u32
     shapes        Vec(Shape)
     union_offsets Vec(u32)
+    union_plans   Vec(UnionPlan)
+    niches        Vec(Niche)
+    niche_done    Vec(u8)
     records       Vec(u32)
     record_pool   Vec(Record)
     record_fields Vec(RecordField)
@@ -45,6 +53,15 @@ LayoutCache :: struct {
         union_offsets := Vec(u32).with_cap(cap)
         union_offsets.len = cap
         mem.mem_set(union_offsets.ptr as &u8, 0, cap * @sizeof(u32))
+        union_plans := Vec(UnionPlan).with_cap(cap)
+        union_plans.len = cap
+        mem.mem_set(union_plans.ptr as &u8, 0, cap * @sizeof(UnionPlan))
+        niches := Vec(Niche).with_cap(cap)
+        niches.len = cap
+        mem.mem_set(niches.ptr as &u8, 0, cap * @sizeof(Niche))
+        niche_done := Vec(u8).with_cap(cap)
+        niche_done.len = cap
+        mem.mem_set(niche_done.ptr as &u8, 0, cap)
         records := Vec(u32).with_cap(cap)
         records.len = cap
         mem.mem_set(records.ptr as &u8, 0, cap * @sizeof(u32))
@@ -52,6 +69,9 @@ LayoutCache :: struct {
             pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
             shapes: shapes
             union_offsets: union_offsets
+            union_plans: union_plans
+            niches: niches
+            niche_done: niche_done
             records: records
             record_pool: Vec(Record).new()
             record_fields: Vec(RecordField).new()
@@ -61,6 +81,9 @@ LayoutCache :: struct {
     destroy :: fn(self &Self) {
         self.shapes.destroy()
         self.union_offsets.destroy()
+        self.union_plans.destroy()
+        self.niches.destroy()
+        self.niche_done.destroy()
         self.records.destroy()
         self.record_pool.destroy()
         self.record_fields.destroy()
@@ -75,12 +98,21 @@ LayoutCache :: struct {
         self.shapes.len = new_len
         self.union_offsets.reserve(new_len)
         self.union_offsets.len = new_len
+        self.union_plans.reserve(new_len)
+        self.union_plans.len = new_len
+        self.niches.reserve(new_len)
+        self.niches.len = new_len
+        self.niche_done.reserve(new_len)
+        self.niche_done.len = new_len
         self.records.reserve(new_len)
         self.records.len = new_len
         i := old
         while i < new_len {
             self.shapes.set(i, .{ size: 0, align: 0 })
             self.union_offsets.set(i, 0)
+            self.union_plans.set(i, ul.empty_plan())
+            self.niches.set(i, ul.no_niche())
+            self.niche_done.set(i, 0)
             self.records.set(i, 0)
             i = i + 1
         }
@@ -133,14 +165,8 @@ LayoutCache :: struct {
                 Shape.new(align_up(offset, alignment), alignment)
             }
             .union_ {
-                alignment: u32 = 4
-                size: u32 = 0
-                for member in table.union_members(ty) {
-                    item := self.shape_at(db, member, node, depth + 1)
-                    if size < item.size { size = item.size }
-                    if alignment < item.align { alignment = item.align }
-                }
-                Shape.new(align_up(alignment + size, alignment), alignment)
+                plan := self.union_plan_at(db, ty, node, depth + 1)
+                Shape.new(plan.size, plan.align)
             }
             else {
                 size := match scalar(db, ty, node) {
@@ -159,17 +185,147 @@ LayoutCache :: struct {
         res
     }
 
-    union_align :: fn(self &Self, db &Nexus, ty, node u32) u32 {
+    find_niche :: fn(self &Self, db &Nexus, ty, node, depth u32) Niche {
+        if depth >= 64 { ret ul.no_niche() }
         self.ensure_ty(ty)
-        cached := self.union_offsets.get(ty as u64)
-        if cached != 0 { ret cached }
-        align: u32 = 4
-        for member in db.types.union_members(ty) {
-            item := self.shape(db, member, node)
-            if align < item.align { align = item.align }
+        if self.niche_done.get(ty as u64) != 0 {
+            ret self.niches.get(ty as u64)
         }
-        self.union_offsets.set(ty as u64, align)
-        align
+        table := &db.types
+        res: Niche = match table.kind(ty) {
+            .bool {
+                .{ valid: true, offset: 0, width: 1, start: 2, count: 254 }
+            }
+            .enum_ {
+                ul.enum_niche(db, ty)
+            }
+            .union_ {
+                plan := self.union_plan_at(db, ty, node, depth + 1)
+                if plan.kind == UnionKind.niche {
+                    if plan.niche_count > plan.zst_count as u64 {
+                        .{
+                            valid: true
+                            offset: plan.niche_offset
+                            width: plan.niche_width
+                            start: plan.niche_start + plan.zst_count as u64
+                            count: plan.niche_count - plan.zst_count as u64
+                        }
+                    } else {
+                        ul.no_niche()
+                    }
+                } else {
+                    mcount := table.union_members_len(ty) as u64
+                    max_t := ul.max_uint(plan.tag_bytes)
+                    if mcount <= max_t {
+                        .{
+                            valid: true
+                            offset: 0
+                            width: plan.tag_bytes
+                            start: mcount
+                            count: max_t - mcount + 1
+                        }
+                    } else {
+                        ul.no_niche()
+                    }
+                }
+            }
+            .nominal {
+                if db.native_type_node(ty) != hir_none() {
+                    ul.no_niche()
+                } else {
+                    sh := self.shape_at(db, ty, node, depth + 1)
+                    custom := ul.read_custom_niche(db, ty, sh.size)
+                    if custom.valid {
+                        custom
+                    } else {
+                        self.find_niche(db, table.nominal_base(ty), node, depth + 1)
+                    }
+                }
+            }
+            .struct_ {
+                fields := table.get_struct_fields(ty)
+                offset: u32 = 0
+                best := ul.no_niche()
+                i: u64 = 0
+                while i < fields.len {
+                    fty := fields.get(i + 1)
+                    item := self.shape_at(db, fty, node, depth + 1)
+                    aligned := align_up(offset, item.align)
+                    if item.size > 0 {
+                        fniche := self.find_niche(db, fty, node, depth + 1)
+                        if fniche.valid {
+                            shifted: Niche = .{
+                                valid: true
+                                offset: aligned + fniche.offset
+                                width: fniche.width
+                                start: fniche.start
+                                count: fniche.count
+                            }
+                            if ul.better_niche(best, shifted) { best = shifted }
+                        }
+                    }
+                    offset = aligned + item.size
+                    i = i + 2
+                }
+                best
+            }
+            .array {
+                if table.get_array_len(ty) > 0 {
+                    elem := table.get_array_type(ty)
+                    sh := self.shape_at(db, elem, node, depth + 1)
+                    if sh.size > 0 {
+                        self.find_niche(db, elem, node, depth + 1)
+                    } else {
+                        ul.no_niche()
+                    }
+                } else {
+                    ul.no_niche()
+                }
+            }
+            else { ul.no_niche() }
+        }
+        self.niches.set(ty as u64, res)
+        self.niche_done.set(ty as u64, 1)
+        res
+    }
+
+    union_plan :: fn(self &Self, db &Nexus, ty, node u32) UnionPlan {
+        self.union_plan_at(db, ty, node, 0)
+    }
+
+    union_plan_at :: fn(self &Self, db &Nexus, ty, node, depth u32) UnionPlan {
+        self.ensure_ty(ty)
+        cached := self.union_plans.get(ty as u64)
+        if cached.align != 0 { ret cached }
+        members := db.types.union_members(ty)
+        sizes := Vec(u32).with_cap(members.len)
+        aligns := Vec(u32).with_cap(members.len)
+        sole_ty := types.ty_id_none()
+        non_zst: u32 = 0
+        for member in members {
+            item := self.shape_at(db, member, node, depth + 1)
+            sizes.push(item.size)
+            aligns.push(item.align)
+            if item.size > 0 {
+                non_zst = non_zst + 1
+                sole_ty = member
+            }
+        }
+        niche := if non_zst == 1 and members.len > 1 {
+            self.find_niche(db, sole_ty, node, depth + 1)
+        } else {
+            ul.no_niche()
+        }
+        plan := ul.union_plan_with_sizes(db, ty, sizes.as_slice(), aligns.as_slice(), niche)
+        sizes.destroy()
+        aligns.destroy()
+        self.union_plans.set(ty as u64, plan)
+        self.shapes.set(ty as u64, .{ size: plan.size, align: plan.align })
+        plan
+    }
+
+    union_align :: fn(self &Self, db &Nexus, ty, node u32) u32 {
+        self.union_plan(db, ty, node).payload_offset
     }
 
     ensure_record :: fn(self &Self, db &Nexus, ty, node u32, dynamic bool) u32 {
@@ -332,14 +488,8 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
             ret .{ size: align_up(offset, alignment), align: alignment }
         }
         .union_ {
-            alignment: u32 = 4
-            size: u32 = 0
-            for member in table.union_members(ty) {
-                item := shape_at(db, member, node, depth + 1)
-                if size < item.size { size = item.size }
-                if alignment < item.align { alignment = item.align }
-            }
-            ret .{ size: align_up(alignment + size, alignment), align: alignment }
+            plan := union_plan(db, ty, node)
+            ret .{ size: plan.size, align: plan.align }
         }
         else {
             size := match scalar(db, ty, node) {
@@ -356,13 +506,15 @@ shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
     }
 }
 
+union_plan :: fn(db &Nexus, ty, node u32) UnionPlan {
+    cache := LayoutCache.new(db.types.len() as u64, db.target_arch)
+    plan := cache.union_plan(db, ty, node)
+    cache.destroy()
+    plan
+}
+
 union_align :: fn(db &Nexus, ty, node u32) u32 {
-    align: u32 = 4
-    for member in db.types.union_members(ty) {
-        item := shape(db, member, node)
-        if align < item.align { align = item.align }
-    }
-    align
+    union_plan(db, ty, node).payload_offset
 }
 
 field :: fn(db &Nexus, ty, name, node u32, dynamic bool) Field {

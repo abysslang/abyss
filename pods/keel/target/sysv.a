@@ -54,7 +54,10 @@ layout :: fn(air &Program, key u32) Shape {
             ret shape(item.size * ty.count as u64, item.align)
         }
         else {
-            merged := if ty.kind == abi.Kind.union_ { shape(0, 4) } else { shape(0, 1) }
+            tag_bytes := if ty.kind == abi.Kind.union_ {
+                abi.union_tag_bytes(ty) as u64
+            } else { 1 }
+            merged := shape(0, tag_bytes)
             index: u32 = 0
             while index < ty.count {
                 item := layout(air, air.abi_field(ty, index).ty)
@@ -68,7 +71,7 @@ layout :: fn(air &Program, key u32) Shape {
             }
             if ty.kind == abi.Kind.union_ {
                 if merged.size == 0 { merged.size = 1 }
-                merged.size = align_up(4, merged.align) + merged.size
+                merged.size = align_up(tag_bytes, merged.align) + merged.size
             }
             if merged.size == 0 { merged.size = 1 }
             merged.size = align_up(merged.size, merged.align)
@@ -90,7 +93,9 @@ field_offset :: fn(air &Program, key, field u32) u64 {
     align_up(offset, layout(air, air.abi_field(ty, field).ty).align)
 }
 
-payload_offset :: fn(air &Program, ty u32) u64 { align_up(4, layout(air, ty).align) }
+payload_offset :: fn(air &Program, ty u32) u64 {
+    align_up(abi.union_tag_bytes(air.abi_type(ty)) as u64, layout(air, ty).align)
+}
 
 header_offset :: fn(ty abi.Type, name Str) u64 {
     if ty.header.eq("stdlib.h") and ty.name.eq("div_t") {

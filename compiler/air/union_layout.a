@@ -1,0 +1,279 @@
+mem :: @import("std").mem
+sorting :: @import("std").sort
+keel :: @import("pods/keel")
+types :: @import("compiler/types")
+hir :: @import("compiler/hir")
+Nexus :: @import("compiler/nexus/nexus").Nexus
+Ty :: keel.Ty
+Kind :: types.TyKind
+
+--- Contiguous range of invalid bit patterns inside a type's runtime representation.
+Niche :: struct {
+    valid  bool
+    offset u32
+    width  u32
+    start  u64
+    count  u64
+}
+
+UnionKind :: enum u8 {
+    tag_only
+    niche
+    tagged
+}
+
+--- Computed runtime representation plan for a tagged union type.
+UnionPlan :: struct {
+    kind           UnionKind
+    tag_bytes      u32
+    payload_offset u32
+    payload_idx    u32
+    payload_ty     u32
+    niche_offset   u32
+    niche_width    u32
+    niche_start    u64
+    niche_count    u64
+    zst_count      u32
+    size           u32
+    align          u32
+
+    tag_ty :: fn(self &Self) Ty {
+        if self.tag_bytes == 1 { Ty.u8_ } else if self.tag_bytes == 2 { Ty.u16_ } else { Ty.u32_ }
+    }
+
+    niche_ty :: fn(self &Self) Ty {
+        width_to_ty(self.niche_width)
+    }
+
+    slot_for_member :: fn(self &Self, member_idx u32) u64 {
+        slot := if member_idx < self.payload_idx { member_idx } else { member_idx - 1 }
+        self.niche_start + slot as u64
+    }
+}
+
+no_niche :: fn() Niche {
+    .{ valid: false, offset: 0, width: 0, start: 0, count: 0 }
+}
+
+empty_plan :: fn() UnionPlan {
+    .{
+        kind: UnionKind.tagged
+        tag_bytes: 0
+        payload_offset: 0
+        payload_idx: 0
+        payload_ty: types.ty_id_none()
+        niche_offset: 0
+        niche_width: 0
+        niche_start: 0
+        niche_count: 0
+        zst_count: 0
+        size: 0
+        align: 0
+    }
+}
+
+width_to_ty :: fn(width u32) Ty {
+    if width == 1 { Ty.u8_ } else if width == 2 { Ty.u16_ } else if width == 4 { Ty.u32_ } else {
+        Ty.u64_
+    }
+}
+
+max_uint :: fn(width u32) u64 {
+    if width == 1 { 0xff as u64 } else if width == 2 { 0xffff as u64 } else if width == 4 {
+        0xffffffff as u64
+    } else {
+        0xffffffffffffffff as u64
+    }
+}
+
+tag_bytes_for_count :: fn(count u32) u32 {
+    if count <= 256 { 1 } else if count <= 65536 { 2 } else { 4 }
+}
+
+align_up :: fn(size, align u32) u32 {
+    (size + align - 1) & ~(align - 1)
+}
+
+better_niche :: fn(a, b Niche) bool {
+    if not a.valid { ret b.valid }
+    if not b.valid { ret false }
+    if b.count != a.count { ret b.count > a.count }
+    if b.width != a.width { ret b.width < a.width }
+    b.offset < a.offset
+}
+
+read_custom_niche :: fn(db &Nexus, ty, width u32) Niche {
+    if width != 1 and width != 2 and width != 4 and width != 8 and width != 16 {
+        ret no_niche()
+    }
+    if db.types.get_struct_fields(ty).len != 2 {
+        ret no_niche()
+    }
+    tbl := &db.hir
+    for binding in db.type_members(ty) {
+        if not db.interner.get(tbl.lhs(tbl.lhs(binding))).eq("__niche__") { cont }
+        val := tbl.extra(binding)
+        if tbl.kind(val) != hir.hir_kind.tuple_init { ret no_niche() }
+        items := db.get_list(tbl.rhs(val))
+        if items.len != 2 { ret no_niche() }
+        eval := @import("./eval")
+        start_opt := eval.fold_hir(db, items.get(0), 12)
+        count_opt := eval.fold_hir(db, items.get(1), 12)
+        if start_opt.is_none() or count_opt.is_none() { ret no_niche() }
+        start := start_opt.unwrap()
+        count := count_opt.unwrap()
+        if count == 0 { ret no_niche() }
+        if width == 16 {
+            if start != 0 or count != 1 { ret no_niche() }
+            ret .{ valid: true, offset: 0, width: 16, start: 0, count: 1 }
+        }
+        max_v := max_uint(width)
+        if start > max_v or count - 1 > max_v - start { ret no_niche() }
+        ret .{ valid: true, offset: 0, width: width, start: start, count: count }
+    }
+    no_niche()
+}
+
+enum_niche :: fn(db &Nexus, ty u32) Niche {
+    table := &db.types
+    backing := table.enum_backing(ty)
+    bk := table.kind(backing)
+    if bk != Kind.int and bk != Kind.uint { ret no_niche() }
+    bits := table.payload(backing)
+    if bits != 8 and bits != 16 and bits != 32 and bits != 64 { ret no_niche() }
+    width := bits / 8
+    max_v := max_uint(width)
+    variants := table.enum_variants(ty)
+    vcount := variants.len / 2
+    if vcount == 0 {
+        ret no_niche()
+    }
+    vals := Vec(u64).with_cap(vcount)
+    i: u64 = 0
+    while i < variants.len {
+        raw := table.const_arg_value(variants.ptr[i + 1]) & max_v
+        vals.push(raw)
+        i = i + 2
+    }
+    sorting.sort(u64, vals.as_slice())
+    best := no_niche()
+    first := vals.get(0)
+    if first > 0 {
+        cand: Niche = .{ valid: true, offset: 0, width: width, start: 0, count: first }
+        if better_niche(best, cand) { best = cand }
+    }
+    prev := first
+    j: u64 = 1
+    while j < vals.len {
+        cur := vals.get(j)
+        if cur > prev and cur - prev > 1 {
+            cand: Niche = .{
+                valid: true
+                offset: 0
+                width: width
+                start: prev + 1
+                count: cur - prev - 1
+            }
+            if better_niche(best, cand) { best = cand }
+        }
+        prev = cur
+        j = j + 1
+    }
+    if prev < max_v {
+        cand: Niche = .{
+            valid: true
+            offset: 0
+            width: width
+            start: prev + 1
+            count: max_v - prev
+        }
+        if better_niche(best, cand) { best = cand }
+    }
+    vals.destroy()
+    best
+}
+
+--- Computes the compact `UnionPlan` (`tag_only`, `niche`, or `tagged`) for a union type.
+union_plan_with_sizes :: fn(
+    db &Nexus
+    ty u32
+    member_sizes Slice(u32)
+    member_aligns Slice(u32)
+    payload_niche Niche
+) UnionPlan {
+    members := db.types.union_members(ty)
+    count := members.len as u32
+    zst_count: u32 = 0
+    non_zst_count: u32 = 0
+    sole_idx: u32 = 0
+    sole_ty := types.ty_id_none()
+    payload_size: u32 = 0
+    payload_align: u32 = 1
+    i: u32 = 0
+    while i < count {
+        sz := member_sizes.ptr[i as u64]
+        al := member_aligns.ptr[i as u64]
+        if sz == 0 {
+            zst_count = zst_count + 1
+        } else {
+            non_zst_count = non_zst_count + 1
+            sole_idx = i
+            sole_ty = members.ptr[i as u64]
+            if sz > payload_size { payload_size = sz }
+            if al > payload_align { payload_align = al }
+        }
+        i = i + 1
+    }
+    if non_zst_count == 0 {
+        tb := tag_bytes_for_count(count)
+        ret .{
+            kind: UnionKind.tag_only
+            tag_bytes: tb
+            payload_offset: 0
+            payload_idx: 0
+            payload_ty: types.ty_id_none()
+            niche_offset: 0
+            niche_width: 0
+            niche_start: 0
+            niche_count: 0
+            zst_count: zst_count
+            size: tb
+            align: tb
+        }
+    }
+    if non_zst_count == 1 and zst_count > 0 and payload_niche.valid and
+        payload_niche.count >= zst_count as u64 {
+        ret .{
+            kind: UnionKind.niche
+            tag_bytes: 0
+            payload_offset: 0
+            payload_idx: sole_idx
+            payload_ty: sole_ty
+            niche_offset: payload_niche.offset
+            niche_width: payload_niche.width
+            niche_start: payload_niche.start
+            niche_count: payload_niche.count
+            zst_count: zst_count
+            size: payload_size
+            align: payload_align
+        }
+    }
+    tb := tag_bytes_for_count(count)
+    al := if tb > payload_align { tb } else { payload_align }
+    poff := align_up(tb, payload_align)
+    sz := align_up(poff + payload_size, al)
+    .{
+        kind: UnionKind.tagged
+        tag_bytes: tb
+        payload_offset: poff
+        payload_idx: 0
+        payload_ty: types.ty_id_none()
+        niche_offset: 0
+        niche_width: 0
+        niche_start: 0
+        niche_count: 0
+        zst_count: zst_count
+        size: sz
+        align: al
+    }
+}

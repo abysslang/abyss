@@ -229,8 +229,12 @@ Module :: struct {
         self.layout.field(self.db, ty, name, node, self.native_layout(ty))
     }
 
+    union_plan :: fn(self &Self, ty, node u32) storage.UnionPlan {
+        self.layout.union_plan(self.db, ty, node)
+    }
+
     union_offset :: fn(self &Self, ty, node u32) u32 {
-        self.layout.union_align(self.db, ty, node)
+        self.union_plan(ty, node).payload_offset
     }
 
     is_packed :: fn(self &Self, ty, node u32) bool {
@@ -1089,6 +1093,13 @@ addressable :: fn(ctx &Context, node u32) bool {
                 db.types.kind(db.get_node_type(base)) == Kind.ptr or
                 addressable(ctx, base)
         }
+        .cast {
+            inner := db.hir.lhs(node)
+            source := db.get_node_type(inner)
+            ret db.types.kind(source) == Kind.union_ and source != db.get_node_type(node) and
+                db.types.union_contains(source, db.get_node_type(node)) and
+                addressable(ctx, inner)
+        }
         .index {
             base := db.hir.lhs(node)
             ret db.types.kind(db.get_node_type(base)) == Kind.ptr or addressable(ctx, base)
@@ -1098,8 +1109,35 @@ addressable :: fn(ctx &Context, node u32) bool {
     }
 }
 
+union_cast_addr :: fn(ctx &Context, node u32) Val {
+    db := ctx.db
+    table := &db.hir
+    inner := table.lhs(node)
+    source := db.get_node_type(inner)
+    target := db.get_node_type(node)
+    if db.types.kind(source) != Kind.union_ or source == target or
+        not db.types.union_contains(source, target) {
+        ret Val.none
+    }
+    value := record_base(ctx, inner)
+    if not ctx.open() { ret Val.none }
+    chosen := db.types.union_member_index(source, target)
+    test := load_union_is(ctx, value, source, node, chosen)
+    pass := ctx.out.block()
+    fail := ctx.out.block()
+    ctx.out.branch(test, pass, fail)
+    ctx.out.begin(fail)
+    ctx.out.trap()
+    ctx.out.begin(pass)
+    ctx.union_payload(value, source, node)
+}
+
 record_base :: fn(ctx &Context, node u32) Val {
     if ctx.db.types.kind(ctx.db.get_node_type(node)) == Kind.ptr { ret expr(ctx, node) }
+    if ctx.db.hir.kind(node) == k.cast {
+        addr := union_cast_addr(ctx, node)
+        if addr != Val.none { ret addr }
+    }
     if addressable(ctx, node) { ret place(ctx, node) }
     expr(ctx, node)
 }
@@ -1133,6 +1171,9 @@ place :: fn(ctx &Context, node u32) Val {
                 ret ctx.out.load(Ty.ptr, field)
             }
             ret address
+        }
+        .cast {
+            ret union_cast_addr(ctx, node)
         }
         .index {
             base := record_base(ctx, left)
@@ -1354,14 +1395,16 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
         } else if kind == Kind.union_ {
             tag := (bits as &u64)[0] as u32
             member := db.types.union_members(ty).get(tag as u64)
-            ctx.out.store(target, ctx.out.constant(Ty.u32_, tag as u64))
-            payload_addr := ctx.union_payload(target, ty, node)
-            if storage.aggregate(db, member) {
-                constant_value(ctx, node, member, (bits as &u64)[1], payload_addr)
-            } else {
-                value := constant_value(ctx, node, member, (bits as &u64)[1], Val.none)
-                ctx.write(member, node, payload_addr, value)
+            if not member_is_zst(ctx, member, node) {
+                payload_addr := ctx.union_payload(target, ty, node)
+                if storage.aggregate(db, member) {
+                    constant_value(ctx, node, member, (bits as &u64)[1], payload_addr)
+                } else {
+                    value := constant_value(ctx, node, member, (bits as &u64)[1], Val.none)
+                    ctx.write(member, node, payload_addr, value)
+                }
             }
+            store_union_tag(ctx, target, ty, node, tag)
         } else {
             fields := db.types.get_struct_fields(ty)
             source_fields := db.types.get_struct_fields(source)
@@ -1501,13 +1544,22 @@ builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
         union := db.types.kind(source) == Kind.union_
         value := expr(ctx, arg)
         if not ctx.open() { ret Val.none }
-        tag := if union { ctx.out.load(Ty.u32_, value) } else { ctx.out.constant(Ty.u32_, 0) }
-        if name.eq("tag") { ret ctx.out.cast(storage.scalar(db, ty, node), tag) }
+        if name.eq("tag") {
+            tag := if union { load_union_tag(ctx, value, source, node) } else {
+                ctx.out.constant(Ty.u32_, 0)
+            }
+            ret ctx.out.cast(storage.scalar(db, ty, node), tag)
+        }
         if not union or not db.types.union_contains(source, target) {
             ret ctx.out.constant(Ty.i1, (source == target) as u64)
         }
-        index := ctx.out.constant(Ty.u32_, db.types.union_member_index(source, target) as u64)
-        ret ctx.out.binary(Op.eq, tag, index)
+        ret load_union_is(
+            ctx
+            value
+            source
+            node
+            db.types.union_member_index(source, target)
+        )
     }
     storage.error(db, node, "builtin has no AIR lowering")
     Val.none
@@ -1534,24 +1586,129 @@ expr_into :: fn(ctx &Context, node u32, dest Val) Val {
         member := db.types.union_members(target).get(index as u64)
         slot := if dest != Val.none { dest } else { ctx.slot(target, node) }
         ctx.zero(target, node, slot)
-        ctx.out.store(slot, ctx.out.constant(Ty.u32_, index as u64))
-        payload := ctx.union_payload(slot, target, node)
-        inner_dest := if storage.aggregate(db, member) { payload } else { Val.none }
-        value := raw_expr(ctx, node, member, inner_dest)
-        if not ctx.open() { ret Val.none }
-        if not storage.aggregate(db, member) or value != payload {
-            ctx.write(member, node, payload, value)
+        if not member_is_zst(ctx, member, node) {
+            payload := ctx.union_payload(slot, target, node)
+            inner_dest := if storage.aggregate(db, member) { payload } else { Val.none }
+            value := raw_expr(ctx, node, member, inner_dest)
+            if not ctx.open() { ret Val.none }
+            if not storage.aggregate(db, member) or value != payload {
+                ctx.write(member, node, payload, value)
+            }
+        } else {
+            _ := raw_expr(ctx, node, member, Val.none)
+            if not ctx.open() { ret Val.none }
         }
+        store_union_tag(ctx, slot, target, node, index)
         ret slot
     }
     raw_expr(ctx, node, ty, dest)
 }
 
+member_is_zst :: fn(ctx &Context, member, node u32) bool {
+    not ctx.module.native_layout(member) and ctx.module.shape(member, node).size == 0
+}
+
+load_niche_raw :: fn(ctx &Context, base Val, plan storage.UnionPlan) Val {
+    addr := ctx.offset(base, plan.niche_offset)
+    if plan.niche_width == 16 {
+        lo := ctx.out.load(Ty.u64_, addr)
+        hi := ctx.out.load(Ty.u64_, ctx.offset(addr, 8))
+        ret ctx.out.binary(Op.bor, lo, hi)
+    }
+    ctx.out.load(plan.niche_ty(), addr)
+}
+
+load_union_is :: fn(ctx &Context, base Val, ty, node, target_idx u32) Val {
+    if ctx.module.native_layout(ty) {
+        tag := ctx.out.load(Ty.u32_, base)
+        ret ctx.out.binary(Op.eq, tag, ctx.out.constant(Ty.u32_, target_idx as u64))
+    }
+    plan := ctx.module.union_plan(ty, node)
+    if plan.kind == storage.UnionKind.niche {
+        raw := load_niche_raw(ctx, base, plan)
+        nt := if plan.niche_width == 16 { Ty.u64_ } else { plan.niche_ty() }
+        if target_idx == plan.payload_idx {
+            if plan.zst_count == 1 {
+                ret ctx.out.binary(Op.ne, raw, ctx.out.constant(nt, plan.niche_start))
+            }
+            diff := ctx.out.binary(Op.sub, raw, ctx.out.constant(nt, plan.niche_start))
+            ret ctx.out.binary(Op.ge, diff, ctx.out.constant(nt, plan.zst_count as u64))
+        }
+        val := plan.slot_for_member(target_idx)
+        ret ctx.out.binary(Op.eq, raw, ctx.out.constant(nt, val))
+    }
+    tag := ctx.out.load(plan.tag_ty(), base)
+    ctx.out.binary(Op.eq, tag, ctx.out.constant(plan.tag_ty(), target_idx as u64))
+}
+
+load_union_tag :: fn(ctx &Context, base Val, ty, node u32) Val {
+    if ctx.module.native_layout(ty) {
+        ret ctx.out.load(Ty.u32_, base)
+    }
+    plan := ctx.module.union_plan(ty, node)
+    if plan.kind == storage.UnionKind.niche {
+        raw := load_niche_raw(ctx, base, plan)
+        nt := if plan.niche_width == 16 { Ty.u64_ } else { plan.niche_ty() }
+        payload_c := ctx.out.constant(Ty.u32_, plan.payload_idx as u64)
+        if plan.zst_count == 1 {
+            zst_idx: u32 = if plan.payload_idx == 0 { 1 } else { 0 }
+            test := ctx.out.binary(Op.eq, raw, ctx.out.constant(nt, plan.niche_start))
+            yes := ctx.out.block()
+            no := ctx.out.block()
+            end := join(ctx, Ty.u32_)
+            ctx.out.branch(test, yes, no)
+            ctx.out.begin(yes)
+            jump_to(ctx, end, Ty.u32_, ctx.out.constant(Ty.u32_, zst_idx as u64))
+            ctx.out.begin(no)
+            jump_to(ctx, end, Ty.u32_, payload_c)
+            ret open_join(ctx, end, Ty.u32_)
+        }
+        diff := ctx.out.binary(Op.sub, raw, ctx.out.constant(nt, plan.niche_start))
+        in_niche := ctx.out.binary(Op.lt, diff, ctx.out.constant(nt, plan.zst_count as u64))
+        yes := ctx.out.block()
+        no := ctx.out.block()
+        end := join(ctx, Ty.u32_)
+        ctx.out.branch(in_niche, yes, no)
+        ctx.out.begin(yes)
+        slot := ctx.out.cast(Ty.u32_, diff)
+        bump := ctx.out.cast(Ty.u32_, ctx.out.binary(Op.ge, slot, payload_c))
+        jump_to(ctx, end, Ty.u32_, ctx.out.binary(Op.iadd, slot, bump))
+        ctx.out.begin(no)
+        jump_to(ctx, end, Ty.u32_, payload_c)
+        ret open_join(ctx, end, Ty.u32_)
+    }
+    ctx.out.cast(Ty.u32_, ctx.out.load(plan.tag_ty(), base))
+}
+
+store_union_tag :: fn(ctx &Context, base Val, ty, node, member_idx u32) {
+    if ctx.module.native_layout(ty) {
+        ctx.out.store(base, ctx.out.constant(Ty.u32_, member_idx as u64))
+        ret
+    }
+    plan := ctx.module.union_plan(ty, node)
+    if plan.kind == storage.UnionKind.niche {
+        if member_idx == plan.payload_idx { ret }
+        addr := ctx.offset(base, plan.niche_offset)
+        if plan.niche_width == 16 {
+            z := ctx.out.constant(Ty.u64_, 0)
+            ctx.out.store(addr, z)
+            ctx.out.store(ctx.offset(addr, 8), z)
+            ret
+        }
+        val := plan.slot_for_member(member_idx)
+        ctx.out.store(addr, ctx.out.constant(plan.niche_ty(), val))
+        ret
+    }
+    ctx.out.store(base, ctx.out.constant(plan.tag_ty(), member_idx as u64))
+}
+
 pack_union :: fn(ctx &Context, node, target, index, member u32, value Val, dest Val) Val {
     result := if dest != Val.none { dest } else { ctx.slot(target, node) }
     ctx.zero(target, node, result)
-    ctx.out.store(result, ctx.out.constant(Ty.u32_, index as u64))
-    ctx.write(member, node, ctx.union_payload(result, target, node), value)
+    if not member_is_zst(ctx, member, node) {
+        ctx.write(member, node, ctx.union_payload(result, target, node), value)
+    }
+    store_union_tag(ctx, result, target, node, index)
     result
 }
 
@@ -1754,6 +1911,10 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.unary(op, value)
         }
         .unary_addr_of {
+            if table.kind(left) == k.cast {
+                addr := union_cast_addr(ctx, left)
+                if addr != Val.none { ret addr }
+            }
             operand := db.get_node_type(left)
             if storage.aggregate(db, operand) { ret record_base(ctx, left) }
             if addressable(ctx, left) { ret place(ctx, left) }
@@ -1780,15 +1941,11 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if db.types.kind(source) == Kind.union_ and source != ty {
                 value := expr(ctx, left)
                 if not ctx.open() { ret Val.none }
-                tag := ctx.out.load(Ty.u32_, value)
                 chosen := db.types.union_member_index(source, ty)
+                test := load_union_is(ctx, value, source, node, chosen)
                 pass := ctx.out.block()
                 fail := ctx.out.block()
-                ctx.out.branch(
-                    ctx.out.binary(Op.eq, tag, ctx.out.constant(Ty.u32_, chosen as u64))
-                    pass
-                    fail
-                )
+                ctx.out.branch(test, pass, fail)
                 ctx.out.begin(fail)
                 ctx.out.trap()
                 ctx.out.begin(pass)
@@ -1823,14 +1980,16 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
                     member := db.types.union_members(ty).get(index as u64)
                     slot := if dest != Val.none { dest } else { ctx.slot(ty, node) }
                     ctx.zero(ty, node, slot)
-                    ctx.out.store(slot, ctx.out.constant(Ty.u32_, index as u64))
-                    payload := ctx.union_payload(slot, ty, node)
-                    if storage.aggregate(db, member) {
-                        convert_constant(ctx, node, right, member, bits, payload)
-                    } else {
-                        item := convert_constant(ctx, node, right, member, bits, Val.none)
-                        ctx.write(member, node, payload, item)
+                    if not member_is_zst(ctx, member, node) {
+                        payload := ctx.union_payload(slot, ty, node)
+                        if storage.aggregate(db, member) {
+                            convert_constant(ctx, node, right, member, bits, payload)
+                        } else {
+                            item := convert_constant(ctx, node, right, member, bits, Val.none)
+                            ctx.write(member, node, payload, item)
+                        }
                     }
+                    store_union_tag(ctx, slot, ty, node, index)
                     ret slot
                 }
                 ret convert_constant(ctx, node, right, ty, bits, dest)
@@ -2363,8 +2522,8 @@ compare_fields :: fn(ctx &Context, node, ty u32, a, b Val, fail Block) {
         ret
     }
     if kind == Kind.union_ {
-        tag := ctx.out.load(Ty.u32_, a)
-        compare_scalar(ctx, tag, ctx.out.load(Ty.u32_, b), fail)
+        tag := load_union_tag(ctx, a, ty, node)
+        compare_scalar(ctx, tag, load_union_tag(ctx, b, ty, node), fail)
         end := ctx.out.block()
         index: u64 = 0
         for member in db.types.union_members(ty) {
@@ -2372,14 +2531,16 @@ compare_fields :: fn(ctx &Context, node, ty u32, a, b Val, fail Block) {
             next := ctx.out.block()
             ctx.out.branch(ctx.out.binary(Op.eq, tag, ctx.out.constant(Ty.u32_, index)), body, next)
             ctx.out.begin(body)
-            compare_fields(
-                ctx
-                node
-                member
-                ctx.union_payload(a, ty, node)
-                ctx.union_payload(b, ty, node)
-                fail
-            )
+            if not member_is_zst(ctx, member, node) {
+                compare_fields(
+                    ctx
+                    node
+                    member
+                    ctx.union_payload(a, ty, node)
+                    ctx.union_payload(b, ty, node)
+                    fail
+                )
+            }
             ctx.out.jump(end)
             ctx.out.begin(next)
             index = index + 1
@@ -2422,7 +2583,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     value := match_value(ctx, source, ty)
     if not ctx.open() { ret Val.none }
     union := db.types.kind(ty) == Kind.union_
-    tag := if union { ctx.out.load(Ty.u32_, value) } else { value }
+    tag := if union { load_union_tag(ctx, value, ty, node) } else { value }
     is_agg := result_ty != types.ty_id_none() and storage.aggregate(db, result_ty)
     agg_dest := if is_agg {
         if dest != Val.none { dest } else { ctx.slot(result_ty, node) }

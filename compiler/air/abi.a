@@ -103,14 +103,57 @@ lower :: fn(
                 }
             }
             .union_ {
-                value.kind = abi.Kind.union_
-                for item in table.union_members(ty) {
-                    scratch.push(
-                        .{
-                            ty: lower(db, air, cache, scratch, item, node, interpreted)
-                            name: Str.empty()
-                        }
-                    )
+                dep_cache := Vec(u8).new()
+                is_native := dependent(db, &dep_cache, ty)
+                dep_cache.destroy()
+                if is_native {
+                    value.kind = abi.Kind.union_
+                    value.scalar = storage.Ty.u32_
+                    for item in table.union_members(ty) {
+                        scratch.push(
+                            .{
+                                ty: lower(db, air, cache, scratch, item, node, interpreted)
+                                name: Str.empty()
+                            }
+                        )
+                    }
+                } else {
+                    plan := storage.union_plan(db, ty, node)
+                    if plan.kind == storage.UnionKind.tag_only {
+                        value.kind = abi.Kind.scalar
+                        value.scalar = plan.tag_ty()
+                        value.start = 0
+                        value.count = 0
+                        air.abi_types.set(key as u64 - 1, value)
+                        air.abi_order.push(key)
+                        ret key
+                    }
+                    if plan.kind == storage.UnionKind.niche {
+                        inner_key := lower(
+                            db
+                            air
+                            cache
+                            scratch
+                            plan.payload_ty
+                            node
+                            interpreted
+                        )
+                        inner_val := air.abi_type(inner_key)
+                        air.abi_types.set(key as u64 - 1, inner_val)
+                        air.abi_order.push(key)
+                        ret key
+                    }
+                    value.kind = abi.Kind.union_
+                    value.scalar = plan.tag_ty()
+                    for item in table.union_members(ty) {
+                        if storage.shape(db, item, node).size == 0 { cont }
+                        scratch.push(
+                            .{
+                                ty: lower(db, air, cache, scratch, item, node, interpreted)
+                                name: Str.empty()
+                            }
+                        )
+                    }
                 }
             }
             .array {
