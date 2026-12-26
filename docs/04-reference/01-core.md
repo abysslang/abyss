@@ -23,7 +23,9 @@ main :: fn() {
 | Symbol | Purpose |
 | :--- | :--- |
 | `Str`, `CharIter` | UTF-8 string view and its code-point iterator. |
-| `Maybe(T)` | Optional value. |
+| `Maybe(T)` | Optional value with comptime niche optimization. |
+| `NonNull(T)` | Non-null pointer wrapper enabling niche-optimized `Maybe(NonNull(T))`. |
+| `NonZero(T)` | Non-zero integer wrapper enabling niche-optimized `Maybe(NonZero(T))`. |
 | `Choice(T, E)` | Success-or-failure value. |
 | `Slice(T)` | Non-owning contiguous view. |
 | `range(first, end)` | Half-open range of inferred integer type. |
@@ -127,9 +129,39 @@ main :: fn() {
 | `is_some` | `fn(self &Self) bool` | Is a value present? |
 | `is_none` | `fn(self &Self) bool` | Is the container empty? |
 | `unwrap` | `fn(self &Self) T` | The inner value. Unchecked. |
+| `unwrap_ref` | `fn(self &Self) &T` | Pointer to the inner value without copying. Unsupported on `Maybe(bool)`. |
 | `unwrap_or` | `fn(self &Self, fallback T) T` | The value, or `fallback`. |
 
-The record fields are `present bool` and `value T`. `unwrap` does not check `present`, so guard with `is_some` first or use `unwrap_or`.
+`Maybe(T)` stores its payload in a private `storage` field, so external code accesses it exclusively through its methods (`is_some`, `is_none`, `unwrap`, `unwrap_ref`, `unwrap_or`). `unwrap` and `unwrap_ref` do not check presence, so guard with `is_some` first or use `unwrap_or`.
+
+At compile time, `Maybe(T)` selects a zero-overhead niche layout when `T` is:
+
+- `bool` (`1` byte, using raw value `2` as `none()`; `unwrap_ref()` is rejected via `@compile_error`),
+- `NonNull(U)` (same size as `&U`, using the null bit pattern as `none()`),
+- `NonZero(U)` (same size as `U`, using `0` as `none()`), or
+- an `enum` backed by an integer up to 64 bits with at least one unused discriminant value.
+
+Nullable raw pointers (`&T`), `Str`, integers, floats, structs, and full enums fall back to a tagged representation, so `Maybe(&i32).some(null()).is_some()` remains `true`.
+
+### `NonNull(T)` and `NonZero(T)`
+
+`NonNull(T)` wraps a guaranteed non-null `&T` pointer (from `core/pointer`, in the prelude):
+
+| Member | Signature | Notes |
+| :--- | :--- | :--- |
+| `new` | `fn(ptr &T) Maybe(Self)` | Returns `none()` if `ptr == null()`. |
+| `new_unchecked` | `fn(ptr &T) Self` | Wraps `ptr` without checking. |
+| `as_ptr` | `fn(self &Self) &T` | Returns the underlying non-null pointer. |
+| `eq` | `fn(self &Self, other Self) bool` | Pointer equality. |
+
+`NonZero(T)` wraps a guaranteed non-zero signed or unsigned integer (from `core/nonzero`, in the prelude):
+
+| Member | Signature | Notes |
+| :--- | :--- | :--- |
+| `new` | `fn(value T) Maybe(Self)` | Returns `none()` if `value == 0`. |
+| `new_unchecked` | `fn(value T) Self` | Wraps `value` without checking. |
+| `get` | `fn(self &Self) T` | Returns the underlying non-zero integer. |
+| `eq` | `fn(self &Self, other Self) bool` | Integer equality. |
 
 ## 4. `Choice(T, E)`
 
@@ -274,8 +306,9 @@ TypeInfo :: fn() type {
         member_count u64
         params       &&TypeInfo()
         param_count  u64
-        result       &TypeInfo()
-        is_extern    bool
+        result             &TypeInfo()
+        is_extern          bool
+        has_private_fields bool
     }
 }
 

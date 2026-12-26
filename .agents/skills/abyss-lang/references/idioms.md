@@ -160,7 +160,9 @@ Abyss automatically brings foundational primitives into scope via `core/prelude`
 
 Symbol | Source | Purpose
 :--- | :--- | :---
-`Maybe(T)` | `core/prelude` | Optional value container (`some`, `none`, `unwrap_or`, `unwrap`).
+`Maybe(T)` | `core/prelude` | Optional value container (`some`, `none`, `unwrap_or`, `unwrap`, `unwrap_ref`); niche-optimized for `bool`, `NonNull`, `NonZero`, and sparse enums with private `storage`.
+`NonNull(T)` | `core/prelude` | Non-null pointer wrapper enabling zero-cost `Maybe(NonNull(T))`.
+`NonZero(T)` | `core/prelude` | Non-zero integer wrapper enabling zero-cost `Maybe(NonZero(T))`.
 `Str` | `core/prelude` | Native UTF-8 string slice struct.
 `Vec(T)` | `std/prelude` | Dynamically growing heap array.
 `Set(T, A)` / `Map(K, V, A)` | `std/prelude` | Allocator-backed hash collections (`Set` wraps `Map(T, unit, A)`).
