@@ -20,7 +20,51 @@ Facts :: struct {
         known[1] = 1
         .{ g, known, conflict: false, proof: null() }
     }
+    tighten :: fn(self &Self, cmp &c.Comparison) bool {
+        v := self.known[cmp.bit]
+        if v > 1 or self.conflict { ret false }
+        low := &cmp.x
+        high := &cmp.y
+        if v == 0 { .(low, high) = .(high, low) }
+        changed := false
+        for j in 64 {
+            i := 63 - j
+            if self.known[(*high)[i]] != 0 { break }
+            bit := (*low)[i]
+            if self.known[bit] == 1 { self.conflict = true, ret true }
+            if bit >= 2 and bit < first and self.known[bit] == invalid {
+                self.known[bit] = 0
+                changed = true
+            }
+        }
+        changed
+    }
     assume :: fn(self &Self, path u32) {
+        self.propagate(path)
+        tape := self.g.index.tape
+        comparisons := &self.g.index.comparisons
+        if tape != null() and tape.reading {
+            while not tape.failed {
+                n := tape.get()
+                if n == 0 { break }
+                if n as u64 > comparisons.len or
+                    not self.tighten(comparisons.ptr_at(n as u64 - 1)) { tape.failed = true }
+            }
+        } else {
+            for _ in 3 {
+                changed := false
+                for j in comparisons.len {
+                    if self.tighten(comparisons.ptr_at(j)) {
+                        changed = true
+                        if tape != null() { tape.put(j as u32 + 1) }
+                    }
+                }
+                if not changed { break }
+            }
+            if tape != null() { tape.put(0) }
+        }
+    }
+    propagate :: fn(self &Self, path u32) {
         tape := self.g.index.tape
         if tape == null() or not tape.reading {
             self.proof = tape
@@ -82,7 +126,7 @@ Facts :: struct {
     }
 }
 specialize :: fn(g &Circuit, path, test u32) u32 {
-    if path <= 1 or test <= 1 or path == invalid or test == invalid { ret test }
+    if path <= 1 or test == 1 or path == invalid or test == invalid { ret test }
     facts := Facts.new(g)
     facts.assume(path)
     if facts.conflict { ret 1 }

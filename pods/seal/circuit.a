@@ -15,25 +15,31 @@ Choice :: struct {
     out, yes, no Word
     test         u32
 }
+Comparison :: struct {
+    x, y Word
+    bit  u32
+}
 Index :: struct {
-    tape     &@import("./certificate").Tape
-    table    AMap((u32, u32, u32), u32)
-    choices  AList(Choice)
-    sums     AList((Word, Word, Word))
-    paths    AMap(u32, (u32, u32))
-    support  AList(u32)
-    scratch  &u32
-    capacity u64
+    tape        &@import("./certificate").Tape
+    table       AMap((u32, u32, u32), u32)
+    choices     AList(Choice)
+    comparisons AList(Comparison)
+    sums        AList((Word, Word, Word))
+    paths       AMap(u32, (u32, u32))
+    support     AList(u32)
+    scratch     &u32
+    capacity    u64
     new :: fn(a &Arena) Self {
         .{
-            tape:     null()
-            table:    .new(a)
-            choices:  .new(a)
-            sums:     .new(a)
-            paths:    .new(a)
-            support:  .new(a)
-            scratch:  null()
-            capacity: 0
+            tape:        null()
+            table:       .new(a)
+            choices:     .new(a)
+            comparisons: .new(a)
+            sums:        .new(a)
+            paths:       .new(a)
+            support:     .new(a)
+            scratch:     null()
+            capacity:    0
         }
     }
 }
@@ -261,7 +267,12 @@ Circuit :: struct {
                 if return_value != unknown { ret return_value }
             }
         }
-        self.compare(a, b)
+        bit := self.compare(a, b)
+        if self.index != null() and bit > 1 and bit != unknown and
+            self.index.comparisons.len < 128 {
+            self.index.comparisons.push(.{ x: a, y: b, bit })
+        }
+        bit
     }
     compare :: fn(self &Self, a, b Word) u32 {
         if self.index != null() {
