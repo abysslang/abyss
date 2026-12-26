@@ -108,11 +108,15 @@ Rules :: struct {
         self.goal(self.raw(g, claim))
     }
     raw :: fn(self &Self, g &c.Circuit, claim c.Claim) Term {
-        if g.width > 64 or g.cells > c.max_cells or g.gates.len > c.limit * 2 or claim.lanes == 0 or
+        if g.width > 64 or g.cells > c.max_cells or
+            g.gates.len > (if g.index == null() { c.limit * 2 } else c.word_limit) or
+            claim.lanes == 0 or
             claim.lanes > 64 { ret .invalid }
         k := self.k
         a := g.gates.alloc
         ty := k.bool_ty()
+        used := g.cone(claim)
+        if used == null() { ret .invalid }
         raw := AList(Term).with_cap(a, g.gates.len + c.first_gate as u64)
         raw.push(self.no)
         raw.push(self.yes)
@@ -120,9 +124,14 @@ Rules :: struct {
             bit := wire as u32
             valid := bit < 2 + g.width or (bit >= 66 and bit < 66 + g.width) or
                 (g.cells != 0 and bit >= c.probe and bit < c.first_cell + 8 * g.cells)
-            raw.push(if valid { k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), ty) } else .invalid)
+            raw.push(
+                if valid and used[wire] != 0 {
+                    k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), ty)
+                } else .invalid
+            )
         }
         for gate in g.gates {
+            if used[raw.len] == 0 { raw.push(.invalid), cont }
             t := gate.test as u64
             l := gate.yes as u64
             b := gate.no as u64

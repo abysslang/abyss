@@ -1,0 +1,117 @@
+c :: @import("./circuit")
+Circuit :: c.Circuit
+first :: c.first_gate
+invalid :: c.unknown
+
+Facts :: struct {
+    g        &Circuit
+    known    &u32
+    conflict bool
+    new :: fn(g &Circuit) Self {
+        n := g.gates.len + first as u64
+        if n > g.index.capacity {
+            g.index.capacity = n * 2
+            g.index.scratch = g.gates.alloc.alloc(g.index.capacity * 4) as &u32
+        }
+        known := g.index.scratch
+        for i in n { known[i] = invalid }
+        known[0] = 0
+        known[1] = 1
+        .{ g, known, conflict: false }
+    }
+    learn :: fn(self &Self, bit, value, depth u32) {
+        if self.known[bit] != invalid {
+            if self.known[bit] != value { self.conflict = true }
+            ret
+        }
+        self.known[bit] = value
+        if bit < first or depth >= 256 { ret }
+        gate := self.g.gates.get((bit - first) as u64)
+        if self.known[gate.yes] == 1 - value { self.learn(gate.test, 0, depth + 1) }
+        if self.known[gate.no] == 1 - value { self.learn(gate.test, 1, depth + 1) }
+        if self.known[gate.test] == 1 { self.learn(gate.yes, value, depth + 1) }
+        if self.known[gate.test] == 0 { self.learn(gate.no, value, depth + 1) }
+    }
+    fold :: fn(self &Self, root, depth u32) u32 {
+        if self.known[root] != invalid { ret self.known[root] }
+        if root < first or depth >= 512 { ret root }
+        gate := self.g.gates.get((root - first) as u64)
+        test := self.fold(gate.test, depth + 1)
+        yes := if test == 0 { 0 as u32 } else self.fold(gate.yes, depth + 1)
+        no := if test == 1 { 0 as u32 } else self.fold(gate.no, depth + 1)
+        out := self.g.mux(test, yes, no)
+        self.known[root] = out
+        out
+    }
+}
+specialize :: fn(g &Circuit, path, test u32) u32 {
+    if path <= 1 or test <= 1 or path == invalid or test == invalid { ret test }
+    facts := Facts.new(g)
+    facts.learn(path, 1, 0)
+    if facts.conflict { ret 1 }
+    facts.fold(test, 0)
+}
+consequence :: fn(g &Circuit, path, test u32) u32 {
+    reduced := specialize(g, path, test)
+    if reduced == 1 or reduced == invalid { ret reduced }
+    if reduced == 0 or path <= 1 { ret g.mux(path, reduced, 1) }
+    needed := g.support(reduced)
+    guard: u32 = 1
+    facts := Facts.new(g)
+    facts.learn(path, 1, 0)
+    for i in range(2, first as u64) {
+        if (g.support(i as u32) & needed) != 0 { facts.known[i] = invalid }
+    }
+    for i in g.gates.len { facts.known[first as u64 + i] = invalid }
+    while path > 1 {
+        pair := g.index.paths.get(path)
+        clause := path
+        if pair == null() { path = 1 } else { .(path, clause) = *pair }
+        if (g.support(clause) & needed) == 0 { cont }
+        clause = facts.fold(clause, 0)
+        if clause == invalid { ret invalid }
+        if (g.support(clause) & ~needed) == 0 { guard = g.mux(guard, clause, 0) }
+    }
+    g.mux(guard, reduced, 1)
+}
+evaluate :: fn(g &Circuit, bits &u8) {
+    for i, gate in count(), g.gates {
+        bits[i + first as u64] = if bits[gate.test] != 0 { bits[gate.yes] } else bits[gate.no]
+    }
+}
+inhabited :: fn(g &Circuit, guard u32) bool {
+    if guard <= 1 { ret guard == 1 }
+    bits := g.gates.alloc.alloc(first as u64 + g.gates.len)
+    for i in first { bits[i] = 0 }
+    bits[1] = 1
+    evaluate(g, bits)
+    if bits[guard] == 1 { ret true }
+    items := AList(u32).new(g.gates.alloc)
+    p := guard
+    while p > 1 {
+        entry := g.index.paths.get(p)
+        if entry == null() { items.push(p), break }
+        .(prev, test) := *entry
+        items.push(test)
+        p = prev
+    }
+    for i in items.len {
+        clause := items.get(items.len - i - 1)
+        if bits[clause] == 1 { cont }
+        for j in 32 {
+            if (g.support(clause) & (1 as u32 << j as u32)) == 0 { cont }
+            start := 2 + j * 64
+            prior := c.input(start as u32, 64)
+            for k in 64 { prior[k] = bits[start + k] as u32 }
+            for value in .[ 1 as u64, 0, ~(0 as u64) ] {
+                for k in 64 { bits[start + k] = ((value >> k as u64) & 1) as u8 }
+                evaluate(g, bits)
+                if bits[clause] == 1 { break }
+            }
+            if bits[clause] == 1 { break }
+            for k in 64 { bits[start + k] = prior[k] as u8 }
+            evaluate(g, bits)
+        }
+    }
+    bits[guard] == 1
+}

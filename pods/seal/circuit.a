@@ -11,7 +11,30 @@ probe :: 130 as u32
 first_cell :: 194 as u32
 byte_limit :: 16 as u32
 max_cells :: 232 as u32
-Index :: AMap((u32, u32, u32), u32)
+Choice :: struct {
+    out, yes, no Word
+    test         u32
+}
+Index :: struct {
+    table    AMap((u32, u32, u32), u32)
+    choices  AList(Choice)
+    paths    AMap(u32, (u32, u32))
+    support  AList(u32)
+    scratch  &u32
+    capacity u64
+    new :: fn(a &Arena) Self {
+        .{
+            table:    .new(a)
+            choices:  .new(a)
+            paths:    .new(a)
+            support:  .new(a)
+            scratch:  null()
+            capacity: 0
+        }
+    }
+}
+same :: fn(a, b Word) bool { as_slice(&a).equals(as_slice(&b)) }
+word_limit :: 131072
 first_gate :: first_cell + max_cells * 8
 limit :: 8192
 Claim :: struct {
@@ -60,24 +83,97 @@ Circuit :: struct {
     width, cells u32
     index        &Index
 
+    cone :: fn(self &Self, claim Claim) &u8 {
+        g := self
+        left := claim.left
+        right := claim.right
+        a := g.gates.alloc
+        count_gates := g.gates.len + first_gate as u64
+        used := a.alloc(count_gates)
+        for i in count_gates { used[i] = 0 }
+        if claim.guard as u64 >= count_gates { ret null() }
+        used[claim.guard] = 1
+        for i in claim.lanes {
+            if left[i] as u64 >= count_gates or right[i] as u64 >= count_gates { ret null() }
+            used[left[i]] = 1
+            used[right[i]] = 1
+        }
+        for j in g.gates.len {
+            i := g.gates.len - 1 - j
+            gate := g.gates.get(i)
+            end := i + first_gate as u64
+            if gate.test as u64 >= end or gate.yes as u64 >= end or gate.no as u64 >= end {
+                ret null()
+            }
+            if used[end] == 0 { cont }
+            used[gate.test] = 1
+            used[gate.yes] = 1
+            used[gate.no] = 1
+        }
+        used
+    }
+    support :: fn(self &Self, wire u32) u32 {
+        if wire < 2 { ret 0 }
+        if wire < first_gate { ret 1 as u32 << ((wire - 2) >> 6) }
+        self.index.support.get((wire - first_gate) as u64)
+    }
+    assume :: fn(self &Self, path, test u32) u32 {
+        if test == unknown or path == unknown { ret unknown }
+        if test == 1 or path == 0 { ret path }
+        pred := path
+        while pred != 1 {
+            entry := self.index.paths.get(pred)
+            if entry == null() { break }
+            .(parent, bit) := *entry
+            if bit == test { ret path }
+            if self.inv(test) == bit { ret 0 }
+            pred = parent
+        }
+        next := self.mux(path, test, 0)
+        if next > 1 and next != unknown and next != path and next != test and next > path and
+            next > test {
+            self.index.paths.insert(next, .(path, test))
+        }
+        next
+    }
     mux :: fn(self &Self, test, yes, no u32) u32 {
-        if test == unknown or yes == unknown or no == unknown or self.gates.len > limit * 2 {
+        if test == unknown or yes == unknown or no == unknown or
+            self.gates.len >= (if self.index == null() { limit * 2 } else word_limit) {
             ret unknown
         }
         if self.index != null() {
             if test == 0 { ret no }
+            if yes == test { yes = 1 }
+            if no == test { no = 0 }
             if test == 1 or yes == no { ret yes }
             if yes == 1 and no == 0 { ret test }
             if yes == 0 and no == 1 and test >= first_gate {
                 gate := self.gates.get((test - first_gate) as u64)
                 if gate.yes == 0 and gate.no == 1 { ret gate.test }
             }
-            if test == yes and no == 1 { ret 1 }
-            if test == no and yes == 0 { ret 0 }
+            if test >= first_gate {
+                gate := self.gates.get((test - first_gate) as u64)
+                if gate.yes == 0 and gate.no == 1 {
+                    if no == gate.test and yes == 1 { ret 1 }
+                    if yes == gate.test and no == 0 { ret 0 }
+                    if no == gate.test { no = 1 }
+                    if yes == gate.test { yes = 0 }
+                    if no == 1 and yes > 1 { ret self.mux(yes, 1, gate.test) }
+                }
+            }
+            if yes == 1 and no >= first_gate {
+                gate := self.gates.get((no - first_gate) as u64)
+                if gate.test == test and gate.no == 1 { ret 1 }
+            }
+            if no == 0 and yes >= first_gate {
+                gate := self.gates.get((yes - first_gate) as u64)
+                if gate.test == test and gate.yes == 0 { ret 0 }
+            }
             key := .(test, yes, no)
-            prior := self.index.get(key)
+            prior := self.index.table.get(key)
             if prior != null() { ret *prior }
-            self.index.insert(key, first_gate + self.gates.len as u32)
+            self.index.table.insert(key, first_gate + self.gates.len as u32)
+            self.index.support.push(self.support(test) | self.support(yes) | self.support(no))
         }
         self.gates.push(.{ test, yes, no })
         first_gate - 1 + self.gates.len as u32
@@ -92,9 +188,57 @@ Circuit :: struct {
         same
     }
     less :: fn(self &Self, a, b Word) u32 {
+        if self.index != null() {
+            for i in 64 { if a[i] == unknown or b[i] == unknown { ret unknown } }
+            if same(a, constant(0)) or same(a, shift(b, 64, -1)) {
+                ret self.inv(self.equal(b, constant(0)))
+            }
+            if same(a, b) { ret 0 }
+            if not same(b, constant(0)) and self.index.choices.len != 0 {
+                mask := self.minus_one(b)
+                if self.submask(a, mask) { ret self.inv(self.equal(b, constant(0))) }
+                return_value := self.distribute(a, b, mask, self.index.choices.len, 0)
+                if return_value != unknown { ret return_value }
+            }
+        }
+        self.compare(a, b)
+    }
+    compare :: fn(self &Self, a, b Word) u32 {
         lower: u32 = 0
         for i in 64 { lower = self.mux(self.xor_bit(a[i], b[i]), b[i], lower) }
         lower
+    }
+    minus_one :: fn(self &Self, a Word) Word {
+        flags: Flags
+        self.arithmetic(a, constant(1), true, &flags, 64)
+    }
+    submask :: fn(self &Self, a, mask Word) bool {
+        for i in 64 {
+            bit := a[i]
+            if bit == unknown or mask[i] == unknown { ret false }
+            if bit == 0 or mask[i] == 1 or bit == mask[i] { cont }
+            if bit < first_gate { ret false }
+            gate := self.gates.get((bit - first_gate) as u64)
+            if gate.no != 0 or (gate.test != mask[i] and gate.yes != mask[i]) { ret false }
+        }
+        true
+    }
+    distribute :: fn(self &Self, a, b, mask Word, end, depth u64) u32 {
+        if depth >= 6 { ret unknown }
+        for j in end {
+            idx := end - 1 - j
+            choice := &self.index.choices.ptr[idx]
+            if not same(a, choice.out) { cont }
+            arms: [2]u32
+            for i, v in count(), .[ choice.yes, choice.no ] {
+                if self.submask(v, mask) { arms[i] = self.inv(self.equal(b, constant(0))) } else {
+                    arms[i] = self.distribute(v, b, mask, idx, depth + 1)
+                    if arms[i] == unknown { arms[i] = self.compare(v, b) }
+                }
+            }
+            ret self.mux(choice.test, arms[0], arms[1])
+        }
+        unknown
     }
     below :: fn(self &Self, offset Word, length u64) u32 {
         less: u32 = 0
@@ -105,10 +249,19 @@ Circuit :: struct {
         less
     }
     inv :: fn(self &Self, a u32) u32 { self.mux(a, 0, 1) }
-    xor_bit :: fn(self &Self, a, b u32) u32 { self.mux(a, self.inv(b), b) }
+    xor_bit :: fn(self &Self, a, b u32) u32 {
+        if self.index != null() and a == b and a != unknown { ret 0 }
+        self.mux(a, self.inv(b), b)
+    }
     choose :: fn(self &Self, cond u32, yes, no Word, width u32) Word {
         out := constant(0)
         for i in width { out[i] = self.mux(cond, yes[i], no[i]) }
+        if self.index != null() and width == 64 and cond > 1 and cond != unknown and
+            not same(out, yes) and
+            not same(out, no) {
+            for bit in out { if bit == unknown { ret out } }
+            self.index.choices.push(.{ out, yes, no, test: cond })
+        }
         out
     }
     logic :: fn(self &Self, op u8, a, b Word, width u32) Word {
@@ -140,6 +293,39 @@ Circuit :: struct {
         flags.sign = out[width - 1]
         flags.less = self.xor_bit(flags.sign, flags.overflow)
         out
+    }
+    multiply :: fn(self &Self, a, b Word, width u32) Word {
+        out := constant(0)
+        flags: Flags
+        for i in width {
+            if b[i] == 0 { cont }
+            row := shift(a, width, i as i32)
+            if b[i] != 1 { row = self.choose(b[i], row, constant(0), width) }
+            out = self.arithmetic(out, row, false, &flags, width)
+        }
+        out
+    }
+    divide :: fn(self &Self, hi, lo, divisor Word) (Word, Word) {
+        if same(hi, constant(0)) {
+            for bit in 64 {
+                if same(divisor, constant(1 as u64 << bit as u64)) {
+                    ret .(shift(lo, 64, -(bit as i32)), extend(lo, bit as u32, false))
+                }
+            }
+        }
+        q := constant(0)
+        rem := hi
+        flags: Flags
+        for i in 64 {
+            carry := rem[63]
+            rem = shift(rem, 64, 1)
+            rem[0] = lo[63 - i]
+            diff := self.arithmetic(rem, divisor, true, &flags, 64)
+            take := self.mux(carry, 1, self.inv(flags.carry))
+            q[63 - i] = take
+            rem = self.choose(take, diff, rem, 64)
+        }
+        .(q, rem)
     }
     condition :: fn(self &Self, cc u8, f Flags) u32 {
         p := match cc >> 1 {

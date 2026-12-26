@@ -107,7 +107,7 @@ Diagram :: struct {
         result: Result
         if t < 2 {
             result = .{
-                root: if t == 1 { a } else b
+                root:  if t == 1 { a } else b
                 proof: r.base(t == 1, self.term(a), self.term(b))
             }
         } else if a == b {
@@ -190,8 +190,9 @@ replay :: fn(a &Arena, d &Diagram, g &c.Circuit, l, r u32) Witness {
     values := a.alloc(g.gates.len + c.first_gate as u64)
     d.witness(l, r, values)
     for i, gate in count(), g.gates {
-        values[c.first_gate as u64 + i] = if values[gate.test] !=
-            0 { values[gate.yes] } else values[gate.no]
+        values[c.first_gate as u64 + i] = if values[gate.test] != 0 {
+            values[gate.yes]
+        } else values[gate.no]
     }
     w := empty
     w.found = true
@@ -208,45 +209,27 @@ reduce :: fn(a &Arena, r sh.Rules, g &c.Circuit, claim c.Claim, parts u32) Certi
     cert := Certificate.{
         complete: false
         equation: .invalid
-        theorem: .invalid
-        example: empty
-        sample: empty
-        vacuous: false
-        nodes: 0
-        steps: 0
+        theorem:  .invalid
+        example:  empty
+        sample:   empty
+        vacuous:  false
+        nodes:    0
+        steps:    0
     }
     if g.cells > c.max_cells or claim.lanes == 0 or claim.lanes > 64 { ret cert }
     left := claim.left
     right := claim.right
     k := r.k
-    d := Diagram.new(a, r, g.width, g.cells)
+    d := if g.index == null() { Diagram.new(a, r, g.width, g.cells) } else Diagram.new(a, r, 0, 0)
+    if g.index != null() { d.fuel = 65536 }
     d.fuel *= parts
     count_gates := g.gates.len + c.first_gate as u64
     results := AList(Result).with_cap(a, count_gates)
-    used := a.alloc(count_gates)
-    for i in count_gates { used[i] = 0 }
-    if claim.guard as u64 >= count_gates { ret cert }
-    used[claim.guard] = 1
-    for i in claim.lanes {
-        if left[i] as u64 >= count_gates or right[i] as u64 >= count_gates { ret cert }
-        used[left[i]] = 1
-        used[right[i]] = 1
-    }
-    for j in g.gates.len {
-        i := g.gates.len - 1 - j
-        gate := g.gates.get(i)
-        end := i + c.first_gate as u64
-        if gate.test as u64 >= end or gate.yes as u64 >= end or gate.no as u64 >= end { ret cert }
-        if used[end] == 0 { cont }
-        used[gate.test] = 1
-        used[gate.yes] = 1
-        used[gate.no] = 1
-    }
+    used := g.cone(claim)
+    if used == null() { ret cert }
     results.push(.{ root: 0, proof: k.REFL(r.no) })
     results.push(.{ root: 1, proof: k.REFL(r.yes) })
     if g.index != null() {
-        d.order.len = 0
-        d.vars.len = 0
         words := 3 + g.cells / 8
         singles: [32]bool
         for j in words {
