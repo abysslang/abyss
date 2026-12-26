@@ -36,7 +36,7 @@ Understand the design goals and how source becomes a running program.
 
 ### Part IV: Standard Library Reference
 
-- [01 - Core Primitives](04-reference/01-core.md) — `Str`, `Maybe`, `Choice`, `Slice`, `Range`, iterators, and reflection records.
+- [01 - Core Primitives](04-reference/01-core.md) — `Str`, `Maybe`, `Err`, `NonNull`, `NonZero`, `Slice`, `Range`, iterators, and reflection records.
 - [02 - Collections](04-reference/02-collections.md) — `Vec`, `Map`, `Set`, `Worklist`, `Interner`, and `sort`.
 - [03 - I/O & Formatting](04-reference/03-io-and-fmt.md) — `print`, `write`, `printf`, `fmt`, `String`, `Convert`, and ANSI escapes.
 - [04 - Filesystem & Paths](04-reference/04-fs-and-path.md) — `File`, `FileStream`, `Dir`, and `Path`.

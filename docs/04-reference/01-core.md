@@ -26,7 +26,7 @@ main :: fn() {
 | `Maybe(T)` | Optional value with comptime niche optimization. |
 | `NonNull(T)` | Non-null pointer wrapper enabling niche-optimized `Maybe(NonNull(T))`. |
 | `NonZero(T)` | Non-zero integer wrapper enabling niche-optimized `Maybe(NonZero(T))`. |
-| `Choice(T, E)` | Success-or-failure value. |
+| `Err(T)` | Distinct error wrapper for structural tagged unions (e.g., `Str \| Err(Str)`). |
 | `Slice(T)` | Non-owning contiguous view. |
 | `range(first, end)` | Half-open range of inferred integer type. |
 | `count()`, `count_as(T)` | Zero-based counters. |
@@ -143,7 +143,7 @@ Because the compiler applies compact tags (`u8`/`u16`/`u32`), zero-payload `tag_
 - all-ZST unions (like `ErrA | ErrB | ErrC` or `Maybe(unit)`) take only a compact tag (`1` byte up to 256 members), and
 - custom single-field wrapper types can declare their own invalid range with `__niche__ :: .(start, count)`.
 
-Nullable raw pointers (`&T`), `Str`, integers, floats, structs without niches, and full enums fall back to compact tagged layout (e.g., `Maybe(i8)` is `2` bytes, `Choice(i8, bool)` is `3` bytes), so `Maybe(&i32).some(null()).is_some()` remains `true`.
+Nullable raw pointers (`&T`), `Str`, integers, floats, structs without niches, and full enums fall back to compact tagged layout (e.g., `Maybe(i8)` is `2` bytes, `i8 | Err(bool)` is `2` bytes), so `Maybe(&i32).some(null()).is_some()` remains `true`.
 
 ### `NonNull(T)` and `NonZero(T)`
 
@@ -165,33 +165,32 @@ Nullable raw pointers (`&T`), `Str`, integers, floats, structs without niches, a
 | `get` | `fn(self &Self) T` | Returns the underlying non-zero integer. |
 | `eq` | `fn(self &Self, other Self) bool` | Integer equality. |
 
-## 4. `Choice(T, E)`
+## 4. `Err(T)`
 
-`Choice(T, E)` carries either a success of type `T` or a failure of type `E`:
+Return errors directly inside structural tagged unions (`T | InputError`). When the error payload could collide with the success type (such as `Str` and `Str`, or `i64` and `i64`), wrap the error type in `Err(T)`:
 
 ```abyss
-parse_port :: fn(port_str Str) Choice(u16, Str) {
+parse_port :: fn(port_str Str) u16 | Err(Str) {
     if port_str.len == 0 {
-        ret Choice(u16, Str).err("empty")
+        ret Err(Str).new("empty")
     }
-    Choice(u16, Str).ok(8080)
+    8080
 }
 
 main :: fn() {
     result := parse_port("")
-    if result.is_error() {
-        print(result.unwrap_or(0))
+    if @is(result, Err(Str)) {
+        print((result as Err(Str)).get())
     }
 }
 ```
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `ok` | `fn(v T) Self` | Success value. |
-| `err` | `fn(e E) Self` | Failure value. |
-| `is_success` | `fn(self &Self) bool` | Success? |
-| `is_error` | `fn(self &Self) bool` | Failure? |
-| `unwrap_or` | `fn(self &Self, fallback T) T` | Success value, or `fallback`. |
+| `new` | `fn(value T) Self` | Wrap an error payload `T`. |
+| `get` | `fn(self &Self) T` | Return the wrapped error payload. |
+
+Because `Err(unit)` is zero-sized, unions such as `bool | Err(unit)` (`1` byte) and `NonNull(T) | Err(unit)` (`@sizeof(&T)`) automatically receive niche optimization.
 
 The fields are `is_ok bool` and `val T | E`. There is no checking `unwrap`/`unwrap_err`: read the payload through a `match` or `@is` when you need the value itself.
 

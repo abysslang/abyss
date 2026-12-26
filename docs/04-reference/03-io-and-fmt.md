@@ -70,10 +70,10 @@ main :: fn() {
     input := io.stdin()
     io.write("Age: ")
     age := input.read(u8, &arena)
-    if age.is_success() {
-        printf("Next year: {}\n", .((age.val as u8) as u32 + 1))
+    if @is(age, u8) {
+        printf("Next year: {}\n", .((age as u8) as u32 + 1))
     } else {
-        print((age.val as io.InputError).message())
+        print((age as io.InputError).message())
     }
     arena.destroy()
 }
@@ -90,7 +90,7 @@ Keep one reader per stream: it buffers bytes beyond the current read. Use `io.st
 | `input.read_bytes(dst)` | Copy into a `Slice(u8)` and return the number written. A read may be short; a zero-length slice succeeds without touching the stream. |
 | `io.parse(T, text)` | Parse a complete `Str` without reading from a stream. |
 
-The result is a `Choice(value_type, io.InputError)`. Check `is_success()` or `is_error()` before casting `.val`. `end_of_input` means no further item is available; `read_failed` signals a stream error. `invalid` and `out_of_range` distinguish bad text from a value that cannot fit its target type.
+The result is a tagged union `value_type | io.InputError`. Check `@is(result, value_type)` or `@is(result, io.InputError)` (or `match`) before casting with `as`. `end_of_input` means no further item is available; `read_failed` signals a stream error. `invalid` and `out_of_range` distinguish bad text from a value that cannot fit its target type.
 
 For repeated reads, create one `String.new(&arena)` and pass it to `read_line_into(&buf)`, `read_token_into(&buf)`, or `read_into(T, &buf)`. Each read replaces its contents while retaining its capacity. A returned `Str` borrows the buffer and is valid until it is reused. The methods taking an arena directly return text valid until that arena is reset or destroyed.
 
