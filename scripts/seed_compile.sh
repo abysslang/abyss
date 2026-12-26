@@ -100,7 +100,13 @@ if "${COMPILER}" "${WORK_DIR}/probe.a" "${WORK_DIR}/probe.c" > "${WORK_DIR}/prob
                 if "${COMPILER}" "${ABYSS_DEV}/compiler/main.a" "${OUTPUT}" > "${WORK_DIR}/stage.log" 2>&1; then
                     exit 0
                 fi
-                if ! grep -q 'reflection requires a fully resolved type' "${WORK_DIR}/stage.log" || ! grep -q 'core/maybe.a' "${WORK_DIR}/stage.log"; then
+                if ! {
+                    grep -q 'reflection requires a fully resolved type' "${WORK_DIR}/stage.log" &&
+                        grep -q 'core/maybe.a' "${WORK_DIR}/stage.log"
+                } && ! {
+                    grep -q 'field has no runtime offset' "${WORK_DIR}/stage.log" &&
+                        grep -qE 'core/(target|maybe)\.a' "${WORK_DIR}/stage.log"
+                }; then
                     cat "${WORK_DIR}/stage.log" >&2
                     exit 1
                 fi
