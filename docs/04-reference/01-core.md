@@ -128,20 +128,22 @@ main :: fn() {
 | `none` | `fn() Self` | No value. |
 | `is_some` | `fn(self &Self) bool` | Is a value present? |
 | `is_none` | `fn(self &Self) bool` | Is the container empty? |
-| `unwrap` | `fn(self &Self) T` | The inner value. Unchecked. |
-| `unwrap_ref` | `fn(self &Self) &T` | Pointer to the inner value without copying. Unsupported on `Maybe(bool)`. |
+| `unwrap` | `fn(self &Self) T` | The inner value. Traps if empty. |
+| `unwrap_ref` | `fn(self &Self) &T` | Live pointer to the inner value without copying. Traps if empty. |
 | `unwrap_or` | `fn(self &Self, fallback T) T` | The value, or `fallback`. |
 
-`Maybe(T)` stores its payload in a private `storage` field, so external code accesses it exclusively through its methods (`is_some`, `is_none`, `unwrap`, `unwrap_ref`, `unwrap_or`). `unwrap` and `unwrap_ref` do not check presence, so guard with `is_some` first or use `unwrap_or`.
+`Maybe(T)` stores its payload in a private `value` field of type `MaybeSome(T) | MaybeNone`, so external code accesses it exclusively through its methods (`is_some`, `is_none`, `unwrap`, `unwrap_ref`, `unwrap_or`) and nested `Maybe(Maybe(T))` or `Maybe(A | B)` values never flatten.
 
-At compile time, `Maybe(T)` selects a zero-overhead niche layout when `T` is:
+Because the compiler applies compact tags (`u8`/`u16`/`u32`), zero-payload `tag_only` representation, and recursive niche optimization directly to all tagged unions:
 
-- `bool` (`1` byte, using raw value `2` as `none()`; `unwrap_ref()` is rejected via `@compile_error`),
-- `NonNull(U)` (same size as `&U`, using the null bit pattern as `none()`),
-- `NonZero(U)` (same size as `U`, using `0` as `none()`), or
-- an `enum` backed by an integer up to 64 bits with at least one unused discriminant value.
+- `bool | None` (and `Maybe(bool)`, `Maybe(Maybe(bool))`, `Maybe(Maybe(Maybe(bool)))`) is `1` byte,
+- `NonNull(U) | None` matches `&U` (via `__niche__ :: .(0, 1)`),
+- `NonZero(U) | None` matches `U` for `u8`–`u128` and `i8`–`i128` (via `__niche__ :: .(0, 1)`),
+- sparse `enum`s, structs/arrays containing niche fields, and inner union tags propagate niches automatically,
+- all-ZST unions (like `ErrA | ErrB | ErrC` or `Maybe(unit)`) take only a compact tag (`1` byte up to 256 members), and
+- custom single-field wrapper types can declare their own invalid range with `__niche__ :: .(start, count)`.
 
-Nullable raw pointers (`&T`), `Str`, integers, floats, structs, and full enums fall back to a tagged representation, so `Maybe(&i32).some(null()).is_some()` remains `true`.
+Nullable raw pointers (`&T`), `Str`, integers, floats, structs without niches, and full enums fall back to compact tagged layout (e.g., `Maybe(i8)` is `2` bytes, `Choice(i8, bool)` is `3` bytes), so `Maybe(&i32).some(null()).is_some()` remains `true`.
 
 ### `NonNull(T)` and `NonZero(T)`
 
