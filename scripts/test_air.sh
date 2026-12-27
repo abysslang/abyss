@@ -18,6 +18,28 @@ b0(v0: i32, v1: i32):
   ret v2
 AIR
 
+cat > "$work/unroll.a" <<'ABYSS'
+Pair :: struct { a u32, b u64 }
+
+read :: fn(pair Pair) u64 {
+    sum := 0 as u64
+    for cmpt i in @type_info(Pair).field_count {
+        sum += pair[cmpt @type_info(Pair).fields[i].name] as u64
+    }
+    sum
+}
+ABYSS
+"$dump" "$work/unroll.a" read > "$work/unroll.out"
+grep -q '^air read$' "$work/unroll.out"
+test "$(grep -c '^b[0-9]' "$work/unroll.out")" -eq 1
+test "$(grep -c ' = load ' "$work/unroll.out")" -eq 2
+grep -q ' = load u32 ' "$work/unroll.out"
+grep -q ' = load u64 ' "$work/unroll.out"
+if grep -Eq 'call|jump|branch|typeinfo' "$work/unroll.out"; then
+    cat "$work/unroll.out"
+    exit 1
+fi
+
 cat > "$work/functions.a" <<'ABYSS'
 sum :: fn(left, right, last i32) i32 { ret right + (last + left) }
 sub :: fn(left, right i32) i32 { left - right }
