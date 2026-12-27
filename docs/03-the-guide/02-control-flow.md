@@ -520,6 +520,10 @@ Key rules:
 - **Single-check semantics**: The deferred expression has type `unit`, is parsed and type-checked once, and is pruned naturally when inside an eliminated `if cmpt` or `match` branch.
 - **Control boundaries**: `defer` is not allowed at top-level file scope. `ret`, `break`, and `cont` cannot exit a `defer` body, though a nested `fn` or loop inside `defer` keeps its own scope.
 
+### Typed iteration
+
+Use `for cmpt i in count { ... }` for a compile-time integer count and a constant index. Each iteration has its own typed body. See [typed iteration](07-comptime-and-metaprogramming.md#2-typed-iteration) for examples and expansion limits.
+
 ## 8. Source Locations and Fatal Errors
 
 `@source_location()` is a compile-time `SourceLocation` with the current file, line, and one-based byte column:
@@ -533,13 +537,11 @@ main :: fn() {
 }
 ```
 
-`std/sys` exports a `fall` splice and a `fall_at` function. Splice `#fall` to abort at the call site:
+Pass the location to the prelude function `fall` to report a runtime failure.
 
 ```abyss
-fall :: @import("std").sys.fall
-
 check_depth :: fn(depth i32) {
-    if depth < 0 { #fall }
+    if depth < 0 { fall(@source_location()) }
 }
 
 main :: fn() {
@@ -548,7 +550,7 @@ main :: fn() {
 }
 ```
 
-`#fall` writes to standard error and exits with status 1. `fall_at(location)` performs the same abort when you already hold a `SourceLocation`.
+`fall(location)` writes to standard error and exits with status 1. `fall_at(location)` performs the same abort when you already hold a `SourceLocation`.
 
 ## Idiomatic Summary
 

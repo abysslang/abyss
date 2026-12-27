@@ -18,9 +18,9 @@ abyss/
 │   ├── hir.a           # High-Level Intermediate Representation (HIR) nodes
 │   ├── parser/         # Single-pass LL(1)/LL(2) + Pratt parser producing HIR
 │   ├── typer/          # Type synthesis, unification, comptime & reflection
-│   └── air/            # HIR lowering, ABI metadata, comptime, and host bindings
+│   └── air/            # HIR lowering, ABI metadata and comptime
 ├── pods/               # Standard, library, and tool pods (managed by Sonar & toolchain)
-│   ├── keel/           # AIR, CFG editing, and native targets
+│   ├── keel/           # AIR, CFG editing, host bindings and native targets
 │   ├── core/           # Fundamental language primitives, slices, and reflection
 │   ├── std/            # Standard library (fs, allocator, string, path, collections, etc.)
 │   ├── json/           # Official JSON parser pod
@@ -49,7 +49,7 @@ TokenStream
 HirTable, file declarations and lexical scopes
        │
        ▼ [Typer]
-On-demand module loading, type checking, unification, comptime and splices
+On-demand module loading, type checking, unification, comptime and typed iteration
        │
        ▼
     Typed HIR
@@ -71,9 +71,12 @@ On-demand module loading, type checking, unification, comptime and splices
 - No Go/Rust `no_struct_literal` flag is needed because literals use `.{}`. `if`, `while`, and `for` require braced `{ ... }` bodies, eliminating horizontal whitespace sensitivity on `.`; `else` accepts `else expr`, `else if cond { ... }`, or `else { ... }`.
 
 ### 2. `Nexus` (`compiler/nexus/nexus.a`)
-The single source of truth for the compilation session:
+Nexus holds the state of one compilation. `visibility.State` owns module roots and exports. Each HIR list has stable arena storage. Symbol IDs always refer to real symbols. Every valid symbol ID can use all 32 bits except the reserved `.none` value.
+
+The parser records a return's owner directly. Generic calls and typed iteration reuse HIR with distinct typed frames. Local function lowering uses the frame's typed node for identity. Constant and nominal specialization tables compare all argument words on hash hits. AIR declaration and call lowering share `runtime_arg`. The interpreter and native bridge live under `pods/keel/host`. Each AIR module caches metadata by source file and type to keep visibility checks local to the caller.
+
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
-- **Tokens**: Global token arrays indexed by `u32` token handles.
+- **Tokens**: A stream stores one contiguous vector of token records. AbyssLS owns its cached copies.
 - **HirTable**: Flat pool of HIR nodes (kind, left, right, extra). `compiler/hir.a` also defines the per-specialization `TypedBody` stored by Nexus.
 - **Function signatures**: The list pool stores parameters followed by a separate list of compile-time pattern bindings. Use `get_list` on the function's left field for parameters and `signature_bindings` for captures. Captured names resolve through ordinary lexical symbols to their declaration. The parser passes the binding collector only through the signature pattern.
 - **Types**: Unified type table containing primitive, struct, union, and pointer types.
@@ -95,7 +98,7 @@ The single source of truth for the compilation session:
 - **Keel C99** (`pods/keel/target/c99.a`): Emits C99 directly from AIR, using labels, SSA temporaries, and parallel copies for block arguments.
 - **Native emission** (`pods/keel/target/x86_64.a`): A bounded scan of AIR assigns registers to scalar values and stack slots to spills and wide values. The emitter implements System V calls and callbacks and produces a flat machine image. The Linux object adapter adds startup code and writes ELF; use `--hosted` to link with system startup and libc. Header-derived layouts and constants come from Keel's Linux glibc metadata.
 - **Keel JIT** (`pods/keel/target/jit.a`): Loads the same machine image on Linux x86-64 without an external linker. Use `Bindings.register` for host function addresses, `Loaded.lookup` for native guest exports, and `function` with the matching ABI signature to call them. Keep images alive during symbol lookup and mappings alive during guest calls. The compiler's interpreter adapter accepts the same registry and can expose guest functions through libffi callbacks. OS executable memory is provided by `std/sys/executable`.
-- **Keel AIR interpreter** (`pods/keel/target/interp.a`): Executes AIR directly, storing registers by SSA value and transferring block arguments together. Use `Machine.new` for self-contained AIR or `Machine.with_foreign` to inject host bindings. Abyss keeps those bindings in `compiler/air/host` and compile-time evaluation in `compiler/air/eval.a`, where simple HIR expressions fold directly and the rest lower at `-O0`.
+- **Keel AIR interpreter** (`pods/keel/target/interp.a`): Executes AIR directly, storing registers by SSA value and transferring block arguments together. Use `Machine.new` for self-contained AIR or `Machine.with_foreign` to inject host bindings. Keel keeps those bindings in `pods/keel/host`. Abyss keeps compile-time evaluation in `compiler/air/eval.a`, where simple HIR expressions fold directly and the rest lower at `-O0`.
 
 Keel (`pods/keel`) owns AIR storage, construction, dumping, execution, and native emission. It has no compiler imports. The frontend adapter in `compiler/air/lower.a` builds functions through the Keel entry module. Call `block()` for an empty signature, `block_with_params(types)` for a typed signature, and `begin(block)` to emit its body. Use `jump` and `branch` for edges without arguments, or their `_with_args` variants for slices of values. The caller destroys the finished function.
 

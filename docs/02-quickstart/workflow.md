@@ -62,7 +62,7 @@ abyssc r --jit -O2 --profile main.a -- --guest-option
 abyssc r --interp main.a
 ```
 
-Both modes parse, type-check, and lower to AIR. Interpretation is the default and also handles `cmpt` blocks and `#` splices during type checking. Both run modes default to `-O0`; use `-O1` through `-O3` to trade compilation time for optimization. Put compiler flags before the source and use `--` to pass flags to the program. The source path becomes the guest's argument zero. Features such as native threads and C header expressions require native execution or a build.
+Both modes parse, type-check, and lower to AIR. Interpretation is the default and also handles `cmpt` expressions during type checking. Both run modes default to `-O0`; use `-O1` through `-O3` to trade compilation time for optimization. Put compiler flags before the source and use `--` to pass flags to the program. The source path becomes the guest's argument zero. Features such as native threads and C header expressions require native execution or a build.
 
 Use `abyssc run --help` or `abyssc build --help` for command usage. Long options that take values accept both `--target linux` and `--target=linux`. Repeat `-I` or `--map` to add multiple import search paths or mappings. Pass `--verbose` to emit compact, color-free, detailed diagnostics on stderr optimized for scripts and AI agents. Unknown options and missing or invalid values are reported before compilation.
 

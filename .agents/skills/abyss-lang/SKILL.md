@@ -39,7 +39,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 4. **Structs as Namespaces:**
    - A named struct or enum can declare associated constants, types, and functions with `::`. Access them through the type; they do not contribute to instance layout.
    - Enum backing types must be integer types, and discriminants must be compile-time integer constants (literals, constant bindings, or constant expressions). Both explicit and auto-incremented discriminants, as well as compile-time-known untyped integers bound to fixed-width integer types, are range-checked at compile time and rejected on overflow; use an explicit `as` cast for deliberate narrowing.
-   - A struct's fields and associated bindings share one namespace. Reusing a name in the same struct is a compile error, including for members introduced by splices.
+   - A struct's fields and associated bindings share one namespace. Reusing a name in the same struct is a compile error.
    - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 
 5. **Memory & Allocations:**
@@ -77,7 +77,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Use `for i in n` (or `for _ in x`) on any integer expression `n` to iterate half-open from `0` up to `n - 1` in `n`'s integer type (defaulting small literal counts to `i32`, yielding 0 iterations when `n <= 0`), and `range(first, end)` for explicit bounds. Use `for index, value in count(), items` for zero-based `u64` indices, or `count_as(T)` for another integer type. Counters wrap and keep yielding; a finite partner or `break` ends the loop.
    - Use `for .(key, value) in entries`, `for Row.{ name } in rows` or `for .[first, _] in pairs`. Nested patterns and `_` discards are valid. Each top-level pattern consumes one source.
    - `for` adapts sources through the prelude's `iter` or `iter_ref`. Use `for value in array` for values, `for ptr in &array` for element pointers, and `for i in n` (or `iter(&n)`) for integer counts `0..n-1`. For explicit adapters use `iter(&value)`, `iter_ref(&value)`, or `as_slice(&value)`; these borrow arrays or delegate to a nominal type's method. Use `array_len(array)` for its fixed length. Borrowed views must not outlive their storage.
-   - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A literal return-type splice in a function with signature captures is evaluated when those captures are concrete.
+   - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A helper with generic or `cmpt` parameters can use `_` for a return type inferred from the specialized tail expression. Prefer an explicit result for recursion.
    - Embrace Data-Oriented Programming (DOP) principles: keep data structures contiguous and flat, separate data from transformation, and prioritize speed, beauty, and conciseness.
 
 8. **Comments, Characters, and Single-Line Sequencing:**
@@ -114,18 +114,21 @@ Abyss is a statically typed, expression-oriented systems programming language fe
     - Every declared parameter requires an argument: use `Vec(i32).new()` and call `fn(T type, a, b T) T` as `add(i32, 1, 2)`. In `fn(a, b T: type) T`, the type pattern captures `T` without adding a parameter. A fixed array pattern `[N: u64]T: type` captures a length and element type; `Buffer(T: type, N: u64)` captures a nominal type's specialization arguments. Captures are compile-time bindings. A result pattern such as `&T: type` can capture its type from context.
     - Explicit type annotations are strictly reserved for boundary points: function parameters and explicit function return types.
 
-12. **Metaprogramming via String Splices (`#`), `cmpt`, and Multi-Level Quotes:**
-    - **Splice `#` (D-style Mixin):** The `#` operator evaluates a string expression at compile-time and inlines the generated code directly into the AST:
+12. **Typed metaprogramming**
+    - `cmpt` evaluates expressions during compilation. Simple values fold from HIR and more complex expressions run through Keel on the host. Strings always remain data. The old `#` syntax is invalid.
+    - `for cmpt i in count` specializes a single body for each immutable `u64` index from zero up to the exclusive compile-time integer count. A zero count skips type checking the body. Prefer ordinary `for` for uniform work and large inputs. There is no separate `else`, `cont` or `break` target. The current caps are 65,536 iterations and a shared expansion budget of 1,048,576 typed nodes.
+    - Use a constant `Str` in brackets for typed field access. Use the same constant name with `@field_type(T, name)` to select its type. A runtime key is invalid. The same visibility and mutation rules apply as for a named field.
       ```abyss
-      a := #"3"
-      #`print("inlined code\n")`
-      #generate_methods()
+      show :: fn(x T: type) {
+          for cmpt i in @type_info(T).field_count {
+              print(x[cmpt @type_info(T).fields[i].name])
+          }
+      }
       ```
-    - **Source Locations:** `@source_location()` is a compile-time `SourceLocation` value with `file Str`, `line u32`, and `column u32`. Line and column start at 1. Code generated by a splice uses the source location of the splice invocation, including in nested splices.
-    - **Fatal Errors:** Import `fall` from `std.sys` and use `#fall` to report the splice site to stderr and exit with status 1. Use `fall_at(location)` when you already have a `SourceLocation`.
-    - **`cmpt` Keyword:** Marks compile-time constant variables, parameters, or expressions. The compiler folds simple HIR expressions and interprets unoptimized AIR on the host for the rest.
-    - **Multi-Level Splices:** `##str`, `###str`, `####str` allow multi-level quote/unquote metaprogramming where code generates code that generates code.
-    - **Raw Multiline Strings:** Backticks `` `...` `` define multiline raw string literals ideal for code templates.
+    - Treat `@type_info(T)` metadata as read-only. Requests in one file can share the same graph. Compare type IDs within one compilation and avoid persisting them across builds.
+    - `Vec(T).zeroed(n)` and `v.grow_zeroed(n)` initialize storage with zero bytes. Only use them for types that permit that representation. `std.convert.decimal_value` expects a validated decimal token. Use `std.io.parse` when reading user input.
+    - `fall(@source_location())` reports the current file, one-based line and byte column and exits with status 1. Forward a `SourceLocation` explicitly to preserve the caller's location. Use `@compile_error("message")` for a reachable compile-time failure.
+    - `std.fs.Embed.file` reads raw bytes. Evaluate `Embed.tree` or `Embed.sources` with `cmpt` and use `Embed.lookup(archive, name)` to retrieve packed files.
 
 ---
 
@@ -475,7 +478,7 @@ run_simd :: fn() {
 
 ### Nominal compiler IDs
 
-Use the scalar `enum u32` IDs in `compiler/nexus/id.a` for compiler references. The shared method splice provides `new(raw)`, `value()`, `is_none()`, and `is_some()`. Use `Id.none` for the reserved maximum value and `SideTable(Key, Value)` for dense metadata keyed by an ID. Convert to raw words at packed storage boundaries.
+Use the scalar `enum u32` IDs in `compiler/nexus/id.a` for compiler references. Each ID provides `new(raw)`, `value()`, `is_none()`, and `is_some()`. Zero and the high bit are valid IDs. Use `Id.none` for the reserved maximum value and `SideTable(Key, Value)` for dense metadata keyed by an ID. Convert to raw words at packed storage boundaries.
 
 ## 7. C ABI Interoperability & Two-Way FFI
 
@@ -565,7 +568,7 @@ apply :: fn(cb Callback, val i32) bool {
 
 - Use `extern "module" "name" fn(...)` for a WASI import. Define platform entry points and ABI shims with exported Abyss functions. Only `extern` definitions are public in emitted native objects.
 - Keep hosted process argument state in `std.sys.process`. The C backend emits the hosted entry adapter; WASI startup and freestanding memory routines are in `std.sys.start.wasi` and `std.sys.memory.wasi`.
-- Keel's interpreter accepts an optional host callback. Abyss supplies its own bindings in `compiler/air/host`, where the native bridge loads libffi at runtime without using libffi headers.
+- Keel's interpreter accepts an optional host callback. Keel supplies bindings in `pods/keel/host`, where the native bridge loads libffi at runtime without using libffi headers.
 - On Linux x86-64, `abyssc r --jit` executes AIR as machine code, with `-O0` by default. Use `--interp` to select interpretation explicitly. Both honor `-O0` through `-O3`; compile-time execution still uses the interpreter.
 - Test shared fixtures through C99, the interpreter, ELF, and JIT on Linux x86-64. `./abyss test` checks JIT output at `-O0` and `-O2`; `./abyss test-all` covers every preset. Use `./abyss test jit` for loader and ABI regressions. Bootstrap compares C and ELF output from the JIT against the fixed points.
 - Use `@memcpy` to copy the bits of an ABI pointer or scalar between equal-size storage types when a numeric cast would change its value.

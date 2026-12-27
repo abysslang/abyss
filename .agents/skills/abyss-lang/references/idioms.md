@@ -293,43 +293,18 @@ Reserve explicit type annotations exclusively for boundary definitions: function
 
 ## 12. Metaprogramming & Reflection Recipes
 
-### D-Style String Mixins with `#`:
-The `#` splice operator takes any string expression (or function returning `Str`) and parses it directly into the AST at compile time:
+### Visit fields without generating source
 
 ```abyss
--- Simple expression splice:
-x := #"100 + 200"
-
--- Multiline template splice via backticks:
-#`
-    print("Zero-cost metaprogramming\n")
-`
-
--- Function-based code generator:
-make_getter :: fn(name Str) Str {
-    -- generate method source code
-    "..."
+show :: fn(value T: type) {
+    for cmpt i in @type_info(T).field_count {
+        name :: cmpt @type_info(T).fields[i].name
+        print(name)
+        print(value[name])
+    }
 }
-
-#make_getter("id")
 ```
 
-### Compile-Time Reflection (`@` Builtins) & Zero-Cost Formatting:
-Combine `@type_info` with `#` splices to inspect types and generate specialized serialization/formatting code at compile time with zero runtime overhead:
+Use a normal loop over an array of values with the same type. Use typed unrolling for heterogeneous fields or when the index selects compile-time behavior. Each iteration has its own typed locals and functions. Use `record["name"]` for a known field and `@field_type(T, "name")` to inspect its type.
 
-```abyss
-inspect_fields :: fn(T type) Str {
-    info := @type_info(T)
-    -- generate printing code for all fields at compile time
-    "..."
-}
-
-#inspect_fields(User)
-```
-
-### Multi-Level Nested Splices:
-Metaprogramming can be staged through multiple levels:
-- `#code`: Level 1 splice (string -> AST).
-- `##code`: Level 2 splice (unquotes string -> compiles string -> AST).
-- `###code`, `####code`: Arbitrary-depth compile-time code synthesis.
-- Use `cmpt` to force compile-time evaluation before code generation.
+A function returning `type` can construct a generic type. A function with generic or `cmpt` parameters can use `_` as its result when the specialized body ends in a value. Use `@compile_error("message")` in an unsupported compile-time branch.

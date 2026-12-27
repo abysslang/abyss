@@ -90,7 +90,7 @@ dump :: fn(label Str) {
 }
 ```
 
-A function that calls `#fall` produces the `Never` type, so it type-checks in any branch.
+`fall(@source_location())` reports the call site and exits with status 1. For a generic helper whose result depends on the selected compile-time branch, use [an inferred tail result](07-comptime-and-metaprogramming.md#3-field-selection-and-result-types).
 
 ## 3. Associated Bindings and Methods
 

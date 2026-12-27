@@ -242,7 +242,9 @@ Module-level helpers: `parse_u32(s Str) Maybe(u32)` parses decimal, `0x`, `0b`, 
 | `quoted` | `fn(out &String, value Str)` | Wrap in quotes and escape. |
 | `literal` | `fn(out &String, text Str)` | Emit a C string literal. |
 
-`value_code(info, expr)` is the reflection entry point that returns generated code to format a value of type `info` at `expr`; `conversion_error(message)` reports a formatting failure with the current source location.
+`convert.decimal_value(text)` converts an already validated decimal token to `f64` in pure Abyss. It accepts a sign, digit separators, a fractional part and a signed decimal exponent. It caps the exponent magnitude at 400 and uses repeated floating-point operations. For input validation and range errors, use `io.parse`.
+
+`convert.render(out, value, depth, debug)` specializes formatting for the value type. The last two arguments are compile-time values. Prefer `fmt` or `fmt_into` for application code.
 
 ## 7. ANSI Colors
 

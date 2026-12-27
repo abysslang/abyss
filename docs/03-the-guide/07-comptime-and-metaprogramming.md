@@ -1,6 +1,6 @@
 # Comptime & Metaprogramming
 
-Metaprogramming in Abyss is ordinary Abyss code. The compiler folds simple `cmpt` expressions during type checking and interprets AIR for expressions that need execution. The `#` operator turns a compile-time `Str` into code at the exact point it appears.
+Metaprogramming in Abyss is ordinary Abyss code. The compiler folds simple `cmpt` expressions during type checking and interprets AIR for expressions that need execution. Use typed functions and `for cmpt` to specialize code. Strings always remain data.
 
 ```abyss
 SUM_TO_100 :: cmpt {
@@ -13,11 +13,7 @@ SUM_TO_100 :: cmpt {
     total
 }
 
-triple_code :: fn() Str {
-    "fn(x i32) i32 { x * 3 }"
-}
-
-triple :: #triple_code()
+triple :: fn(x i32) i32 { x * 3 }
 
 main :: fn() {
     print(SUM_TO_100)
@@ -64,129 +60,49 @@ Compile-time code runs in a sandbox separate from runtime state:
 
 Arena allocation, loops, and reflection all work at compile time, which is what makes generated code practical.
 
-## 2. String Splices with `#`
+## 2. Typed iteration
 
-`#` takes an expression that evaluates to a compile-time `Str`, parses that string as Abyss source, and inlines the result where the `#` appears. It is a mixin, so the generated code sees the surrounding names:
-
-```abyss
-main :: fn() {
-    x := 5
-    result := #("x + 100")
-    print(result)
-
-    values := #"40 + 2"
-    print(values)
-}
-```
-
-The expression after `#` may be a string literal, a parenthesized expression, or a call that returns a `Str`:
+`for cmpt i in count` checks the body once per index. The index is an immutable `u64` that starts at zero and stops before `count`. The count must be a compile-time integer. Use `cmpt` around a function call if it needs the interpreter.
 
 ```abyss
-make_expr :: fn() Str {
-    "40 + 2"
-}
-
-choose :: fn(add bool) Str {
-    if add { "100 + 50" } else { "100 - 50" }
+total :: fn(x T: type) u64 {
+    sum := 0 as u64
+    for cmpt i in @type_info(T).field_count {
+        sum += x[cmpt @type_info(T).fields[i].name] as u64
+    }
+    sum
 }
 
 main :: fn() {
-    print(#make_expr())
-    print(#(choose(true)))
+    print(total(.{ left: 10 as u32, right: 12 as u64 }))
+    print(total(.(12, 4, 17)))
 }
 ```
 
-A splice can stand in for a whole declaration. The `name :: #splice()` form binds the generated source to `name`: when the splice yields a `struct`, `enum`, or `fn`, `name` becomes that type or function. Backtick raw strings keep newlines intact and are the natural template form:
+Each iteration can use different field types and call different functions. Operations on `x` still run when `total` runs. The emitted code has no counter or back edge for this loop. With a zero count, the parser still checks syntax and the typer skips the body.
+
+Use a single name. The construct has no `else`, `break` or `cont` target of its own. An ordinary loop inside it can still use loop control. A `ret` exits the surrounding function. Expansion is limited to 65,536 iterations and a shared budget of 1,048,576 typed nodes per compilation. Prefer ordinary `for` when each element needs the same operations.
+
+## 3. Field selection and result types
+
+`record["name"]` selects a field just like `record.name`. A computed key must be a constant `Str`. Visibility and assignment rules still apply. The previous `#` source injection syntax has been removed. Use functions returning `type` for type construction and generic functions for behavior. There is no operation to turn a string into a declaration.
+
+A helper with generic or `cmpt` parameters can use `_` as its result type when a specialized tail expression determines the type. The typer binds the arguments and discards inactive branches before inferring the result.
 
 ```abyss
-Helpers :: struct {
-    tag i32
-
-    #`
-    inc :: fn(x i32) i32 { x + 1 }
-    dec :: fn(x i32) i32 { x - 1 }
-    `
+choose :: fn(x T: type, cmpt flag bool) _ {
+    if flag { x } else { false }
 }
 
 main :: fn() {
-    print(Helpers.inc(10))
-    print(Helpers.dec(10))
+    print(choose(43, true))
+    print(choose(43, false))
 }
 ```
 
-Use `fmt` from `std/fmt` to build parameterized templates instead of concatenating by hand:
+Prefer an explicit return type for recursive functions and stable public interfaces.
 
-```abyss
-fmt :: @import("std").fmt.fmt
-Arena :: @import("std").allocator.Arena
-
-gen_scale :: fn(factor i32) Str {
-    arena := Arena.new(256)
-    fmt(&arena, "fn(v i32) i32 {{ v * {} }}", .(factor)).as_str()
-}
-
-scaled :: #gen_scale(4)
-
-main :: fn() {
-    print(scaled(5))
-}
-```
-
-A generator that returns `""` contributes no code, so a splice can stay silent on purpose.
-
-## 3. Multi-Level Splices
-
-`##expr` is exactly `#(#expr)`: the inner splice runs first and its result is spliced again. Each extra `#` adds one expansion round, so `###expr` is `#(#(#expr))`.
-
-```abyss
-make_inner :: fn() Str {
-    "\"100 + 200\""
-}
-
-main :: fn() {
-    value := ##make_inner()
-    print(value)
-}
-```
-
-One `#` would have produced the string literal `"100 + 200"`; the second round parses that literal and evaluates it to `300`. This staging lets a generator emit another generator without hand-escaping the inner source.
-
-## 4. Macro Templates
-
-A function whose body is a single splice is a macro template. Writing `#name(args)` at a call site inlines the template with `args` bound, and the template's own `cmpt` parameters and reflection run at that call site:
-
-```abyss
-double_code :: fn() Str {
-    "*target = *target + *target"
-}
-
-double :: fn(T type, target &T) {
-    #double_code()
-}
-
-main :: fn() {
-    value := 10
-    #double(&value)
-    print(value)
-}
-```
-
-The body is pasted directly at the site instead of being a runtime call, and `#` parameters can appear wherever the generated code needs them, including type positions:
-
-```abyss
-choose_type :: fn(big bool) Str {
-    if big { "i64" } else { "i32" }
-}
-
-main :: fn() {
-    wide: #choose_type(true) = 111111
-    print(wide)
-}
-```
-
-Macro templates are what let `print` and `write` format arbitrary values. Both are ordinary functions in `std/io` whose bodies splice reflection-driven code specialized to the argument type.
-
-## 5. Reflection
+## 4. Reflection
 
 `@type_info(T)` returns a `&TypeInfo()` describing a type, available at compile time and at runtime:
 
@@ -207,6 +123,7 @@ TypeInfo :: fn() type {
         param_count  u64
         result       &TypeInfo()
         is_extern    bool
+        has_private_fields bool
     }
 }
 ```
@@ -225,6 +142,8 @@ main :: fn() {
     print(cmpt { info := @type_info(Record), info.fields[0].name })
 }
 ```
+
+Treat the descriptor graph as read-only. Requests for the same type from the same file can share storage, including references inside recursive types. Use `id` for identity within a compilation.
 
 - `name` is the canonical type name; `kind` is a `TypeKind` such as `struct_`, `enum_`, `union_`, `ptr`, or `func`.
 - `fields` and `field_count` list fields or enum variants; each `FieldInfo` has `name`, `type_info`, and a `value` for enum members.
@@ -252,71 +171,29 @@ main :: fn() {
 | `@type_name(T)` | Canonical name of `T` as `Str`. |
 | `@typeof(expr)` | The static type of `expr`. |
 | `@sizeof(T)` | Size of `T` in bytes (`u64`). |
-| `@field_type(S, name)` | Field type of struct `S` by name, or tuple by index. |
+| `@field_type(S, name)` | Field type of a struct or tuple by compile-time `Str` or integer index. |
 | `@element_type(X)` | Element type of `[N]T` or `&T`. |
 | `@type_from_id(n)` | The type with compile-time id `n`. |
 
 ### Formatting by Reflection
 
-`print` and `write` are themselves macro templates that splice reflection-driven code, so `#print(x)` and `#write(x)` generate a printer specialized to the argument's type at compile time. `print` is in the prelude; import `write` before splicing it. No reflection metadata is bundled into the binary; the calls expand to straight-line field walks:
+Use `print(value)` for ordinary formatting. A suitable `display` method wins, and structural formatting visits fields with typed projections. The `{:?}` format specifier requests structural output even when a type has a display method. Only explicit runtime uses of `@type_info` need reflection data in the executable.
+
+## 5. Compile-time failures and source locations
+
+`@compile_error("message")` rejects a reachable specialization at compile time. It takes one string literal. For a runtime failure, pass `@source_location()` to `fall` at the site you want reported.
 
 ```abyss
-Record :: struct {
-    pair   (i32, bool)
-    values [3]u16
+check :: fn(ok bool, where SourceLocation) {
+    if not ok { fall(where) }
 }
 
 main :: fn() {
-    record: Record = .{ pair: .(42, true), values: .[1, 2, 3] }
-    #print(record)
+    check(true, @source_location())
 }
 ```
 
-## 6. Compile-Time Failures and Source Locations
-
-`#fall` aborts compilation with a message, and the standard library's `fall` splice reports the current `@source_location()` before exiting with status 1:
-
-```abyss
-fall :: @import("std").sys.fall
-
-Record :: struct { value i32 }
-
-main :: fn() {
-    size := cmpt @sizeof(Record)
-    if size > 64 {
-        #fall
-    }
-    print(size)
-}
-```
-
-The usual pattern is to check the invariant inside `cmpt` and fall only when it fails. `fall_at(location)` does the same for a location you already hold.
-
-`@source_location()` is a compile-time `SourceLocation` with `file`, `line`, and `column`, all 1-based:
-
-```abyss
-where :: fn() {
-    location := @source_location()
-    print(location.file)
-    print(location.line)
-}
-
-main :: fn() {
-    where()
-}
-```
-
-Code produced by a splice reports the location of the splice invocation, including through nested splices, so diagnostics always point at real source.
-
-## Idiomatic Summary
-
-| Metaprogramming | Idiomatic Abyss | Avoid |
-| :--- | :--- | :--- |
-| **Compile-time math** | `cmpt { ... }` | External generator scripts |
-| **Code injection** | `#` over a `Str` template | Copy-pasted declarations |
-| **Type inspection** | `@type_info(T)` inside `cmpt` | Runtime vtables |
-| **Printing values** | `print(x)` or `#print(x)` | Hand-written per-type formatters |
-| **Static checks** | `cmpt { if bad { #fall } }` | Runtime asserts for build invariants |
+The location contains `file`, `line` and `column`. Lines and byte columns start at one. A helper that calls `@source_location()` itself reports its own location.
 
 ---
 

@@ -24,6 +24,8 @@ main :: fn() {
 
 ## 1. `Vec(T)`
 
+`Vec(T).zeroed(count)` constructs a vector with `count` elements initialized to all-zero bytes. `v.grow_zeroed(count)` preserves existing elements and zeroes only the new suffix. Smaller counts leave the vector unchanged. Use these operations only when an all-zero representation is valid for `T`.
+
 `Vec(T)` is a dynamically growing contiguous array. It allocates its backing storage from the system heap and doubles capacity as needed.
 
 ```abyss

@@ -44,7 +44,7 @@ main :: fn() {
 
 ### `fall` and `fall_at`
 
-`fall` (in `std/prelude`, also available as `sys.fall`) is a splice that reports the current `@source_location()` to standard error and exits with status `1`; `sys.fall_at(location)` does the same for a location you hold. Use them for invariants that cannot be recovered from:
+The prelude's `fall` and `sys.fall` both name `sys.fall_at(location)`. It reports a `SourceLocation` to standard error and exits with status 1.
 
 ```abyss
 sys :: @import("std").sys
@@ -61,7 +61,7 @@ main :: fn() {
 }
 ```
 
-Write `#fall` on its own line to report the current location and exit `1` from anywhere in a block without importing `std/sys`.
+Write `fall(@source_location())` to report the current location and exit `1` from anywhere in a block without importing `std/sys`.
 
 ## 2. Native Threads
 

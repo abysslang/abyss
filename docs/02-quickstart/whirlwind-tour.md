@@ -258,18 +258,14 @@ main :: fn() {
 }
 ```
 
-`#` splices compile-time text into the program. A splice can supply a type, or generate members inside a struct or enum body:
+Use `for cmpt` when each iteration needs its own constant index. Here the two fields even have different types.
 
 ```abyss
-make_point_type :: fn() Str {
-    "struct { x i32, y i32 }"
-}
-
-Point :: #make_point_type()
-
 main :: fn() {
-    p: Point = .{ x: 3, y: 4 }
-    print(p.x + p.y)
+    p := .{ x: 3, label: "home" }
+    for cmpt i in @type_info(@typeof(p)).field_count {
+        print(p[cmpt @type_info(@typeof(p)).fields[i].name])
+    }
 }
 ```
 

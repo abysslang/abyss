@@ -29,8 +29,8 @@ score. ELF library builds have no final link.
 
 Each run launches a fresh compiler process. Warmups condition filesystem caches
 and are discarded. Timings report mean, median, min, max, p95, and standard
-deviation. Lines include loaded source modules and preludes and exclude expansions
-of splices. Throughput uses that count and the compiler's wall time through
+deviation. Lines include loaded source modules and preludes and count a typed
+loop body once regardless of how many iterations it emits. Throughput uses that count and the compiler's wall time through
 output writing. Process time also includes startup and report transport. Peak
 RSS is the process high-water mark where available; the runner reports its
 maximum and mean across measured runs. The output size is the emitted file size.

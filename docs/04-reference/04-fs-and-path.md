@@ -56,10 +56,10 @@ Module-level conveniences wrap the same operations with `&u8` paths and a fatal 
 
 | Function | Signature | Notes |
 | :--- | :--- | :--- |
-| `read_file` | `fn(a &Arena, path &u8) Str` | Read or `#fall` with a message. |
+| `read_file` | `fn(a &Arena, path &u8) Str` | Read or abort with a message. |
 | `try_read_file` | `fn(a &Arena, path &u8) Str` | Read or return an empty `Str`. |
-| `write_file` | `fn(path &u8, content Str) bool` | Write or `#fall`. |
-| `append_file` | `fn(path &u8, content Str) bool` | Append or `#fall`. |
+| `write_file` | `fn(path &u8, content Str) bool` | Write or abort. |
+| `append_file` | `fn(path &u8, content Str) bool` | Append or abort. |
 | `file_exists` | `fn(path &u8) bool` | Existence test. |
 
 ## 2. `FileStream`
@@ -179,15 +179,16 @@ main :: fn() {
 
 ## 6. Embedding Files at Compile Time
 
-`std/fs.Embed` produces source strings that bake file contents into the program:
+Use `cmpt` with `std/fs.Embed` to read files during compilation. The resulting `Str` owns no storage. Inside the compile-time block keep the arena alive until the value is returned.
 
-| Function | Signature | Notes |
+| Function | Signature | Result |
 | :--- | :--- | :--- |
-| `file` | `fn(a &Arena, path Str) Str` | Code that returns one file's `Str`. |
-| `tree` | `fn(a &Arena, root Str, ext Str) Str` | Code that returns the content for a path under `root`. |
-| `sources` | `fn(a &Arena) Str` | Code embedding the core and std pods. |
+| `file` | `fn(a &Arena, path Str) Str` | Raw bytes, including embedded zeroes. |
+| `tree` | `fn(a &Arena, root Str, ext Str) Str` | Archive of paths returned by `Dir.walk` and their bytes. |
+| `sources` | `fn(a &Arena) Str` | Archive of core and std sources. |
+| `lookup` | `fn(data, name Str) Str` | A view into an archive, empty for an absent path, an empty file or an invalid entry. |
 
-The result is fed into a splice (`#Embed.file(...)`), so the file bytes become a compile-time constant and incur no runtime file access.
+Each entry stores a zero-terminated path, eight little-endian bytes of length and the file bytes. `lookup` scans entries in order and returns the first matching path. Reading an embedded value at runtime requires no filesystem access.
 
 ---
 

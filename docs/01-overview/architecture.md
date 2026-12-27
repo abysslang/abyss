@@ -43,11 +43,16 @@ Classic compilers represent code as deeply nested, pointer-heavy trees. Every tr
 
 The Abyss compiler stores the program differently:
 
-- Nodes, types, and symbols live in dense arrays.
+- Tokens, HIR nodes, unification slots and symbols each use a dense array of records. A unification slot keeps its parent, rank, origin and type together. Path compression and rank keep repeated lookups cheap.
+- A specialization key combines a declaration or base type with a hash of the argument words. A hit still requires an exact argument comparison. Type parameters and compile-time values stay out of the runtime calling convention.
 - Nexus uses distinct 32-bit IDs for HIR nodes, types, symbols, files, unification slots, and monomorphizations. The maximum `u32` represents an absent ID.
+- Symbols refer directly to declarations. A symbol ID never encodes a second kind of reference. Root paths, exports and visibility caches live together in `visibility.State`.
+- Child lists have stable arena storage. A specialization can add lists without invalidating an existing slice.
 - Passes sweep those arrays linearly, keeping caches warm.
 
 The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus uses flat `SideTable(Key, Value)` arrays for indexed metadata such as constant types and symbol references. HIR operands and type records that hold different kinds of data still use packed `u32` words. Nexus skips completed specializations when it resumes pending work.
+
+The parser records the enclosing function for each `ret`. A `for cmpt` body shares its HIR across iterations. Each index gets a typed frame with its own constant values, types and local functions. Lowering emits the frames in order. Specialization never feeds strings back into the parser.
 
 Nexus holds diagnostics as file IDs, byte ranges, and message data. The lexer resumes after invalid tokens; the parser skips a malformed declaration and keeps its name as an error node. The typer marks failed declarations with an error type so references to them do not repeat the original error. It still checks independent declarations.
 
@@ -60,6 +65,10 @@ The CLI prints the collected diagnostics to standard error using a minimal hairl
 `abyssc r main.a` parses, type-checks, lowers to AIR, and runs in one process. The register file is indexed by SSA value. Branches copy incoming block arguments in parallel, and repeated calls reuse frame storage.
 
 During type checking, simple scalar expressions fold directly from HIR. Other compile-time expressions lower to unoptimized AIR, share the functions already lowered in that compilation, and execute with host layout and foreign calls. Native emission uses the selected target layout. Supported `extern` declarations call into the host through the runtime binding layer; C header expressions require native emission.
+
+Each AIR module shares reflection descriptors by source file and type. Creating a descriptor registers it before visiting child types, so a pointer back to the same type terminates the walk. The file key keeps field visibility local to the caller. Treat the descriptors as read-only, including during compile-time execution.
+
+The interpreter host and foreign call adapters live in `pods/keel/host`. Abyss keeps source semantics, reflection, type layout and ABI decisions in `compiler/air`.
 
 Programs that build AIR directly can import `pods/keel/target/interp` and create a `Machine.new(&program)` without the Abyss frontend. Call `run(symbol, args)` for a function or `run_program(args)` to run the initializer followed by the entry point. Use `Machine.with_foreign` to supply a host callback. Destroy the machine before destroying its program. The ABI and pointer layout of interpreted AIR must match the host.
 
@@ -169,7 +178,7 @@ Every release ships standalone C sources in an `abyss-bootstrap-c` bundle. On an
 gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 -fomit-frame-pointer bootstrap-linux-x86_64.c -o abyssc
 ```
 
-That binary is then used to build the real compiler from source. No package manager, no external libraries, no prebuilt binaries required.
+That binary is then used to build the real compiler from source. For older seeds, `scripts/seed_compile.sh` probes typed iteration and builds a temporary transition compiler from the pinned Git revision if needed. That path requires a checkout with the corresponding history. No package manager, no external libraries, no prebuilt binaries required.
 
 ---
 

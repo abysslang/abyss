@@ -30,7 +30,7 @@ Understand the design goals and how source becomes a running program.
 - [04 - Structs & Data Types](03-the-guide/04-structs-and-types.md) — Structs, tuples, enums, tagged unions, casts, and runtime type tests.
 - [05 - Pointers, Arrays & Memory](03-the-guide/05-pointers-and-memory.md) — Pointers, automatic dereference, arrays, slices, arenas, and owning containers.
 - [06 - Generics & Types](03-the-guide/06-generics-and-types.md) — Type parameters, type functions, deferred inference, monomorphization, and type values.
-- [07 - Comptime & Metaprogramming](03-the-guide/07-comptime-and-metaprogramming.md) — `cmpt`, splices, generated declarations, reflection, and compile-time failures.
+- [07 - Comptime & Metaprogramming](03-the-guide/07-comptime-and-metaprogramming.md) — `cmpt`, typed unrolling, field selection, reflection, and compile-time failures.
 - [08 - Modules & Imports](03-the-guide/08-modules-and-imports.md) — `@import`, module values, path resolution, caching, re-exports, and import cycles.
 - [09 - C Interoperability](03-the-guide/09-c-interop.md) — Foreign declarations, exports, C layouts, header bindings, and C strings.
 

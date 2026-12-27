@@ -24,9 +24,8 @@ After an `if` or `while` condition, or the source list of a `for`, parse one bod
 - Logical: `and`, `or`, `not`
 - Access: `.` (member access with automatic deep pointer dereferencing), `:` (type annotation), `::` (comptime / namespace)
 - Sequencing: `,` (separates multiple expressions/statements on a single line, e.g. `{ a := 1, a + 2 }`; completely optional whenever breaking to a new line)
-- Splice: `#` (compile-time D-style mixin splice; expands string expressions into AST; supports nested multi-level splices `##`, `###`, `####`)
 - Builtins:
-  - `@source_location()`: Returns a compile-time `SourceLocation` containing the source path and 1-based line and byte column. In generated code, the location is the enclosing splice invocation.
+  - `@source_location()`: Returns a compile-time `SourceLocation` containing the source path and 1-based line and byte column. Pass the value to `fall` to report a runtime failure.
   - `@sizeof(T)`: Evaluates memory size of type `T` in bytes as `u64`. Sizes of types imported from C headers are resolved by the hosted native toolchain.
   - `@c_value("header.h", "NAME", T)`: Reads an integer value declared by a target C header. The header and C identifier are string literals; `T` is a fixed-width integer type.
   - `@typeof(x)`: Evaluates the static type of expression `x`.
@@ -36,7 +35,7 @@ After an `if` or `while` condition, or the source list of a `for`, parse one bod
   - `@type_info(T)`: Returns `&TypeInfo()` at compile time or runtime. At runtime, call the builtin directly to get metadata owned by the program; a pointer produced by an explicit `cmpt` expression cannot escape into runtime code. `print(@type_info(T))`, `fmt`, and `String.of` show the type name and shape. References to other types are displayed by name, so recursive types format without following cycles.
   - `@type_from_id(id)`: Reconstructs a `type` from a compile-time integer type ID.
   - `@element_type(ArrayOrPtr)`: Extracts the underlying element type from an array `[N]T` or pointer `&T`.
-  - `@field_type(StructOrTuple, name_or_index)`: Extracts the type of a struct field by name string or tuple field by index.
+  - `@field_type(StructOrTuple, name_or_index)`: Selects a struct or tuple field by a compile-time `Str` name or integer index.
 - Comptime keyword: `cmpt` (forces compile-time constant evaluation for expressions, variables, or function parameters)
 
 ---
@@ -120,7 +119,7 @@ Math :: struct {
 
 ## 5. Contextual Dots and Match Expressions
 
-A leading `.name` uses the expected type as the receiver for ordinary static member lookup. Calls, generics, `cmpt` and splices follow the same type rules. Type-qualified literal forms include `Person.{ name: "John" }`, `Pair.(1, .empty())` and `[2]Mode.[.on, .off]`. Without a qualifier, the expected type supplies field and element types. Without either, literals infer structural types and member names need a qualifier. Keep a qualifier adjacent to its dot. A separated dot starts another expression, including a branch such as `if ready .(1, 2) else .(3, 4)`.
+A leading `.name` uses the expected type as the receiver for ordinary static member lookup. Calls, generics and `cmpt` follow the same type rules. Type-qualified literal forms include `Person.{ name: "John" }`, `Pair.(1, .empty())` and `[2]Mode.[.on, .off]`. Without a qualifier, the expected type supplies field and element types. Without either, literals infer structural types and member names need a qualifier. Write `if ready { .(1, 2) } else .(3, 4)` for a branch yielding a tuple.
 
 A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b]` means `([2]&Mode).[&a, &b]`. The element type may include qualified names, calls, pointers, unions, function signatures or nested arrays. Delimited expressions inside that type can contain their own literals.
 
@@ -129,6 +128,8 @@ A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b
 `pattern := value` introduces names and `pattern = value` assigns to existing places. Composite patterns use the same dot as constructors, with an optional type qualifier. Tuple and fixed array patterns cover every position. Struct patterns select fields by name. A subpattern can itself be qualified, as in `.(Pair.(a, b), .{ name }, .[x, _])`. A named field can lead into another composite pattern via `.{ point: .(x, y) }`. Field aliases are invalid. Single names cannot repeat. The discard `_` can repeat.
 
 Ordinary parentheses group expressions or construct tuple types. Tuple literals and tuple patterns always require the dot, including nested tuples. Use `.(a, b) = .(b, a)` to swap values. A tuple-valued expression such as `pair`, `(pair)` or `get_pair()` can supply the source directly. Assignment evaluates target addresses left to right, evaluates the source once and writes in order.
+
+`for cmpt i in count { body }` requires a single name and a compile-time integer bound. The index is a constant `u64` within each specialized body. A record subscript may be a constant `Str` naming a field. In a generic result position, `_` requests inference from the specialized tail expression.
 
 `for pattern in source` binds each item. `match pattern in subject` checks a composite binder separately in every explicit arm, after payload narrowing. Composite names stay out of `else`. A single identifier still binds the entire subject there.
 

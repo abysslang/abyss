@@ -17,7 +17,7 @@ This document establishes the project standards, community communication guideli
 Abyss is built upon five inviolable design principles:
 1. **Zero Runtime Overhead & Zero Bloat**: Emitted binaries contain only the exact code, structs, and symbols needed. No runtime metadata or background machinery is bundled unless explicitly invoked.
 2. **Deterministic & Bit-Identical Reproducibility**: Compiler self-hosting must always reach a verified multi-generation fixed point where subsequent compilation rounds generate bit-identical C source code.
-3. **Pure Compile-Time Evaluation (Comptime)**: Metaprogramming, source generation, and reflection are available at compile time through standard language constructs (`cmpt`, `#`, splices). Explicit runtime use of `@type_info` includes only the requested type information.
+3. **Pure Compile-Time Evaluation (Comptime)**: Use `cmpt`, typed `for cmpt` iteration and constant field selection for metaprogramming and reflection. Source text stays data. Explicit runtime use of `@type_info` includes only the requested type information.
 4. **Transparent Bootstrap**: The entire compiler can bootstrap from clean, standalone ISO C99 on any standard platform without needing external binaries.
 5. **Orthogonal Simplicity**: Features remain orthogonal, explicit, and expression-oriented.
 
