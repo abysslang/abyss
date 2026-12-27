@@ -90,9 +90,9 @@ irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 |
 
 ## Seal
 
-[Seal](docs/04-reference/09-seal.md) is an early-stage binary verifier in active development—not ready for production yet.
+[Seal](docs/04-reference/09-seal.md) checks contracts against linked Linux x86-64 executables. Use [Sonar Seal](docs/04-reference/08-pods-and-testing.md#verifying-a-pod-with-seal) to discover contracts from dependencies, issue a lock for a direct-call closure and replay its certificate. Ordinary builds and tests do not require proof files.
 
-**Vision:** a tight feedback harness for agentic development—prove programs end-to-end directly from the linked binary using a tiny HOL kernel, with zero source changes and no trust in the compiler.
+Seal is experimental. The HOL kernel checks conditional circuit equations, local Boolean rules and numerical induction. The [trust boundary](pods/seal/README.md#trust-boundary) still includes machine translation, memory modeling and generation of verification conditions. A successful replay covers the selected contracts under the recorded assumptions.
 
 ---
 

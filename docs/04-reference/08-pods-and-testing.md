@@ -66,12 +66,53 @@ A dependency may be remote or local:
 | `sonar build [src] [out]` | Compile the pod (and native sources) into a binary. |
 | `sonar run [src] [-- args...]` | Run a pod and forward arguments to it. |
 | `sonar test [target]` | Discover and run unit suites under `tests/`. |
+| `sonar seal prove` | Link a Linux x86-64 ELF, verify the selected contracts and publish a package lock. |
+| `sonar seal check` | Relink, validate the lock and replay the cached certificate. |
+| `sonar seal status` | Relink and report artifact freshness without proof checking. |
 
 Pass `-O0` through `-O3` to `build`, `run`, or `test` to select the compiler's optimization level. With C99, the same level applies to the generated C. `--backend` accepts `c99` (the default) or `elf` for all three commands. `run` and `test` also accept `vm` and `jit` for direct execution. ELF and JIT require a Linux x86-64 host; VM and JIT cannot link native C dependencies.
 
 Resolution walks the dependency graph, keeps one entry per pod name, and prefers the highest version seen as long as every requirement is satisfied. A requirement that cannot be satisfied is reported as a version mismatch, and two different majors for the same pod are rejected instead of silently unified. A dependency cycle is detected during traversal and resolved once, so mutual dependencies do not loop.
 
 Git dependencies with the same URL share one shallow cache in `.abyss/sonar/cache/git/`. Sonar checks out only the requested pod directories, including sibling pods required by relative path dependencies. Pods that wrap C libraries declare their sources and flags under `c_build`; generated C and object files use a temporary directory under `.abyss/sonar/tmp/`.
+
+### Verifying a pod with Seal
+
+Seal is optional. Ordinary builds and tests do not invoke the verifier. On Linux x86-64 put the following in a pod's `main.a`.
+
+```abyss
+mem :: @import("std").mem
+
+clear :: extern fn(d &u8, n u64) { mem.mem_zero(d, n) }
+
+main :: fn() {
+    bytes: [8]u8
+    clear(&bytes[0], 8)
+}
+```
+
+Write `seal/specs/clear.spec.seal` in the same pod.
+
+```text
+fn clear(d:ptr,n:u64)
+region(d,n)
+modifies(d,0,n)
+ensures fill(d,0,n)
+```
+
+Run these commands from the directory containing `pod.json`.
+
+```sh
+sonar seal prove --entry clear --json
+sonar seal status --entry clear --json
+sonar seal check --entry clear --json
+```
+
+The default optimization level is `-O2`. Use the same entry and level (`-O0` through `-O3`) for every step. Without `--entry` every local contract is a root. Sonar builds a non-PIE ELF in `.abyss/seal-cache/` and supplies Seal with the resolved dependency directories and the installed `std`. You can set `ABYSS_SEAL` to an absolute path to the checker. `mem_zero` and `mem_set` come from [the standard library](../../pods/std/seal/specs/). The verifier follows the calls retained by this exact link. It checks inlined code in its caller.
+
+Ship one matching `fn` per `seal/specs/NAME.spec.seal` and optionally `seal/proofs/NAME.seal`. The lock at `seal/seal.lock` describes one selection. Its rows include provider, digests, direct callees and assumptions. Keep the aggregate `.vc` with the build artifacts for replay on another machine. Missing evidence, different ELF bytes, changed proof text or a modified lock cause `check` to fail. The JSON report gives `resolved_spec_path`, `resolved_proof_path`, `stale_callees` on stale rows, and counterexamples for failed verification conditions. Repair a failing leaf and run `prove` again after reviewing the intended changes.
+
+Only `check` with exit code zero, `ok` and `replayed` confirms replay. `status` can confirm matching hashes for untrusted contents. Pin the checker, selected roots, original requirements and allowed runtime assumptions independently. For a separately built release image use [standalone bundle verification](../../pods/seal/README.md#package-verification). A check of this example covers `clear` and its linked dependencies. The rest of `main` is outside that claim.
 
 ## 3. The `test` Pod
 

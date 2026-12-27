@@ -4,7 +4,7 @@
 
 Abyss is a statically typed, expression-oriented systems language. Programs can run directly on the compiler's AIR interpreter or compile natively through C99 or ELF. Types, compile-time evaluation, reflection, and modules are ordinary language features rather than bolt-on tooling.
 
-Every chapter is code-first. Most examples are complete programs. The Seal chapter uses standalone `.seal` proof files. Short fragments are marked by context.
+Every chapter is code-first. Most examples are complete programs. The Seal chapter covers standalone `.seal` proof files and package verification with `sonar seal`. Short fragments are marked by context.
 
 ---
 
