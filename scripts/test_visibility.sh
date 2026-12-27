@@ -35,7 +35,11 @@ Handle :: struct {
     hidden     secret.Secret
     items      Vec(secret.Secret)
 
-    get_secret :: fn(self &Self) i32 { self.hidden.value }
+    get_secret :: fn(self &Self) i32 {
+        info := @type_info(Handle)
+        if info.field_count != 3 or info.has_private_fields { @trap() }
+        self.hidden.value
+    }
 }
 
 make :: fn(x i32) Handle {
@@ -95,7 +99,14 @@ main :: fn() {
     print(h.public_val)
     print(h.get_secret())
     print(pkg.read(h2))
-    print(@type_info(pkg.Handle).field_count)
+    info := @type_info(pkg.Handle)
+    if not info.has_private_fields or info.field_count != 1 { @trap() }
+    for cmpt i in @type_info(pkg.Handle).field_count {
+        key :: cmpt @type_info(pkg.Handle).fields[i].name
+        value: @field_type(pkg.Handle, key) = h[key]
+        if value != 21 { @trap() }
+    }
+    print(info.field_count)
 }
 EOF
 
@@ -173,6 +184,12 @@ main :: fn() { pkg.leak_enum() }'
 reject_case field_read "field 'hidden' of 'Handle' is private to root 'pkg'" \
     'pkg :: @import("pkg")
 main :: fn() { h := pkg.make(1), print(h.hidden.value) }'
+reject_case field_projection "field 'hidden' of 'Handle' is private to root 'pkg'" \
+    'pkg :: @import("pkg")
+main :: fn() { h := pkg.make(1), key :: "hidden", print(h[key].value) }'
+reject_case field_key_type "field 'hidden' of 'Handle' is private to root 'pkg'" \
+    'pkg :: @import("pkg")
+main :: fn() { key :: "hidden", T :: @field_type(pkg.Handle, key), print(@sizeof(T)) }'
 reject_case field_ptr_read "field 'hidden' of 'Handle' is private to root 'pkg'" \
     'pkg :: @import("pkg")
 main :: fn() { h := pkg.make(1), hp := &h, print(hp.hidden.value) }'

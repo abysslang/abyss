@@ -66,6 +66,7 @@ Module :: struct {
     pending          Vec(Pending)
     globals          Vec(GlobalInit)
     metadata         Vec(Metadata)
+    descriptors      storage.Descriptors
     reflected        Map(u64, Symbol, HeapAlloc)
     layout           LayoutCache
     abi_types        Vec(u32)
@@ -103,7 +104,8 @@ Module :: struct {
             pending:          Vec(Pending).new()
             globals:          Vec(GlobalInit).new()
             metadata:         Vec(Metadata).new()
-            reflected:        Map(u64, Symbol, HeapAlloc).new(allocator.heap())
+            descriptors:      storage.Descriptors.empty(allocator.heap())
+            reflected:        Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
             layout:           LayoutCache.new(db.types.kinds.len, arch)
             abi_types:        Vec(u32).zeroed(ty_cap)
             abi_layouts:      Vec(u8).zeroed(ty_cap)
@@ -133,6 +135,7 @@ Module :: struct {
         self.globals.destroy()
         self.metadata.destroy()
         self.reflected.destroy()
+        self.descriptors.destroy()
         self.layout.destroy()
         self.abi_types.destroy()
         self.abi_layouts.destroy()
@@ -1991,7 +1994,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
 reflection_address :: fn(ctx &Context, node u32) Val {
     db := ctx.db
     ty := db.types.payload(db.get_node_type(node))
-    source := storage.reflection_value(db, node)
+    source := storage.reflection_value(db, node, ty, &ctx.module.descriptors)
     ctx.out.address(ctx.module.reflect(source, ty, 0, node))
 }
 

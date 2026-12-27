@@ -714,18 +714,19 @@ synth_cast :: fn(eng &Engine, id u32) {
     }
 }
 
-quote_source_path :: fn(db &Nexus, value Str) Str {
+string_literal :: fn(eng &Engine, value Str) u32 {
+    db := &eng.nexus
     out := String(Arena).new(&db.comptime_arena)
     @import("std").convert.write_quoted(&out, value)
-    out.as_str()
+    name := db.interner.intern(out.as_str())
+    literal := db.hir.push(.lit_str, name, hir.hir_none(), hir.hir_none())
+    synth_literal(eng, literal, .lit_str)
+    literal
 }
 
 synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
     db := &eng.nexus
-    name := db.interner.intern("SourceLocation")
-    sym := db.find_symbol(db.core_prelude, name)
-    eng.ensure_resolved(sym)
-    ty := db.get_const_type(db.get_sym_hir(db.resolve_sym(sym)))
+    ty := db.get_const_type(db.get_sym_hir(eng.core_symbol("SourceLocation")))
     db.bind_type(slot, ty)
     db.set_is_const(id, true)
 
@@ -736,15 +737,9 @@ synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
     path := db.get_file_path(db.get_hir_file(id))
     pos := db.get_pos(id)
     tbl := &db.hir
-    file := tbl.push(
-        hir.hir_kind.lit_str
-        db.interner.intern(quote_source_path(db, path))
-        hir.hir_none()
-        hir.hir_none()
-    )
+    file := string_literal(eng, path)
     line := tbl.push_int(pos.line as u64)
     column := tbl.push_int(pos.col as u64)
-    synth_literal(eng, file, .lit_str)
     u32_ty := db.types.alloc_uint(32)
     db.bind_type(db.ensure_slot(line), u32_ty)
     db.bind_type(db.ensure_slot(column), u32_ty)
@@ -1114,23 +1109,9 @@ synth_index :: fn(eng &Engine, id u32) {
     idx_ty := unify_ptr.resolve_type(idx_slot)
     idx_k := types_ptr.kind(idx_ty)
     if (k == type_defs.TyKind.struct_ or k == type_defs.TyKind.nominal) and idx_ty == db.str_type {
-        name := constant_string(eng, idx, "field name must be a compile-time Str")
-        if db.type_failed { ret }
-        key := db.interner.intern(name)
-        field := types_ptr.field_type(lhs_ty, key)
-        if field == type_defs.ty_id_none() {
-            db.type_error(idx, "reflection field does not exist")
-            ret
-        }
-        if @import("compiler/visibility").check_field_access(
-            db
-            id
-            db.get_hir_file(id)
-            lhs_ty
-            field
-            key
-        ) {
-            tbl.set_extra(id, key)
+        .(name, field) := @import("./reflection").lookup_field(eng, id, lhs_ty, idx)
+        if not db.type_failed {
+            tbl.set_extra(id, name)
             db.bind_type(db.ensure_slot(id), field)
         }
         ret

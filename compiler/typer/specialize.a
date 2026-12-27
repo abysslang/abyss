@@ -92,13 +92,13 @@ drain_pending_methods :: fn(eng &Engine) {
 specialize_nominal_from_creator :: fn(
     eng           &Engine
     callee_sym    SymbolId
-    concrete_args &Vec(u32)
+    concrete_args Slice(u32)
 ) u32 {
     db := &eng.nexus
     tbl := &db.hir
     types_ptr := &db.types
 
-    cached := db.find_mono_nominal(callee_sym, concrete_args.as_slice())
+    cached := db.find_mono_nominal(callee_sym, concrete_args)
     if cached != type_defs.ty_id_none() {
         ret cached
     }
@@ -125,7 +125,7 @@ specialize_nominal_from_creator :: fn(
 specialize_nominal_impl :: fn(
     eng           &Engine
     callee_sym    SymbolId
-    concrete_args &Vec(u32)
+    concrete_args Slice(u32)
     func_node     u32
 ) u32 {
     db := &eng.nexus
@@ -194,7 +194,7 @@ specialize_nominal_impl :: fn(
                 n = n + 1
             }
         }
-        bind_creator_params(eng, fn_params_slice, concrete_args.as_slice())
+        bind_creator_params(eng, fn_params_slice, concrete_args)
         is_nom_tuple := tbl.kind(struct_node) == hir.hir_kind.nominal_tuple
         nom_origin := types_ptr.len() | 2147483648
         nom_name := db.interner.get(db.sym_name(callee_sym))
@@ -202,10 +202,10 @@ specialize_nominal_impl :: fn(
         db.set_const_type(struct_node, nom_ty)
         types_ptr.record_nominal_struct_node(nom_origin, struct_node)
         if not has_infer_arg {
-            db.add_mono_nominal(callee_sym, concrete_args.as_slice(), nom_ty)
+            db.add_mono_nominal(callee_sym, concrete_args, nom_ty)
         }
-        types_ptr.record_nominal_creator(nom_origin, callee_sym, concrete_args.as_slice())
-        types_ptr.mark_nominal_creator(nom_ty, concrete_args.as_slice())
+        types_ptr.record_nominal_creator(nom_origin, callee_sym, concrete_args)
+        types_ptr.mark_nominal_creator(nom_ty, concrete_args)
 
         names_list := if is_nom_tuple { hir.hir_none() } else { tbl.lhs(struct_node) }
         types_list := if is_nom_tuple { tbl.lhs(struct_node) } else { tbl.rhs(struct_node) }
@@ -255,7 +255,7 @@ specialize_nominal_impl :: fn(
         end := if body_id == hir.hir_none() { func_node + 1 } else { body_id + 1 }
         frame := db.new_body(db.signature_start(func_node), func_node, end, null())
         db.use_body(frame)
-        bind_creator_params(eng, fn_params_slice, concrete_args.as_slice())
+        bind_creator_params(eng, fn_params_slice, concrete_args)
         if (body_id != hir.hir_none()) and (tbl.kind(struct_node) != hir.hir_kind.struct_) {
             type_check(eng, func_node + 1, body_id + 1)
         }
@@ -263,7 +263,7 @@ specialize_nominal_impl :: fn(
         if res_ty == type_defs.ty_id_none() {
             res_ty = eval_type_expr(eng, struct_node)
         }
-        db.add_mono_nominal(callee_sym, concrete_args.as_slice(), res_ty)
+        db.add_mono_nominal(callee_sym, concrete_args, res_ty)
         ret res_ty
     }
     type_defs.ty_id_none()
@@ -427,12 +427,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
             }
         }
         if callee_sym.is_some() {
-            cached := db.find_mono_nominal(callee_sym, sub_concrete.as_slice())
-            if cached != type_defs.ty_id_none() {
-                sub_concrete.destroy()
-                ret cached
-            }
-            spec := specialize_nominal_from_creator(eng, callee_sym, &sub_concrete)
+            spec := specialize_nominal_from_creator(eng, callee_sym, sub_concrete.as_slice())
             sub_concrete.destroy()
             if spec != type_defs.ty_id_none() {
                 ret spec
@@ -680,10 +675,7 @@ TypeTransform :: struct {
         }
         result := ty
         if changed {
-            result = db.find_mono_nominal(creator, args.as_slice())
-            if result == type_defs.ty_id_none() {
-                result = specialize_nominal_from_creator(self.eng, creator, &args)
-            }
+            result = specialize_nominal_from_creator(self.eng, creator, args.as_slice())
         }
         args.destroy()
         result

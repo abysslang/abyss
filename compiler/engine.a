@@ -315,28 +315,20 @@ Engine :: struct {
         (&self.nexus.unify).resolve_type(slot)
     }
 
+    core_symbol :: fn(self &Self, name Str) SymbolId {
+        db := &self.nexus
+        if db.core_prelude.is_none() { ret SymbolId.none }
+        sym := db.find_symbol(db.core_prelude, db.interner.intern(name))
+        if sym.is_some() { self.ensure_resolved(sym) }
+        db.resolve_sym(sym)
+    }
+
     get_str_type :: fn(self &Self) u32 {
         db := &self.nexus
-        if (*db).str_type != type_defs.ty_id_none() {
-            ret (*db).str_type
+        if db.str_type == type_defs.ty_id_none() {
+            db.str_type = db.get_const_type(db.get_sym_hir(self.core_symbol("Str")))
         }
-        if db.core_prelude.is_none() {
-            ret type_defs.ty_id_none()
-        }
-        name_id := (*db).interner.intern("Str")
-        sym_str := (*db).find_symbol((*db).core_prelude, name_id)
-        if sym_str.is_none() {
-            ret type_defs.ty_id_none()
-        }
-        self.ensure_resolved(sym_str)
-        real_sym := (*db).resolve_sym(sym_str)
-        decl_hir := (*db).get_sym_hir(real_sym)
-        if decl_hir != id_none() {
-            str_ty := (*db).get_const_type(decl_hir)
-            (*db).str_type = str_ty
-            ret str_ty
-        }
-        type_defs.ty_id_none()
+        db.str_type
     }
 
     validate_main :: fn(self &Self, sym_id SymbolId) {
