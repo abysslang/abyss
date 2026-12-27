@@ -14,13 +14,13 @@ assert.ok(imports.length > 0);
 assert.ok(imports.every(entry => entry.module === "wasi_snapshot_preview1"));
 assert.ok(WebAssembly.Module.exports(wasm).some(entry => entry.name === "_start"));
 
-const source = `Arch :: @import("core/target").Arch
-Os :: @import("core/target").Os
-target :: @import("core/target").target
-Arena :: @import("std/allocator").Arena
-Env :: @import("std/env").Env
-fs :: @import("std").fs
-fall :: @import("std/sys").fall
+const source = `platform :: @import("core").target
+Arch :: platform.Arch
+Os :: platform.Os
+target :: platform.target
+std :: @import("std")
+Env :: std.env.Env
+fs :: std.fs
 
 main :: fn() {
     if not fs.Dir.create(c"scratch") { fall(@source_location()) }
@@ -73,7 +73,7 @@ async function run(args, entry = source, module = wasm, expectedStatus = 0) {
 
 const interpreted = await run(["r", "main.a", "vm-argument"]);
 assert.deepEqual(interpreted.stdout, ["first-second", "value", "vm-argument", "environment", "true", "1.250000"]);
-const failed = await run(["r", "main.a"], `fall :: @import("std/sys").fall
+const failed = await run(["r", "main.a"], `fall :: @import("std").sys.fall
 main :: fn() {
     fall(@source_location())
 }
@@ -84,10 +84,11 @@ const compiled = await run(["b", "main.a", "out.c"]);
 const emitted = new TextDecoder().decode(compiled.root.dir.contents.get("out.c").data);
 assert.match(emitted, /import_module\("wasi_snapshot_preview1"\), import_name\("fd_write"\)/);
 assert.match(emitted, /void _start\(void\)/);
-const memorySource = `Env :: @import("std/env").Env
-free :: @import("std/mem").free
-malloc :: @import("std/mem").malloc
-realloc :: @import("std/mem").realloc
+const memorySource = `std :: @import("std")
+Env :: std.env.Env
+free :: std.mem.free
+malloc :: std.mem.malloc
+realloc :: std.mem.realloc
 
 shift_bytes :: extern "memmove" fn(dest, source &u8, count u32) &u8
 
