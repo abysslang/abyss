@@ -13,14 +13,28 @@ UnifyFailure :: enum u8 {
     recursive
 }
 
+Slot :: struct {
+    parent SlotId
+    ty     TypeId
+    origin HirId
+    rank   u8
+}
+
+next_epoch :: fn(stamps &Vec(u32), epoch &u32, size u64) u32 {
+    *epoch += 1
+    if *epoch == 0 {
+        stamps.clear()
+        *epoch = 1
+    }
+    stamps.grow_zeroed(size)
+    *epoch
+}
+
 UnifyStorage :: struct {
     failure     UnifyFailure
     expected    u32
     actual      u32
-    parents     Vec(SlotId)
-    ranks       Vec(u8)
-    types       Vec(TypeId)
-    origins     Vec(HirId)
+    slots       Vec(Slot)
     hir_to_slot SideTable(HirId, SlotId)
     body        &hir.TypedBody
     scratch     Vec(u32)
@@ -31,18 +45,15 @@ UnifyStorage :: struct {
     dirty_epoch u32
     new :: fn() Self {
         .{
-            failure: UnifyFailure.none
-            expected: 0
-            actual: 0
-            parents: Vec(SlotId).new()
-            ranks: Vec(u8).new()
-            types: Vec(TypeId).new()
-            origins: Vec(HirId).new()
+            failure:     UnifyFailure.none
+            expected:    0
+            actual:      0
+            slots:       Vec(Slot).empty()
             hir_to_slot: SideTable(HirId, SlotId).new()
-            body: null()
-            scratch: Vec(u32).empty()
-            seen_stamp: Vec(u32).new()
-            seen_epoch: 0
+            body:        null()
+            scratch:     Vec(u32).empty()
+            seen_stamp:  Vec(u32).new()
+            seen_epoch:  0
             dirty_nodes: Vec(HirId).new()
             dirty_stamp: Vec(u32).new()
             dirty_epoch: 0
@@ -50,10 +61,7 @@ UnifyStorage :: struct {
     }
 
     destroy :: fn(self &Self) {
-        self.parents.destroy()
-        self.ranks.destroy()
-        self.types.destroy()
-        self.origins.destroy()
+        self.slots.destroy()
         self.hir_to_slot.destroy()
         self.scratch.destroy()
         self.seen_stamp.destroy()
@@ -81,19 +89,7 @@ UnifyStorage :: struct {
     }
 
     next_dirty_epoch :: fn(self &Self, max_hir u64) u32 {
-        if self.dirty_stamp.len < max_hir {
-            while self.dirty_stamp.len < max_hir { self.dirty_stamp.push(0) }
-        }
-        self.dirty_epoch = self.dirty_epoch + 1
-        if self.dirty_epoch == 0 {
-            i: u64 = 0
-            while i < self.dirty_stamp.len {
-                self.dirty_stamp.set(i, 0)
-                i = i + 1
-            }
-            self.dirty_epoch = 1
-        }
-        self.dirty_epoch
+        next_epoch(&self.dirty_stamp, &self.dirty_epoch, max_hir)
     }
 
     set_hir_slot :: fn(self &Self, hir_id u32, slot SlotId) {
@@ -106,21 +102,14 @@ UnifyStorage :: struct {
     }
 
     new_slot :: fn(self &Self, origin u32) SlotId {
-        slot := self.parents.len as SlotId
-
-        self.parents.push(slot)
-        self.ranks.push(0 as u8)
-        self.types.push(TypeId.none)
-        self.origins.push(HirId.new(origin))
-
-        if origin != hir.hir_none() {
-            self.set_hir_slot(origin, slot)
-        }
+        slot := self.slots.len as SlotId
+        self.slots.push(.{ parent: slot, ty: .none, origin: HirId.new(origin), rank: 0 })
+        self.set_hir_slot(origin, slot)
         slot
     }
 
     origin :: fn(self &Self, slot SlotId) u32 {
-        self.origins.get(slot as u64).value()
+        self.slots.ptr[slot as u64].origin.value()
     }
 
     tmp_slot :: fn(self &Self) SlotId {
@@ -133,29 +122,12 @@ UnifyStorage :: struct {
         self.hir_to_slot.get_or(HirId.new(id), SlotId.none)
     }
 
-    next_seen_epoch :: fn(self &Self, types &TypeStorage) u32 {
-        need := types.len() as u64
-        if self.seen_stamp.len < need {
-            while self.seen_stamp.len < need { self.seen_stamp.push(0) }
-        }
-        self.seen_epoch = self.seen_epoch + 1
-        if self.seen_epoch == 0 {
-            i: u64 = 0
-            while i < self.seen_stamp.len {
-                self.seen_stamp.set(i, 0)
-                i = i + 1
-            }
-            self.seen_epoch = 1
-        }
-        self.seen_epoch
-    }
-
     type_contains_slot_stamped :: fn(
-        self &Self
-        types &TypeStorage
-        ty u32
+        self   &Self
+        types  &TypeStorage
+        ty     u32
         target SlotId
-        epoch u32
+        epoch  u32
     ) bool {
         if ty == type_defs.ty_id_none() or not types.has_infer_slot_flag(ty) {
             ret false
@@ -174,7 +146,7 @@ UnifyStorage :: struct {
             }
             ret self.type_contains_slot_stamped(
                 types
-                self.types.get(root as u64).value()
+                self.slots.ptr[root as u64].ty.value()
                 target
                 epoch
             )
@@ -241,12 +213,12 @@ UnifyStorage :: struct {
     find :: fn(self &Self, slot SlotId) SlotId {
         curr := slot
         while true {
-            parent := self.parents.get(curr as u64)
+            parent := self.slots.ptr[curr as u64].parent
             if parent == curr {
                 ret curr
             }
-            grand := self.parents.get(parent as u64)
-            self.parents.set(curr as u64, grand)
+            grand := self.slots.ptr[parent as u64].parent
+            self.slots.ptr[curr as u64].parent = grand
             curr = grand
         }
         curr
@@ -259,41 +231,34 @@ UnifyStorage :: struct {
         if root_a == root_b {
             ret root_a
         }
-        type_a := self.types.get(root_a as u64).value()
-        type_b := self.types.get(root_b as u64).value()
+        type_a := self.slots.ptr[root_a as u64].ty.value()
+        type_b := self.slots.ptr[root_b as u64].ty.value()
 
         if type_a == type_defs.ty_id_never() or type_b == type_defs.ty_id_never() {
             ret root_a
         }
-        final_type := type_defs.ty_id_none()
-        has_a := type_a != type_defs.ty_id_none()
-        has_b := type_b != type_defs.ty_id_none()
-
-        if has_a and has_b {
-            final_type = self.unify_types(types, type_a, type_b)
-
-            if final_type == type_defs.ty_id_error() {
+        final_type := if type_a == type_defs.ty_id_none() { type_b } else if type_b ==
+            type_defs.ty_id_none() { type_a } else {
+            merged := self.unify_types(types, type_a, type_b)
+            if merged == type_defs.ty_id_error() {
                 self.record_mismatch(type_a, type_b)
                 ret SlotId.none
             }
-        } else if has_a {
-            final_type = type_a
-        } else if has_b {
-            final_type = type_b
+            merged
         }
-        rank_a := self.ranks.get(root_a as u64)
-        rank_b := self.ranks.get(root_b as u64)
+        rank_a := self.slots.ptr[root_a as u64].rank
+        rank_b := self.slots.ptr[root_b as u64].rank
 
         new_root := if rank_a < rank_b { root_b } else { root_a }
         old_root := if rank_a < rank_b { root_a } else { root_b }
         if rank_a == rank_b {
-            self.ranks.set(root_a as u64, rank_a + 1)
+            self.slots.ptr[root_a as u64].rank = rank_a + 1
         }
 
-        self.parents.set(old_root as u64, new_root)
+        self.slots.ptr[old_root as u64].parent = new_root
 
         if final_type != type_defs.ty_id_none() {
-            self.types.set(new_root as u64, TypeId.new(final_type))
+            self.slots.ptr[new_root as u64].ty = TypeId.new(final_type)
         }
         if final_type == type_defs.ty_id_none() or types.needs_final(final_type) {
             self.mark_dirty_node(self.origin(a))
@@ -303,7 +268,7 @@ UnifyStorage :: struct {
     }
 
     store_type :: fn(self &Self, root SlotId, ty u32) {
-        self.types.set(root as u64, TypeId.new(ty))
+        self.slots.ptr[root as u64].ty = TypeId.new(ty)
     }
 
     set_slot_type :: fn(self &Self, types &TypeStorage, slot, root SlotId, ty u32) {
@@ -316,14 +281,14 @@ UnifyStorage :: struct {
 
     bind_type :: fn(self &Self, types &TypeStorage, slot SlotId, ty u32) u32 {
         root := self.find(slot)
-        existing := self.types.get(root as u64).value()
+        existing := self.slots.ptr[root as u64].ty.value()
         if types.kind(ty) == type_defs.TyKind.infer {
             if self.find(types.infer_slot(ty)) == root {
                 ret existing
             }
         }
         recursive := if types.has_infer_slot_flag(ty) {
-            epoch := self.next_seen_epoch(types)
+            epoch := next_epoch(&self.seen_stamp, &self.seen_epoch, types.len() as u64)
             self.type_contains_slot_stamped(types, ty, root, epoch)
         } else {
             false
@@ -533,7 +498,7 @@ UnifyStorage :: struct {
 
     resolve_type :: fn(self &Self, slot SlotId) u32 {
         root := self.find(slot)
-        self.types.get(root as u64).value()
+        self.slots.ptr[root as u64].ty.value()
     }
 
     resolve_type_deep :: fn(self &Self, types &TypeStorage, slot SlotId) u32 {

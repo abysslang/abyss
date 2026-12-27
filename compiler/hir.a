@@ -305,41 +305,24 @@ TypedBody :: struct {
     }
 }
 
+Node :: struct {
+    kind            HirExprKind
+    lhs, rhs, extra u32
+}
+
 HirTable :: struct {
-    kinds      Vec(u8)
-    lhs_list   Vec(u32)
-    rhs_list   Vec(u32)
-    extra_list Vec(u32)
-    body       &TypedBody
-    new :: fn() HirTable {
-        .{
-            kinds:      Vec(u8).new()
-            lhs_list:   Vec(u32).new()
-            rhs_list:   Vec(u32).new()
-            extra_list: Vec(u32).new()
-            body:       null()
-        }
-    }
+    nodes Vec(Node)
+    body  &TypedBody
 
-    destroy :: fn(self &Self) {
-        self.kinds.destroy()
-        self.lhs_list.destroy()
-        self.rhs_list.destroy()
-        self.extra_list.destroy()
-    }
+    new :: fn() Self { .{ nodes: Vec(Node).empty(), body: null() } }
 
-    len :: fn(self &Self) u32 {
-        self.kinds.len as u32
-    }
+    destroy :: fn(self &Self) { self.nodes.destroy() }
+
+    len :: fn(self &Self) u32 { self.nodes.len as u32 }
 
     push :: fn(self &Self, kind HirExprKind, lhs, rhs, extra u32) u32 {
         id := self.len()
-
-        self.kinds.push(kind as u8)
-        self.lhs_list.push(lhs)
-        self.rhs_list.push(rhs)
-        self.extra_list.push(extra)
-
+        self.nodes.push(.{ kind: kind, lhs: lhs, rhs: rhs, extra: extra })
         id
     }
 
@@ -348,46 +331,46 @@ HirTable :: struct {
     }
 
     int_value :: fn(self &Self, id u32) u64 {
-        (self.lhs(id) as u64) | ((self.rhs_list.get(id as u64) as u64) << 32)
+        (self.lhs(id) as u64) | ((self.nodes.ptr[id].rhs as u64) << 32)
     }
 
     kind :: fn(self &Self, id u32) HirExprKind {
-        self.kinds.get(id as u64) as HirExprKind
+        self.nodes.ptr[id].kind
     }
 
     lhs :: fn(self &Self, id u32) u32 {
-        self.lhs_list.get(id as u64)
+        self.nodes.ptr[id].lhs
     }
 
     rhs :: fn(self &Self, id u32) u32 {
         node := self.body.find(id)
         if node != null() { ret node.rhs }
-        self.rhs_list.get(id as u64)
+        self.nodes.ptr[id].rhs
     }
 
     extra :: fn(self &Self, id u32) u32 {
         node := self.body.find(id)
         if node != null() { ret node.extra }
-        self.extra_list.get(id as u64)
+        self.nodes.ptr[id].extra
     }
 
     set_lhs :: fn(self &Self, id u32, val u32) {
-        self.lhs_list.set(id as u64, val)
+        self.nodes.ptr[id].lhs = val
     }
 
     set_rhs :: fn(self &Self, id u32, val u32) {
         node := self.body.find(id)
         if node != null() { node.rhs = val, ret }
-        self.rhs_list.set(id as u64, val)
+        self.nodes.ptr[id].rhs = val
     }
 
     set_extra :: fn(self &Self, id u32, val u32) {
         node := self.body.find(id)
         if node != null() { node.extra = val, ret }
-        self.extra_list.set(id as u64, val)
+        self.nodes.ptr[id].extra = val
     }
 
     set_kind :: fn(self &Self, id u32, k HirExprKind) {
-        self.kinds.set(id as u64, k as u8)
+        self.nodes.ptr[id].kind = k
     }
 }

@@ -78,59 +78,36 @@ Token :: enum u8 {
     lit_cstr
 }
 
+Entry :: struct {
+    start, len u32
+    kind       Token
+    newline    bool
+}
+
 TokenStream :: struct {
-    kinds           Vec(u8)
-    starts          Vec(u32)
-    lens            Vec(u32)
-    source          Str
-    newline_befores Vec(bool)
-    new :: fn() TokenStream {
-        .{
-            kinds:           Vec(u8).new()
-            starts:          Vec(u32).new()
-            lens:            Vec(u32).new()
-            source:          Str.empty()
-            newline_befores: Vec(bool).new()
-        }
-    }
+    entries Vec(Entry)
+    source  Str
+
+    new :: fn() Self { .{ entries: Vec(Entry).empty(), source: Str.empty() } }
 
     clear :: fn(self &Self) {
-        self.kinds.clear()
-        self.starts.clear()
-        self.lens.clear()
+        self.entries.clear()
         self.source = Str.empty()
-        self.newline_befores.clear()
     }
 
-    destroy :: fn(self &Self) {
-        self.kinds.destroy()
-        self.starts.destroy()
-        self.lens.destroy()
-        self.newline_befores.destroy()
-    }
+    destroy :: fn(self &Self) { self.entries.destroy() }
 
     push :: fn(self &Self, kind Token, start, len u32, newline_before bool) {
-        self.kinds.push(kind as u8)
-        self.starts.push(start)
-        self.lens.push(len)
-        self.newline_befores.push(newline_before)
+        self.entries.push(.{ kind: kind, start: start, len: len, newline: newline_before })
     }
 
-    count :: fn(self &Self) u64 {
-        self.kinds.len
-    }
+    count :: fn(self &Self) u64 { self.entries.len }
 
-    kind :: fn(self &Self, idx u32) Token {
-        self.kinds.get(idx as u64) as Token
-    }
+    kind :: fn(self &Self, idx u32) Token { self.entries.ptr[idx].kind }
 
-    start :: fn(self &Self, idx u32) u32 {
-        self.starts.get(idx as u64)
-    }
+    start :: fn(self &Self, idx u32) u32 { self.entries.ptr[idx].start }
 
-    len :: fn(self &Self, idx u32) u32 {
-        self.lens.get(idx as u64)
-    }
+    len :: fn(self &Self, idx u32) u32 { self.entries.ptr[idx].len }
 
     text :: fn(self &Self, idx u32) Str {
         len := self.len(idx)
@@ -139,6 +116,6 @@ TokenStream :: struct {
     }
 
     newline_before :: fn(self &Self, idx u32) bool {
-        self.newline_befores.get(idx as u64)
+        self.entries.ptr[idx].newline
     }
 }
