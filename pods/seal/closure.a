@@ -1,0 +1,218 @@
+std :: @import("std")
+fs :: std.fs
+Path :: std.path.Path
+fmt :: std.fmt.fmt
+syn :: @import("./syntax")
+ct :: @import("./contract")
+elf :: @import("./elf")
+lift :: @import("./lift")
+transport :: @import("./certificate")
+hex :: @import("./manifest").hex
+digest :: fn(a &Arena, bytes Str) Str { hex(a, transport.digest(a, bytes)) }
+standard :: "prove result by bdd(machine)"
+
+read :: fn(a &Arena, file Str, limit u64) Maybe(Str) {
+    input := fs.File.open_read(file) or { ret .none() }
+    defer input.close()
+    n := input.size()
+    if n > limit { ret .none() }
+    buf := a.alloc(n + 1)
+    if std.sys.read_handle(input.handle, buf, n + 1) != n as i64 { ret .none() }
+    .some(Str.new(buf, n))
+}
+
+before :: fn(x, y Str) bool {
+    for i in x.len {
+        if i >= y.len { ret false }
+        if x.ptr[i] != y.ptr[i] { ret x.ptr[i] < y.ptr[i] }
+    }
+    x.len < y.len
+}
+Provider :: struct {
+    name, dir Str
+}
+Node :: struct {
+    name, provider, spec_path, proof_path, source, script, header, bytes Str
+    calls AList(&Node)
+    assumed, libc, visiting, stale bool
+    issue Str
+    row Str
+    dependency :: fn(self &Self, target &Self) {
+        for item in self.calls { if item == target { ret } }
+        self.calls.push(target)
+    }
+}
+Plan :: struct {
+    a            &Arena
+    file, entry  Str
+    providers    AList(Provider)
+    nodes, order AList(&Node)
+    error        Str
+    new :: fn(a &Arena, file Str) Self {
+        plan := Self.{
+            a
+            file
+            entry:     ""
+            providers: .new(a)
+            nodes:     .new(a)
+            order:     .new(a)
+            error:     ""
+        }
+        plan.providers.push(.{ name: "self", dir: "seal" })
+        plan
+    }
+    fail :: fn(self &Self, message Str) {
+        if self.error.len == 0 { self.error = message }
+    }
+    contract :: fn(self &Self, node &Node) {
+        a := self.a
+        e := syn.Error.clear()
+        test := syn.Parser.new(a, &e, node.name)
+        if not syn.named(node.name) or not test.tok.eq(node.name) or e.failed() {
+            node.issue = "unsupported symbol name"
+            ret
+        }
+        for pod in self.providers {
+            spec := fmt(a, "{}/specs/{}.spec.seal", .(pod.dir, node.name)).as_str()
+            if not fs.File.exists(spec) { cont }
+            if node.provider.len != 0 { node.issue = "ambiguous contract providers", ret }
+            node.provider = pod.name
+            node.spec_path = spec
+            node.source = read(a, spec, syn.max_bytes) or
+                { node.issue = "cannot read contract", ret }
+            p := syn.Parser.new(a, &e, node.source)
+            layout := ct.Layout.parse(&p)
+            if not p.tok.eq("fn") { node.issue = "expected a function contract", ret }
+            node.header = node.source.sub(0, p.tok.ptr as u64 - node.source.ptr as u64)
+            s := ct.Spec.parse(&p, self.file, &layout)
+            if e.failed() or p.tok.len != 0 or not s.name.eq(node.name) {
+                node.issue = if e.failed() { e.hint } else "one matching fn per spec file"
+                ret
+            }
+            for item in s.setup {
+                if item.op.eq("runtime") and item.arg(0).op.eq("libc") { node.libc = true }
+            }
+            proof := fmt(a, "{}/proofs/{}.seal", .(pod.dir, node.name)).as_str()
+            if fs.File.exists(proof) {
+                node.proof_path = proof
+                node.script = read(a, proof, syn.max_bytes) or
+                    { node.issue = "cannot read proof", ret }
+            }
+        }
+        if node.provider.len == 0 { node.issue = "missing contract" }
+    }
+    visit :: fn(self &Self, name Str, assumed bool, depth u64) &Node {
+        for node in self.nodes {
+            if node.name.eq(name) {
+                if node.visiting { node.issue = "recursive call cycle" }
+                if node.assumed != assumed { node.issue = "ambiguous import" }
+                ret node
+            }
+        }
+        a := self.a
+        n := syn.allocate(
+            a
+            Node.{
+                name
+                provider:   ""
+                source:     ""
+                header:     ""
+                script:     standard
+                spec_path:  fmt(a, "seal/specs/{}.spec.seal", .(name)).as_str()
+                proof_path: "<default>"
+                bytes:      ""
+                calls:      .new(a)
+                assumed
+                libc:     false
+                visiting: true
+                stale:    false
+                issue:    ""
+                row:      ""
+            }
+        )
+        self.nodes.push(n)
+        if depth > 64 or self.nodes.len > 256 {
+            self.fail("closure budget exceeded")
+            ret n
+        }
+        body := elf.function(self.file, name, true)
+        if assumed {
+            n.spec_path = ""
+            n.provider = "runtime(libc)"
+        } else if body.is_none() {
+            n.issue = "missing or ambiguous ELF symbol"
+        } else {
+            self.contract(n)
+            code := body.unwrap()
+            n.bytes = digest(a, code.code)
+            program := lift.program(a, code.code)
+            if not program.valid { n.issue = "invalid control flow" } else {
+                for pc in program.len {
+                    i := program.instructions[pc]
+                    if i == null() { cont }
+                    if i.op == .invalid { n.issue = "unsupported instruction", break }
+                    if i.op != .call and i.op != .tail { cont }
+                    target := code.address + i.target
+                    child := elf.lookup(self.file, "", true, target)
+                    if child.is_some() and target != 0 {
+                        n.dependency(self.visit(child.unwrap().name, false, depth + 1))
+                    } else {
+                        external := elf.import_at(self.file, target)
+                        if external.len == 0 { n.issue = "unresolved direct target", break }
+                        if not n.libc { n.issue = "missing runtime(libc)" }
+                        n.dependency(self.visit(external, true, depth + 1))
+                    }
+                    if self.nodes.len > 256 { break }
+                }
+            }
+        }
+        n.visiting = false
+        self.order.push(n)
+        if n.issue.len != 0 { self.fail(fmt(a, "{}: {}", .(n.name, n.issue)).as_str()) }
+        n
+    }
+    discover :: fn(self &Self) {
+        if self.entry.len != 0 { self.visit(self.entry, false, 0), ret }
+        folder := fs.Dir.open(c"seal/specs") or { self.fail("expected seal/specs"), ret }
+        defer folder.close()
+        roots := AList(Str).new(self.a)
+        suffix := ".spec.seal"
+        for item in folder {
+            if not item.is_file() or not item.name.ends_with(suffix) { cont }
+            name := item.name.sub(0, item.name.len - suffix.len)
+            if name.len == 0 or roots.len >= 256 { self.fail("invalid root list"), ret }
+            buf := AString.new(self.a)
+            buf.push_str(name)
+            name = buf.as_str()
+            j := roots.len
+            roots.push(name)
+            while j > 0 and before(name, roots.get(j - 1)) {
+                roots.ptr[j] = roots.get(j - 1)
+                j -= 1
+            }
+            roots.ptr[j] = name
+        }
+        if roots.len == 0 { self.fail("no root contracts") }
+        for name in roots { if self.nodes.len > 256 { break }, self.visit(name, false, 0) }
+    }
+    manifest :: fn(self &Self) Str {
+        result := AString.new(self.a)
+        headers := AList(Str).new(self.a)
+        for node in self.order {
+            if node.header.len == 0 { cont }
+            found := false
+            for header in headers { if header.eq(node.header) { found = true } }
+            if not found {
+                headers.push(node.header)
+                result.push_str(node.header)
+                result.push_char('\n')
+            }
+        }
+        for node in self.order {
+            if node.assumed { cont }
+            result.push_str(node.source.sub(node.header.len, node.source.len - node.header.len))
+            result.push_char('\n')
+        }
+        result.as_str()
+    }
+}

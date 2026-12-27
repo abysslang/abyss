@@ -1,0 +1,221 @@
+std :: @import("std")
+fs :: std.fs
+fmt :: std.fmt.fmt
+quote :: @import("../json").write_string
+syn :: @import("./syntax")
+closure :: @import("./closure")
+proof :: @import("./proof")
+transport :: @import("./certificate")
+manifest :: @import("./manifest")
+digest :: closure.digest
+Plan :: closure.Plan
+lock :: "seal/seal.lock"
+rename :: extern ["stdio.h"] fn(from, to &u8) i32
+pid :: extern "getpid" fn() i32
+
+publish :: fn(a &Arena, path, data Str) bool {
+    tmp := fmt(a, "{}.{}.tmp", .(path, pid())).as_str()
+    if fs.File.exists(tmp) or not fs.File.write_string(tmp, data) { ret false }
+    rename(fs.to_cstr(a, tmp), fs.to_cstr(a, path)) == 0
+}
+field :: fn(out &AString, name, value Str) {
+    out.push_char(',')
+    quote(out, name)
+    out.push_char(':')
+    quote(out, value)
+}
+line :: fn(a &Arena, n &closure.Node, state Str) Str {
+    out := AString.new(a)
+    out.push_str(`{"symbol":`)
+    quote(&out, n.name)
+    field(&out, "provider", n.provider)
+    field(&out, "status", state)
+    field(
+        &out
+        "spec_path"
+        if n.assumed { "" } else fmt(a, "seal/specs/{}.spec.seal", .(n.name)).as_str()
+    )
+    field(
+        &out
+        "proof_path"
+        if n.proof_path.eq("<default>") { n.proof_path } else fmt(
+            a
+            "seal/proofs/{}.seal"
+            .(n.name)
+        ).as_str()
+    )
+    field(&out, "function_sha256", n.bytes)
+    field(&out, "spec_sha256", digest(a, n.source))
+    field(&out, "proof_sha256", digest(a, n.script))
+    if n.issue.len != 0 { field(&out, "issue", n.issue) }
+    out.push_str(`,"callees":[`)
+    for i, child in count(), n.calls {
+        if i != 0 { out.push_char(',') }
+        quote(&out, child.name)
+    }
+    out.push_str(`],"assumptions":[`)
+    if n.libc or n.assumed { quote(&out, "runtime(libc)") }
+    out.push_str("]}")
+    out.as_str()
+}
+present :: fn(data, row Str) bool {
+    start: u64 = 0
+    for i in data.len {
+        if data.ptr[i] != '\n' { cont }
+        n := i - start
+        if n != 0 and data.ptr[i - 1] == ',' { n -= 1 }
+        if n == row.len and data.sub(start, n).eq(row) { ret true }
+        start = i + 1
+    }
+    false
+}
+document :: fn(plan &Plan, elf_hash, manifest_hash, cert_hash Str) Str {
+    out := AString.new(plan.a)
+    out.push_str(`{"model_version":`)
+    quote(&out, transport.model)
+    field(&out, "entry", plan.entry)
+    field(&out, "elf_sha256", elf_hash)
+    field(&out, "manifest_sha256", manifest_hash)
+    field(&out, "cert_digest", cert_hash)
+    out.push_str(`,"functions":[`)
+    out.push_char('\n')
+    for i, n in count(), plan.order {
+        if i != 0 { out.push_str(",\n") }
+        out.push_str(n.row)
+    }
+    out.push_str("\n]}\n")
+    out.as_str()
+}
+verify :: fn(plan &Plan, tape &transport.Tape, contract, tactics Str) bool {
+    e := syn.Error.clear()
+    a := plan.a
+    s := proof.Session.new(a, &e)
+    s.register("tactics", "std/tactics.seal", tactics)
+    s.p = syn.Parser.new(a, &e, contract)
+    rep := manifest.Report.new(a)
+    rep.tape = tape
+    ready := not tape.failed and not e.failed() and manifest.verify(&s, plan.file, rep)
+    if not ready or not tape.complete() or e.failed() {
+        plan.fail(
+            if e.failed() {
+                fmt(a, "{} {} {}", .(e.code, e.message, e.hint)).as_str()
+            } else "S507 invalid or incomplete certificate"
+        )
+        ret false
+    }
+    if tape.reading { ret true }
+    initial := s.env
+    for n in plan.order {
+        if n.assumed { cont }
+        s.env = initial
+        s.goals.ptr[0].proved = false
+        if not s.run(.verify, n.script) or e.failed() {
+            plan.fail(fmt(a, "{}: {} {}", .(n.proof_path, e.code, e.message)).as_str())
+            ret false
+        }
+    }
+    true
+}
+main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
+    if args.len < 3 { ret 2 }
+    mode := args.get(1)
+    writing := mode.eq("prove")
+    status := mode.eq("status")
+    if not writing and not status and not mode.eq("check") { ret 2 }
+    file := closure.read(a, args.get(2), transport.limit).unwrap_or("")
+    plan := Plan.new(a, file)
+    i: u64 = 3
+    while i < args.len {
+        if args.get(i).eq("--library") and args.len - i >= 3 {
+            plan.providers.push(.{ name: args.get(i + 1), dir: args.get(i + 2) })
+            i += 3
+        } else if args.get(i).eq("--entry") and args.len - i >= 2 and plan.entry.len == 0 {
+            plan.entry = args.get(i + 1)
+            if plan.entry.len == 0 { ret 2 }
+            i += 2
+        } else { ret 2 }
+    }
+    if file.len == 0 { plan.fail("missing executable") } else { plan.discover() }
+    prior := closure.read(a, lock, 4194304).unwrap_or("")
+    contract := plan.manifest()
+    elf_hash := digest(a, file)
+    spec_hash := digest(a, contract)
+    key := AString.new(a)
+    for piece in .[ transport.model, elf_hash, spec_hash, digest(a, tactics) ] {
+        key.push_str(piece)
+    }
+    for n in plan.order {
+        n.row = line(a, n, if n.assumed { "assumed" } else "proved")
+        key.push_str(digest(a, n.row))
+        n.stale = not present(prior, n.row)
+        for child in n.calls { if child.stale { n.stale = true } }
+    }
+    cache := fmt(a, ".abyss/seal-cache/{}.vc", .(digest(a, key.as_str()))).as_str()
+    data := if writing { "" } else closure.read(a, cache, transport.limit).unwrap_or("")
+    cert := if data.len == 0 { "" } else digest(a, data)
+    current := document(&plan, elf_hash, spec_hash, cert)
+    replayed := false
+    if not writing {
+        if prior.len == 0 { plan.fail("unproved: run sonar seal prove") } else if data.len == 0 or
+            not prior.eq(current) {
+            plan.fail(
+                "stale: ELF, contract, proof, model, closure, lock or cached certificate changed"
+            )
+        }
+    }
+    if not status and plan.error.len == 0 {
+        tape := transport.Tape.init(a, not writing, data, file, contract)
+        for byte in transport.digest(a, key.as_str()) { tape.put(byte as u32) }
+        if verify(&plan, &tape, contract, tactics) {
+            if writing {
+                data = tape.bytes()
+                cert = digest(a, data)
+                current = document(&plan, elf_hash, spec_hash, cert)
+                for dir in .[ "seal", ".abyss", ".abyss/seal-cache" ] {
+                    dir_name := fs.to_cstr(a, dir)
+                    if not fs.Dir.exists(dir_name) and not fs.Dir.create(dir_name) {
+                        plan.fail("cannot create cache directory")
+                    }
+                }
+                if plan.error.len == 0 and
+                    (not publish(a, cache, data) or not publish(a, lock, current)) {
+                    plan.fail("cannot publish certificate and lock")
+                }
+            } else { replayed = true }
+        }
+    }
+    ok := plan.error.len == 0
+    out := AString.new(a)
+    out.push_str(if ok { `{"ok":true` } else { `{"ok":false` })
+    field(&out, "mode", mode)
+    field(&out, "model_version", transport.model)
+    field(&out, "entry", plan.entry)
+    field(&out, "elf_sha256", elf_hash)
+    field(&out, "certificate", cache)
+    field(&out, "cert_digest", cert)
+    field(&out, "error", plan.error)
+    out.push_str(if replayed { `,"replayed":true` } else { `,"replayed":false` })
+    out.push_str(`,"functions":[`)
+    specific := false
+    for n in plan.order { if n.stale { specific = true } }
+    for j, n in count(), plan.order {
+        if j != 0 { out.push_char(',') }
+        state := if n.issue.len != 0 or (not ok and (writing or prior.len == 0)) {
+            "unproved"
+        } else if not ok and (n.stale or not specific) { "stale" } else if n.assumed {
+            "assumed"
+        } else "proved"
+        row := line(a, n, state)
+        out.push_str(row.sub(0, row.len - 1))
+        field(&out, "resolved_spec_path", n.spec_path)
+        field(&out, "resolved_proof_path", n.proof_path)
+        out.push_char('}')
+        if not json {
+            printf("{} {} {}\n", .(state, n.name, n.spec_path))
+            if n.issue.len != 0 { print(n.issue) }
+        }
+    }
+    out.push_str("]}")
+    if json { print(out.as_str()) } else if ok { print(cache) } else { print(plan.error) }
+    if ok { 0 } else { 1 }
+}
