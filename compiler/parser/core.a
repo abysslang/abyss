@@ -1,7 +1,6 @@
 SymbolId :: @import("compiler/nexus/id").SymbolId
 FileId :: @import("compiler/nexus/id").FileId
 diagnostics :: @import("compiler/diagnostics")
-id_none :: @import("compiler/nexus/id").id_none
 
 HirTable :: @import("compiler/hir").HirTable
 nexus :: @import("compiler/nexus/nexus")
@@ -14,63 +13,45 @@ LoopScope :: struct {
 }
 
 Parser :: struct {
-    db         &nexus.Nexus
-    tokens     &token.TokenStream
-    hir        &HirTable
-    cursor     u32
-    end        u32
-    file_id    FileId
-    toplv_sym  SymbolId
-    file_scope bool
-    failed     bool
-    resume_at  u32
-    expansion  u32
+    db          &nexus.Nexus
+    tokens      &token.TokenStream
+    hir         &HirTable
+    cursor      u32
+    end         u32
+    file_id     FileId
+    toplv_sym   SymbolId
+    file_scope  bool
+    failed      bool
+    resume_at   u32
     env         ScopeEnv
     loop        &LoopScope
     defer_depth u32
+    function    u32
 
     new :: fn(
-        db &nexus.Nexus
-        tokens &token.TokenStream
-        hir &HirTable
-        file_id FileId
+        db        &nexus.Nexus
+        tokens    &token.TokenStream
+        hir       &HirTable
+        file_id   FileId
         toplv_sym SymbolId
-        start u32
-        count u32
+        start     u32
+        count     u32
     ) Self {
         .{
-            db: db
-            tokens: tokens
-            hir: hir
-            cursor: start
-            end: start + count
-            file_id: file_id
-            toplv_sym: toplv_sym
-            file_scope: false
-            failed: false
-            resume_at: 0
-            expansion: id_none()
-            env: ScopeEnv.new()
-            loop: null()
+            db:          db
+            tokens:      tokens
+            hir:         hir
+            cursor:      start
+            end:         start + count
+            file_id:     file_id
+            toplv_sym:   toplv_sym
+            file_scope:  false
+            failed:      false
+            resume_at:   0
+            env:         ScopeEnv.new()
+            loop:        null()
             defer_depth: 0
-        }
-    }
-
-    capture_splice_scope :: fn(self &Self, node u32) {
-        if self.env.syms.len > 0 {
-            scope := self.db.add_list(self.env.words())
-            self.db.splice_scopes.insert(node, scope)
-        }
-        if self.loop != null() and self.loop.header != id_none() {
-            self.db.set_splice_loop(node, self.loop.header)
-        }
-    }
-
-    restore_splice_scope :: fn(self &Self, node u32) {
-        scope := self.db.splice_scopes.get(node)
-        if scope == null() { ret }
-        for sym in self.db.get_list(*scope) {
-            self.env.define(self.db.sym_name(sym as SymbolId), sym as SymbolId)
+            function:    @import("compiler/hir").hir_none()
         }
     }
 
@@ -150,10 +131,7 @@ Parser :: struct {
     error_at :: fn(self &Self, message Str, span nexus.Span) {
         if self.failed { ret }
         if self.peek() != token.Token.unknown {
-            site := if self.expansion == id_none() { span } else {
-                self.db.get_hir_span(self.expansion)
-            }
-            self.db.report(diagnostics.Kind.syntax, self.file_id, site, message, Str.empty())
+            self.db.report(diagnostics.Kind.syntax, self.file_id, span, message, Str.empty())
         }
         self.failed = true
         self.resume_at = self.cursor

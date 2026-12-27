@@ -90,8 +90,8 @@ drain_pending_methods :: fn(eng &Engine) {
 }
 
 specialize_nominal_from_creator :: fn(
-    eng &Engine
-    callee_sym SymbolId
+    eng           &Engine
+    callee_sym    SymbolId
     concrete_args &Vec(u32)
 ) u32 {
     db := &eng.nexus
@@ -123,10 +123,10 @@ specialize_nominal_from_creator :: fn(
 }
 
 specialize_nominal_impl :: fn(
-    eng &Engine
-    callee_sym SymbolId
+    eng           &Engine
+    callee_sym    SymbolId
     concrete_args &Vec(u32)
-    func_node u32
+    func_node     u32
 ) u32 {
     db := &eng.nexus
     tbl := &db.hir
@@ -137,14 +137,14 @@ specialize_nominal_impl :: fn(
     saved_mono_pending := db.mono_first_pending
     db.mono_first_pending = db.mono_funcs.len
 
-    fn_params_list := tbl.lhs(func_node)
-    fn_params_vec := Vec(u32).new()
-    if fn_params_list != hir.hir_none() {
-        fn_params := db.get_list(fn_params_list)
-        fn_params_vec.extend(fn_params.ptr, fn_params.len)
+    defer {
+        db.use_body(saved_body)
+        db.active_struct = saved_struct
+        if saved_struct != type_defs.ty_id_none() { restore_creator_params(eng, saved_struct) }
+        if saved_mono_pending < db.mono_first_pending { db.mono_first_pending = saved_mono_pending }
+        finish_specialization(eng)
     }
-    fn_params_slice := fn_params_vec.as_slice()
-
+    fn_params_slice := db.get_list(tbl.lhs(func_node))
     body_id := tbl.extra(func_node)
     struct_node := hir.hir_none()
     if body_id != hir.hir_none() {
@@ -248,24 +248,9 @@ specialize_nominal_impl :: fn(
             f_i = f_i + 1
         }
 
-        if db.type_failed {
-            fields_vec.destroy()
-            fn_params_vec.destroy()
-            db.use_body(saved_body)
-            db.active_struct = saved_struct
-            if saved_struct != type_defs.ty_id_none() { restore_creator_params(eng, saved_struct) }
-            if saved_mono_pending < db.mono_first_pending {
-                db.mono_first_pending = saved_mono_pending
-            }
-            db.type_specialization_depth = db.type_specialization_depth - 1
-            ret type_defs.ty_id_error()
-        }
-
-        f_ptr := null()
-        if fields_vec.len > 0 {
-            f_ptr = fields_vec.ptr_at(0)
-        }
-        f_slice: Slice(u32) = .{ ptr: f_ptr, len: fields_vec.len }
+        defer fields_vec.destroy()
+        if db.type_failed { ret type_defs.ty_id_error() }
+        f_slice := fields_vec.as_slice()
         structural_ty := if is_nom_tuple {
             types_ptr.alloc_tuple(f_slice)
         } else if db.is_extern_struct(struct_node) {
@@ -273,19 +258,7 @@ specialize_nominal_impl :: fn(
         } else {
             types_ptr.alloc_struct(f_slice)
         }
-        fields_vec.destroy()
-
         types_ptr.set_nominal_base(nom_ty, structural_ty)
-
-        fn_params_vec.destroy()
-        db.use_body(saved_body)
-        db.active_struct = saved_struct
-        if saved_struct != type_defs.ty_id_none() { restore_creator_params(eng, saved_struct) }
-        if saved_mono_pending < db.mono_first_pending {
-            db.mono_first_pending = saved_mono_pending
-        }
-        db.type_specialization_depth = db.type_specialization_depth - 1
-        if db.type_specialization_depth == 0 { drain_pending_methods(eng) }
         ret nom_ty
     }
     if struct_node != hir.hir_none() {
@@ -300,27 +273,15 @@ specialize_nominal_impl :: fn(
         if res_ty == type_defs.ty_id_none() {
             res_ty = eval_type_expr(eng, struct_node)
         }
-        db.use_body(saved_body)
-        db.active_struct = saved_struct
-        if saved_struct != type_defs.ty_id_none() { restore_creator_params(eng, saved_struct) }
-        if saved_mono_pending < db.mono_first_pending {
-            db.mono_first_pending = saved_mono_pending
-        }
         db.add_mono_nominal(callee_sym, concrete_args.as_slice(), res_ty)
-        fn_params_vec.destroy()
-        db.type_specialization_depth = db.type_specialization_depth - 1
-        if db.type_specialization_depth == 0 { drain_pending_methods(eng) }
         ret res_ty
     }
-    fn_params_vec.destroy()
-    db.use_body(saved_body)
-    db.active_struct = saved_struct
-    if saved_struct != type_defs.ty_id_none() { restore_creator_params(eng, saved_struct) }
-    if saved_mono_pending < db.mono_first_pending {
-        db.mono_first_pending = saved_mono_pending
-    }
-    db.type_specialization_depth = db.type_specialization_depth - 1
     type_defs.ty_id_none()
+}
+
+finish_specialization :: fn(eng &Engine) {
+    eng.nexus.type_specialization_depth -= 1
+    if eng.nexus.type_specialization_depth == 0 { drain_pending_methods(eng) }
 }
 
 eval_comptime_arg :: fn(db &Nexus, id u32) u64 {
@@ -495,11 +456,11 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
 }
 
 specialize_nominal_method :: fn(
-    eng &Engine
-    origin u32
+    eng       &Engine
+    origin    u32
     struct_id u32
     func_node u32
-    lhs_ty u32
+    lhs_ty    u32
 ) u32 {
     db := &eng.nexus
     tbl := &db.hir
@@ -741,9 +702,9 @@ TypeTransform :: struct {
 
 instantiate_type :: fn(eng &Engine, ty u32, tmpl_slots &Vec(SlotId), fresh_slots &Vec(SlotId)) u32 {
     transform: TypeTransform = .{
-        eng: eng
-        templates: tmpl_slots.as_slice()
-        fresh: fresh_slots.as_slice()
+        eng:         eng
+        templates:   tmpl_slots.as_slice()
+        fresh:       fresh_slots.as_slice()
         instantiate: true
     }
     transform.apply(ty)
@@ -753,9 +714,9 @@ resolve_ty_id :: fn(eng &Engine, ty u32) u32 {
     types := &eng.nexus.types
     if not types.needs_final(ty) { ret ty }
     transform: TypeTransform = .{
-        eng: eng
-        templates: Slice(SlotId).empty()
-        fresh: Slice(SlotId).empty()
+        eng:         eng
+        templates:   Slice(SlotId).empty()
+        fresh:       Slice(SlotId).empty()
         instantiate: false
     }
     if profile.inferring() {

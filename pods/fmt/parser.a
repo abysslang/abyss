@@ -22,12 +22,12 @@ CstParser :: struct {
     signature bool
     new :: fn(arena &Arena, source Str) Self {
         .{
-            tokens: tokenize(source)
-            cursor: 0
-            arena: arena
-            source: source
-            failed: false
-            depth: 0
+            tokens:    tokenize(source)
+            cursor:    0
+            arena:     arena
+            source:    source
+            failed:    false
+            depth:     0
             signature: false
         }
     }
@@ -186,7 +186,6 @@ CstParser :: struct {
             k == TokenKind.at or
             k == TokenKind.kw_struct or
             k == TokenKind.kw_enum or
-            k == TokenKind.hash or
             k == TokenKind.kw_cmpt or
             k == TokenKind.kw_if or
             k == TokenKind.kw_match
@@ -399,11 +398,6 @@ CstParser :: struct {
         while not self.is_eof() {
             self.read_trivia(struct_node, TokenKind.c_brace)
             if self.is_eof() or self.peek() == TokenKind.c_brace { break }
-            if self.peek() == TokenKind.hash {
-                struct_node.add_child(self.parse_expr(0 as u8))
-                self.list_separator(TokenKind.c_brace)
-                cont
-            }
             if self.is_binding() {
                 struct_node.add_child(self.parse_binding())
                 self.list_separator(TokenKind.c_brace)
@@ -448,11 +442,6 @@ CstParser :: struct {
         while not self.is_eof() {
             self.read_trivia(enum_node, TokenKind.c_brace)
             if self.is_eof() or self.peek() == TokenKind.c_brace { break }
-            if self.peek() == TokenKind.hash {
-                enum_node.add_child(self.parse_expr(0 as u8))
-                self.list_separator(TokenKind.c_brace)
-                cont
-            }
             if self.is_binding() {
                 enum_node.add_child(self.parse_binding())
                 self.list_separator(TokenKind.c_brace)
@@ -493,8 +482,7 @@ CstParser :: struct {
                 node.add_child(self.parse_block())
             } else {
                 body := self.parse_expr(0)
-                if else_newline and
-                    body.kind != CstKind.if_expr and
+                if else_newline and body.kind != CstKind.if_expr and
                     body.kind != CstKind.while_expr and
                     body.kind != CstKind.for_expr and
                     body.kind != CstKind.match_expr {
@@ -520,7 +508,8 @@ CstParser :: struct {
 
     parse_for :: fn(self &Self) &CstNode {
         self.bump()
-        for_node := cst_new(self.arena, CstKind.for_expr, Str.empty())
+        keyword := if self.consume_if(TokenKind.kw_cmpt) { "for cmpt " } else { "for " }
+        for_node := cst_new(self.arena, CstKind.for_expr, keyword)
 
         vars_node := cst_new(self.arena, CstKind.ident, Str.empty())
         while not self.is_eof() {
@@ -911,14 +900,6 @@ CstParser :: struct {
             body := self.parse_operand(bp, literals)
             node := cst_new(self.arena, CstKind.cmpt_expr, Str.empty())
             node.add_child(body)
-            ret node
-        }
-        if k == TokenKind.hash {
-            hash := self.bump()
-            bp := if min_bp > 11 { min_bp } else { 11 as u8 }
-            expr := self.parse_operand(bp, literals)
-            node := cst_new(self.arena, CstKind.splice_expr, hash.text)
-            node.add_child(expr)
             ret node
         }
         if k == TokenKind.at {

@@ -27,130 +27,44 @@ eval_const_impl :: fn(db &Nexus, id u32) u64 {
     if db.has_const_val(id) {
         ret db.get_const_val(id)
     }
-    k := db.hir.kind(id)
-    if k == hir.hir_kind.lit_int {
-        val := db.hir.int_value(id)
-        db.set_const_val(id, val)
-        ret val
-    }
-    if k == hir.hir_kind.lit_bool_true {
-        db.set_const_val(id, 1)
-        ret 1
-    }
-    if k == hir.hir_kind.lit_bool_false {
-        db.set_const_val(id, 0)
-        ret 0
-    }
-    if k == hir.hir_kind.lit_char {
-        raw := db.interner.get(db.hir.lhs(id))
-        val: u64 = decode_char_lit(raw) as u64
-        db.set_const_val(id, val)
-        ret val
-    }
-    if db.get_node_type(id) == types.ty_id_type() {
-        c_ty := db.get_const_type(id)
-        if c_ty != types.ty_id_none() {
-            val := c_ty as u64
-            db.set_const_val(id, val)
-            ret val
-        }
-    }
-    if k == hir.hir_kind.k_cmpt {
-        child := db.hir.lhs(id)
-        val := eval_const(db, child)
-        db.set_const_val(id, val)
-        ret val
-    }
-    if k == hir.hir_kind.splice {
-        gen_id := db.hir.extra(id)
-        if gen_id != hir.hir_none() {
-            val := eval_const(db, gen_id)
-            db.set_const_val(id, val)
-            ret val
-        }
-    }
-    if k == hir.hir_kind.index {
-        lhs := db.hir.lhs(id)
-        idx := db.hir.rhs(id)
-        idx_val := eval_const(db, idx)
-        if db.hir.kind(lhs) == hir.hir_kind.ident {
-            sym := db.get_hir_symbol(lhs)
-            if sym.is_some() { lhs = db.binding_value(sym) }
-        }
-        if lhs != hir.hir_none() and db.hir.kind(lhs) == hir.hir_kind.array_init {
-            elems := db.get_list(db.hir.rhs(lhs))
-            if idx_val < elems.len {
-                val := eval_const(db, elems.get(idx_val))
-                db.set_const_val(id, val)
-                ret val
-            }
-        }
-    }
-    if k == hir.hir_kind.ident {
-        sym_id := db.get_hir_symbol(id)
-        if sym_id.is_some() {
-            real_s := db.resolve_sym(sym_id)
-            hir_node := db.get_sym_hir(real_s)
-            if (hir_node != id_none()) and (hir_node != id) {
-                if db.has_const_val(hir_node) {
-                    val := db.get_const_val(hir_node)
-                    db.set_const_val(id, val)
-                    ret val
-                }
-                if db.hir.kind(hir_node) == hir.hir_kind.binding {
-                    rhs := db.hir.extra(hir_node)
-                    if rhs != hir.hir_none() {
-                        val := eval_const(db, rhs)
-                        db.set_const_val(id, val)
-                        ret val
-                    }
-                }
-            }
-            if db.get_node_type(id) == types.ty_id_type() {
-                c_type := db.get_const_type(id)
-                if c_type != types.ty_id_none() {
-                    val := c_type as u64
-                    db.set_const_val(id, val)
-                    ret val
-                }
-                if (hir_node != id_none()) and (hir_node != id) {
-                    c_ty := db.get_const_type(hir_node)
-                    if c_ty != types.ty_id_none() {
-                        val := c_ty as u64
-                        db.set_const_val(id, val)
-                        ret val
-                    }
-                }
-            }
-            hir_end := db.sym_hir_end(real_s)
-            if (hir_end != 0) and (hir_end != id_none()) {
-                b_id := hir_end - 1
-                if db.hir.kind(b_id) == hir.hir_kind.binding {
-                    rhs := db.hir.extra(b_id)
-                    if rhs != hir.hir_none() {
-                        val := eval_const(db, rhs)
-                        db.set_const_val(id, val)
-                        ret val
-                    }
-                }
-            }
-            if (real_s as u32 & 2147483648) != 0 {
-                b_id := real_s as u32 & 2147483647
-                if db.hir.kind(b_id) == hir.hir_kind.binding {
-                    rhs := db.hir.extra(b_id)
-                    if rhs != hir.hir_none() {
-                        val := eval_const(db, rhs)
-                        db.set_const_val(id, val)
-                        ret val
-                    }
-                }
-            }
-        }
-    }
-    folded := fold_hir(db, id, 12)
-    value := if folded.is_some() { folded.unwrap() } else { run(db, id) }
+    value := constant(db, id)
     if not db.type_failed { db.set_const_val(id, value) }
     value
+}
+
+constant :: fn(db &Nexus, id u32) u64 {
+    table := &db.hir
+    if db.get_node_type(id) == types.ty_id_type() {
+        target := db.get_const_type(id)
+        if target != types.ty_id_none() { ret target as u64 }
+    }
+    match table.kind(id) {
+        .k_cmpt { ret eval_const(db, table.lhs(id)) }
+        .index {
+            base := table.lhs(id)
+            if table.kind(base) == k.ident { base = db.binding_value(db.get_hir_symbol(base)) }
+            if base != id_none() and table.kind(base) == k.array_init {
+                elems := db.get_list(table.rhs(base))
+                index := eval_const(db, table.rhs(id))
+                if index < elems.len { ret eval_const(db, elems.get(index)) }
+            }
+        }
+        .ident {
+            sym := db.resolve_sym(db.get_hir_symbol(id))
+            decl := db.get_sym_hir(sym)
+            if decl != id_none() and decl != id {
+                if db.has_const_val(decl) { ret db.get_const_val(decl) }
+                if db.get_node_type(id) == types.ty_id_type() {
+                    ty := db.get_const_type(decl)
+                    if ty != types.ty_id_none() { ret ty as u64 }
+                }
+            }
+            init := db.binding_value(sym)
+            if init != id_none() and init != id { ret eval_const(db, init) }
+        }
+        else {}
+    }
+    fold_hir(db, id, 12) or ret run(db, id)
 }
 
 opcodes :: @import("pods/keel/ops")

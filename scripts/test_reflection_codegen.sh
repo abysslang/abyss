@@ -36,20 +36,26 @@ formats = specializations('__FMT_STATIC_OPEN__')
 assert len(formats) == 1, 'expected one specialization for the format literal'
 signature, body = formats[0]
 assert not re.search(r'\b(?:while|for|malloc|realloc)\s*\(', body), 'format specialization contains runtime traversal or dispatch'
-assert len(signature[signature.index('(') + 1:-1].split(',')) == 3, 'expected return storage, arena, and values'
+assert re.search(r'\bvoid\s+k_\d+\(void \* v1, void \* v2\)$', signature), 'format must specialize to a writer and values'
 assert '__FMT_STATIC_OPEN__ {} {}' not in generated, 'format template was retained at runtime'
 converters = [
     re.search(r'\bk_\d+', signature)[0] for signature, body in functions
     if any(re.search(r'% ' + value + r';', body) for value in re.findall(r'(v\d+) = \(uint64_t\)10ULL;', body))
 ]
 assert len(converters) == 1, 'expected one unsigned numeric conversion helper'
-assert len(re.findall(r'\b' + converters[0] + r'\(', body)) == 3, 'fixed array elements must convert through three direct calls'
+direct = {re.search(r'\bk_\d+', signature)[0]: code for signature, code in functions}
+def conversions(code, depth):
+    if not depth:
+        return 0
+    return sum(1 if name == converters[0] else conversions(direct.get(name, ''), depth - 1)
+               for name in re.findall(r'\b(k_\d+)\(', code))
+assert conversions(body, 3) == 3, 'fixed array must specialize to three statically bound conversions'
 appends = specializations('__FMT_APPEND_STATIC__')
 assert len(appends) == 1, 'expected one specialization for the appended format literal'
 signature, body = appends[0]
 assert re.search(r'\bvoid\s+k_\d+\(void \* v1, void \* v2\)$', signature), 'append specialization must take a destination pointer and values'
 assert not re.search(r'\b(?:while|for|malloc|realloc)\s*\(', body), 'append specialization contains runtime traversal or dispatch'
-assert re.search(r'\b' + converters[0] + r'\(', body), 'append specialization must convert directly into the destination'
+assert conversions(body, 2) == 1, 'append must specialize to one statically bound conversion'
 assert '__FMT_APPEND_STATIC__ {}' not in generated, 'append template was retained at runtime'
 assert '[format error]' not in generated, 'format parser was emitted at runtime'
 assert 'TypeInfo' not in generated and 'FieldInfo' not in generated, 'reflection metadata leaked into runtime code'
@@ -105,7 +111,7 @@ main :: fn() {
     while i < 1000 {
         print(i)
         printf("v={}\n", .(i))
-        if allocation_balance() != 0 { #fall }
+        if allocation_balance() != 0 { fall(@source_location()) }
         i = i + 1
     }
 }

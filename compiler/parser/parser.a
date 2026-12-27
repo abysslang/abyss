@@ -157,7 +157,6 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &Vec(u32), literals bo
             parse_dot(parser, hir.hir_none())
         }
         .kw_cmpt { parse_cmpt(parser, min_bp, literals) }
-        .hash { parse_splice(parser, literals) }
         .minus, .kw_not, .tilde, .star { expressions.parse_unary(parser, kind, captures, literals) }
         else { unexpected_prefix(parser) }
     }
@@ -182,28 +181,10 @@ parse_cmpt :: fn(parser &Parser, min_bp u8, literals bool) u32 {
     parse_common.set_span(parser, node, span_merge(start, parse_common.span_of_hir(parser, body)))
 }
 
-parse_splice_operand :: fn(parser &Parser, literals bool) u32 {
-    parser.bump()
-    parse_operand(parser, Precedence.unary as u8, null(), literals)
-}
-
-parse_splice :: fn(parser &Parser, literals bool) u32 {
-    start := parser.span()
-    body := parse_splice_operand(parser, literals)
-    end := parse_common.span_of_hir(parser, body)
-    node := parser.hir.push(hir.hir_kind.splice, body, hir.hir_none(), hir.hir_none())
-    parser.capture_splice_scope(node)
-    parse_common.set_span(parser, node, span_merge(start, end))
-    if parser.toplv_sym.is_some() {
-        parser.db.set_hir_symbol(node, parser.toplv_sym)
-    }
-    node
-}
-
 dispatch_infix :: fn(
-    parser &Parser
+    parser   &Parser
     operator Token
-    lhs u32
+    lhs      u32
     right_bp u8
     captures &Vec(u32)
     literals bool

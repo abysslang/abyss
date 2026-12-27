@@ -1,7 +1,6 @@
 Engine :: @import("compiler/engine").Engine
 tyck :: @import("./tyck")
 SlotId :: @import("compiler/nexus/id").SlotId
-malloc :: @import("std").allocator.malloc
 fmt :: @import("std").fmt.fmt
 
 hir :: @import("compiler/hir")
@@ -66,11 +65,6 @@ eval_const_int :: fn(db &Nexus, expr, depth u32) ConstInt {
         ret ConstInt.of(false, decode_char_lit(db.interner.get(tbl.lhs(expr))) as u64)
     }
     if kind == k.k_cmpt { ret eval_const_int(db, tbl.lhs(expr), depth - 1) }
-    if kind == k.splice {
-        gen := tbl.extra(expr)
-        if gen != hir.hir_none() { ret eval_const_int(db, gen, depth - 1) }
-        ret ConstInt.none()
-    }
     if kind == k.block {
         items := db.get_list(tbl.lhs(expr))
         if items.len == 1 { ret eval_const_int(db, items.get(0), depth - 1) }
@@ -260,7 +254,6 @@ synth_path :: fn(eng &Engine, node, base u32) {
 result_node :: fn(db &Nexus, expr u32) u32 {
     tbl := &db.hir
     match tbl.kind(expr) {
-        .splice { tbl.extra(expr) }
         .k_cmpt { tbl.lhs(expr) }
         .k_if {
             taken := db.taken_branch(expr)
@@ -402,8 +395,8 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         ret
     }
     tail := result_node(db, expr)
-    if tail != hir.hir_none() or kind == hir.hir_kind.splice {
-        if tail != hir.hir_none() { check_value(eng, tail, expected) }
+    if tail != hir.hir_none() {
+        check_value(eng, tail, expected)
         if kind == hir.hir_kind.k_cmpt and not db.is_const(expr) {
             if not db.type_failed { tyck.synth_cmpt(eng, expr) }
             ret
@@ -538,8 +531,11 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
         ret
     }
     if (kind == hir.hir_kind.struct_init or kind == hir.hir_kind.tuple_init) and
-        (expected_kind == type_defs.TyKind.nominal or expected_kind == type_defs.TyKind.struct_ or
-            expected_kind == type_defs.TyKind.unit) {
+        (
+            expected_kind == type_defs.TyKind.nominal or
+                expected_kind == type_defs.TyKind.struct_ or
+                expected_kind == type_defs.TyKind.unit
+        ) {
         if expected_kind == type_defs.TyKind.nominal and
             not visibility.check_record_access(
                 db
@@ -590,43 +586,6 @@ check_value_impl :: fn(eng &Engine, expr, expected u32) {
     check_int_range(db, expr, expected)
     if db.type_failed { ret }
     db.bind_type(slot, expected)
-}
-
-unescape_splice_str :: fn(s Str) Str {
-    if s.len == 0 {
-        ret s
-    }
-    has_esc := false
-    i: u64 = 0
-    while i < s.len {
-        if s.ptr[i] == 92 {
-            has_esc = true
-            break
-        }
-        i = i + 1
-    }
-    if not has_esc {
-        ret s
-    }
-    buf := malloc(s.len) as &u8
-    out_len: u64 = 0
-    i = 0
-    while i < s.len {
-        c := s.ptr[i]
-        if (c == 92) and (i + 1 < s.len) {
-            next_c := s.ptr[i + 1]
-            if (next_c == 34) or (next_c == 92) {
-                buf[out_len] = next_c
-                out_len = out_len + 1
-                i = i + 2
-                cont
-            }
-        }
-        buf[out_len] = c
-        out_len = out_len + 1
-        i = i + 1
-    }
-    Str.new(buf, out_len)
 }
 
 check_bool_operand :: fn(eng &Engine, id u32, desc &u8) {

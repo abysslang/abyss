@@ -11,35 +11,9 @@ require_headers :: fn(db &Nexus, node u32) {
     }
 }
 
-ensure_u8 :: fn(vec &Vec(u8), idx u64) {
-    if idx < vec.len { ret }
-    old := vec.len
-    new_len := idx + 16
-    vec.reserve(new_len)
-    vec.len = new_len
-    i := old
-    while i < new_len {
-        vec.set(i, 0)
-        i = i + 1
-    }
-}
-
-ensure_u32 :: fn(vec &Vec(u32), idx u64) {
-    if idx < vec.len { ret }
-    old := vec.len
-    new_len := idx + 16
-    vec.reserve(new_len)
-    vec.len = new_len
-    i := old
-    while i < new_len {
-        vec.set(i, 0)
-        i = i + 1
-    }
-}
-
 dependent :: fn(db &Nexus, cache &Vec(u8), ty u32) bool {
     if not storage.aggregate(db, ty) { ret false }
-    ensure_u8(cache, ty as u64)
+    cache.grow_zeroed(ty as u64 + 1)
     cached := cache.get(ty as u64)
     if cached != 0 { ret cached == 2 }
     cache.set(ty as u64, 1)
@@ -65,14 +39,14 @@ dependent :: fn(db &Nexus, cache &Vec(u8), ty u32) bool {
 }
 
 lower :: fn(
-    db &Nexus
-    air &keel.Program
-    cache &Vec(u32)
-    scratch &Vec(abi.Field)
-    ty, node u32
+    db          &Nexus
+    air         &keel.Program
+    cache       &Vec(u32)
+    scratch     &Vec(abi.Field)
+    ty, node    u32
     interpreted bool
 ) u32 {
-    ensure_u32(cache, ty as u64)
+    cache.grow_zeroed(ty as u64 + 1)
     found := cache.get(ty as u64)
     if found != 0 { ret found }
     key := (air.abi_types.len + 1) as u32
@@ -112,7 +86,7 @@ lower :: fn(
                     for item in table.union_members(ty) {
                         scratch.push(
                             .{
-                                ty: lower(db, air, cache, scratch, item, node, interpreted)
+                                ty:   lower(db, air, cache, scratch, item, node, interpreted)
                                 name: Str.empty()
                             }
                         )
@@ -149,7 +123,7 @@ lower :: fn(
                         if storage.shape(db, item, node).size == 0 { cont }
                         scratch.push(
                             .{
-                                ty: lower(db, air, cache, scratch, item, node, interpreted)
+                                ty:   lower(db, air, cache, scratch, item, node, interpreted)
                                 name: Str.empty()
                             }
                         )

@@ -47,32 +47,14 @@ LayoutCache :: struct {
 
     new :: fn(type_count u64, arch Arch) Self {
         cap := type_count + 16
-        shapes := Vec(Shape).with_cap(cap)
-        shapes.len = cap
-        mem.mem_set(shapes.ptr as &u8, 0, cap * @sizeof(Shape))
-        union_offsets := Vec(u32).with_cap(cap)
-        union_offsets.len = cap
-        mem.mem_set(union_offsets.ptr as &u8, 0, cap * @sizeof(u32))
-        union_plans := Vec(UnionPlan).with_cap(cap)
-        union_plans.len = cap
-        mem.mem_set(union_plans.ptr as &u8, 0, cap * @sizeof(UnionPlan))
-        niches := Vec(Niche).with_cap(cap)
-        niches.len = cap
-        mem.mem_set(niches.ptr as &u8, 0, cap * @sizeof(Niche))
-        niche_done := Vec(u8).with_cap(cap)
-        niche_done.len = cap
-        mem.mem_set(niche_done.ptr as &u8, 0, cap)
-        records := Vec(u32).with_cap(cap)
-        records.len = cap
-        mem.mem_set(records.ptr as &u8, 0, cap * @sizeof(u32))
         .{
             pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
-            shapes: shapes
-            union_offsets: union_offsets
-            union_plans: union_plans
-            niches: niches
-            niche_done: niche_done
-            records: records
+            shapes: Vec(Shape).zeroed(cap)
+            union_offsets: Vec(u32).zeroed(cap)
+            union_plans: Vec(UnionPlan).zeroed(cap)
+            niches: Vec(Niche).zeroed(cap)
+            niche_done: Vec(u8).zeroed(cap)
+            records: Vec(u32).zeroed(cap)
             record_pool: Vec(Record).new()
             record_fields: Vec(RecordField).new()
         }
@@ -93,29 +75,12 @@ LayoutCache :: struct {
         idx := ty as u64
         if idx < self.shapes.len { ret }
         new_len := idx + 16
-        old := self.shapes.len
-        self.shapes.reserve(new_len)
-        self.shapes.len = new_len
-        self.union_offsets.reserve(new_len)
-        self.union_offsets.len = new_len
-        self.union_plans.reserve(new_len)
-        self.union_plans.len = new_len
-        self.niches.reserve(new_len)
-        self.niches.len = new_len
-        self.niche_done.reserve(new_len)
-        self.niche_done.len = new_len
-        self.records.reserve(new_len)
-        self.records.len = new_len
-        i := old
-        while i < new_len {
-            self.shapes.set(i, .{ size: 0, align: 0 })
-            self.union_offsets.set(i, 0)
-            self.union_plans.set(i, ul.empty_plan())
-            self.niches.set(i, ul.no_niche())
-            self.niche_done.set(i, 0)
-            self.records.set(i, 0)
-            i = i + 1
-        }
+        self.shapes.grow_zeroed(new_len)
+        self.union_offsets.grow_zeroed(new_len)
+        self.union_plans.grow_zeroed(new_len)
+        self.niches.grow_zeroed(new_len)
+        self.niche_done.grow_zeroed(new_len)
+        self.records.grow_zeroed(new_len)
     }
 
     shape :: fn(self &Self, db &Nexus, ty, node u32) Shape {

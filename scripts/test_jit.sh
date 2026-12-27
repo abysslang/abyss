@@ -141,22 +141,22 @@ main :: fn() {
     bindings := jit.Bindings.new()
     image := jit.compile(&arena, &air)
     missing := jit.load(&image, &bindings)
-    if missing.code.is_some() or not missing.symbol.eq("twice") { #fall }
+    if missing.code.is_some() or not missing.symbol.eq("twice") { fall(@source_location()) }
     impl: Operation = twice
     bindings.register("twice", jit.address_of(Operation, impl))
     loaded := jit.load(&image, &bindings).code
-    if loaded.is_none() { #fall }
+    if loaded.is_none() { fall(@source_location()) }
     code := loaded.unwrap()
     address := code.lookup(&image, "compute")
-    if address == 0 or code.lookup(&image, "twice") != 0 { #fall }
+    if address == 0 or code.lookup(&image, "twice") != 0 { fall(@source_location()) }
     call := jit.function(Operation, address as &u8)
-    if call(21) != 42 or call(-8) != -16 { #fall }
+    if call(21) != 42 or call(-8) != -16 { fall(@source_location()) }
     second := jit.load(&image, &bindings).code
-    if second.is_none() { #fall }
+    if second.is_none() { fall(@source_location()) }
     other := second.unwrap()
     first_increment := jit.function(Operation, code.lookup(&image, "increment") as &u8)
     second_increment := jit.function(Operation, other.lookup(&image, "increment") as &u8)
-    if first_increment(7) != 7 or second_increment(2) != 2 or first_increment(1) != 8 { #fall }
+    if first_increment(7) != 7 or second_increment(2) != 2 or first_increment(1) != 8 { fall(@source_location()) }
     print(address)
     print(code.data as u64)
     maps := fs.File.open_read("/proc/self/maps").unwrap()
@@ -168,7 +168,7 @@ main :: fn() {
     }
     maps.close()
     code.destroy()
-    if second_increment(1) != 3 { #fall }
+    if second_increment(1) != 3 { fall(@source_location()) }
     other.destroy()
     image.destroy()
 
@@ -177,7 +177,7 @@ main :: fn() {
     machine := runtime.machine(&air)
     callback := runtime.callback_address(&machine, exported)
     invoke := jit.function(Operation, callback as &u8)
-    if invoke(14) != 28 { #fall }
+    if invoke(14) != 28 { fall(@source_location()) }
     machine.destroy()
     runtime.destroy()
     bindings.destroy()

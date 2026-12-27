@@ -57,19 +57,11 @@ parse_while :: fn(p &Parser) u32 {
     saved := p.loop
     scope: LoopScope = .{ header: id_none(), last_break: hir.hir_none() }
     p.loop = &scope
-    cond_start := p.hir.len()
     mark := p.env.mark()
     cond := parse_expr(p, 0)
     p.env.reset(mark)
     header := p.hir.push(hir.hir_kind.k_while, cond, hir.hir_none(), hir.hir_none())
     scope.header = header
-    node := cond_start
-    while node < header {
-        if p.hir.kind(node) == hir.hir_kind.splice and p.db.get_splice_loop(node) == id_none() {
-            p.db.set_splice_loop(node, header)
-        }
-        node = node + 1
-    }
     parse_common.set_span(p, header, span_merge(start, p.previous_span()))
     body := parse_body(p, "expected '{' after while condition")
     p.loop = saved
@@ -225,7 +217,9 @@ parse_return :: fn(p &Parser) u32 {
     if p.defer_depth > 0 {
         p.error("'ret' is not allowed inside 'defer'")
     }
-    parse_jump(p, hir.hir_kind.k_ret)
+    node := parse_jump(p, hir.hir_kind.k_ret)
+    p.hir.set_rhs(node, p.function)
+    node
 }
 
 parse_defer :: fn(p &Parser) u32 {

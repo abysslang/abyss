@@ -193,25 +193,25 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
     } else {
         match @type_info(T).kind {
             .int, .untyped_int {
-                if @type_info(T).bits == 128 { write_signed128(out, value as i128) }
-                else { write_signed64(out, value as i64) }
+                if @type_info(T).bits == 128 { write_signed128(out, value as i128) } else {
+                    write_signed64(out, value as i64)
+                }
             }
             .uint {
-                if @type_info(T).bits == 128 { write_unsigned128(out, value as u128) }
-                else { write_unsigned64(out, value as u64) }
+                if @type_info(T).bits == 128 { write_unsigned128(out, value as u128) } else {
+                    write_unsigned64(out, value as u64)
+                }
             }
             .float, .untyped_float { write_float64(out, value as f64) }
             .bool { write_boolean(out, value) }
             .string {
-                if debug or depth != 0 { write_quoted(out, value) }
-                else { out.push_str(value) }
+                if debug or depth != 0 { write_quoted(out, value) } else { out.push_str(value) }
             }
             .ptr {
                 if not debug and cmpt (@type_info(T).element.id == @type_info(TypeInfo()).id) {
                     write_type_info(out, value)
                 } else if not debug and cmpt (@type_info(T).element.id == @type_info(u8).id) {
-                    if value == null() { out.push_str("null") }
-                    else { out.push_str(Str.of(value)) }
+                    if value == null() { out.push_str("null") } else { out.push_str(Str.of(value)) }
                 } else {
                     out.push_str(@type_name(T))
                     out.push_char('(')
@@ -235,7 +235,12 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
             .union_ {
                 for cmpt i in cmpt @type_info(T).member_count {
                     if @tag(value) == i as u32 {
-                        render(out, value as @type_from_id(cmpt @type_info(T).members[i].id), depth, debug)
+                        render(
+                            out
+                            value as @type_from_id(cmpt @type_info(T).members[i].id)
+                            depth
+                            debug
+                        )
                     }
                 }
             }
@@ -243,10 +248,18 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
                 out.push_char('[')
                 if @array_length(T) != 0 {
                     out.push_char('\n')
-                    for i in @array_length(T) {
-                        indent(out, depth + 1)
-                        render(out, value[i], depth + 1, debug)
-                        out.push_str(",\n")
+                    if @array_length(T) <= 16 {
+                        for cmpt i in @array_length(T) {
+                            indent(out, depth + 1)
+                            render(out, value[i], depth + 1, debug)
+                            out.push_str(",\n")
+                        }
+                    } else {
+                        for i in @array_length(T) {
+                            indent(out, depth + 1)
+                            render(out, value[i], depth + 1, debug)
+                            out.push_str(",\n")
+                        }
                     }
                     indent(out, depth)
                 }

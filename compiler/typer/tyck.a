@@ -3,27 +3,18 @@ SymbolId :: @import("compiler/nexus/id").SymbolId
 profile :: @import("pods/keel/profile")
 specialize :: @import("./specialize")
 Phase :: profile.Phase
-diagnostics :: @import("compiler/diagnostics")
 
 Engine :: @import("compiler/engine").Engine
 Nexus :: @import("compiler/nexus/nexus").Nexus
 hir :: @import("compiler/hir")
-lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
 id_none :: @import("compiler/nexus/id").id_none
-LoopScope :: @import("compiler/parser/core").LoopScope
-Parser :: @import("compiler/parser/core").Parser
-parse_expr :: @import("compiler/parser/parser").parse_expr
-token :: @import("compiler/token")
 type_defs :: @import("compiler/types")
 common :: @import("./common")
-unescape_splice_str :: common.unescape_splice_str
 control :: @import("./control")
 decl :: @import("./decl")
 expr :: @import("./expr")
 functions :: @import("./fn")
-storage :: @import("compiler/air/layout")
-reflection_synth :: @import("./reflection")
 resolve_ty_id :: @import("./specialize").resolve_ty_id
 vars :: @import("./var")
 
@@ -84,201 +75,12 @@ synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
             expr.synth_binary_comp(eng, tbl, id)
         }
         .k_cmpt { synth_cmpt(eng, id) }
-        .splice { synth_splice(eng, id) }
         .context {
             eng.pending.push(db.ensure_slot(id))
         }
         .index { expr.synth_index(eng, id) }
         .array { expr.synth_array_type(eng, id) }
         else {}
-    }
-}
-
-synth_splice :: fn(eng &Engine, id u32) {
-    timing := profile.enter(Phase.comptime_splice)
-    synth_splice_impl(eng, id)
-    profile.leave(timing)
-}
-
-splice_literal :: fn(db &Nexus, node u32) u32 {
-    tbl := &db.hir
-    kind := tbl.kind(node)
-    if kind == hir.hir_kind.lit_str { ret node }
-    if kind == hir.hir_kind.ident {
-        symbol := db.get_hir_symbol(node)
-        if symbol.is_some() and db.is_sym_const(symbol) {
-            value := db.binding_value(db.resolve_sym(symbol))
-            if value != hir.hir_none() and tbl.kind(value) == hir.hir_kind.lit_str { ret value }
-        }
-    }
-    if kind == hir.hir_kind.block {
-        items := db.get_list(tbl.lhs(node))
-        if items.len == 1 { ret splice_literal(db, items.get(0)) }
-    }
-    if kind == hir.hir_kind.k_if {
-        cond := tbl.lhs(node)
-        bits := @import("compiler/air/eval").fold_hir(db, cond, 12)
-        if bits.is_some() {
-            branch := if bits.unwrap() != 0 { tbl.rhs(node) } else { tbl.extra(node) }
-            if branch != hir.hir_none() { ret splice_literal(db, branch) }
-        }
-    }
-    hir.hir_none()
-}
-
-synth_splice_impl :: fn(eng &Engine, id u32) {
-    db := &eng.nexus
-    tbl := &db.hir
-    if tbl.rhs(id) != hir.hir_none() {
-        ret
-    }
-    unify_ptr := &db.unify
-
-    child := tbl.lhs(id)
-    tbl.set_rhs(id, hir.hir_none())
-    tbl.set_extra(id, hir.hir_none())
-    slot := unify_ptr.new_slot(id)
-
-    macro_src := Str.empty()
-    if tbl.kind(child) != hir.hir_kind.lit_str { synth_node(eng, child) }
-    if db.type_failed { ret }
-    literal := splice_literal(db, child)
-    if literal != hir.hir_none() and literal != child and
-        @import("compiler/air/lower").has_escape(db.interner.get(tbl.lhs(literal))) {
-        literal = hir.hir_none()
-    }
-    if literal != hir.hir_none() {
-        raw := db.interner.get(tbl.lhs(literal))
-        content := raw.trim_quotes()
-        if (raw.len > 0) and (*(raw.ptr) != 96) {
-            macro_src = unescape_splice_str(content)
-        } else {
-            macro_src = content
-        }
-    } else {
-        child_ty := db.get_node_type(child)
-        str_ty := eng.get_str_type()
-        if (db.types.kind(child_ty) == type_defs.TyKind.unit) and
-            (tbl.kind(child) == hir.hir_kind.call) {
-            callee := tbl.lhs(child)
-            sym := db.get_hir_symbol(callee)
-            if (sym.is_some()) and (reflection_synth.macro_template(db, sym) != hir.hir_none()) {
-                tbl.set_rhs(id, 1)
-                tbl.set_extra(id, child)
-                db.bind_type(slot, child_ty)
-                ret
-            }
-        }
-        if (child_ty != type_defs.ty_id_none()) and (str_ty != type_defs.ty_id_none()) and
-            (child_ty != str_ty) and
-            (tbl.kind(child) != hir.hir_kind.lit_str) {
-            db.type_error(id, "macro expression must evaluate to Str")
-            ret
-        }
-        process_mono_funcs(eng)
-        val := eval_const(db, child)
-        if val != 0 {
-            buf_ptr := storage.reflection_read(db, val, str_ty, "ptr") as &u8
-            buf_len := storage.reflection_read(db, val, str_ty, "len")
-            if buf_len > 0 {
-                macro_src = Str.new(buf_ptr, buf_len)
-            }
-        }
-    }
-
-    if macro_src.len == 0 {
-        ret
-    }
-    tokens := &eng.splice_tokens
-    tokens.clear()
-    fid := db.get_hir_file(id)
-    mark := db.diagnostics.len
-    lex(tokens, macro_src, db, fid, id)
-    parsing := profile.enter(Phase.frontend_parse)
-    tok_count := tokens.count() as u32
-    if tok_count > 1 {
-        tok_count = tok_count - 1
-    }
-    macro_sym := db.get_hir_symbol(id)
-    sub_p := Parser.new(db, tokens, tbl, fid, macro_sym, 0, tok_count)
-    sub_p.expansion = id
-    sub_p.restore_splice_scope(id)
-    loop_header := db.get_splice_loop(id)
-    splice_loop: LoopScope = .{
-        header: loop_header
-        last_break: if loop_header != hir.hir_none() { tbl.extra(loop_header) } else {
-            hir.hir_none()
-        }
-    }
-    if loop_header != hir.hir_none() {
-        sub_p.loop = &splice_loop
-    }
-
-    node_start := tbl.len()
-    first_node := parse_expr(&sub_p, 0 as u8)
-    sub_p.separator(token.Token.eof, "expected ',' or newline between macro expressions")
-    if not sub_p.is_eof() {
-        glob_stack := &db.glob_stack
-        mark := glob_stack.mark()
-        glob_stack.push(first_node)
-        while not sub_p.is_eof() {
-            glob_stack.push(parse_expr(&sub_p, 0 as u8))
-            sub_p.separator(
-                token.Token.eof
-                "expected ',' or newline between macro expressions"
-            )
-        }
-        slice: Slice(u32) = .{ ptr: glob_stack.ptr_at(mark), len: glob_stack.len - mark }
-        list_id := db.add_list(slice)
-        glob_stack.reset(mark)
-        node := tbl.push(hir.hir_kind.block, list_id, hir.hir_none(), hir.hir_none())
-        first_node = node
-    }
-    parsed_node := first_node
-    node_end := tbl.len()
-    sub_p.env.destroy()
-    profile.leave(parsing)
-
-    if sub_p.failed or db.diagnostics.len != mark {
-        db.type_failed = true
-        ret
-    }
-    if parsed_node == hir.hir_none() {
-        db.report(
-            diagnostics.Kind.syntax
-            fid
-            db.get_hir_span(id)
-            "macro expansion produced no expression"
-            Str.empty()
-        )
-        db.type_failed = true
-        ret
-    }
-    if loop_header != hir.hir_none() {
-        tbl.set_extra(loop_header, splice_loop.last_break)
-    }
-    tbl.set_extra(id, parsed_node)
-    db.set_expansion_loc(node_start, node_end, id)
-    synth_range(eng, node_start, node_end)
-    if db.type_failed { ret }
-    parsed_slot := unify_ptr.get_slot(parsed_node)
-    if parsed_slot != SlotId.none {
-        db.union(slot, parsed_slot)
-    }
-    if db.get_node_type(parsed_node) == type_defs.ty_id_type() {
-        p_ty := db.get_const_type(parsed_node)
-        if p_ty != type_defs.ty_id_none() {
-            db.set_const_type(id, p_ty)
-            db.bind_type(slot, type_defs.ty_id_type())
-            db.set_const_val(id, p_ty as u64)
-            db.set_is_const(id, true)
-        }
-    }
-    if db.has_const_val(parsed_node) {
-        db.set_const_val(id, db.get_const_val(parsed_node))
-    }
-    if db.is_const(parsed_node) {
-        db.set_is_const(id, true)
     }
 }
 
@@ -415,8 +217,10 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
     if ty == type_defs.ty_id_none() { ret false }
     tk := db.types.kind(ty)
     if tk != type_defs.TyKind.bool and tk != type_defs.TyKind.int and
-        tk != type_defs.TyKind.uint and tk != type_defs.TyKind.untyped_int and
-        tk != type_defs.TyKind.enum_ and tk != type_defs.TyKind.type_ {
+        tk != type_defs.TyKind.uint and
+        tk != type_defs.TyKind.untyped_int and
+        tk != type_defs.TyKind.enum_ and
+        tk != type_defs.TyKind.type_ {
         ret false
     }
     scrutinee := if tk == type_defs.TyKind.type_ {
@@ -486,10 +290,11 @@ unroll :: fn(eng &Engine, count, owner u32) bool {
     n := eval_const(db, count)
     variable := tbl.lhs(owner)
     end := tbl.extra(owner) + 1
-    if n > 65536 or n * ((end - variable) as u64) > 1048576 {
+    if n > 65536 or n * ((end - variable) as u64) > db.unroll_budget {
         db.type_error(count, "for cmpt expansion exceeds the compiler limit")
         ret true
     }
+    db.unroll_budget -= n * ((end - variable) as u64)
     slot := db.ensure_slot(owner)
     db.bind_type(slot, type_defs.ty_id_unit())
     frames := db.comptime_arena.alloc(n * @sizeof(&hir.TypedBody)) as &&hir.TypedBody
@@ -521,8 +326,10 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
         if curr == k.function {
             func_ty := db.get_const_type(i)
             if (func_ty != type_defs.ty_id_none()) and
-                (db.types.func_has_type_param(func_ty) or
-                    (db.types.func_return(func_ty) == type_defs.ty_id_type())) {
+                (
+                    db.types.func_has_type_param(func_ty) or
+                        (db.types.func_return(func_ty) == type_defs.ty_id_type())
+                ) {
                 body := tbl.extra(i)
                 if (body != hir.hir_none()) and (body >= i) {
                     i = body + 1
@@ -651,10 +458,10 @@ finalize_inferred_types_impl :: fn(eng &Engine, func_id u32, dirty_mark u64) {
                 db.set_or_unwrap(
                     node
                     .{
-                        source: info.source
-                        item: info.item
-                        check: info.check
-                        unwrap: info.unwrap
+                        source:    info.source
+                        item:      info.item
+                        check:     info.check
+                        unwrap:    info.unwrap
                         target_ty: resolved_target
                     }
                 )
@@ -725,8 +532,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
         ret
     }
     ctx_ty := db.mono_context(sym_id)
-    if ctx_ty != type_defs.ty_id_none() and
-        db.types.kind(ctx_ty) == type_defs.TyKind.nominal and
+    if ctx_ty != type_defs.ty_id_none() and db.types.kind(ctx_ty) == type_defs.TyKind.nominal and
         db.types.nominal_base(ctx_ty) == type_defs.ty_id_none() {
         ret
     }
@@ -748,7 +554,6 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     db.use_body(frame)
     struct_ty := db.mono_context(sym_id)
     saved_struct := db.active_struct
-    mono_params := db.types.func_params(mono_func_ty)
     if struct_ty != type_defs.ty_id_none() {
         db.active_struct = struct_ty
         s_origin := db.types.nominal_origin(struct_ty)
@@ -763,74 +568,16 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
             specialize.bind_creator_params(eng, db.get_list(tbl.lhs(creator_fn)), creator_args)
         }
     }
-    orig_params := db.types.func_params(template)
-    args_list_id := tbl.lhs(func_id)
     dirty_mark := db.unify.dirty_mark()
-    if args_list_id != hir.hir_none() {
-        fn_args := db.get_list(args_list_id)
-        p_idx: u64 = 0
-        while (p_idx < orig_params.len) or (p_idx < mono_params.len) {
-            if (p_idx < fn_args.len) and (p_idx < mono_params.len) {
-                arg_node := fn_args.ptr[p_idx]
-                arg_ident := tbl.lhs(arg_node)
-                concrete_p_ty := mono_params.ptr[p_idx]
-                is_type_param := (
-                    p_idx < orig_params.len and orig_params.get(p_idx) == type_defs.ty_id_type()
-                ) or
-                    db.get_const_type(tbl.rhs(arg_node)) == type_defs.ty_id_type()
-                if is_type_param {
-                    type_slot := db.unify.new_slot(arg_ident)
-                    db.bind_type(type_slot, type_defs.ty_id_type())
-                    db.set_const_type(arg_ident, concrete_p_ty)
-                } else {
-                    p_slot := db.unify.new_slot(arg_ident)
-                    db.bind_type(p_slot, concrete_p_ty)
-                    db.set_const_type(arg_ident, concrete_p_ty)
-                    if tbl.extra(arg_node) == 1 {
-                        value := db.const_param_value(mono_func_ty, p_idx as u32)
-                        db.set_const_val(arg_ident, value)
-                        db.set_is_const(arg_ident, true)
-                        param_sym := db.get_hir_symbol(arg_ident)
-                        if param_sym.is_some() {
-                            db.set_sym_is_const(param_sym, true)
-                        }
-                    }
-                }
-            }
-            p_idx = p_idx + 1
-        }
-    }
-    @import("./signatures").restore(db, func_id, mono_func_ty)
-
-    db.bind_type(db.unify.new_slot(func_id), template)
-    db.set_const_type(func_id, mono_func_ty)
-
+    signatures :: @import("./signatures")
+    signatures.bind_parameters(db, func_id, template, mono_func_ty)
     if body_id != hir.hir_none() {
-        m_ret := db.types.func_return(mono_func_ty)
-        if db.types.kind(m_ret) == type_defs.TyKind.array {
-            arr_len := db.types.get_array_len(m_ret)
-            ret_hir_id := tbl.rhs(func_id)
-            if (ret_hir_id != hir.hir_none()) and (tbl.kind(ret_hir_id) == hir.hir_kind.array) {
-                len_node := tbl.lhs(ret_hir_id)
-                if tbl.kind(len_node) == hir.hir_kind.ident {
-                    p_name := tbl.lhs(len_node)
-                    if args_list_id != hir.hir_none() {
-                        fn_args := db.get_list(args_list_id)
-                        p_i: u64 = 0
-                        while p_i < fn_args.len {
-                            arg_node := fn_args.ptr[p_i]
-                            arg_ident := tbl.lhs(arg_node)
-                            if (arg_ident != hir.hir_none()) and (tbl.lhs(arg_ident) == p_name) {
-                                db.set_const_val(arg_ident, arr_len as u64)
-                                db.set_const_val(arg_node, arr_len as u64)
-                                db.set_is_const(arg_ident, true)
-                                db.set_is_const(arg_node, true)
-                            }
-                            p_i = p_i + 1
-                        }
-                    }
-                }
-            }
+        length := signatures.length_parameter(db, func_id)
+        if length != id_none() {
+            size := db.types.get_array_len(db.types.func_return(mono_func_ty))
+            arg := db.get_list(tbl.lhs(func_id)).get(length as u64)
+            db.set_const_val(tbl.lhs(arg), size as u64)
+            db.set_const_val(arg, size as u64)
         }
         type_check(eng, func_id + 1, body_id + 1)
     }

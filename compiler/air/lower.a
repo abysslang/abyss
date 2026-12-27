@@ -89,59 +89,38 @@ Module :: struct {
         ty_cap := db.types.kinds.len + 16
         str_cap := db.interner.strings.len + 64
         lit_cap := (db.interner.strings.len + 16) * 2
-        symbols := Vec(Symbol).with_cap(sym_cap)
-        symbols.len = sym_cap
-        mem.mem_set(symbols.ptr as &u8, 0, sym_cap * @sizeof(Symbol))
-        strings := Vec(Symbol).with_cap(str_cap)
-        strings.len = str_cap
-        mem.mem_set(strings.ptr as &u8, 0, str_cap * @sizeof(Symbol))
-        literals := Vec(Lit).with_cap(lit_cap)
-        literals.len = lit_cap
-        mem.mem_set(literals.ptr as &u8, 0, lit_cap * @sizeof(Lit))
-        abi_types := Vec(u32).with_cap(ty_cap)
-        abi_types.len = ty_cap
-        mem.mem_set(abi_types.ptr as &u8, 0, ty_cap * @sizeof(u32))
-        abi_layouts := Vec(u8).with_cap(ty_cap)
-        abi_layouts.len = ty_cap
-        mem.mem_set(abi_layouts.ptr as &u8, 0, ty_cap)
-        locals := Vec(Val).with_cap(sym_cap)
-        locals.len = sym_cap
-        mem.mem_set(locals.ptr as &u8, 0, sym_cap * @sizeof(Val))
-        local_kinds := Vec(u8).with_cap(sym_cap)
-        local_kinds.len = sym_cap
-        mem.mem_set(local_kinds.ptr as &u8, 0, sym_cap)
         .{
-            level: opt.Level.o2
-            comptime: false
-            interpreted: false
-            db: db
-            arena: arena
-            air: Program.new()
-            symbols: symbols
-            scoped: Map(u64, Symbol, HeapAlloc).new(allocator.heap())
-            strings: strings
-            literals: literals
-            pending: Vec(Pending).new()
-            globals: Vec(GlobalInit).new()
-            metadata: Vec(Metadata).new()
-            reflected: Map(u64, Symbol, HeapAlloc).new(allocator.heap())
-            layout: LayoutCache.new(db.types.kinds.len, arch)
-            abi_types: abi_types
-            abi_layouts: abi_layouts
-            abi_scratch: Vec(AbiField).new()
-            locals: locals
-            local_kinds: local_kinds
-            local_dirty: Vec(SymbolId).new()
-            init_locals: Vec(Val).empty()
-            init_kinds: Vec(u8).empty()
-            init_dirty: Vec(SymbolId).empty()
-            heap: HeapHooks.find(db)
-            sym_ptr_name: db.interner.intern("ptr")
-            sym_len_name: db.interner.intern("len")
-            sym_index_name: db.interner.intern("index")
-            sym_fields_name: db.interner.intern("fields")
+            level:            opt.Level.o2
+            comptime:         false
+            interpreted:      false
+            db:               db
+            arena:            arena
+            air:              Program.new()
+            symbols:          Vec(Symbol).zeroed(sym_cap)
+            scoped:           Map(u64, Symbol, HeapAlloc).new(allocator.heap())
+            strings:          Vec(Symbol).zeroed(str_cap)
+            literals:         Vec(Lit).zeroed(lit_cap)
+            pending:          Vec(Pending).new()
+            globals:          Vec(GlobalInit).new()
+            metadata:         Vec(Metadata).new()
+            reflected:        Map(u64, Symbol, HeapAlloc).new(allocator.heap())
+            layout:           LayoutCache.new(db.types.kinds.len, arch)
+            abi_types:        Vec(u32).zeroed(ty_cap)
+            abi_layouts:      Vec(u8).zeroed(ty_cap)
+            abi_scratch:      Vec(AbiField).new()
+            locals:           Vec(Val).zeroed(sym_cap)
+            local_kinds:      Vec(u8).zeroed(sym_cap)
+            local_dirty:      Vec(SymbolId).new()
+            init_locals:      Vec(Val).empty()
+            init_kinds:       Vec(u8).empty()
+            init_dirty:       Vec(SymbolId).empty()
+            heap:             HeapHooks.find(db)
+            sym_ptr_name:     db.interner.intern("ptr")
+            sym_len_name:     db.interner.intern("len")
+            sym_index_name:   db.interner.intern("index")
+            sym_fields_name:  db.interner.intern("fields")
             sym_members_name: db.interner.intern("members")
-            sym_params_name: db.interner.intern("params")
+            sym_params_name:  db.interner.intern("params")
         }
     }
 
@@ -166,38 +145,9 @@ Module :: struct {
         self.init_dirty.destroy()
     }
 
-    ensure_symbol_slot :: fn(self &Self, sym SymbolId) {
-        idx := sym as u64
-        if idx < self.symbols.len { ret }
-        old := self.symbols.len
-        new_len := idx + 16
-        self.symbols.reserve(new_len)
-        self.symbols.len = new_len
-        mem.mem_set((self.symbols.ptr + old) as &u8, 0, (new_len - old) * @sizeof(Symbol))
-    }
-
-    ensure_string_slot :: fn(self &Self, key u32) {
-        idx := key as u64
-        if idx < self.strings.len { ret }
-        old := self.strings.len
-        new_len := idx + 64
-        self.strings.reserve(new_len)
-        self.strings.len = new_len
-        mem.mem_set((self.strings.ptr + old) as &u8, 0, (new_len - old) * @sizeof(Symbol))
-    }
-
-    ensure_literal_slot :: fn(self &Self, idx u64) {
-        if idx < self.literals.len { ret }
-        old := self.literals.len
-        new_len := idx + 32
-        self.literals.reserve(new_len)
-        self.literals.len = new_len
-        mem.mem_set((self.literals.ptr + old) as &u8, 0, (new_len - old) * @sizeof(Lit))
-    }
-
     intern_data :: fn(self &Self, bytes Str) Symbol {
         key := self.db.interner.intern(bytes)
-        self.ensure_string_slot(key)
+        self.strings.grow_zeroed(key as u64 + 1)
         sym := self.strings.get(key as u64)
         if sym != Symbol.none { ret sym }
         added := self.air.data(self.db.interner.get(key))
@@ -273,7 +223,7 @@ Module :: struct {
             ((local.owner as u64) << 32) | real as u64
         }
         if scope_key == 0 {
-            self.ensure_symbol_slot(real)
+            self.symbols.grow_zeroed(real as u64 + 1)
             cached := self.symbols.get(real as u64)
             if cached != Symbol.none { ret cached }
         } else {
@@ -448,9 +398,9 @@ Context :: struct {
     defers      Vec(u32)
 
     new :: fn(
-        module &Module
-        result u32
-        locals &Vec(Val)
+        module      &Module
+        result      u32
+        locals      &Vec(Val)
         local_kinds &Vec(u8)
         local_dirty &Vec(SymbolId)
     ) Self {
@@ -462,16 +412,16 @@ Context :: struct {
         out := keel.Function.new()
         out.fold_on_emit = module.level != opt.Level.o0
         .{
-            module: module
-            db: module.db
-            out: out
-            locals: locals
+            module:      module
+            db:          module.db
+            out:         out
+            locals:      locals
             local_kinds: local_kinds
             local_dirty: local_dirty
-            loop: null()
-            return_ty: result
+            loop:        null()
+            return_ty:   result
             return_slot: Val.none
-            defers: Vec(u32).new()
+            defers:      Vec(u32).new()
         }
     }
 
@@ -481,15 +431,8 @@ Context :: struct {
 
     ensure_local_cap :: fn(self &Self, idx u64) {
         if idx < self.locals.len { ret }
-        old := self.locals.len
-        new_len := idx + 16
-        grow := new_len - old
-        self.locals.reserve(grow)
-        self.locals.len = new_len
-        mem.mem_set((self.locals.ptr + old) as &u8, 0, grow * @sizeof(Val))
-        self.local_kinds.reserve(grow)
-        self.local_kinds.len = new_len
-        mem.mem_set(self.local_kinds.ptr + old, 0, grow)
+        self.locals.grow_zeroed(idx + 16)
+        self.local_kinds.grow_zeroed(idx + 16)
     }
 
     mark_need_slot :: fn(self &Self, sym SymbolId) {
@@ -752,7 +695,8 @@ finish_scope :: fn(ctx &Context, mark u64, node, ty u32, value, dest Val) Val {
     result := value
     if ctx.open() {
         if ty != types.ty_id_none() and ty != types.ty_id_unit() and
-            storage.aggregate(ctx.db, ty) and result != Val.none {
+            storage.aggregate(ctx.db, ty) and
+            result != Val.none {
             target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
             if result != target { ctx.copy(ty, node, target, result) }
             result = target
@@ -797,7 +741,14 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     ctx.out.begin(yes)
     yes_mark := ctx.defers.len
     on_yes := expr_into(ctx, right, agg_dest)
-    on_yes = finish_scope(ctx, yes_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, on_yes, agg_dest)
+    on_yes = finish_scope(
+        ctx
+        yes_mark
+        right
+        if is_agg { result_ty } else { types.ty_id_none() }
+        on_yes
+        agg_dest
+    )
     if ctx.open() and is_agg and on_yes != agg_dest and on_yes != Val.none {
         ctx.copy(result_ty, node, agg_dest, on_yes)
     }
@@ -806,7 +757,14 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     ctx.out.begin(no)
     no_mark := ctx.defers.len
     on_no := expr_into(ctx, extra, agg_dest)
-    on_no = finish_scope(ctx, no_mark, extra, if is_agg { result_ty } else { types.ty_id_none() }, on_no, agg_dest)
+    on_no = finish_scope(
+        ctx
+        no_mark
+        extra
+        if is_agg { result_ty } else { types.ty_id_none() }
+        on_no
+        agg_dest
+    )
     if ctx.open() and is_agg and on_no != agg_dest and on_no != Val.none {
         ctx.copy(result_ty, node, agg_dest, on_no)
     }
@@ -861,7 +819,14 @@ or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
         ctx.out.begin(fail)
         fail_mark := ctx.defers.len
         fb_val := expr_into(ctx, right, agg_dest)
-        fb_val = finish_scope(ctx, fail_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, fb_val, agg_dest)
+        fb_val = finish_scope(
+            ctx
+            fail_mark
+            right
+            if is_agg { result_ty } else { types.ty_id_none() }
+            fb_val
+            agg_dest
+        )
         if ctx.open() and is_agg and fb_val != agg_dest and fb_val != Val.none {
             ctx.copy(result_ty, node, agg_dest, fb_val)
         }
@@ -891,7 +856,14 @@ or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
     ctx.out.begin(fail)
     fail_mark := ctx.defers.len
     fb_val := expr_into(ctx, right, agg_dest)
-    fb_val = finish_scope(ctx, fail_mark, right, if is_agg { result_ty } else { types.ty_id_none() }, fb_val, agg_dest)
+    fb_val = finish_scope(
+        ctx
+        fail_mark
+        right
+        if is_agg { result_ty } else { types.ty_id_none() }
+        fb_val
+        agg_dest
+    )
     if ctx.open() and is_agg and fb_val != agg_dest and fb_val != Val.none {
         ctx.copy(result_ty, node, agg_dest, fb_val)
     }
@@ -938,16 +910,16 @@ loop_exit :: fn(ctx &Context, node, result_type u32, dest Val, head Block, has_e
     scalar := if aggregate { Ty.void_ } else { storage.scalar(ctx.db, result_type, node) }
     end := join(ctx, scalar)
     .{
-        head: head
-        end: end
-        exhausted: if has_else { ctx.out.block() } else { end }
+        head:        head
+        end:         end
+        exhausted:   if has_else { ctx.out.block() } else { end }
         result_type: result_type
-        scalar: scalar
-        dest: if not aggregate { Val.none } else if dest != Val.none { dest } else {
+        scalar:      scalar
+        dest:        if not aggregate { Val.none } else if dest != Val.none { dest } else {
             ctx.slot(result_type, node)
         }
-        defer_mark: ctx.defers.len
-        reached: false
+        defer_mark:  ctx.defers.len
+        reached:     false
     }
 }
 
@@ -1294,12 +1266,12 @@ resolve_call :: fn(db &Nexus, node, callee u32) SymbolId {
 }
 
 string_from_sym :: fn(
-    ctx &Context
-    sym Symbol
-    len u64
+    ctx          &Context
+    sym          Symbol
+    len          u64
     pointer_only bool
-    node u32
-    dest Val
+    node         u32
+    dest         Val
 ) Val {
     pointer := ctx.out.address(sym)
     if pointer_only { ret pointer }
@@ -1328,7 +1300,7 @@ has_escape :: fn(raw Str) bool {
 literal_text :: fn(ctx &Context, node u32, c_string bool, dest Val) Val {
     tok := ctx.db.hir.lhs(node)
     cache_idx := (tok as u64) * 2 + (if c_string { 1 as u64 } else { 0 as u64 })
-    ctx.module.ensure_literal_slot(cache_idx)
+    ctx.module.literals.grow_zeroed(cache_idx + 1)
     cached := ctx.module.literals.get(cache_idx)
     if cached.symbol != Symbol.none {
         ret string_from_sym(ctx, cached.symbol, cached.len, c_string, node, dest)
@@ -2098,10 +2070,6 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             storage.error(db, node, "comptime expression has no evaluated value")
             ret Val.none
         }
-        .splice {
-            if right == 1 { ret call(ctx, extra, dest) }
-            ret expr_into(ctx, extra, dest)
-        }
         .builtin_call { ret builtin(ctx, node, ty, dest) }
         else { storage.error(db, node, hir.hir_kind_name(kind)), ret Val.none }
     }
@@ -2277,7 +2245,7 @@ mark_addressed :: fn(ctx &Context, node u32) {
             }
             mark_addressed(ctx, extra)
         }
-        .var, .splice { mark_addressed(ctx, extra) }
+        .var { mark_addressed(ctx, extra) }
         .binary_or {
             if db.has_or_unwrap(node) {
                 info := db.get_or_unwrap(node)
@@ -2412,12 +2380,12 @@ lower :: fn(db &Nexus, arena &Arena, file FileId, entry, selected SymbolId) Prog
 }
 
 lower_level :: fn(
-    db &Nexus
-    arena &Arena
-    file FileId
+    db              &Nexus
+    arena           &Arena
+    file            FileId
     entry, selected SymbolId
-    level opt.Level
-    interpreted bool
+    level           opt.Level
+    interpreted     bool
 ) Program {
     timing := profile.enter(Phase.backend_lower)
     result := lower_impl(db, arena, file, entry, selected, level, interpreted)
@@ -2426,12 +2394,12 @@ lower_level :: fn(
 }
 
 lower_impl :: fn(
-    db &Nexus
-    arena &Arena
-    file FileId
+    db              &Nexus
+    arena           &Arena
+    file            FileId
     entry, selected SymbolId
-    level opt.Level
-    interpreted bool
+    level           opt.Level
+    interpreted     bool
 ) Program {
     module := Module.new(db, arena, db.target_arch)
     module.level = level
@@ -2758,7 +2726,14 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
         }
         arm_mark := ctx.defers.len
         item := expr_into(ctx, table.rhs(arm), agg_dest)
-        item = finish_scope(ctx, arm_mark, table.rhs(arm), if is_agg { result_ty } else { types.ty_id_none() }, item, agg_dest)
+        item = finish_scope(
+            ctx
+            arm_mark
+            table.rhs(arm)
+            if is_agg { result_ty } else { types.ty_id_none() }
+            item
+            agg_dest
+        )
         if ctx.open() {
             incoming = true
             if is_agg and item != agg_dest and item != Val.none {
@@ -2802,12 +2777,12 @@ call :: fn(ctx &Context, node u32, dest Val) Val {
 }
 
 emit_call :: fn(
-    ctx &Context
+    ctx             &Context
     node, list, sig u32
-    dest Val
-    target Symbol
-    address Val
-    args &Val
+    dest            Val
+    target          Symbol
+    address         Val
+    args            &Val
 ) Val {
     db := ctx.db
     result := db.types.func_return(sig)

@@ -153,7 +153,7 @@ check_binding :: fn() {
     input: u128 = 17
     offset: u128 = 25
     machine := interp.Machine.with_foreign(&air, &offset as &u8, foreign_add)
-    if machine.run(symbol, Slice(u128).new(&input, 1)) != 42 { #fall }
+    if machine.run(symbol, Slice(u128).new(&input, 1)) != 42 { fall(@source_location()) }
     machine.destroy()
     air.destroy()
 }
@@ -172,7 +172,7 @@ preserve :: fn() i32 {
 }
 
 main :: fn() {
-    if preserve() != 0 { #fall }
+    if preserve() != 0 { fall(@source_location()) }
     check_binding()
     air := keel.Program.new()
     body := keel.Function.new()
@@ -202,7 +202,7 @@ main :: fn() {
     air.define(symbol, body)
     air.entry = symbol
     machine := interp.Machine.new(&air)
-    if machine.run_program(Slice(u128).empty()) != 1 { #fall }
+    if machine.run_program(Slice(u128).empty()) != 1 { fall(@source_location()) }
     machine.destroy()
     air.entry = Symbol.none
     air.declarations.ptr_at(0).exported = true

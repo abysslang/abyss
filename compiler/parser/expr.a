@@ -39,8 +39,7 @@ parse_ident :: fn(p &Parser) u32 {
 
 parse_reference :: fn(p &Parser, captures &Vec(u32)) u32 {
     probe := p.db.scope_probe
-    at_probe := probe != null() and p.file_id == FileId.first and p.expansion == id_none() and
-        p.span().start == probe.offset
+    at_probe := probe != null() and p.file_id == FileId.first and p.span().start == probe.offset
     ident := parse_ident(p)
     if captures != null() and p.consume(Token.colon) {
         kind := parse_ident(p)
@@ -150,9 +149,9 @@ parse_bool :: fn(parser &Parser, value bool) u32 {
 }
 
 parse_unary_body :: fn(
-    parser &Parser
+    parser   &Parser
     operator Token
-    start Span
+    start    Span
     captures &Vec(u32)
     literals bool
 ) u32 {
@@ -179,9 +178,9 @@ parse_unary :: fn(parser &Parser, operator Token, captures &Vec(u32), literals b
 }
 
 parse_binary :: fn(
-    parser &Parser
+    parser   &Parser
     operator Token
-    lhs u32
+    lhs      u32
     right_bp u8
     captures &Vec(u32)
     literals bool
@@ -241,8 +240,7 @@ parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
     p.bump()
 
     probe := p.db.scope_probe
-    at_probe := probe != null() and p.file_id == FileId.first and p.expansion == id_none() and
-        p.span().start == probe.offset
+    at_probe := probe != null() and p.file_id == FileId.first and p.span().start == probe.offset
 
     if p.peek() != t.ident {
         p.error("expected identifier after '@'")
@@ -253,37 +251,8 @@ parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
     if not p.consume(t.o_paren) {
         p.error("expected '(' after builtin name")
     }
-    args := Vec(u32).new()
-    if not p.consume(t.c_paren) {
-        while true {
-            if p.peek() == t.c_paren {
-                break
-            }
-            if p.is_eof() {
-                p.error_at("unclosed builtin call, expected ')'", sp_start)
-                break
-            }
-            arg := parse_pattern(p, 0, captures)
-            if arg == hir.hir_none() {
-                p.error("expected argument in builtin call")
-                break
-            }
-            args.push(arg)
-
-            if p.peek() == t.c_paren {
-                break
-            }
-            p.separator(
-                t.c_paren
-                "expected ',' or newline after builtin argument"
-            )
-        }
-        p.consume(t.c_paren)
-    }
+    args_list := @import("./decl").parse_arguments(p, captures, sp_start)
     sp_end := p.previous_span()
-    args_list := parse_common.add_list(p, &args)
-    args.destroy()
-
     node := p.hir.push(k.builtin_call, name_id, args_list, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
     if at_probe {

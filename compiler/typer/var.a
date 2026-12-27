@@ -136,7 +136,7 @@ synth_type_node :: fn(eng &Engine, id u32) u32 {
         synth_node(eng, id)
         ret db.get_const_type(id)
     }
-    if (curr == k.k_cmpt) or (curr == k.splice) {
+    if curr == k.k_cmpt {
         synth_node(eng, id)
         ret db.get_const_type(id)
     }
@@ -240,17 +240,12 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
         db.set_const_type(id, type_value)
     }
     if value_id != hir.hir_none() {
-        actual_val := value_id
-        if (tbl.kind(actual_val) == hir.hir_kind.splice) and
-            (tbl.extra(actual_val) != hir.hir_none()) {
-            actual_val = tbl.extra(actual_val)
-        }
         if ((tbl).kind(id) == hir.hir_kind.binding) and
-            ((tbl).kind(actual_val) == hir.hir_kind.struct_) {
-            structural := db.get_const_type(actual_val)
+            ((tbl).kind(value_id) == hir.hir_kind.struct_) {
+            structural := db.get_const_type(value_id)
             kind := types_ptr.kind(structural)
             if (kind != types.TyKind.struct_) and (kind != types.TyKind.nominal) {
-                db.type_error(actual_val, "struct declaration could not be resolved")
+                db.type_error(value_id, "struct declaration could not be resolved")
                 ret
             }
             named := structural
@@ -258,10 +253,7 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
                 name_id := tbl.lhs(ident_id)
                 name := db.interner.get(name_id)
                 named = types_ptr.alloc_nominal(structural, name, id)
-                db.set_const_type(actual_val, named)
-                if actual_val != value_id {
-                    db.set_const_type(value_id, named)
-                }
+                db.set_const_type(value_id, named)
             }
             db.set_const_type(ident_id, named)
             db.set_const_type(id, named)
@@ -271,13 +263,6 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
             val_ty := unify_ptr.resolve_type(val_slot)
             if types_ptr.kind(val_ty) == types.TyKind.type_ {
                 type_val := db.get_const_type(value_id)
-                if (type_val == types.ty_id_none()) and
-                    (tbl.kind(value_id) == hir.hir_kind.splice) {
-                    gen_node := tbl.extra(value_id)
-                    if gen_node != hir.hir_none() {
-                        type_val = db.get_const_type(gen_node)
-                    }
-                }
                 if type_val == types.ty_id_none() {
                     db.type_error(value_id, "type value cannot be resolved")
                     ret

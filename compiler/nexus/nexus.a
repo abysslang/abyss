@@ -144,12 +144,11 @@ Nexus :: struct {
     vis_safe_records          Map(u64, u8, HeapAlloc)
     vis_type_roots            Vec(u32)
     node_locs                 Vec(NodeLoc)
-    splice_scopes             Map(u32, u32, HeapAlloc)
-    splice_loops              Map(u32, u32, HeapAlloc)
     scope_probe               &ScopeProbe
     type_specialization_depth u32
     result_site               u32
     active_struct             u32
+    unroll_budget             u64
     unrolled                  Map(ids.SlotId, Slice(&ir.TypedBody), HeapAlloc)
     branch_owners             Map(u32, u32, HeapAlloc)
     taken_branches            SideTable(ids.HirId, u32)
@@ -181,91 +180,94 @@ Nexus :: struct {
     comptime_arena            Arena
     new :: fn() Self {
         .{
-            hir: ir.HirTable.new()
-            glob_stack: Vec(u32).new()
-            lists: Vec(&u32).new()
-            interner: Interner.new()
-            tuple_names: Vec(u32).new()
-            types: type_defs.TypeStorage.new()
-            unify: unification.UnifyStorage.new()
-            type_error_origin: ir.hir_none()
-            type_failed: false
-            diagnostics: Vec(diagnostics.Diagnostic).new()
-            import_dirs: Vec(Str).new()
-            map_keys: Vec(Str).new()
-            map_values: Vec(Str).new()
-            native_executable: false
-            native_output: false
-            target_os: target_info.Os.linux
-            target_arch: target_info.Arch.x86_64
-            symbols: Vec(Symbol).new()
-            hir_to_symbol: SideTable(ids.HirId, ids.SymbolId).new()
-            const_types: SideTable(ids.HirId, ids.TypeId).new()
-            method_owner: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            module_types: SideTable(ids.FileId, ids.TypeId).new()
-            module_files: Map(u32, ids.FileId, HeapAlloc).new(allocator.heap())
-            module_paths: Map(u64, ids.FileId, HeapAlloc).new(allocator.heap())
-            files_by_path: Map(u32, ids.FileId, HeapAlloc).new(allocator.heap())
-            cwd: Str.empty()
-            file_symbols: Map(u64, ids.SymbolId, HeapAlloc).new(allocator.heap())
-            extern_fns: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            extern_modules: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            extern_headers: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            extern_structs: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            core_prelude: ids.FileId.none
-            std_prelude: ids.FileId.none
-            file_sources: Vec(Str).new()
-            file_paths: Vec(Str).new()
-            file_keys: Vec(u32).new()
-            roots_ready: false
-            root_names: Vec(Str).new()
-            root_dirs: Vec(Str).new()
-            root_entries: Vec(Str).new()
-            root_entry_keys: Vec(u32).new()
-            file_roots: Vec(u32).new()
-            vis_scanned_syms: 0
-            vis_entry_syms: Vec(ids.SymbolId).new()
-            vis_entry_sym_roots: Vec(u32).new()
-            vis_root_syms: Vec(ids.SymbolId).new()
-            vis_root_sym_roots: Vec(u32).new()
-            vis_exported_files: Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_exported_types: Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_safe_types: Map(u64, u32, HeapAlloc).new(allocator.heap())
-            vis_safe_methods: Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_safe_records: Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_type_roots: Vec(u32).new()
-            node_locs: Vec(NodeLoc).new()
-            splice_scopes: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            splice_loops: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            scope_probe: null()
+            hir:                       ir.HirTable.new()
+            glob_stack:                Vec(u32).new()
+            lists:                     Vec(&u32).new()
+            interner:                  Interner.new()
+            tuple_names:               Vec(u32).new()
+            types:                     type_defs.TypeStorage.new()
+            unify:                     unification.UnifyStorage.new()
+            type_error_origin:         ir.hir_none()
+            type_failed:               false
+            diagnostics:               Vec(diagnostics.Diagnostic).new()
+            import_dirs:               Vec(Str).new()
+            map_keys:                  Vec(Str).new()
+            map_values:                Vec(Str).new()
+            native_executable:         false
+            native_output:             false
+            target_os:                 target_info.Os.linux
+            target_arch:               target_info.Arch.x86_64
+            symbols:                   Vec(Symbol).new()
+            hir_to_symbol:             SideTable(ids.HirId, ids.SymbolId).new()
+            const_types:               SideTable(ids.HirId, ids.TypeId).new()
+            method_owner:              Map(u32, u32, HeapAlloc).new(allocator.heap())
+            module_types:              SideTable(ids.FileId, ids.TypeId).new()
+            module_files:              Map(u32, ids.FileId, HeapAlloc).new(allocator.heap())
+            module_paths:              Map(u64, ids.FileId, HeapAlloc).new(allocator.heap())
+            files_by_path:             Map(u32, ids.FileId, HeapAlloc).new(allocator.heap())
+            cwd:                       Str.empty()
+            file_symbols:              Map(u64, ids.SymbolId, HeapAlloc).new(allocator.heap())
+            extern_fns:                Map(u32, u32, HeapAlloc).new(allocator.heap())
+            extern_modules:            Map(u32, u32, HeapAlloc).new(allocator.heap())
+            extern_headers:            Map(u32, u32, HeapAlloc).new(allocator.heap())
+            extern_structs:            Map(u32, u32, HeapAlloc).new(allocator.heap())
+            core_prelude:              ids.FileId.none
+            std_prelude:               ids.FileId.none
+            file_sources:              Vec(Str).new()
+            file_paths:                Vec(Str).new()
+            file_keys:                 Vec(u32).new()
+            roots_ready:               false
+            root_names:                Vec(Str).new()
+            root_dirs:                 Vec(Str).new()
+            root_entries:              Vec(Str).new()
+            root_entry_keys:           Vec(u32).new()
+            file_roots:                Vec(u32).new()
+            vis_scanned_syms:          0
+            vis_entry_syms:            Vec(ids.SymbolId).new()
+            vis_entry_sym_roots:       Vec(u32).new()
+            vis_root_syms:             Vec(ids.SymbolId).new()
+            vis_root_sym_roots:        Vec(u32).new()
+            vis_exported_files:        Map(u64, u8, HeapAlloc).new(allocator.heap())
+            vis_exported_types:        Map(u64, u8, HeapAlloc).new(allocator.heap())
+            vis_safe_types:            Map(u64, u32, HeapAlloc).new(allocator.heap())
+            vis_safe_methods:          Map(u64, u8, HeapAlloc).new(allocator.heap())
+            vis_safe_records:          Map(u64, u8, HeapAlloc).new(allocator.heap())
+            vis_type_roots:            Vec(u32).new()
+            node_locs:                 Vec(NodeLoc).new()
+            scope_probe:               null()
             type_specialization_depth: 0
-            result_site: ids.id_none()
-            active_struct: type_defs.ty_id_none()
-            unrolled: Map(ids.SlotId, Slice(&ir.TypedBody), HeapAlloc).new(allocator.heap())
-            branch_owners: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            taken_branches: SideTable(ids.HirId, u32).new()
-            specialized_results: Map(u64, u32, HeapAlloc).new(allocator.heap())
-            associated_bodies: Map(u64, &ir.TypedBody, HeapAlloc).new(allocator.heap())
-            mono_funcs: Vec(MonoFunc).new()
-            mono_first_pending: 0
-            mono_heads: Map(ids.SymbolId, ids.MonoId, HeapAlloc).new(allocator.heap())
-            sym_to_mono: SideTable(ids.SymbolId, ids.MonoId).new()
-            const_funcs: Vec(ConstFunc).new()
-            const_call_args: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            call_targets: Map(u32, ids.SymbolId, HeapAlloc).new(allocator.heap())
-            mono_nominals: Vec(MonoNominal).new()
-            union_coerce: Map(u32, u64, HeapAlloc).new(allocator.heap())
-            auto_deref_depth: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            for_sources: Map(u32, u32, HeapAlloc).new(allocator.heap())
-            for_maybes: Map(u32, ForMaybe, HeapAlloc).new(allocator.heap())
-            or_unwraps: Map(u32, OrUnwrap, HeapAlloc).new(allocator.heap())
-            pending_methods: Vec(u32).new()
-            str_type: type_defs.ty_id_none()
-            const_status: SideTable(ids.HirId, u32).new()
-            const_vals: SideTable(ids.HirId, u64).new()
-            comptime_depth: 0
-            comptime_air: null()
-            comptime_arena: Arena.new(65536)
+            result_site:               ids.id_none()
+            active_struct:             type_defs.ty_id_none()
+            unroll_budget:             1048576
+            unrolled:                  Map(ids.SlotId, Slice(&ir.TypedBody), HeapAlloc).new(
+                allocator.heap()
+            )
+            branch_owners:             Map(u32, u32, HeapAlloc).new(allocator.heap())
+            taken_branches:            SideTable(ids.HirId, u32).new()
+            specialized_results:       Map(u64, u32, HeapAlloc).new(allocator.heap())
+            associated_bodies:         Map(u64, &ir.TypedBody, HeapAlloc).new(allocator.heap())
+            mono_funcs:                Vec(MonoFunc).new()
+            mono_first_pending:        0
+            mono_heads:                Map(ids.SymbolId, ids.MonoId, HeapAlloc).new(
+                allocator.heap()
+            )
+            sym_to_mono:               SideTable(ids.SymbolId, ids.MonoId).new()
+            const_funcs:               Vec(ConstFunc).new()
+            const_call_args:           Map(u32, u32, HeapAlloc).new(allocator.heap())
+            call_targets:              Map(u32, ids.SymbolId, HeapAlloc).new(allocator.heap())
+            mono_nominals:             Vec(MonoNominal).new()
+            union_coerce:              Map(u32, u64, HeapAlloc).new(allocator.heap())
+            auto_deref_depth:          Map(u32, u32, HeapAlloc).new(allocator.heap())
+            for_sources:               Map(u32, u32, HeapAlloc).new(allocator.heap())
+            for_maybes:                Map(u32, ForMaybe, HeapAlloc).new(allocator.heap())
+            or_unwraps:                Map(u32, OrUnwrap, HeapAlloc).new(allocator.heap())
+            pending_methods:           Vec(u32).new()
+            str_type:                  type_defs.ty_id_none()
+            const_status:              SideTable(ids.HirId, u32).new()
+            const_vals:                SideTable(ids.HirId, u64).new()
+            comptime_depth:            0
+            comptime_air:              null()
+            comptime_arena:            Arena.new(65536)
         }
     }
 
@@ -285,8 +287,6 @@ Nexus :: struct {
         self.hir_to_symbol.destroy()
         self.const_types.destroy()
         self.method_owner.destroy()
-        self.splice_scopes.destroy()
-        self.splice_loops.destroy()
         self.module_types.destroy()
         self.module_files.destroy()
         self.module_paths.destroy()
@@ -368,6 +368,7 @@ Nexus :: struct {
     }
 
     get_list :: fn(self &Self, id u32) Slice(u32) {
+        if id == ids.id_none() { ret Slice(u32).empty() }
         data := self.lists.get(id as u64)
         Slice(u32).new(data + 1, *data as u64)
     }
@@ -398,14 +399,14 @@ Nexus :: struct {
         id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
-                name: name_id
-                file: file_id
+                name:      name_id
+                file:      file_id
                 tok_start: tok_start
                 hir_start: ids.HirId.none
-                hir_end: ids.HirId.none
-                target: ids.SymbolId.none
-                node: ids.HirId.none
-                flags: 0
+                hir_end:   ids.HirId.none
+                target:    ids.SymbolId.none
+                node:      ids.HirId.none
+                flags:     0
             }
         )
         self.file_symbols.insert(((file_id as u64) << 32) | (name_id as u64), id)
@@ -417,14 +418,14 @@ Nexus :: struct {
         id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
-                name: name_id
-                file: file_id
+                name:      name_id
+                file:      file_id
                 tok_start: ids.id_none()
                 hir_start: ids.HirId.none
-                hir_end: ids.HirId.none
-                target: ids.SymbolId.none
-                node: ids.HirId.new(hir_id)
-                flags: 0
+                hir_end:   ids.HirId.none
+                target:    ids.SymbolId.none
+                node:      ids.HirId.new(hir_id)
+                flags:     0
             }
         )
         self.set_hir_symbol(hir_id, id)
@@ -561,6 +562,10 @@ Nexus :: struct {
 
     binding_value :: fn(self &Self, sym_id ids.SymbolId) u32 {
         sym := self.resolve_sym(sym_id)
+        if sym.is_binding() {
+            binding := sym.binding().value()
+            if self.hir.kind(binding) == ir.hir_kind.binding { ret self.hir.extra(binding) }
+        }
         end := self.sym_hir_end(sym)
         if end != ids.id_none() and end > 0 and self.hir.kind(end - 1) == ir.hir_kind.binding {
             ret self.hir.extra(end - 1)
@@ -869,16 +874,6 @@ Nexus :: struct {
             self.get_node_type(condition) != type_defs.ty_id_never()
     }
 
-    set_splice_loop :: fn(self &Self, node, header u32) {
-        self.splice_loops.insert(node, header)
-    }
-
-    get_splice_loop :: fn(self &Self, node u32) u32 {
-        found := self.splice_loops.get(node)
-        if found == null() { ret ids.id_none() }
-        *found
-    }
-
     bind_type :: fn(self &Self, slot ids.SlotId, ty u32) {
         if self.unify.bind_type(&self.types, slot, ty) == type_defs.ty_id_error() {
             self.report_unify_failure()
@@ -912,14 +907,14 @@ Nexus :: struct {
             span := self.get_hir_span(id)
             self.diagnostics.push(
                 .{
-                    kind: diagnostics.Kind.mismatch
-                    file: self.get_hir_file(id)
-                    start: span.start
-                    end: span.end
-                    message: "type mismatch: cannot unify '"
-                    detail: Str.empty()
+                    kind:     diagnostics.Kind.mismatch
+                    file:     self.get_hir_file(id)
+                    start:    span.start
+                    end:      span.end
+                    message:  "type mismatch: cannot unify '"
+                    detail:   Str.empty()
                     expected: self.unify.expected
-                    actual: self.unify.actual
+                    actual:   self.unify.actual
                 }
             )
         }
@@ -934,22 +929,22 @@ Nexus :: struct {
     }
 
     report :: fn(
-        self &Self
-        kind diagnostics.Kind
-        file ids.FileId
-        span Span
+        self            &Self
+        kind            diagnostics.Kind
+        file            ids.FileId
+        span            Span
         message, detail Str
     ) {
         self.diagnostics.push(
             .{
-                kind: kind
-                file: file
-                start: span.start
-                end: span.end
-                message: message
-                detail: detail
+                kind:     kind
+                file:     file
+                start:    span.start
+                end:      span.end
+                message:  message
+                detail:   detail
                 expected: 0
-                actual: 0
+                actual:   0
             }
         )
     }
@@ -1126,16 +1121,6 @@ Nexus :: struct {
         p.file = file_id
         p.start = start
         p.end = end
-    }
-
-    set_expansion_loc :: fn(self &Self, first u32, end u32, origin u32) {
-        file := self.get_hir_file(origin)
-        span := self.get_hir_span(origin)
-        node := first
-        while node < end {
-            self.set_node_loc(node, file, span.start, span.end)
-            node = node + 1
-        }
     }
 
     set_hir_span :: fn(self &Self, hir_id u32, start u32, end u32) {
@@ -1362,12 +1347,12 @@ Nexus :: struct {
     }
 
     alloc_mono_sym :: fn(
-        self &Self
-        orig_sym ids.SymbolId
+        self           &Self
+        orig_sym       ids.SymbolId
         mono_ty, owner u32
-        template ids.TypeId
-        previous ids.MonoId
-        parent &ir.TypedBody
+        template       ids.TypeId
+        previous       ids.MonoId
+        parent         &ir.TypedBody
     ) ids.SymbolId {
         file_id := ids.FileId.first
         name_id: u32 = 0
@@ -1384,14 +1369,14 @@ Nexus :: struct {
         sym_id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
-                name: name_id
-                file: file_id
+                name:      name_id
+                file:      file_id
                 tok_start: ids.id_none()
                 hir_start: ids.HirId.none
-                hir_end: ids.HirId.none
-                target: ids.SymbolId.none
-                node: ids.HirId.none
-                flags: 0
+                hir_end:   ids.HirId.none
+                target:    ids.SymbolId.none
+                node:      ids.HirId.none
+                flags:     0
             }
         )
 
@@ -1399,14 +1384,14 @@ Nexus :: struct {
         self.mono_funcs.push(
             .{
                 orig_sym: orig_sym
-                mono_ty: ids.TypeId.new(mono_ty)
+                mono_ty:  ids.TypeId.new(mono_ty)
                 template: template
-                owner: ids.TypeId.new(owner)
+                owner:    ids.TypeId.new(owner)
                 mono_sym: sym_id
                 previous: previous
-                parent: parent
-                body: null()
-                failed: false
+                parent:   parent
+                body:     null()
+                failed:   false
             }
         )
         self.sym_to_mono.set(sym_id, idx, ids.MonoId.none)
@@ -1593,10 +1578,10 @@ Nexus :: struct {
         entry := self.or_unwraps.get(id)
         if entry == null() {
             ret .{
-                source: ids.id_none()
-                item: ids.id_none()
-                check: ids.id_none()
-                unwrap: ids.id_none()
+                source:    ids.id_none()
+                item:      ids.id_none()
+                check:     ids.id_none()
+                unwrap:    ids.id_none()
                 target_ty: type_defs.ty_id_none()
             }
         }
@@ -1737,10 +1722,10 @@ Nexus :: struct {
     }
 
     new_body :: fn(
-        self &Self
+        self                  &Self
         first, signature, end u32
-        owner ids.SymbolId
-        parent &ir.TypedBody
+        owner                 ids.SymbolId
+        parent                &ir.TypedBody
     ) &ir.TypedBody {
         count := end - first
         data := self.comptime_arena.alloc((count as u64) * @sizeof(ir.TypedNode)) as &ir.TypedNode
@@ -1753,30 +1738,30 @@ Nexus :: struct {
                 type_defs.ty_id_none()
             }
             data[index] = .{
-                slot: ids.SlotId.none
-                symbol: symbol
-                const_type: ids.TypeId.new(annotation)
+                slot:        ids.SlotId.none
+                symbol:      symbol
+                const_type:  ids.TypeId.new(annotation)
                 const_state: 0
-                taken: 0
-                rhs: self.hir.rhs(id)
-                extra: self.hir.extra(id)
-                deref: 0
-                const_args: none
+                taken:       0
+                rhs:         self.hir.rhs(id)
+                extra:       self.hir.extra(id)
+                deref:       0
+                const_args:  none
                 for_sources: none
                 call_target: ids.SymbolId.none
-                bits: 0
-                coercion: 0
+                bits:        0
+                coercion:    0
             }
             index = index + 1
         }
         body := self.comptime_arena.alloc(@sizeof(ir.TypedBody)) as &ir.TypedBody
         *body = .{
-            start: first
-            count: count
-            owner: owner
+            start:    first
+            count:    count
+            owner:    owner
             function: signature
-            nodes: data
-            parent: parent
+            nodes:    data
+            parent:   parent
         }
         body
     }

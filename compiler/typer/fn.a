@@ -19,48 +19,6 @@ common :: @import("./common")
 check_value :: common.check_value
 synth_type_node :: @import("./var").synth_type_node
 
-constant_argument :: fn(db &Nexus, id u32) bool {
-    kind := db.hir.kind(id)
-    k := hir.hir_kind
-    if (kind == k.lit_int) or (kind == k.lit_float) or (kind == k.lit_str) or
-        (kind == k.lit_char) or
-        (kind == k.lit_bool_true) or
-        (kind == k.lit_bool_false) or
-        (kind == k.k_cmpt) {
-        ret true
-    }
-    if kind == k.ident {
-        sym := db.get_hir_symbol(id)
-        ret (sym.is_some()) and db.is_sym_const(db.resolve_sym(sym))
-    }
-    if kind == k.builtin_call {
-        ret db.interner.get(db.hir.lhs(id)).eq("type_name")
-    }
-    if (kind == k.cast) or (kind == k.unary_neg) or (kind == k.unary_not) or
-        (kind == k.unary_bit_not) {
-        ret constant_argument(db, db.hir.lhs(id))
-    }
-    if (kind == k.binary_add) or (kind == k.binary_sub) or (kind == k.binary_mul) or
-        (kind == k.binary_div) or
-        (kind == k.binary_mod) or
-        (kind == k.binary_and) or
-        (kind == k.binary_or) or
-        (kind == k.binary_bit_and) or
-        (kind == k.binary_bit_or) or
-        (kind == k.binary_bit_xor) or
-        (kind == k.binary_shl) or
-        (kind == k.binary_shr) or
-        (kind == k.binary_eq_eq) or
-        (kind == k.binary_neq) or
-        (kind == k.binary_lt) or
-        (kind == k.binary_gt) or
-        (kind == k.binary_lt_eq) or
-        (kind == k.binary_gt_eq) {
-        ret constant_argument(db, db.hir.lhs(id)) and constant_argument(db, db.hir.rhs(id))
-    }
-    false
-}
-
 synth_func :: fn(eng &Engine, id u32) {
     db := &(*eng).nexus
     tbl := &(*db).hir
@@ -70,13 +28,9 @@ synth_func :: fn(eng &Engine, id u32) {
     if db.get_const_type(id) != types.ty_id_none() {
         ret
     }
-    slot := (unify_ptr).get_slot(id)
-    if slot == SlotId.none {
-        slot = (unify_ptr).new_slot(id)
-    }
+    slot := db.ensure_slot(id)
     params_list_id := (tbl).lhs(id)
     ret_hir_id := (tbl).rhs(id)
-    body_id := (tbl).extra(id)
 
     is_extern := db.is_extern_fn(id)
     has_captures := signatures.prepare(eng, id)
@@ -86,142 +40,69 @@ synth_func :: fn(eng &Engine, id u32) {
     }
 
     params_vec := Vec(u32).new()
-    if params_list_id != hir.hir_none() {
-        args := db.get_list(params_list_id)
-        i: u64 = 0
-        while i < args.len {
-            args = db.get_list(params_list_id)
-            arg_id := args.ptr[i]
-            ty_node := (tbl).rhs(arg_id)
-            param_ty := types.ty_id_none()
-            if ty_node != hir.hir_none() {
-                param_ty = synth_type_node(eng, ty_node)
-            }
-            if param_ty == types.ty_id_none() {
-                arg_ident := (tbl).lhs(arg_id)
-                if arg_ident != hir.hir_none() {
-                    arg_slot := (unify_ptr).get_slot(arg_ident)
-                    if arg_slot != SlotId.none {
-                        param_ty = (unify_ptr).resolve_type(arg_slot)
-                    }
-                }
-            }
-            if param_ty == types.ty_id_none() {
-                db.type_error(arg_id, "unresolved parameter type")
-                params_vec.destroy()
-                ret
-            }
-            if is_extern and param_ty == types.ty_id_unit() {
-                db.type_error(arg_id, "void parameters have no runtime representation")
-                params_vec.destroy()
-                ret
-            }
-            if is_extern and param_ty == types.ty_id_type() {
-                db.type_error(arg_id, "external functions cannot be generic")
-                params_vec.destroy()
-                ret
-            }
-            if tbl.extra(arg_id) == 1 {
-                if is_extern {
-                    db.type_error(arg_id, "external functions cannot have compile-time parameters")
-                    params_vec.destroy()
-                    ret
-                }
-                pk := types_ptr.kind(param_ty)
-                if (pk != types.TyKind.int) and (pk != types.TyKind.uint) and
-                    (pk != types.TyKind.bool) and
-                    (param_ty != eng.get_str_type()) {
-                    db.type_error(
-                        arg_id
-                        "compile-time parameters require an integer, bool, or Str type"
-                    )
-                    params_vec.destroy()
-                    ret
-                }
-            }
-            arg_ident := (tbl).lhs(arg_id)
-            if param_ty == types.ty_id_type() {
-                t_slot := (unify_ptr).get_slot(arg_ident)
-                if t_slot == SlotId.none {
-                    t_slot = (unify_ptr).new_slot(arg_ident)
-                }
-                t_infer := (&(*types_ptr)).alloc_infer(t_slot)
-                if arg_ident != hir.hir_none() {
-                    db.set_const_type(arg_ident, t_infer)
-                }
-                db.set_const_type(arg_id, t_infer)
-            } else {
-                if arg_ident != hir.hir_none() {
-                    ident_slot := (unify_ptr).get_slot(arg_ident)
-                    if ident_slot == SlotId.none {
-                        ident_slot = (unify_ptr).new_slot(arg_ident)
-                    }
-                    (&(*db).unify).bind_type(&(*db).types, ident_slot, param_ty)
-                    db.set_const_type(arg_ident, param_ty)
-                }
-                db.set_const_type(arg_id, param_ty)
-            }
-
-            params_vec.push(param_ty)
-            i = i + 1
+    defer params_vec.destroy()
+    dependent := has_captures
+    for arg_id in db.get_list(params_list_id) {
+        arg_ident := tbl.lhs(arg_id)
+        param_ty := synth_type_node(eng, tbl.rhs(arg_id))
+        if param_ty == types.ty_id_none() and arg_ident != id_none() {
+            param_ty = db.get_node_type(arg_ident)
         }
+        if param_ty == types.ty_id_none() {
+            db.type_error(arg_id, "unresolved parameter type")
+            ret
+        }
+        if is_extern and param_ty == types.ty_id_unit() {
+            db.type_error(arg_id, "void parameters have no runtime representation")
+            ret
+        }
+        if is_extern and param_ty == types.ty_id_type() {
+            db.type_error(arg_id, "external functions cannot be generic")
+            ret
+        }
+        if tbl.extra(arg_id) == 1 {
+            dependent = true
+            if is_extern {
+                db.type_error(arg_id, "external functions cannot have compile-time parameters")
+                ret
+            }
+            pk := types_ptr.kind(param_ty)
+            if (pk != types.TyKind.int) and (pk != types.TyKind.uint) and
+                (pk != types.TyKind.bool) and
+                (param_ty != eng.get_str_type()) {
+                db.type_error(
+                    arg_id
+                    "compile-time parameters require an integer, bool, or Str type"
+                )
+                ret
+            }
+        }
+        formal := param_ty
+        if param_ty == types.ty_id_type() {
+            formal = types_ptr.alloc_infer(db.ensure_slot(arg_ident))
+        } else if arg_ident != id_none() {
+            db.bind_type(db.ensure_slot(arg_ident), param_ty)
+        }
+        if arg_ident != id_none() { db.set_const_type(arg_ident, formal) }
+        db.set_const_type(arg_id, formal)
+        params_vec.push(param_ty)
     }
     ret_ty := types.ty_id_unit()
     if ret_hir_id != hir.hir_none() and not signatures.deferred_result(tbl, ret_hir_id) {
         val := synth_type_node(eng, ret_hir_id)
         if val == types.ty_id_none() {
             db.type_error(ret_hir_id, "unresolved return type")
-            params_vec.destroy()
             ret
         }
         ret_ty = val
     }
-    slice: Slice(u32) = .{ ptr: null(), len: 0 }
-    if params_vec.len > 0 {
-        slice.ptr = params_vec.ptr_at(0)
-        slice.len = params_vec.len
-    }
-    func_ty := (&(*types_ptr)).alloc_func(slice, ret_ty, is_extern)
+    func_ty := types_ptr.alloc_func(params_vec.as_slice(), ret_ty, is_extern)
     if is_extern and ret_ty == types.ty_id_type() {
         db.type_error(ret_hir_id, "external functions cannot be generic")
-        params_vec.destroy()
         ret
     }
-    if params_list_id != hir.hir_none() {
-        fn_args := db.get_list(params_list_id)
-        p_i: u64 = 0
-        while p_i < fn_args.len {
-            if tbl.extra(fn_args.ptr[p_i]) == 1 {
-                func_ty = types_ptr.push(types.TyKind.func, types_ptr.payload(func_ty))
-                types_ptr.record_dependent_func(func_ty)
-                break
-            }
-            p_i = p_i + 1
-        }
-    }
-    params_vec.destroy()
-    if has_captures and not types_ptr.is_dependent_func(func_ty) {
+    if dependent or signatures.length_parameter(db, id) != id_none() {
         func_ty = signatures.dependent(db, func_ty)
-    }
-
-    if (ret_hir_id != hir.hir_none()) and ((tbl).kind(ret_hir_id) == hir.hir_kind.array) {
-        len_node := (tbl).lhs(ret_hir_id)
-        if (tbl).kind(len_node) == hir.hir_kind.ident {
-            p_name := (tbl).lhs(len_node)
-            if params_list_id != hir.hir_none() {
-                fn_args := db.get_list(params_list_id)
-                p_i: u64 = 0
-                while p_i < fn_args.len {
-                    arg_node := fn_args.ptr[p_i]
-                    arg_ident := (tbl).lhs(arg_node)
-                    if (arg_ident != hir.hir_none()) and ((tbl).lhs(arg_ident) == p_name) {
-                        types_ptr.record_dependent_func(func_ty)
-                        break
-                    }
-                    p_i = p_i + 1
-                }
-            }
-        }
     }
     if tbl.kind(id) == hir.hir_kind.function_type {
         (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_type())
@@ -230,30 +111,11 @@ synth_func :: fn(eng &Engine, id u32) {
     }
     db.set_const_type(id, func_ty)
 
-    if body_id != hir.hir_none() {
-        scan := id + 1
-        while scan <= body_id {
-            if (tbl).kind(scan) == hir.hir_kind.function {
-                inner_body := (tbl).extra(scan)
-                if inner_body != hir.hir_none() {
-                    scan = inner_body
-                }
-            } else if ((tbl).kind(scan) == hir.hir_kind.k_ret) and
-                ((tbl).rhs(scan) == hir.hir_none()) {
-                (tbl).set_rhs(scan, id)
-            }
-            scan = scan + 1
-        }
-    }
     sym_id := db.get_hir_symbol(id)
     if sym_id.is_some() {
         sym_hir := db.get_sym_hir(sym_id)
         if (sym_hir != id_none()) and (sym_hir != id) {
-            sym_slot := (&(*db).unify).get_slot(sym_hir)
-            if sym_slot == SlotId.none {
-                sym_slot = (&(*db).unify).new_slot(sym_hir)
-            }
-            (&(*db).unify).union(&(*db).types, sym_slot, slot)
+            db.union(db.ensure_slot(sym_hir), slot)
             db.set_const_type(sym_hir, func_ty)
         }
         db.set_sym_hir(sym_id, id)
@@ -277,13 +139,13 @@ synth_return :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
 }
 
 report_arg_count_error :: fn(
-    db &Nexus
-    id u32
-    callee u32
-    params_len u64
-    args_len u64
+    db              &Nexus
+    id              u32
+    callee          u32
+    params_len      u64
+    args_len        u64
     lhs_is_instance bool
-    is_type_call bool
+    is_type_call    bool
 ) {
     tbl := &db.hir
     expected := params_len - (if lhs_is_instance { 1 } else { 0 })
@@ -339,13 +201,13 @@ call_arguments :: fn(db &Nexus, call, receiver, signature u32) u32 {
 }
 
 synth_type_func_call :: fn(
-    eng &Engine
-    id u32
-    callee u32
+    eng       &Engine
+    id        u32
+    callee    u32
     callee_ty u32
-    slot SlotId
-    args Slice(u32)
-    params Slice(u32)
+    slot      SlotId
+    args      Slice(u32)
+    params    Slice(u32)
 ) {
     db := &(*eng).nexus
     tbl := &(*db).hir
@@ -358,6 +220,7 @@ synth_type_func_call :: fn(
         }
     }
     concrete_args := Vec(u32).new()
+    defer concrete_args.destroy()
     if args.len > 0 {
         i: u64 = 0
         while i < args.len {
@@ -371,13 +234,11 @@ synth_type_func_call :: fn(
             if expected_p_ty == types.ty_id_type() {
                 if (arg_ty == types.ty_id_none()) or (arg_slot == SlotId.none) {
                     db.type_error(arg_node, "type function argument must be a type")
-                    concrete_args.destroy()
                     ret
                 }
                 if (unify_ptr.resolve_type(arg_slot) != types.ty_id_type()) and
                     (types_ptr.kind(arg_ty) != types.TyKind.infer) {
                     db.type_error(arg_node, "type function argument must be a type")
-                    concrete_args.destroy()
                     ret
                 }
                 concrete_args.push(arg_ty)
@@ -397,7 +258,6 @@ synth_type_func_call :: fn(
                         arg_node
                         "type function argument must be a compile-time constant"
                     )
-                    concrete_args.destroy()
                     ret
                 }
             }
@@ -416,14 +276,12 @@ synth_type_func_call :: fn(
     }
     cached := db.find_mono_nominal(callee_sym, concrete_args.as_slice())
     if cached != types.ty_id_none() {
-        concrete_args.destroy()
         db.set_const_type(id, cached)
         db.bind_type(slot, types.ty_id_type())
         db.set_is_const(id, true)
         ret
     }
     spec_ty := specialize.specialize_nominal_from_creator(eng, callee_sym, &concrete_args)
-    concrete_args.destroy()
     if spec_ty == types.ty_id_none() {
         db.type_error(id, "type function did not produce a type")
         ret
@@ -434,13 +292,13 @@ synth_type_func_call :: fn(
 }
 
 synth_generic_call :: fn(
-    eng &Engine
-    id u32
-    callee u32
+    eng       &Engine
+    id        u32
+    callee    u32
     callee_ty u32
-    slot SlotId
-    args Slice(u32)
-    params Slice(u32)
+    slot      SlotId
+    args      Slice(u32)
+    params    Slice(u32)
 ) {
     db := &(*eng).nexus
     tbl := &(*db).hir
@@ -458,25 +316,17 @@ synth_generic_call :: fn(
         func_node = callee
     }
     tmpl_slots := Vec(SlotId).new()
+    defer tmpl_slots.destroy()
     fresh_slots := Vec(SlotId).new()
-    fn_args_vec := Vec(u32).new()
-    fn_args_slice: Slice(u32) = .{ ptr: null(), len: 0 }
-    if func_node != id_none() {
-        fn_params_list := (tbl).lhs(func_node)
-        if fn_params_list != hir.hir_none() {
-            fn_args := db.get_list(fn_params_list)
-            fn_args_vec.extend(fn_args.ptr, fn_args.len)
-            fn_args_slice = fn_args_vec.as_slice()
-        }
+    defer fresh_slots.destroy()
+    fn_args_slice := if func_node == id_none() { Slice(u32).empty() } else {
+        db.get_list(tbl.lhs(func_node))
     }
     tp_i: u64 = 0
     while tp_i < params.len {
         if params.ptr[tp_i] == types.ty_id_type() {
             if tp_i >= fn_args_slice.len {
                 db.type_error(callee, "generic call requires a known function declaration")
-                tmpl_slots.destroy()
-                fresh_slots.destroy()
-                fn_args_vec.destroy()
                 ret
             }
             template := db.get_const_type(fn_args_slice.get(tp_i))
@@ -495,13 +345,15 @@ synth_generic_call :: fn(
         }
     }
     constant_keys := Vec(u32).new()
+    defer constant_keys.destroy()
     constant_values := Vec(u32).new()
+    defer constant_values.destroy()
     matcher: signatures.Match = .{
-        eng: eng
+        eng:       eng
         templates: &tmpl_slots
-        slots: &fresh_slots
-        keys: &constant_keys
-        values: &constant_values
+        slots:     &fresh_slots
+        keys:      &constant_keys
+        values:    &constant_values
     }
     tp_seen: u64 = 0
     p_i: u64 = 0
@@ -514,11 +366,6 @@ synth_generic_call :: fn(
             if arg_val == types.ty_id_none() or type_slot == SlotId.none or
                 unify_ptr.resolve_type(type_slot) != types.ty_id_type() {
                 db.type_error(arg_node, "generic type argument must be a type")
-                tmpl_slots.destroy()
-                fresh_slots.destroy()
-                fn_args_vec.destroy()
-                constant_keys.destroy()
-                constant_values.destroy()
                 ret
             }
             db.bind_type(fresh_slots.get(tp_seen), arg_val)
@@ -558,6 +405,7 @@ synth_generic_call :: fn(
         tp_i = tp_i + 1
     }
     mono_p_vec := Vec(u32).new()
+    defer mono_p_vec.destroy()
     tp_seen = 0 as u64
     p_i = 0
     while p_i < params.len {
@@ -597,73 +445,34 @@ synth_generic_call :: fn(
         )
     }
     final_ret := specialize.resolve_ty_id(eng, inst_ret)
-    if signatures.deferred_result(tbl, ret_hir_id) {
-        param_types := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
-        final_ret = signatures.splice_result(eng, func_node, param_types, id)
-    }
-    if (ret_hir_id != id_none()) and (tbl.kind(ret_hir_id) == hir.hir_kind.array) {
-        len_node := tbl.lhs(ret_hir_id)
-        if tbl.kind(len_node) == hir.hir_kind.ident {
-            p_name := tbl.lhs(len_node)
-            dep_i: u64 = 0
-            while dep_i < fn_args_slice.len {
-                p_arg := fn_args_slice.ptr[dep_i]
-                p_ident := tbl.lhs(p_arg)
-                if (p_ident != hir.hir_none()) and (tbl.lhs(p_ident) == p_name) {
-                    if dep_i < args.len {
-                        arg_node := args.ptr[dep_i]
-                        c_val := eval_const(db, arg_node)
-                        if (c_val == 0) and (tbl.kind(arg_node) != hir.hir_kind.lit_int) {
-                            db.type_error(arg_node, "expected compile-time constant argument")
-                            tmpl_slots.destroy()
-                            fresh_slots.destroy()
-                            fn_args_vec.destroy()
-                            mono_p_vec.destroy()
-                            ret
-                        }
-                        elem_node := tbl.rhs(ret_hir_id)
-                        elem_ty := synth_type_node(eng, elem_node)
-                        final_ret = types_ptr.alloc_array(elem_ty, c_val as u32)
-                    }
-                    break
-                }
-                dep_i = dep_i + 1
-            }
+    length := signatures.length_parameter(db, func_node)
+    if length != id_none() {
+        arg := args.get(length as u64)
+        if not db.is_const(arg) {
+            db.type_error(arg, "expected compile-time constant argument")
+            ret
         }
+        size := eval_const(db, arg)
+        if size == 0 or size > 4294967295 {
+            db.type_error(arg, "invalid array length")
+            ret
+        }
+        final_ret = types_ptr.alloc_array(synth_type_node(eng, tbl.rhs(ret_hir_id)), size as u32)
     }
-    ptr_m := null()
-    if mono_p_vec.len > 0 {
-        ptr_m = mono_p_vec.ptr_at(0)
-    }
-    m_slice: Slice(u32) = .{ ptr: ptr_m, len: mono_p_vec.len }
-    mono_func_ty := (&(*types_ptr)).alloc_func(m_slice, final_ret, false)
     constant_args := Vec(u32).new()
+    defer constant_args.destroy()
     p_i = 0
     while p_i < params.len {
         if (p_i < fn_args_slice.len) and (tbl.extra(fn_args_slice.ptr[p_i]) == 1) {
             arg_idx := p_i
             constant_args.push(arg_idx as u32)
             arg_node := args.ptr[arg_idx]
-            if not constant_argument(db, arg_node) {
+            if not db.is_const(arg_node) {
                 db.type_error(arg_node, "compile-time parameter requires a constant argument")
-                constant_args.destroy()
-                constant_keys.destroy()
-                constant_values.destroy()
-                mono_p_vec.destroy()
-                fn_args_vec.destroy()
-                tmpl_slots.destroy()
-                fresh_slots.destroy()
                 ret
             }
             value := eval_const(db, arg_node)
             if db.type_failed {
-                constant_args.destroy()
-                constant_keys.destroy()
-                constant_values.destroy()
-                mono_p_vec.destroy()
-                fn_args_vec.destroy()
-                tmpl_slots.destroy()
-                fresh_slots.destroy()
                 ret
             }
             key := value
@@ -681,6 +490,19 @@ synth_generic_call :: fn(
         }
         p_i = p_i + 1
     }
+    if signatures.deferred_result(tbl, ret_hir_id) {
+        prototype := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
+        key := if constant_keys.len == 0 { prototype } else {
+            db.specialize_const_func(
+                prototype
+                constant_keys.as_slice()
+                constant_values.as_slice()
+            )
+        }
+        final_ret = signatures.infer_result(eng, func_node, key, id)
+        if db.type_failed { ret }
+    }
+    mono_func_ty := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
     if constant_keys.len > 0 {
         mono_func_ty = db.specialize_const_func(
             mono_func_ty
@@ -689,9 +511,6 @@ synth_generic_call :: fn(
         )
     }
     db.set_const_call_args(id, db.add_list(constant_args.as_slice()))
-    constant_args.destroy()
-    constant_keys.destroy()
-    constant_values.destroy()
     i: u64 = 0
     while i < args.len {
         arg_node := args.ptr[i]
@@ -714,10 +533,6 @@ synth_generic_call :: fn(
         }
         i = i + 1
     }
-    mono_p_vec.destroy()
-    fn_args_vec.destroy()
-    tmpl_slots.destroy()
-    fresh_slots.destroy()
     root := unify_ptr.find(slot)
     unify_ptr.set_slot_type(types_ptr, slot, root, final_ret)
     if not db.type_failed { register_call_mono_sym(db, id, callee, mono_func_ty) }
@@ -734,10 +549,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
     tbl := &db.hir
     unify_ptr := &db.unify
     types_ptr := &db.types
-    slot := unify_ptr.get_slot(id)
-    if slot == SlotId.none {
-        slot = unify_ptr.new_slot(id)
-    }
+    slot := db.ensure_slot(id)
     callee := tbl.lhs(id)
     callee_slot := unify_ptr.get_slot(callee)
     if callee_slot == SlotId.none {
@@ -795,18 +607,13 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         ret
     }
     params := Vec(u32).new()
+    defer params.destroy()
     input := types_ptr.func_params(callee_ty)
     params.extend(input.ptr, input.len)
-    args := Vec(u32).new()
-    if list != hir.hir_none() {
-        source := db.get_list(list)
-        args.extend(source.ptr, source.len)
-    }
+    args := db.get_list(list)
     if ret_ty == types.ty_id_type() {
-        synth_type_func_call(eng, id, callee, callee_ty, slot, args.as_slice(), params.as_slice())
+        synth_type_func_call(eng, id, callee, callee_ty, slot, args, params.as_slice())
     } else {
-        synth_generic_call(eng, id, callee, callee_ty, slot, args.as_slice(), params.as_slice())
+        synth_generic_call(eng, id, callee, callee_ty, slot, args, params.as_slice())
     }
-    args.destroy()
-    params.destroy()
 }

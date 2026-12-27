@@ -5,21 +5,15 @@ fmt :: @import("std").fmt.fmt
 
 Engine :: @import("compiler/engine").Engine
 hir :: @import("compiler/hir")
-lex :: @import("compiler/lexer").lex
 eval_const :: @import("compiler/air/eval").eval_const
 Nexus :: @import("compiler/nexus/nexus").Nexus
 id_none :: @import("compiler/nexus/id").id_none
-parse_common :: @import("compiler/parser/common")
-Parser :: @import("compiler/parser/core").Parser
-parse_ident :: @import("compiler/parser/expr").parse_ident
-token :: @import("compiler/token")
 storage :: @import("compiler/air/layout")
 specialize :: @import("compiler/typer/specialize")
 tyck :: @import("compiler/typer/tyck")
 type_defs :: @import("compiler/types")
 common :: @import("./common")
 visibility :: @import("compiler/visibility")
-unescape_splice_str :: common.unescape_splice_str
 functions :: @import("./fn")
 synth_type_node :: @import("./var").synth_type_node
 
@@ -70,11 +64,11 @@ associated_body :: fn(eng &Engine, ty, origin u32, creator SymbolId, binding u32
 }
 
 bind_associated :: fn(
-    eng &Engine
+    eng         &Engine
     id, binding u32
-    slot SlotId
-    is_type bool
-    frame &hir.TypedBody
+    slot        SlotId
+    is_type     bool
+    frame       &hir.TypedBody
 ) {
     db := &eng.nexus
     if db.is_sym_resolving(db.get_hir_symbol(binding)) {
@@ -100,131 +94,23 @@ bind_associated :: fn(
     if has_bits { db.set_const_val(id, bits) }
 }
 
-process_methods :: fn(eng &Engine, id u32, methods_id u32, sym_id SymbolId) u32 {
+process_methods :: fn(eng &Engine, methods u32) {
     db := &eng.nexus
     tbl := &db.hir
-    final_methods := Vec(u32).new()
-    m_count := db.get_list(methods_id).len
-    m_i: u64 = 0
-    while m_i < m_count and not db.type_failed {
-        methods := db.get_list(methods_id)
-        method := methods.ptr[m_i]
-        if tbl.kind(method) == hir.hir_kind.splice {
-            child := tbl.lhs(method)
-            macro_src := Str.empty()
-            if tbl.kind(child) == hir.hir_kind.lit_str {
-                raw := db.interner.get(tbl.lhs(child))
-                content := raw.trim_quotes()
-                if (raw.len > 0) and (*(raw.ptr) != 96) {
-                    macro_src = unescape_splice_str(content)
-                } else {
-                    macro_src = content
-                }
-            } else {
-                tyck.synth_node(eng, child)
-                tyck.process_mono_funcs(eng)
-                val := eval_const(db, child)
-                if val != 0 {
-                    str_ty := eng.get_str_type()
-                    buf_ptr := storage.reflection_read(db, val, str_ty, "ptr") as &u8
-                    buf_len := storage.reflection_read(db, val, str_ty, "len")
-                    if buf_len > 0 {
-                        macro_src = Str.new(buf_ptr, buf_len)
-                    }
-                }
-            }
-            if macro_src.len > 0 {
-                tokens := token.TokenStream.new()
-                fid := db.get_hir_file(method)
-                mark := db.diagnostics.len
-                lex(&tokens, macro_src, db, fid, method)
-                tok_count := tokens.count() as u32
-                if tok_count > 1 {
-                    tok_count = tok_count - 1
-                }
-                sub_p := Parser.new(db, &tokens, tbl, fid, sym_id, 0, tok_count)
-                sub_p.expansion = method
-                sub_p.restore_splice_scope(method)
-                expanded_methods := Vec(u32).new()
-                t := token.Token
-                node_start := tbl.len()
-                while (not sub_p.is_eof()) and (sub_p.peek() != t.eof) {
-                    m_name := parse_ident(&sub_p)
-                    if sub_p.peek() == t.colon_colon {
-                        parse_common.parse_method(&sub_p, m_name, &expanded_methods)
-                    }
-                    sub_p.separator(t.eof, "expected separator")
-                }
-                db.set_expansion_loc(node_start, tbl.len(), method)
-                sub_p.env.destroy()
-                tokens.destroy()
-                if sub_p.failed or db.diagnostics.len != mark {
-                    expanded_methods.destroy()
-                    final_methods.destroy()
-                    db.type_failed = true
-                    ret hir.hir_none()
-                }
-                e_i: u64 = 0
-                while e_i < expanded_methods.len {
-                    new_m := expanded_methods.get(e_i)
-                    s_start := tbl.lhs(new_m)
-                    if tbl.kind(id) == hir.hir_kind.struct_ {
-                        name := tbl.lhs(s_start)
-                        if parse_common.has_member_name(
-                            db
-                            name
-                            db.get_list(tbl.lhs(id))
-                            db.get_list(methods_id)
-                        ) or
-                            parse_common.has_member_name(
-                                db
-                                name
-                                Slice(u32).empty()
-                                final_methods.as_slice()
-                            ) {
-                            db.type_error(s_start, "duplicate struct member name")
-                            break
-                        }
-                    }
-                    s := s_start
-                    while s <= new_m {
-                        db.set_method_owner(s, id)
-                        s = s + 1
-                    }
-                    tyck.type_check(eng, s_start, new_m + 1)
-                    if db.type_failed { break }
-                    final_methods.push(new_m)
-                    e_i = e_i + 1
-                }
-                expanded_methods.destroy()
-            }
+    for method in db.get_list(methods) {
+        value := tbl.extra(method)
+        ret_node := if tbl.kind(value) == hir.hir_kind.function {
+            tbl.rhs(value)
+        } else { hir.hir_none() }
+        is_type_fn := ret_node != hir.hir_none() and tbl.kind(ret_node) == hir.hir_kind.ident and
+            db.interner.get(tbl.lhs(ret_node)).eq("type")
+        if db.type_specialization_depth > 0 and tbl.kind(value) == hir.hir_kind.function and
+            not is_type_fn {
+            db.pending_methods.push(method)
         } else {
-            value := tbl.extra(method)
-            ret_node := if tbl.kind(value) == hir.hir_kind.function {
-                tbl.rhs(value)
-            } else { hir.hir_none() }
-            is_type_fn := ret_node != hir.hir_none() and
-                tbl.kind(ret_node) == hir.hir_kind.ident and
-                db.interner.get(tbl.lhs(ret_node)).eq("type")
-            if db.type_specialization_depth > 0 and
-                tbl.kind(value) == hir.hir_kind.function and
-                not is_type_fn {
-                db.pending_methods.push(method)
-            } else {
-                synth_associated(eng, method)
-            }
-            final_methods.push(method)
+            synth_associated(eng, method)
         }
-        m_i = m_i + 1
     }
-    slice: Slice(u32) = if final_methods.len > 0 {
-        .{ ptr: final_methods.ptr_at(0), len: final_methods.len }
-    } else {
-        Slice(u32).empty()
-    }
-    new_methods_id := db.add_list(slice)
-    final_methods.destroy()
-    ret new_methods_id
 }
 
 synth_struct :: fn(eng &Engine, id u32) {
@@ -313,8 +199,7 @@ synth_struct :: fn(eng &Engine, id u32) {
         if sym_id.is_none() {
             db.type_error(id, "methods require a named struct binding")
         }
-        new_methods_id := process_methods(eng, id, methods_id, sym_id)
-        tbl.set_extra(id, new_methods_id)
+        process_methods(eng, methods_id)
     }
 }
 
@@ -475,16 +360,7 @@ synth_enum :: fn(eng &Engine, id u32) {
     db.bind_type(slot, type_defs.ty_id_type())
     db.set_is_const(id, true)
 
-    if methods_list_id != hir.hir_none() {
-        new_methods_id := process_methods(eng, id, methods_list_id, sym_id)
-        meta_items := Vec(u32).new()
-        meta_items.push(backing_node)
-        meta_items.push(new_methods_id)
-        new_meta_slice: Slice(u32) = .{ ptr: meta_items.ptr_at(0), len: meta_items.len }
-        new_meta_id := db.add_list(new_meta_slice)
-        meta_items.destroy()
-        tbl.set_extra(id, new_meta_id)
-    }
+    if methods_list_id != hir.hir_none() { process_methods(eng, methods_list_id) }
 }
 
 synth_literal :: fn(eng &Engine, id u32) {

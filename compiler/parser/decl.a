@@ -162,7 +162,7 @@ reject_ellipsis :: fn(p &Parser, fallback Str) {
 
 type_start :: fn(kind Token) bool {
     match kind {
-        .ident, .o_paren, .amp, .star, .o_bracket, .at, .kw_struct, .kw_enum, .hash, .kw_cmpt, .kw_if, .kw_match {
+        .ident, .o_paren, .amp, .star, .o_bracket, .at, .kw_struct, .kw_enum, .kw_cmpt, .kw_if, .kw_match {
             true
         }
         else { false }
@@ -215,11 +215,11 @@ parse_type_params :: fn(p &Parser, args, captures &Vec(u32)) {
 }
 
 finish_signature :: fn(
-    p &Parser
-    kind hir.HirExprKind
+    p              &Parser
+    kind           hir.HirExprKind
     args, captures &Vec(u32)
-    start @import("compiler/nexus/nexus").Span
-    first u32
+    start          @import("compiler/nexus/nexus").Span
+    first          u32
 ) u32 {
     if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
     ret_ty := hir.hir_none()
@@ -230,11 +230,6 @@ finish_signature :: fn(
         if captures != null() and captures.len != 0 and p.hir.kind(ret_ty) == hir.hir_kind.ident and
             p.db.interner.get(p.hir.lhs(ret_ty)).eq("_") {
             p.hir.set_kind(ret_ty, hir.hir_kind.wildcard)
-        }
-        if captures != null() and captures.len != 0 and
-            p.hir.kind(ret_ty) == hir.hir_kind.splice and
-            p.hir.kind(p.hir.lhs(ret_ty)) == hir.hir_kind.lit_str {
-            p.hir.set_rhs(ret_ty, hir.deferred_splice)
         }
     }
     bindings := if kind == hir.hir_kind.function { captures.as_slice() } else { Slice(u32).empty() }
@@ -284,6 +279,8 @@ parse_fn_body :: fn(p &Parser, node u32) {
         p.error("expected function body; use '&fn' for a function type")
         ret
     }
+    saved_function := p.function
+    p.function = node
     saved_loop := p.loop
     saved_defer := p.defer_depth
     saved_file := p.file_scope
@@ -291,6 +288,7 @@ parse_fn_body :: fn(p &Parser, node u32) {
     p.defer_depth = 0
     p.file_scope = false
     body := parse_block(p)
+    p.function = saved_function
     p.loop = saved_loop
     p.defer_depth = saved_defer
     p.file_scope = saved_file
@@ -574,57 +572,35 @@ parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
     parse_common.set_span(p, node, span_merge(p.db.get_hir_span(pattern), p.previous_span()))
 }
 
+parse_arguments :: fn(p &Parser, captures &Vec(u32), start Span) u32 {
+    args := Vec(u32).new()
+    while p.peek() != Token.c_paren {
+        if p.is_eof() {
+            p.error_at("unclosed call, expected ')'", start)
+            break
+        }
+        arg := parse_pattern(p, 0, captures)
+        if arg == hir.hir_none() {
+            p.error("expected call argument")
+            break
+        }
+        args.push(arg)
+        p.separator(Token.c_paren, "expected ',' or newline after call argument")
+    }
+    p.consume(Token.c_paren)
+    list := parse_common.add_list(p, &args)
+    args.destroy()
+    list
+}
+
 parse_call :: fn(p &Parser, lhs u32, captures &Vec(u32)) u32 {
-    t := Token
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
 
-    args := Vec(u32).new()
-    if not p.consume(t.c_paren) {
-        while true {
-            if p.peek() == t.c_paren {
-                break
-            }
-            if p.is_eof() {
-                p.error_at("unclosed call, expected ')'", sp_lhs)
-                break
-            }
-            arg := parse_pattern(p, 0, captures)
-            if arg == hir.hir_none() {
-                p.error("expected call argument")
-                break
-            }
-            args.push(arg)
-
-            if p.peek() == t.c_paren {
-                break
-            }
-            p.separator(
-                t.c_paren
-                "expected ',' or newline after call argument"
-            )
-        }
-        p.consume(t.c_paren)
-    }
+    args_list := parse_arguments(p, captures, sp_lhs)
     sp_end := p.previous_span()
-    args_list := parse_common.add_list(p, &args)
-    args.destroy()
-
     node := p.hir.push(k.call, lhs, args_list, hir.hir_none())
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_end))
-}
-
-parse_type_splice :: fn(cursor &Parser, owner u32, symbol SymbolId) u32 {
-    start := cursor.span()
-    body := parser.parse_splice_operand(cursor, true)
-    node := cursor.hir.push(hir.hir_kind.splice, body, owner, hir.hir_none())
-    cursor.capture_splice_scope(node)
-    parse_common.set_span(cursor, node, span_merge(start, cursor.previous_span()))
-    if symbol.is_some() {
-        cursor.db.set_hir_symbol(node, symbol)
-        cursor.db.set_method_owner(node, symbol as u32)
-    }
-    node
 }
 
 parse_struct :: fn(p &Parser) u32 {
@@ -651,15 +627,6 @@ parse_struct_body :: fn(p &Parser, sp_start Span) u32 {
     p.toplv_sym = SymbolId.none
 
     while (p.peek() != t.c_brace) and (not p.is_eof()) {
-        if p.peek() == t.hash {
-            parse_common.ensure_type_node(p, &struct_node, k.struct_, struct_toplv)
-            methods.push(parse_type_splice(p, struct_node, struct_toplv))
-            p.separator(
-                t.c_brace
-                "expected ',' or newline after '#' in struct"
-            )
-            cont
-        }
         name := parse_ident(p)
         if p.peek() == t.colon_colon {
             if parse_common.has_member_name(
@@ -870,12 +837,6 @@ parse_enum :: fn(p &Parser) u32 {
     p.toplv_sym = SymbolId.none
 
     while (p.peek() != t.c_brace) and (not p.is_eof()) {
-        if p.peek() == t.hash {
-            parse_common.ensure_type_node(p, &enum_node, k.enum_, enum_toplv)
-            methods.push(parse_type_splice(p, enum_node, enum_toplv))
-            p.separator(t.c_brace, "expected ',' or newline after '#' in enum")
-            cont
-        }
         name := parse_ident(p)
         if p.peek() == t.colon_colon {
             parse_common.ensure_type_node(p, &enum_node, k.enum_, enum_toplv)

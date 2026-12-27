@@ -18,7 +18,8 @@ answer_offset: i32 = 0
 
 main :: fn() {
     value := cmpt { offset() }
-    print(identity(other.value() + value + answer_offset))
+    pair := identity(.(other.value(), value))
+    print(pair.0 + pair.1 + answer_offset)
 }
 ABYSS
 "$compiler" b "$work/main.a" "$work/plain.c"
