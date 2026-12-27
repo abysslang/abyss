@@ -291,7 +291,16 @@ find_abyssc :: fn() Str {
 
 prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) Vec(Str) {
     if not shell.valid_name(manifest.name) { fail("invalid name in pod.json") }
-    pods := resolve(arena, builder.layout, root, manifest)
+    prepare_resolved(arena, builder, root, manifest, resolve(arena, builder.layout, root, manifest))
+}
+
+prepare_resolved :: fn(
+    arena    &Arena
+    builder  &Builder
+    root     Str
+    manifest PodManifest
+    pods     Vec(resolver_mod.ResolvedPod)
+) Vec(Str) {
     maps := vendor(arena, builder.layout, pods)
     if builder.backend.direct() {
         if native_sources(manifest.c_build) { fail("VM and JIT cannot link native C dependencies") }
@@ -501,16 +510,59 @@ TEST :: 7 as u32
 HELP :: 8 as u32
 
 NEW :: 9 as u32
+SEAL :: 10 as u32
+
+cmd_seal :: fn(a &Arena, opts &Options) i32 {
+    if target.target_os != target.Os.linux or target.target_arch != target.Arch.x86_64 {
+        fail("seal requires a Linux x86_64 host")
+    }
+    mode := opts.name.text
+    if not mode.eq("check") and not mode.eq("prove") and not mode.eq("status") {
+        fail("select seal prove, check or status")
+    }
+    manifest := load_manifest(a, "pod.json")
+    if not shell.valid_name(manifest.name) { fail("invalid name in pod.json") }
+    layout := shell.Layout.new(a, ".")
+    pods := resolve(a, layout, ".", manifest)
+    builder := Builder.new(a, layout, .elf, opts.level.unwrap_or("-O2"))
+    maps := prepare_resolved(a, &builder, ".", manifest, pods)
+    output := Path.join(a, ".abyss/seal-cache", manifest.name)
+    builder.ld_flags.push("-no-pie")
+    built := builder.build_target(find_abyssc(), manifest.entry, output, maps)
+    layout.clean(a)
+    if not built { fail("seal build failed") }
+    program := Str.of(Env.get_or(c"ABYSS_SEAL", c"seal"))
+    cmd := shell.Process.new(a, program)
+    for arg in .[ "bundle", mode, output ] { cmd.add(arg) }
+    if opts.json { cmd.add("--json") }
+    if opts.entry.len > 0 { cmd.add("--entry"), cmd.add(opts.entry) }
+    for pod in pods {
+        if pod.name.eq("std") or pod.name.eq("core") { cont }
+        cmd.add("--library")
+        cmd.add(pod.name)
+        cmd.add(Path.join(a, pod.root_dir, "seal"))
+    }
+    root := Str.of(Env.get_or(c"ABYSS_DEV", c""))
+    if root.len == 0 { root = Env.abyss_home(a) }
+    if root.len > 0 and not manifest.name.eq("std") {
+        cmd.add("--library")
+        cmd.add("std")
+        cmd.add(Path.join(a, root, "pods/std/seal"))
+    }
+    cmd.run()
+}
 
 Options :: struct {
     name, version, source, output, test cli.Token
     backend Backend
     level Maybe(Str)
+    json bool
+    entry Str
 }
 
 main :: fn() {
     arena := Arena.new(8 * 1024 * 1024)
-    commands: [9]cli.Command = .[
+    commands: [10]cli.Command = .[
         cli.Command.new(NEW, "new", "", "Create a new pod directory with pod.json and main.a")
         cli.Command.new(INIT, "init", "", "Write a starter pod.json and main.a")
         cli.Command.new(ADD, "add", "", "Add a pod from the package index")
@@ -524,6 +576,7 @@ main :: fn() {
             "Run with C99, ELF, VM, or JIT"
         ).forwarding_after_separator()
         cli.Command.new(TEST, "test", "", "Discover and run pod tests")
+        cli.Command.new(SEAL, "seal", "", "Prove, replay or inspect linked function contracts")
         cli.Command.new(HELP, "help", "", "Show help for a command: sonar help <command>")
     ]
     Option :: cli.Option(Options)
@@ -554,6 +607,34 @@ main :: fn() {
     ]
     options := Vec(Option).new()
     for option in positional { options.push(option) }
+    options.push(
+        cli.arg(Options, "name", "prove|check|status", "Seal action").in_command(SEAL).require()
+    )
+    options.push(
+        cli.flag(Options, "json", "--json", "Emit machine-readable proof status").in_command(SEAL)
+    )
+    options.push(
+        cli.value(
+            Options
+            Str
+            "entry"
+            "--entry"
+            "SYMBOL"
+            "Limit roots to a linked function"
+            cli.text_value
+        ).in_command(SEAL)
+    )
+    options.push(
+        cli.optional(
+            Options
+            Str
+            "level"
+            "-O"
+            "0..3"
+            "Set the ELF optimization level (default 2)"
+            build.read_level
+        ).in_command(SEAL)
+    )
     for id in .[ BUILD, RUN, TEST ] {
         backends := if id == BUILD { "c99|elf" } else { "c99|elf|vm|jit" }
         backend := cli.value(
@@ -581,18 +662,20 @@ main :: fn() {
         "sonar"
         "The Abyss package manager"
         ""
-        Slice(cli.Command).new(&commands[0], 9)
+        as_slice(&commands)
         options.as_slice()
     )
     empty := cli.Token.defaulted("")
     config: Options = .{
-        name: empty
+        name:    empty
         version: empty
-        source: empty
-        output: empty
-        test: empty
+        source:  empty
+        output:  empty
+        test:    empty
         backend: Backend.c99
-        level: Maybe(Str).none()
+        level:   Maybe(Str).none()
+        json:    false
+        entry:   ""
     }
     argv := cli.process_args()
     result := parser.parse(argv, HELP, &config)
@@ -611,6 +694,7 @@ main :: fn() {
         (target.target_os != target.Os.linux or target.target_arch != target.Arch.x86_64) {
         fail("ELF and JIT require a Linux x86_64 host")
     }
+    if command == SEAL { sys.exit_process(cmd_seal(&arena, &config)) }
     if command == NEW { cmd_new(&arena, config.name.text) } else if command == INIT {
         cmd_init(&arena, config.name.text)
     } else if command == ADD {
