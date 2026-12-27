@@ -13,6 +13,65 @@ to_cstr :: @import("std").fs.to_cstr
 Arena :: @import("std").allocator.Arena
 fmt :: @import("std").fmt.fmt
 
+allocator :: @import("std").allocator
+HeapAlloc :: allocator.HeapAlloc
+
+Root :: struct {
+    name  Str
+    dir   Str
+    entry Str
+    key   u32
+}
+
+Export :: struct {
+    sym  SymbolId
+    root u32
+}
+
+State :: struct {
+    roots          Vec(Root)
+    file_roots     Vec(u32)
+    scanned_syms   u64
+    entries        Vec(Export)
+    exports        Vec(Export)
+    exported_files Map(u64, u8, HeapAlloc)
+    exported_types Map(u64, u8, HeapAlloc)
+    safe_types     Map(u64, u32, HeapAlloc)
+    safe_methods   Map(u64, u8, HeapAlloc)
+    safe_records   Map(u64, u8, HeapAlloc)
+    type_roots     Vec(u32)
+
+    new :: fn() Self {
+        heap := allocator.heap()
+        .{
+            roots:          Vec(Root).new()
+            file_roots:     Vec(u32).new()
+            scanned_syms:   0
+            entries:        Vec(Export).new()
+            exports:        Vec(Export).new()
+            exported_files: Map(u64, u8, HeapAlloc).empty(heap)
+            exported_types: Map(u64, u8, HeapAlloc).empty(heap)
+            safe_types:     Map(u64, u32, HeapAlloc).empty(heap)
+            safe_methods:   Map(u64, u8, HeapAlloc).empty(heap)
+            safe_records:   Map(u64, u8, HeapAlloc).empty(heap)
+            type_roots:     Vec(u32).new()
+        }
+    }
+
+    destroy :: fn(self &Self) {
+        self.roots.destroy()
+        self.file_roots.destroy()
+        self.entries.destroy()
+        self.exports.destroy()
+        self.exported_files.destroy()
+        self.exported_types.destroy()
+        self.safe_types.destroy()
+        self.safe_methods.destroy()
+        self.safe_records.destroy()
+        self.type_roots.destroy()
+    }
+}
+
 CORE_ROOT :: 0 as u32
 STD_ROOT :: 1 as u32
 
@@ -37,16 +96,19 @@ dir_contains :: fn(dir, path Str) bool {
 }
 
 ensure_roots :: fn(db &Nexus, arena &Arena) {
-    if db.roots_ready { ret }
-    db.roots_ready = true
-    db.root_names.push("core")
-    db.root_dirs.push("core/")
-    db.root_entries.push("core/core.a")
-    db.root_entry_keys.push(db.interner.intern("core/core.a"))
-    db.root_names.push("std")
-    db.root_dirs.push("std/")
-    db.root_entries.push("std/std.a")
-    db.root_entry_keys.push(db.interner.intern("std/std.a"))
+    roots := &db.visibility.roots
+    if roots.len != 0 { ret }
+    roots.push(
+        .{
+            name:  "core"
+            dir:   "core/"
+            entry: "core/core.a"
+            key:   db.interner.intern("core/core.a")
+        }
+    )
+    roots.push(
+        .{ name: "std", dir: "std/", entry: "std/std.a", key: db.interner.intern("std/std.a") }
+    )
 
     for i in db.map_keys.len {
         name := db.map_keys.get(i)
@@ -84,21 +146,18 @@ ensure_roots :: fn(db &Nexus, arena &Arena) {
             }
         }
         entry_key := if entry.len > 0 { db.interner.intern(entry) } else { ids.id_none() }
-        db.root_names.push(name)
-        db.root_dirs.push(dir)
-        db.root_entries.push(entry)
-        db.root_entry_keys.push(entry_key)
+        roots.push(.{ name: name, dir: dir, entry: entry, key: entry_key })
     }
 }
 
 root_name :: fn(db &Nexus, root u32) Str {
-    if root as u64 >= db.root_names.len { ret Str.empty() }
-    db.root_names.get(root as u64)
+    if root as u64 >= db.visibility.roots.len { ret Str.empty() }
+    db.visibility.roots.get(root as u64).name
 }
 
 root_entry_fid :: fn(db &Nexus, root u32) FileId {
-    if root as u64 >= db.root_entry_keys.len { ret FileId.none }
-    key := db.root_entry_keys.get(root as u64)
+    if root as u64 >= db.visibility.roots.len { ret FileId.none }
+    key := db.visibility.roots.get(root as u64).key
     if key == ids.id_none() { ret FileId.none }
     db.find_file_id(key)
 }
@@ -144,8 +203,8 @@ path_root :: fn(db &Nexus, arena &Arena, path Str) u32 {
     ensure_roots(db, arena)
     best := ids.id_none()
     best_len: u64 = 0
-    for i in db.root_dirs.len {
-        dir := db.root_dirs.get(i)
+    for i in db.visibility.roots.len {
+        dir := db.visibility.roots.get(i).dir
         if dir.len > best_len and dir_contains(dir, path) {
             best = i as u32
             best_len = dir.len
@@ -158,66 +217,56 @@ file_root :: fn(db &Nexus, fid FileId) u32 {
     if fid.is_none() { ret ids.id_none() }
     ensure_roots(db, &db.comptime_arena)
     idx := fid as u64
-    if idx < db.file_roots.len {
-        ret db.file_roots.get(idx)
+    if idx < db.visibility.file_roots.len {
+        ret db.visibility.file_roots.get(idx)
     }
-    while db.file_roots.len <= idx {
-        cur := db.file_roots.len as FileId
+    while db.visibility.file_roots.len <= idx {
+        cur := db.visibility.file_roots.len as FileId
         key_id := db.get_file_key(cur)
         r := if key_id == ids.id_none() {
             ids.id_none()
         } else {
             path_root(db, &db.comptime_arena, db.interner.get(key_id))
         }
-        db.file_roots.push(r)
+        db.visibility.file_roots.push(r)
     }
-    db.file_roots.get(idx)
+    db.visibility.file_roots.get(idx)
 }
 
 is_root_entry_path :: fn(db &Nexus, root u32, path Str) bool {
-    if root as u64 >= db.root_entries.len { ret false }
-    entry := db.root_entries.get(root as u64)
+    if root as u64 >= db.visibility.roots.len { ret false }
+    entry := db.visibility.roots.get(root as u64).entry
     entry.len > 0 and entry.eq(path)
 }
 
 is_prelude_for :: fn(db &Nexus, root u32, fid FileId) bool {
-    (root == CORE_ROOT and fid == db.core_prelude) or
-        (root == STD_ROOT and fid == db.std_prelude)
+    (root == CORE_ROOT and fid == db.core_prelude) or (root == STD_ROOT and fid == db.std_prelude)
 }
 
 mark_exported_file :: fn(db &Nexus, root u32, fid FileId) bool {
     key := pair_key(root, fid as u32)
-    if db.vis_exported_files.get(key) != null() { ret false }
-    db.vis_exported_files.insert(key, 1)
+    if db.visibility.exported_files.get(key) != null() { ret false }
+    db.visibility.exported_files.insert(key, 1)
     true
 }
 
 sync_visibility :: fn(db &Nexus) {
-    while db.vis_scanned_syms < db.symbols.len {
-        sym := db.vis_scanned_syms as SymbolId
-        db.vis_scanned_syms = db.vis_scanned_syms + 1
+    while db.visibility.scanned_syms < db.symbols.len {
+        sym := db.visibility.scanned_syms as SymbolId
+        db.visibility.scanned_syms = db.visibility.scanned_syms + 1
         sf := db.sym_file(sym)
         sr := file_root(db, sf)
         if sr == ids.id_none() { cont }
         is_entry := sf == root_entry_fid(db, sr)
-        if is_entry {
+        if is_entry or is_prelude_for(db, sr, sf) {
             mark_exported_file(db, sr, sf)
-            db.vis_entry_syms.push(sym)
-            db.vis_entry_sym_roots.push(sr)
-            db.vis_root_syms.push(sym)
-            db.vis_root_sym_roots.push(sr)
-        } else if is_prelude_for(db, sr, sf) {
-            mark_exported_file(db, sr, sf)
-            db.vis_root_syms.push(sym)
-            db.vis_root_sym_roots.push(sr)
-        } else if db.vis_exported_files.get(pair_key(sr, sf as u32)) != null() {
-            db.vis_root_syms.push(sym)
-            db.vis_root_sym_roots.push(sr)
-        }
+            if is_entry { db.visibility.entries.push(.{ sym: sym, root: sr }) }
+        } else if db.visibility.exported_files.get(pair_key(sr, sf as u32)) == null() { cont }
+        db.visibility.exports.push(.{ sym: sym, root: sr })
     }
-    for i in db.vis_entry_syms.len {
-        sym := db.vis_entry_syms.get(i)
-        sr := db.vis_entry_sym_roots.get(i)
+    for i in db.visibility.entries.len {
+        .{ sym, root } := db.visibility.entries.get(i)
+        sr := root
         real := db.resolve_sym(sym)
         decl := db.get_sym_hir(real)
         if decl == ids.id_none() { cont }
@@ -228,11 +277,10 @@ sync_visibility :: fn(db &Nexus) {
         mod_fid := db.module_file(ty)
         if mod_fid.is_none() or file_root(db, mod_fid) != sr { cont }
         if mark_exported_file(db, sr, mod_fid) {
-            for j in db.vis_scanned_syms {
+            for j in db.visibility.scanned_syms {
                 existing := j as SymbolId
                 if db.sym_file(existing) == mod_fid {
-                    db.vis_root_syms.push(existing)
-                    db.vis_root_sym_roots.push(sr)
+                    db.visibility.exports.push(.{ sym: existing, root: sr })
                 }
             }
         }
@@ -243,9 +291,9 @@ is_file_exported :: fn(db &Nexus, root u32, fid FileId) bool {
     if fid.is_none() { ret false }
     if fid == root_entry_fid(db, root) or is_prelude_for(db, root, fid) { ret true }
     key := pair_key(root, fid as u32)
-    if db.vis_exported_files.get(key) != null() { ret true }
+    if db.visibility.exported_files.get(key) != null() { ret true }
     sync_visibility(db)
-    db.vis_exported_files.get(key) != null()
+    db.visibility.exported_files.get(key) != null()
 }
 
 type_def_file :: fn(db &Nexus, ty u32) FileId {
@@ -270,18 +318,18 @@ TYPE_ROOT_UNSET :: 4294967294 as u32
 type_root :: fn(db &Nexus, ty u32) u32 {
     if ty == type_defs.ty_id_none() { ret ids.id_none() }
     idx := ty as u64
-    if idx < db.vis_type_roots.len {
-        cached := db.vis_type_roots.get(idx)
+    if idx < db.visibility.type_roots.len {
+        cached := db.visibility.type_roots.get(idx)
         if cached != TYPE_ROOT_UNSET { ret cached }
     } else {
-        while db.vis_type_roots.len <= idx {
-            db.vis_type_roots.push(TYPE_ROOT_UNSET)
+        while db.visibility.type_roots.len <= idx {
+            db.visibility.type_roots.push(TYPE_ROOT_UNSET)
         }
     }
     fid := type_def_file(db, ty)
     r := if fid.is_none() { ids.id_none() } else { file_root(db, fid) }
     if fid.is_some() {
-        db.vis_type_roots.set(idx, r)
+        db.visibility.type_roots.set(idx, r)
     }
     r
 }
@@ -302,8 +350,7 @@ import_matches_file :: fn(db &Nexus, arena &Arena, sym_fid, target_fid FileId, r
     target_key_id := db.get_file_key(target_fid)
     if target_key_id == ids.id_none() { ret false }
     target_key := db.interner.get(target_key_id)
-    relative := req.starts_with("./") or req.starts_with("../") or
-        req.starts_with(".\\") or
+    relative := req.starts_with("./") or req.starts_with("../") or req.starts_with(".\\") or
         req.starts_with("..\\")
     stem := if relative {
         base_key_id := db.get_file_key(sym_fid)
@@ -319,9 +366,9 @@ import_matches_file :: fn(db &Nexus, arena &Arena, sym_fid, target_fid FileId, r
 }
 
 alias_exports_symbol :: fn(
-    db &Nexus
+    db      &Nexus
     sym_fid FileId
-    sym SymbolId
+    sym     SymbolId
     def_fid FileId
     ty_name Str
 ) bool {
@@ -381,14 +428,14 @@ type_def_name :: fn(db &Nexus, ty u32) Str {
 
 is_type_exported :: fn(db &Nexus, root u32, ty u32) bool {
     cache_key := pair_key(root, ty)
-    if db.vis_exported_types.get(cache_key) != null() { ret true }
+    if db.visibility.exported_types.get(cache_key) != null() { ret true }
     def_fid := type_def_file(db, ty)
     if def_fid.is_none() or file_root(db, def_fid) != root {
-        db.vis_exported_types.insert(cache_key, 1)
+        db.visibility.exported_types.insert(cache_key, 1)
         ret true
     }
     if is_file_exported(db, root, def_fid) {
-        db.vis_exported_types.insert(cache_key, 1)
+        db.visibility.exported_types.insert(cache_key, 1)
         ret true
     }
     sync_visibility(db)
@@ -403,30 +450,31 @@ is_type_exported :: fn(db &Nexus, root u32, ty u32) bool {
         SymbolId.none
     }
     ty_name := type_def_name(db, ty)
-    for i in db.vis_root_syms.len {
-        if db.vis_root_sym_roots.get(i) != root { cont }
-        sym := db.vis_root_syms.get(i)
+    for i in db.visibility.exports.len {
+        item := db.visibility.exports.get(i)
+        if item.root != root { cont }
+        sym := item.sym
         sym_fid := db.sym_file(sym)
         real := db.resolve_sym(sym)
         if creator.is_some() and real == creator {
-            db.vis_exported_types.insert(cache_key, 1)
+            db.visibility.exported_types.insert(cache_key, 1)
             ret true
         }
         if db.interner.get(db.sym_name(sym)).eq(ty_name) and
             alias_exports_symbol(db, sym_fid, sym, def_fid, ty_name) {
-            db.vis_exported_types.insert(cache_key, 1)
+            db.visibility.exported_types.insert(cache_key, 1)
             ret true
         }
         decl := db.get_sym_hir(real)
         if decl == ids.id_none() or not db.is_sym_const(real) { cont }
         const_ty := db.get_const_type(decl)
         if const_ty == ty {
-            db.vis_exported_types.insert(cache_key, 1)
+            db.visibility.exported_types.insert(cache_key, 1)
             ret true
         }
         if origin != hir.hir_none() and db.types.kind(const_ty) == type_defs.TyKind.nominal and
             db.types.nominal_origin(const_ty) == origin {
-            db.vis_exported_types.insert(cache_key, 1)
+            db.visibility.exported_types.insert(cache_key, 1)
             ret true
         }
     }
@@ -435,16 +483,18 @@ is_type_exported :: fn(db &Nexus, root u32, ty u32) bool {
 
 is_leaf_public :: fn(kind type_defs.TyKind) bool {
     match kind {
-        .unknown, .infer, .untyped_int, .untyped_float, .int, .uint, .float, .bool, .type_, .unit, .never, .error, .const_arg { true }
+        .unknown, .infer, .untyped_int, .untyped_float, .int, .uint, .float, .bool, .type_, .unit, .never, .error, .const_arg {
+            true
+        }
         else { false }
     }
 }
 
 private_type_in_seen :: fn(
-    db &Nexus
+    db              &Nexus
     target_root, ty u32
-    allowed Slice(u32)
-    visited &Vec(u32)
+    allowed         Slice(u32)
+    visited         &Vec(u32)
 ) u32 {
     if target_root == ids.id_none() or ty == type_defs.ty_id_none() {
         ret type_defs.ty_id_none()
@@ -458,7 +508,7 @@ private_type_in_seen :: fn(
         ai = ai + 1
     }
     if allowed.len == 0 {
-        cached := db.vis_safe_types.get(pair_key(target_root, ty))
+        cached := db.visibility.safe_types.get(pair_key(target_root, ty))
         if cached != null() { ret *cached }
     }
     vi: u64 = 0
@@ -495,7 +545,13 @@ private_type_in_seen :: fn(
                 }
             }
             if found == type_defs.ty_id_none() {
-                found = private_type_in_seen(db, target_root, types.func_return(ty), allowed, visited)
+                found = private_type_in_seen(
+                    db
+                    target_root
+                    types.func_return(ty)
+                    allowed
+                    visited
+                )
             }
             found
         }
@@ -577,7 +633,7 @@ private_type_in_seen :: fn(
         else { type_defs.ty_id_none() }
     }
     if allowed.len == 0 and result == type_defs.ty_id_none() and not types.has_infer(ty) {
-        db.vis_safe_types.insert(pair_key(target_root, ty), result)
+        db.visibility.safe_types.insert(pair_key(target_root, ty), result)
     }
     result
 }
@@ -587,7 +643,7 @@ private_type_in :: fn(db &Nexus, target_root, ty u32) u32 {
         ret type_defs.ty_id_none()
     }
     if is_leaf_public(db.types.kind(ty)) { ret type_defs.ty_id_none() }
-    cached := db.vis_safe_types.get(pair_key(target_root, ty))
+    cached := db.visibility.safe_types.get(pair_key(target_root, ty))
     if cached != null() { ret *cached }
     visited := Vec(u32).new()
     bad := private_type_in_seen(db, target_root, ty, Slice(u32).empty(), &visited)
@@ -601,7 +657,7 @@ private_type_in_with :: fn(db &Nexus, target_root, ty u32, allowed Slice(u32)) u
     }
     if is_leaf_public(db.types.kind(ty)) { ret type_defs.ty_id_none() }
     if allowed.len == 0 {
-        cached := db.vis_safe_types.get(pair_key(target_root, ty))
+        cached := db.visibility.safe_types.get(pair_key(target_root, ty))
         if cached != null() { ret *cached }
     }
     visited := Vec(u32).new()
@@ -615,7 +671,7 @@ is_field_private :: fn(db &Nexus, owner_ty, field_ty u32, caller_fid FileId) boo
     owner_root := type_root(db, owner_ty)
     if owner_root == ids.id_none() { ret false }
     if file_root(db, caller_fid) == owner_root { ret false }
-    cached := db.vis_safe_types.get(pair_key(owner_root, field_ty))
+    cached := db.visibility.safe_types.get(pair_key(owner_root, field_ty))
     if cached != null() { ret *cached != type_defs.ty_id_none() }
     private_type_in(db, owner_root, field_ty) != type_defs.ty_id_none()
 }
@@ -626,7 +682,7 @@ has_private_field :: fn(db &Nexus, owner_ty u32, caller_fid FileId) bool {
     if file_root(db, caller_fid) == owner_root { ret false }
     if db.types.kind(owner_ty) != type_defs.TyKind.nominal { ret false }
     rkey := pair_key(owner_root, owner_ty)
-    if db.vis_safe_records.get(rkey) != null() { ret false }
+    if db.visibility.safe_records.get(rkey) != null() { ret false }
     fields := db.types.get_struct_fields(owner_ty)
     i: u64 = 0
     while i < fields.len / 2 {
@@ -636,18 +692,18 @@ has_private_field :: fn(db &Nexus, owner_ty u32, caller_fid FileId) bool {
         i = i + 1
     }
     if not db.types.has_infer(owner_ty) {
-        db.vis_safe_records.insert(rkey, 1)
+        db.visibility.safe_records.insert(rkey, 1)
     }
     false
 }
 
 check_public_signature :: fn(
-    db &Nexus
-    node u32
-    caller_fid FileId
+    db          &Nexus
+    node        u32
+    caller_fid  FileId
     target_root u32
     member_name Str
-    ty u32
+    ty          u32
 ) bool {
     if target_root == ids.id_none() or ty == type_defs.ty_id_none() { ret true }
     if is_leaf_public(db.types.kind(ty)) { ret true }
@@ -667,21 +723,21 @@ same_type_root :: fn(db &Nexus, caller_fid FileId, owner_ty u32) bool {
 }
 
 check_method_signature :: fn(
-    db &Nexus
-    node u32
-    caller_fid FileId
-    owner_ty u32
+    db          &Nexus
+    node        u32
+    caller_fid  FileId
+    owner_ty    u32
     member_name Str
-    ty u32
+    ty          u32
 ) bool {
     if is_leaf_public(db.types.kind(ty)) { ret true }
     target_root := type_root(db, owner_ty)
     if target_root == ids.id_none() or ty == type_defs.ty_id_none() { ret true }
     if file_root(db, caller_fid) == target_root { ret true }
-    cached := db.vis_safe_types.get(pair_key(target_root, ty))
+    cached := db.visibility.safe_types.get(pair_key(target_root, ty))
     if cached != null() and *cached == type_defs.ty_id_none() { ret true }
     mkey := pair_key(owner_ty, ty)
-    if db.vis_safe_methods.get(mkey) != null() { ret true }
+    if db.visibility.safe_methods.get(mkey) != null() { ret true }
     allowed := if db.types.kind(owner_ty) == type_defs.TyKind.nominal {
         db.types.get_nominal_creator_args(db.types.nominal_origin(owner_ty))
     } else {
@@ -690,7 +746,7 @@ check_method_signature :: fn(
     bad := private_type_in_with(db, target_root, ty, allowed)
     if bad == type_defs.ty_id_none() {
         if not db.types.has_infer(ty) {
-            db.vis_safe_methods.insert(mkey, 1)
+            db.visibility.safe_methods.insert(mkey, 1)
         }
         ret true
     }
@@ -718,11 +774,11 @@ check_field_access :: fn(
 }
 
 check_record_access :: fn(
-    db &Nexus
-    node u32
+    db         &Nexus
+    node       u32
     caller_fid FileId
-    owner_ty u32
-    verb Str
+    owner_ty   u32
+    verb       Str
 ) bool {
     if not has_private_field(db, owner_ty, caller_fid) { ret true }
     owner_root := type_root(db, owner_ty)
@@ -736,12 +792,12 @@ check_record_access :: fn(
 }
 
 check_module_member_access :: fn(
-    db &Nexus
-    node u32
+    db         &Nexus
+    node       u32
     caller_fid FileId
     target_fid FileId
-    target SymbolId
-    name_id u32
+    target     SymbolId
+    name_id    u32
 ) bool {
     target_root := file_root(db, target_fid)
     if target_root == ids.id_none() { ret true }

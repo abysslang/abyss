@@ -13,6 +13,8 @@ unification :: @import("compiler/unify")
 ids :: @import("./id")
 SideTable :: @import("./side_table").SideTable
 
+Visibility :: @import("compiler/visibility").State
+
 MonoFunc :: struct {
     orig_sym ids.SymbolId
     mono_ty  ids.TypeId
@@ -83,14 +85,16 @@ span_merge :: fn(a Span, b Span) Span {
 }
 
 Symbol :: struct {
-    name      u32
-    file      ids.FileId
-    tok_start u32
-    hir_start ids.HirId
-    hir_end   ids.HirId
-    target    ids.SymbolId
-    node      ids.HirId
-    flags     u32
+    name           u32
+    file           ids.FileId
+    tok_start      u32
+    hir_start      ids.HirId
+    hir_end        ids.HirId
+    target         ids.SymbolId
+    node           ids.HirId
+    constant       bool
+    resolving      bool
+    mono_resolving bool
 }
 
 Nexus :: struct {
@@ -126,23 +130,7 @@ Nexus :: struct {
     file_sources              Vec(Str)
     file_paths                Vec(Str)
     file_keys                 Vec(u32)
-    roots_ready               bool
-    root_names                Vec(Str)
-    root_dirs                 Vec(Str)
-    root_entries              Vec(Str)
-    root_entry_keys           Vec(u32)
-    file_roots                Vec(u32)
-    vis_scanned_syms          u64
-    vis_entry_syms            Vec(ids.SymbolId)
-    vis_entry_sym_roots       Vec(u32)
-    vis_root_syms             Vec(ids.SymbolId)
-    vis_root_sym_roots        Vec(u32)
-    vis_exported_files        Map(u64, u8, HeapAlloc)
-    vis_exported_types        Map(u64, u8, HeapAlloc)
-    vis_safe_types            Map(u64, u32, HeapAlloc)
-    vis_safe_methods          Map(u64, u8, HeapAlloc)
-    vis_safe_records          Map(u64, u8, HeapAlloc)
-    vis_type_roots            Vec(u32)
+    visibility                Visibility
     node_locs                 Vec(NodeLoc)
     scope_probe               &ScopeProbe
     type_specialization_depth u32
@@ -216,23 +204,7 @@ Nexus :: struct {
             file_sources:              Vec(Str).new()
             file_paths:                Vec(Str).new()
             file_keys:                 Vec(u32).new()
-            roots_ready:               false
-            root_names:                Vec(Str).new()
-            root_dirs:                 Vec(Str).new()
-            root_entries:              Vec(Str).new()
-            root_entry_keys:           Vec(u32).new()
-            file_roots:                Vec(u32).new()
-            vis_scanned_syms:          0
-            vis_entry_syms:            Vec(ids.SymbolId).new()
-            vis_entry_sym_roots:       Vec(u32).new()
-            vis_root_syms:             Vec(ids.SymbolId).new()
-            vis_root_sym_roots:        Vec(u32).new()
-            vis_exported_files:        Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_exported_types:        Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_safe_types:            Map(u64, u32, HeapAlloc).new(allocator.heap())
-            vis_safe_methods:          Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_safe_records:          Map(u64, u8, HeapAlloc).new(allocator.heap())
-            vis_type_roots:            Vec(u32).new()
+            visibility:                Visibility.new()
             node_locs:                 Vec(NodeLoc).new()
             scope_probe:               null()
             type_specialization_depth: 0
@@ -295,21 +267,7 @@ Nexus :: struct {
         self.file_sources.destroy()
         self.file_paths.destroy()
         self.file_keys.destroy()
-        self.root_names.destroy()
-        self.root_dirs.destroy()
-        self.root_entries.destroy()
-        self.root_entry_keys.destroy()
-        self.file_roots.destroy()
-        self.vis_entry_syms.destroy()
-        self.vis_entry_sym_roots.destroy()
-        self.vis_root_syms.destroy()
-        self.vis_root_sym_roots.destroy()
-        self.vis_exported_files.destroy()
-        self.vis_exported_types.destroy()
-        self.vis_safe_types.destroy()
-        self.vis_safe_methods.destroy()
-        self.vis_safe_records.destroy()
-        self.vis_type_roots.destroy()
+        self.visibility.destroy()
         self.node_locs.destroy()
         self.specialized_results.destroy()
         self.associated_bodies.destroy()
@@ -394,41 +352,35 @@ Nexus :: struct {
         self.get_list(start + 1)
     }
 
-    alloc_symbol :: fn(self &Self, file_id ids.FileId, name_id u32, tok_start u32) ids.SymbolId {
-        if self.symbols.len >= ids.binding_bit as u64 { @trap() }
+    new_symbol :: fn(self &Self, file ids.FileId, name, token, node u32) ids.SymbolId {
+        if self.symbols.len >= ids.id_limit as u64 { @trap() }
         id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
-                name:      name_id
-                file:      file_id
-                tok_start: tok_start
-                hir_start: ids.HirId.none
-                hir_end:   ids.HirId.none
-                target:    ids.SymbolId.none
-                node:      ids.HirId.none
-                flags:     0
+                name:           name
+                file:           file
+                tok_start:      token
+                hir_start:      .none
+                hir_end:        .none
+                target:         .none
+                node:           ids.HirId.new(node)
+                constant:       false
+                resolving:      false
+                mono_resolving: false
             }
         )
-        self.file_symbols.insert(((file_id as u64) << 32) | (name_id as u64), id)
         id
     }
 
-    alloc_local_symbol :: fn(self &Self, file_id ids.FileId, name_id u32, hir_id u32) ids.SymbolId {
-        if self.symbols.len >= ids.binding_bit as u64 { @trap() }
-        id := self.symbols.len as ids.SymbolId
-        self.symbols.push(
-            .{
-                name:      name_id
-                file:      file_id
-                tok_start: ids.id_none()
-                hir_start: ids.HirId.none
-                hir_end:   ids.HirId.none
-                target:    ids.SymbolId.none
-                node:      ids.HirId.new(hir_id)
-                flags:     0
-            }
-        )
-        self.set_hir_symbol(hir_id, id)
+    alloc_symbol :: fn(self &Self, file ids.FileId, name, token u32) ids.SymbolId {
+        id := self.new_symbol(file, name, token, ir.hir_none())
+        self.file_symbols.insert(((file as u64) << 32) | (name as u64), id)
+        id
+    }
+
+    alloc_local_symbol :: fn(self &Self, file ids.FileId, name, node u32) ids.SymbolId {
+        id := self.new_symbol(file, name, ids.id_none(), node)
+        self.set_hir_symbol(node, id)
         id
     }
 
@@ -532,24 +484,13 @@ Nexus :: struct {
     }
 
     resolve_sym :: fn(self &Self, sym_id ids.SymbolId) ids.SymbolId {
-        if sym_id.is_none() {
-            ret ids.SymbolId.none
+        sym := sym_id
+        while sym as u64 < self.symbols.len {
+            target := self.symbols.get(sym as u64).target
+            if target.is_none() or target == sym { break }
+            sym = target
         }
-        if sym_id as u64 >= (self.symbols.len) {
-            ret sym_id
-        }
-        real_s := sym_id
-        while true {
-            if real_s as u64 >= (self.symbols.len) {
-                break
-            }
-            tgt := self.symbols.get(real_s as u64).target
-            if (tgt == ids.SymbolId.none) or (tgt == real_s) {
-                break
-            }
-            real_s = tgt
-        }
-        real_s
+        sym
     }
 
     global_var :: fn(self &Self, sym_id ids.SymbolId) u32 {
@@ -562,10 +503,6 @@ Nexus :: struct {
 
     binding_value :: fn(self &Self, sym_id ids.SymbolId) u32 {
         sym := self.resolve_sym(sym_id)
-        if sym.is_binding() {
-            binding := sym.binding().value()
-            if self.hir.kind(binding) == ir.hir_kind.binding { ret self.hir.extra(binding) }
-        }
         end := self.sym_hir_end(sym)
         if end != ids.id_none() and end > 0 and self.hir.kind(end - 1) == ir.hir_kind.binding {
             ret self.hir.extra(end - 1)
@@ -578,71 +515,17 @@ Nexus :: struct {
     }
 
     get_fn_node :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        real_s := self.resolve_sym(sym_id)
-        if real_s.is_none() {
-            ret ids.id_none()
+        sym := self.resolve_sym(sym_id)
+        if self.is_mono_sym(sym) { sym = self.get_mono_orig_sym(sym) }
+        node := self.get_sym_hir(sym)
+        end := self.sym_hir_end(sym)
+        if end != ids.id_none() and end > 0 { node = end - 1 }
+        if node == ir.hir_none() { ret node }
+        if self.hir.kind(node) == ir.hir_kind.binding or self.hir.kind(node) == ir.hir_kind.var {
+            node = self.hir.extra(node)
         }
-        if self.is_mono_sym(real_s) {
-            orig := self.get_mono_orig_sym(real_s)
-            ret self.get_fn_node(orig)
-        }
-        hir := self.get_sym_hir(real_s)
-        if hir != ids.id_none() {
-            if self.hir.kind(hir) == ir.hir_kind.function {
-                ret hir
-            }
-            if (self.hir.kind(hir) == ir.hir_kind.binding) or
-                (self.hir.kind(hir) == ir.hir_kind.var) {
-                cand := self.hir.extra(hir)
-                if (cand != ir.hir_none()) and (self.hir.kind(cand) == ir.hir_kind.function) {
-                    ret cand
-                }
-            }
-        }
-        hir_end := self.sym_hir_end(real_s)
-        if (hir_end != 0) and (hir_end != ids.id_none()) {
-            b_id := hir_end - 1
-            if (self.hir.kind(b_id) == ir.hir_kind.binding) or
-                (self.hir.kind(b_id) == ir.hir_kind.var) {
-                cand := self.hir.extra(b_id)
-                if (cand != ir.hir_none()) and (self.hir.kind(cand) == ir.hir_kind.function) {
-                    ret cand
-                }
-            }
-        }
-        if real_s.is_binding() {
-            b_id := real_s.binding().value()
-            if (self.hir.kind(b_id) == ir.hir_kind.binding) or
-                (self.hir.kind(b_id) == ir.hir_kind.var) {
-                cand := self.hir.extra(b_id)
-                if (cand != ir.hir_none()) and (self.hir.kind(cand) == ir.hir_kind.function) {
-                    ret cand
-                }
-            } else if self.hir.kind(b_id) == ir.hir_kind.function {
-                ret b_id
-            }
-        }
-        if hir != ids.id_none() {
-            tbl_len := self.hir.len()
-            scan_i := hir + 1
-            while scan_i < tbl_len {
-                sk := self.hir.kind(scan_i)
-                if (sk == ir.hir_kind.var) or (sk == ir.hir_kind.binding) {
-                    if self.hir.lhs(scan_i) == hir {
-                        cand := self.hir.extra(scan_i)
-                        if (cand != ir.hir_none()) and
-                            (self.hir.kind(cand) == ir.hir_kind.function) {
-                            ret cand
-                        }
-                    }
-                }
-                if scan_i > (hir + 50) {
-                    break
-                }
-                scan_i = scan_i + 1
-            }
-        }
-        ids.id_none()
+        if node != ir.hir_none() and self.hir.kind(node) == ir.hir_kind.function { ret node }
+        ir.hir_none()
     }
 
     set_sym_hir :: fn(self &Self, sym_id ids.SymbolId, hir_id u32) {
@@ -715,24 +598,14 @@ Nexus :: struct {
         if sym_id as u64 >= (self.symbols.len) {
             ret
         }
-        p := self.symbols.ptr_at(sym_id as u64)
-        if resolving {
-            p.flags = p.flags | 2
-        } else {
-            p.flags = p.flags & 4294967293
-        }
+        self.symbols.ptr_at(sym_id as u64).resolving = resolving
     }
 
     set_sym_mono_resolving :: fn(self &Self, sym_id ids.SymbolId, resolving bool) {
         if sym_id as u64 >= (self.symbols.len) {
             ret
         }
-        p := self.symbols.ptr_at(sym_id as u64)
-        if resolving {
-            p.flags = p.flags | 4
-        } else {
-            p.flags = p.flags & 4294967291
-        }
+        self.symbols.ptr_at(sym_id as u64).mono_resolving = resolving
     }
 
     set_hir_symbol :: fn(self &Self, hir_id u32, sym_id ids.SymbolId) {
@@ -1027,14 +900,14 @@ Nexus :: struct {
         if sym_id as u64 >= (self.symbols.len) {
             ret false
         }
-        (self.symbols.get(sym_id as u64).flags & 2) != 0
+        self.symbols.get(sym_id as u64).resolving
     }
 
     is_sym_mono_resolving :: fn(self &Self, sym_id ids.SymbolId) bool {
         if sym_id as u64 >= (self.symbols.len) {
             ret false
         }
-        (self.symbols.get(sym_id as u64).flags & 4) != 0
+        self.symbols.get(sym_id as u64).mono_resolving
     }
 
     set_is_const :: fn(self &Self, hir_id u32, is_c bool) {
@@ -1065,26 +938,13 @@ Nexus :: struct {
         if sym_id as u64 >= (self.symbols.len) {
             ret
         }
-        p := self.symbols.ptr_at(sym_id as u64)
-        if is_c {
-            p.flags = p.flags | 1
-        } else {
-            p.flags = p.flags & 4294967294
-        }
+        self.symbols.ptr_at(sym_id as u64).constant = is_c
     }
 
     is_sym_const :: fn(self &Self, sym_id ids.SymbolId) bool {
-        if sym_id.is_none() {
-            ret false
-        }
         real_s := self.resolve_sym(sym_id)
-        if real_s.is_none() {
-            ret false
-        }
-        if real_s as u64 >= (self.symbols.len) {
-            ret false
-        }
-        (self.symbols.get(real_s as u64).flags & 1) != 0
+        if real_s as u64 >= self.symbols.len { ret false }
+        self.symbols.get(real_s as u64).constant
     }
 
     set_const_val :: fn(self &Self, hir_id u32, val u64) {
@@ -1354,32 +1214,12 @@ Nexus :: struct {
         previous       ids.MonoId
         parent         &ir.TypedBody
     ) ids.SymbolId {
-        file_id := ids.FileId.first
-        name_id: u32 = 0
-        if orig_sym.is_binding() {
-            binding_id := orig_sym.binding().value()
-            file_id = self.get_hir_file(binding_id)
-            name_hir := self.hir.lhs(binding_id)
-            name_id = self.hir.lhs(name_hir)
-        } else {
-            file_id = self.sym_file(orig_sym)
-            name_id = self.sym_name(orig_sym)
-        }
-        if self.symbols.len >= ids.binding_bit as u64 { @trap() }
-        sym_id := self.symbols.len as ids.SymbolId
-        self.symbols.push(
-            .{
-                name:      name_id
-                file:      file_id
-                tok_start: ids.id_none()
-                hir_start: ids.HirId.none
-                hir_end:   ids.HirId.none
-                target:    ids.SymbolId.none
-                node:      ids.HirId.none
-                flags:     0
-            }
+        sym_id := self.new_symbol(
+            self.sym_file(orig_sym)
+            self.sym_name(orig_sym)
+            ids.id_none()
+            ir.hir_none()
         )
-
         idx := self.mono_funcs.len as ids.MonoId
         self.mono_funcs.push(
             .{
