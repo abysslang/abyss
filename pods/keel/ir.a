@@ -146,7 +146,7 @@ Graph :: struct {
     remove_edge_arg :: fn(self &Self, edge Edge, position u32) {
         at := id.slot(edge)
         count := self.arg_count.get(at)
-        if position >= count { #fall }
+        if position >= count { fall(@source_location()) }
         first := self.arg_start.get(at)
         pos := position
         while pos + 1 < count {
@@ -213,7 +213,7 @@ Function :: struct {
         self.graph.param_count.push(params.len as u32)
         self.graph.param_space.push(0)
         for ty in params {
-            if ty == Ty.void_ { #fall }
+            if ty == Ty.void_ { fall(@source_location()) }
             self.graph.value(ty, Inst.none)
         }
         self.layout.add_block()
@@ -233,7 +233,7 @@ Function :: struct {
     }
 
     parameter :: fn(self &Self, block Block, position u32) Val {
-        if position >= self.parameter_count(block) { #fall }
+        if position >= self.parameter_count(block) { fall(@source_location()) }
         at := id.slot(block)
         first := self.graph.param_start.get(at) + position
         if self.graph.param_space.get(at) == 0 { ret (first + 1) as Val }
@@ -241,7 +241,7 @@ Function :: struct {
     }
 
     append_parameter :: fn(self &Self, block Block, ty Ty) Val {
-        if block == Block.entry or ty == Ty.void_ { #fall }
+        if block == Block.entry or ty == Ty.void_ { fall(@source_location()) }
         graph := &self.graph
         at := id.slot(block)
         count := self.parameter_count(block)
@@ -272,16 +272,16 @@ Function :: struct {
     append_argument :: fn(self &Self, edge Edge, value Val) {
         target := self.edge_target(edge)
         pos := self.argument_count(edge)
-        if self.value_type(self.parameter(target, pos)) != self.value_type(value) { #fall }
+        if self.value_type(self.parameter(target, pos)) != self.value_type(value) { fall(@source_location()) }
         self.graph.append_arg(edge, value)
     }
 
     remove_parameter :: fn(self &Self, block Block, position u32) {
-        if block == Block.entry { #fall }
+        if block == Block.entry { fall(@source_location()) }
         count := self.parameter_count(block)
-        if position >= count { #fall }
+        if position >= count { fall(@source_location()) }
         removed := self.parameter(block, position)
-        if self.has_uses(removed) { #fall }
+        if self.has_uses(removed) { fall(@source_location()) }
         graph := &self.graph
         at := id.slot(block)
         space := graph.param_space.get(at)
@@ -313,12 +313,12 @@ Function :: struct {
     }
 
     clear_parameters :: fn(self &Self, block Block) {
-        if block == Block.entry { #fall }
+        if block == Block.entry { fall(@source_location()) }
         count := self.parameter_count(block)
         pos: u32 = 0
         while pos < count {
             param := self.parameter(block, pos)
-            if self.has_uses(param) { #fall }
+            if self.has_uses(param) { fall(@source_location()) }
             self.graph.types.set(id.slot(param), Ty.void_)
             self.graph.defs.set(id.slot(param), Inst.none)
             pos = pos + 1
@@ -327,9 +327,9 @@ Function :: struct {
     }
 
     begin :: fn(self &Self, block Block) {
-        if self.current != Block.none or id.slot(block) >= self.block_count() { #fall }
+        if self.current != Block.none or id.slot(block) >= self.block_count() { fall(@source_location()) }
         last := self.last_inst(block)
-        if last != Inst.none and terminates(self.opcode(last)) { #fall }
+        if last != Inst.none and terminates(self.opcode(last)) { fall(@source_location()) }
         self.current = block
     }
 
@@ -410,13 +410,13 @@ Function :: struct {
 
     binary :: fn(self &Self, op Op, lhs, rhs Val) Val {
         ty := self.value_type(lhs)
-        if ty == Ty.void_ or self.value_type(rhs) != ty { #fall }
+        if ty == Ty.void_ or self.value_type(rhs) != ty { fall(@source_location()) }
         value := if (op as u8 >= Op.eq as u8) and (op as u8 <= Op.ge as u8) {
             Ty.i1
         } else {
             ty
         }
-        if not binary(op) { #fall }
+        if not binary(op) { fall(@source_location()) }
         if self.fold_on_emit {
             folded := self.fold_values(op, value, lhs, rhs)
             if folded.is_some() { ret self.constant(value, folded.unwrap()) }
@@ -425,7 +425,7 @@ Function :: struct {
     }
 
     unary :: fn(self &Self, op Op, value Val) Val {
-        if op != Op.neg and op != Op.invert { #fall }
+        if op != Op.neg and op != Op.invert { fall(@source_location()) }
         ty := self.value_type(value)
         if self.fold_on_emit {
             folded := self.fold_values(op, ty, value, Val.none)
@@ -577,19 +577,19 @@ Function :: struct {
     }
 
     argument :: fn(self &Self, edge Edge, position u32) Val {
-        if position >= self.argument_count(edge) { #fall }
+        if position >= self.argument_count(edge) { fall(@source_location()) }
         self.graph.uses.value(self.graph.arg_start.get(id.slot(edge)) + position)
     }
 
     append :: fn(self &Self, inst Inst) {
-        if self.current == Block.none { #fall }
+        if self.current == Block.none { fall(@source_location()) }
         self.layout.append(self.current, inst)
         if terminates(self.opcode(inst)) { self.current = Block.none }
     }
 
     make_iadd :: fn(self &Self, lhs, rhs Val) Inst {
         ty := self.value_type(lhs)
-        if ty == Ty.void_ or self.value_type(rhs) != ty { #fall }
+        if ty == Ty.void_ or self.value_type(rhs) != ty { fall(@source_location()) }
         left := self.graph.uses.add(lhs)
         right := self.graph.uses.add(rhs)
         self.layout.add_inst()
@@ -601,14 +601,14 @@ Function :: struct {
     }
 
     insert_iadd_before :: fn(self &Self, before Inst, lhs, rhs Val) Val {
-        if self.inst_block(before) == Block.none { #fall }
+        if self.inst_block(before) == Block.none { fall(@source_location()) }
         inst := self.make_iadd(lhs, rhs)
         self.layout.insert_before(before, inst)
         self.result(inst)
     }
 
     insert_stack_before :: fn(self &Self, before Inst, size, align u32) Val {
-        if self.inst_block(before) == Block.none { #fall }
+        if self.inst_block(before) == Block.none { fall(@source_location()) }
         self.layout.add_inst()
         inst := self.graph.inst(Op.stack, Ty.ptr, size, align, 0)
         self.layout.insert_before(before, inst)
@@ -616,7 +616,7 @@ Function :: struct {
     }
 
     insert_load_before :: fn(self &Self, before Inst, ty Ty, address Val) Val {
-        if self.inst_block(before) == Block.none { #fall }
+        if self.inst_block(before) == Block.none { fall(@source_location()) }
         left := self.graph.uses.add(address)
         self.layout.add_inst()
         inst := self.graph.inst(Op.load, ty, left, 0, 0)
@@ -625,7 +625,7 @@ Function :: struct {
     }
 
     insert_store_before :: fn(self &Self, before Inst, address, value Val) {
-        if self.inst_block(before) == Block.none { #fall }
+        if self.inst_block(before) == Block.none { fall(@source_location()) }
         left := self.graph.uses.add(address)
         right := self.graph.uses.add(value)
         self.layout.add_inst()
@@ -749,9 +749,9 @@ Function :: struct {
 
     splice_block :: fn(self &Self, dest Block, jump Inst, source Block) {
         if dest == source or self.inst_block(jump) != dest or self.opcode(jump) != Op.jump {
-            #fall
+            fall(@source_location())
         }
-        if not self.remove(jump) { #fall }
+        if not self.remove(jump) { fall(@source_location()) }
         inst := self.first_inst(source)
         while inst != Inst.none {
             next := self.next_inst(inst)
@@ -790,7 +790,7 @@ Function :: struct {
     }
 
     jump_with_args :: fn(self &Self, target Block, args Slice(Val)) {
-        if not self.accepts(target, args) { #fall }
+        if not self.accepts(target, args) { fall(@source_location()) }
         edge := self.graph.edge(target, args)
         self.layout.add_inst()
         self.append(self.graph.inst(Op.jump, Ty.void_, edge as u32, 0, 0))
@@ -814,7 +814,7 @@ Function :: struct {
         no_args Slice(Val)
     ) {
         if self.value_type(cond) != Ty.i1 or not self.accepts(yes, yes_args) or
-            not self.accepts(no, no_args) { #fall }
+            not self.accepts(no, no_args) { fall(@source_location()) }
         cond_use := self.graph.uses.add(cond)
         first := self.graph.edge(yes, yes_args)
         second := self.graph.edge(no, no_args)
@@ -823,7 +823,7 @@ Function :: struct {
     }
 
     ret_value :: fn(self &Self, value Val) {
-        if self.value_type(value) == Ty.void_ { #fall }
+        if self.value_type(value) == Ty.void_ { fall(@source_location()) }
         self.emit(Op.ret_, Ty.void_, self.graph.uses.add(value), 0, 0)
     }
 

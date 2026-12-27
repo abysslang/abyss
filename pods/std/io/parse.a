@@ -54,26 +54,19 @@ trim :: fn(value Str) Str {
 --- n := parse(i32, "42")
 --- ```
 parse :: fn(T type, value Str) T | InputError {
-    #parse_code(T)
-}
-
---- Generates the compile-time dispatch expression used by `parse`.
-parse_code :: fn(T type) Str {
-    info := @type_info(T)
-    match info.kind {
-        .string { "value" }
-        .bool { "parse_bool(trim(value))" }
+    match @type_info(T).kind {
+        .string { value }
+        .bool { parse_bool(trim(value)) }
         .int, .uint {
-            if info.bits > 64 { "parse_integer(T, u128, trim(value))" } else {
-                "parse_integer(T, u64, trim(value))"
-            }
+            if @type_info(T).bits > 64 { parse_integer(T, u128, trim(value)) }
+            else { parse_integer(T, u64, trim(value)) }
         }
         .float {
             if target.target_os == target.Os.wasi or target.target_os == target.Os.freestanding {
-                "InputError.unsupported"
-            } else { "parse_float(T, trim(value))" }
+                InputError.unsupported
+            } else { parse_float(T, trim(value)) }
         }
-        else { `@compile_error("io.parse expects Str, bool, an integer, or a float")` }
+        else { @compile_error("io.parse expects Str, bool, an integer, or a float") }
     }
 }
 

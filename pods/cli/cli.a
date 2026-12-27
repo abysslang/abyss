@@ -131,14 +131,6 @@ decode :: fn(V type, ptr &u8, text Str) Maybe(V) {
     read(text)
 }
 
-field_ref :: fn(field Str) Str {
-    arena := Arena.new(256)
-    out := String(Arena).new(&arena)
-    out.push_str("&target.")
-    out.push_str(field)
-    out.as_str()
-}
-
 Option :: fn(T type) type {
     struct {
         kind                      Kind
@@ -211,7 +203,7 @@ spec :: fn(T type, kind Kind, name, label, about Str, apply Apply, reader &u8, o
 
 flag :: fn(T type, cmpt field Str, name, about Str) Option(T) {
     target: T
-    member: &bool = #field_ref(field)
+    member: &bool = &target[field]
     apply := fn(dest &u8, token Token, reader &u8) bool {
         *(dest as &bool) = true
         true
@@ -221,7 +213,7 @@ flag :: fn(T type, cmpt field Str, name, about Str) Option(T) {
 
 value :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
     target: T
-    member: &V = #field_ref(field)
+    member: &V = &target[field]
     apply := fn(dest &u8, token Token, reader &u8) bool {
         item := decode(V, reader, token.text)
         if item.is_none() { ret false }
@@ -242,7 +234,7 @@ value :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Opt
 
 optional :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
     target: T
-    member: &Maybe(V) = #field_ref(field)
+    member: &Maybe(V) = &target[field]
     apply := fn(dest &u8, token Token, reader &u8) bool {
         item := decode(V, reader, token.text)
         if item.is_none() { ret false }
@@ -263,7 +255,7 @@ optional :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) 
 
 repeated :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) Option(T) {
     target: T
-    member: &Vec(V) = #field_ref(field)
+    member: &Vec(V) = &target[field]
     apply := fn(dest &u8, token Token, reader &u8) bool {
         item := decode(V, reader, token.text)
         if item.is_none() { ret false }
@@ -285,7 +277,7 @@ repeated :: fn(T, V type, cmpt field Str, name, label, about Str, read Read(V)) 
 
 arg :: fn(T type, cmpt field Str, label, about Str) Option(T) {
     target: T
-    member: &Token = #field_ref(field)
+    member: &Token = &target[field]
     apply := fn(dest &u8, token Token, reader &u8) bool {
         *(dest as &Token) = token
         true

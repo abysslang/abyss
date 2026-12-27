@@ -96,7 +96,7 @@ Symbol :: struct {
 Nexus :: struct {
     hir                       ir.HirTable
     glob_stack                Vec(u32)
-    u32_items                 Vec(u32)
+    lists                     Vec(&u32)
     interner                  Interner
     tuple_names               Vec(u32)
     types                     type_defs.TypeStorage
@@ -183,7 +183,7 @@ Nexus :: struct {
         .{
             hir: ir.HirTable.new()
             glob_stack: Vec(u32).new()
-            u32_items: Vec(u32).new()
+            lists: Vec(&u32).new()
             interner: Interner.new()
             tuple_names: Vec(u32).new()
             types: type_defs.TypeStorage.new()
@@ -272,7 +272,7 @@ Nexus :: struct {
     destroy :: fn(self &Self) {
         self.hir.destroy()
         self.glob_stack.destroy()
-        self.u32_items.destroy()
+        self.lists.destroy()
         self.interner.destroy()
         self.tuple_names.destroy()
         self.types.destroy()
@@ -338,23 +338,27 @@ Nexus :: struct {
         self.comptime_arena.destroy()
     }
 
+    new_list :: fn(self &Self, count, extra u64) u32 {
+        id := self.lists.len as u32
+        data := self.comptime_arena.alloc((count + extra + 1) * 4) as &u32
+        *data = count as u32
+        self.lists.push(data)
+        id
+    }
+
     add_list :: fn(self &Self, items Slice(u32)) u32 {
-        start := self.u32_items.len as u32
-        self.u32_items.push(items.len as u32)
-        self.u32_items.extend(items.ptr, items.len)
-        start
+        id := self.new_list(items.len, 0)
+        if items.len != 0 { @memcpy(self.get_list(id).ptr as &u8, items.ptr as &u8, items.len * 4) }
+        id
     }
 
     add_prefixed_list :: fn(self &Self, first, rest u32) u32 {
-        count := if rest == ids.id_none() { 0 } else { self.get_list(rest).len }
-        start := self.u32_items.len
-        self.u32_items.reserve(count + 2)
-        self.u32_items.push(count as u32 + 1)
-        self.u32_items.push(first)
-        if count != 0 {
-            self.u32_items.extend(self.u32_items.ptr + rest as u64 + 1, count)
-        }
-        start as u32
+        items := if rest == ids.id_none() { Slice(u32).empty() } else { self.get_list(rest) }
+        id := self.new_list(items.len + 1, 0)
+        dest := self.get_list(id).ptr
+        *dest = first
+        if items.len != 0 { @memcpy((dest + 1) as &u8, items.ptr as &u8, items.len * 4) }
+        id
     }
 
     call_args :: fn(self &Self, call u32) u32 {
@@ -363,30 +367,30 @@ Nexus :: struct {
         self.hir.rhs(call)
     }
 
-    get_list :: fn(self &Self, start u32) Slice(u32) {
-        len := self.u32_items.get(start as u64)
-
-        .{ ptr: self.u32_items.ptr_at((start as u64) + 1), len: len as u64 }
+    get_list :: fn(self &Self, id u32) Slice(u32) {
+        data := self.lists.get(id as u64)
+        Slice(u32).new(data + 1, *data as u64)
     }
 
     add_signature :: fn(self &Self, params, captures Slice(u32), first u32) u32 {
-        start := self.add_list(params)
+        id := self.new_list(params.len, 1)
+        dest := self.get_list(id).ptr
+        if params.len != 0 { @memcpy(dest as &u8, params.ptr as &u8, params.len * 4) }
+        dest[params.len] = first
         self.add_list(captures)
-        self.u32_items.push(first)
-        start
+        id
     }
 
     signature_start :: fn(self &Self, func u32) u32 {
-        params := self.hir.lhs(func)
-        captures := params + 1 + self.u32_items.get(params as u64)
-        self.u32_items.get((captures + 1 + self.u32_items.get(captures as u64)) as u64)
+        params := self.get_list(self.hir.lhs(func))
+        params.ptr[params.len]
     }
 
     signature_bindings :: fn(self &Self, func u32) Slice(u32) {
         if func == ir.hir_none() { ret Slice(u32).empty() }
         start := self.hir.lhs(func)
         if start == ir.hir_none() { ret Slice(u32).empty() }
-        self.get_list(start + 1 + self.u32_items.get(start as u64))
+        self.get_list(start + 1)
     }
 
     alloc_symbol :: fn(self &Self, file_id ids.FileId, name_id u32, tok_start u32) ids.SymbolId {

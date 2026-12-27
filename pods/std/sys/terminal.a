@@ -16,20 +16,16 @@ windows_color :: fn(fd i32) bool {
     GetConsoleMode(GetStdHandle((-10 - fd) as u32), &mode) != 0 and (mode & 4) != 0
 }
 
---- Returns the compile-time target expression for checking TTY color support.
-color_expr :: fn() Str {
-    match target.target_os {
-        .linux, .darwin { "isatty(fd) == 1" }
-        .windows { "windows_color(fd)" }
-        else { "false" }
-    }
-}
-
 --- Reports whether handle `fd` supports ANSI color output.
 ---
 --- Returns `false` when `fd` is not a color-capable terminal, `NO_COLOR` is non-empty, or `TERM` is `"dumb"`.
 supports_color :: fn(fd i32) bool {
-    if not (#color_expr()) { ret false }
+    color := match target.target_os {
+        .linux, .darwin { isatty(fd) == 1 }
+        .windows { windows_color(fd) }
+        else { false }
+    }
+    if not color { ret false }
     Str.of(sys.environment(c"NO_COLOR")).len == 0 and
         not Str.of(sys.environment(c"TERM")).eq("dumb")
 }

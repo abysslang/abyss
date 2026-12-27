@@ -135,16 +135,8 @@ Session :: struct {
 
 state: Session
 
-clock_expr :: fn() Str {
-    if native_output { "sys.monotonic()" } else { "0 as u64" }
-}
-
-rss_expr :: fn() Str {
-    if native_output { "sys.peak_rss()" } else { "0 as u64" }
-}
-
 timestamp :: fn() u64 {
-    now := #clock_expr()
+    now := if native_output { sys.monotonic() } else { 0 as u64 }
     if now == 0 {
         sys.write_stderr("Could not read the monotonic host clock\n")
         sys.exit_process(1)
@@ -392,7 +384,7 @@ report_tsv :: fn(out &String(Arena), rss, allocated u64) {
 
 report :: fn(arena &Arena) {
     if not enabled() { ret }
-    rss := #rss_expr()
+    rss := if native_output { sys.peak_rss() } else { 0 as u64 }
     for source in state.sources { count_source(source) }
     state.sources.destroy()
     allocated: u64 = 0

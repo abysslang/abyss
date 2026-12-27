@@ -160,22 +160,14 @@ value_capture :: fn(info &TypeInfo()) bool {
 }
 
 --- Validates capture and result types at compile time for thread spawning.
-check_capture :: fn(capture, result &TypeInfo(), shared bool) Str {
+check_capture :: fn(capture, result &TypeInfo(), shared bool) bool {
     if not shared and not value_capture(capture) {
         fail("[thread error] captures must be pointer-free; use spawn_shared for borrowed state\n")
     }
     if not value_capture(result) {
         fail("[thread error] results must be pointer-free\n")
     }
-    ""
-}
-
---- Generates the job body statement matching `mode`.
-run_code :: fn(mode u8) Str {
-    if mode == NO_CAPTURE { ret "job.result = job.work()" }
-    if mode == WITH_CAPTURE { ret "job.result = job.work(job.capture)" }
-    if mode == DETACHED { ret "job.work(job.capture)\nmem.free(raw)" }
-    "job.work(job.capture)"
+    true
 }
 
 --- ABI-stable heap job record passed to the native thread entry point.
@@ -193,7 +185,12 @@ Job :: fn(F type, C type, R type, cmpt mode u8) type {
         --- Executes the stored callback and frees `raw` when detached.
         run :: fn(raw &u8) {
             job := raw as &Self
-            #run_code(mode)
+            if mode == NO_CAPTURE { job.result = job.work() }
+            else if mode == WITH_CAPTURE { job.result = job.work(job.capture) }
+            else {
+                job.work(job.capture)
+                if mode == DETACHED { mem.free(raw) }
+            }
         }
     }
 }
@@ -226,26 +223,26 @@ start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(
 
 --- Spawns a joinable thread executing `work` with a pointer-free return type `R`.
 spawn :: fn(work &fn() R: type) Result(Thread(R)) {
-    #check_capture(@type_info(Unit), @type_info(R), false)
+    cmpt check_capture(@type_info(Unit), @type_info(R), false)
     unit: Unit
     start_job(&fn() R, Unit, R, NO_CAPTURE, work, unit)
 }
 
 --- Spawns a joinable thread passing pointer-free `capture` and returning pointer-free `R`.
 spawn_with :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
-    #check_capture(@type_info(C), @type_info(R), false)
+    cmpt check_capture(@type_info(C), @type_info(R), false)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
 --- Spawns a joinable thread allowing borrowed/pointer-bearing `capture` and returning pointer-free `R`.
 spawn_shared :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
-    #check_capture(@type_info(C), @type_info(R), true)
+    cmpt check_capture(@type_info(C), @type_info(R), true)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
 --- Spawns a joinable void thread passing pointer-free `capture`.
 spawn_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
-    #check_capture(@type_info(C), @type_info(Unit), false)
+    cmpt check_capture(@type_info(C), @type_info(Unit), false)
     start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
@@ -256,7 +253,7 @@ spawn_shared_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
 
 --- Spawns a detached void thread passing pointer-free `capture`.
 spawn_detached :: fn(work &fn(C: type), capture C) Result(Unit) {
-    #check_capture(@type_info(C), @type_info(Unit), false)
+    cmpt check_capture(@type_info(C), @type_info(Unit), false)
     started := start_job(&fn(C), C, Unit, DETACHED, work, capture)
     if started.is_error() { ret Result(Unit).err(started.unwrap_error()) }
     Result(Unit).ok(.{})
@@ -313,7 +310,7 @@ Mutex :: fn(T type) type {
 
         --- Locks the mutex, runs `work` with a pointer to the guarded value, unlocks, and returns the result.
         with_lock :: fn(self &Self, work &fn(&T) R: type) R {
-            #check_capture(@type_info(Unit), @type_info(R), false)
+            cmpt check_capture(@type_info(Unit), @type_info(R), false)
             result := work(self.lock())
             self.unlock()
             result

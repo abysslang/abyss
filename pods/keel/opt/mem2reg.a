@@ -229,17 +229,17 @@ Promotion :: struct {
             if body.opcode(inst) == Op.store {
                 source.store = inst
             } else {
-                if not body.replace_uses(body.result(inst), source.value(body)) { #fall }
-                if not body.remove(inst) { #fall }
+                if not body.replace_uses(body.result(inst), source.value(body)) { fall(@source_location()) }
+                if not body.remove(inst) { fall(@source_location()) }
             }
             inst = self.next[id.slot(inst)]
         }
         inst = item.first
         while inst != Inst.none {
-            if body.inst_block(inst) != Block.none and not body.remove(inst) { #fall }
+            if body.inst_block(inst) != Block.none and not body.remove(inst) { fall(@source_location()) }
             inst = self.next[id.slot(inst)]
         }
-        if not body.remove(body.defining_inst(address)) { #fall }
+        if not body.remove(body.defining_inst(address)) { fall(@source_location()) }
         true
     }
 }
@@ -586,12 +586,12 @@ sroa :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
         while fi < d_agg.field_count {
             df := &d_agg.fields[fi as u64]
             sf := find_agg_field(s_agg, df.off)
-            if sf == null() { #fall }
+            if sf == null() { fall(@source_location()) }
             loaded := body.insert_load_before(copy_inst, df.ty, sf.slot)
             body.insert_store_before(copy_inst, df.slot, loaded)
             fi = fi + 1
         }
-        if not body.remove(copy_inst) { #fall }
+        if not body.remove(copy_inst) { fall(@source_location()) }
     }
     for b in Range.new(1, ((body.block_count() + 1) as i32)) {
         inst := body.first_inst(b as Block)
@@ -615,7 +615,7 @@ sroa :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
                         agg := aggs + (owner - 1) as u64
                         if not agg.invalid {
                             f := find_agg_field(agg, byte_off)
-                            if f == null() { #fall }
+                            if f == null() { fall(@source_location()) }
                             body.graph.uses.set(body.payload(inst, 0) as Use, f.slot)
                         }
                     }
@@ -641,7 +641,7 @@ sroa :: fn(body &Function, pointer_bytes u32, ws &Workspace) bool {
     i = 0
     while i < agg_count {
         agg := aggs + i
-        if not agg.invalid and not body.remove(agg.def) { #fall }
+        if not agg.invalid and not body.remove(agg.def) { fall(@source_location()) }
         i = i + 1
     }
     true

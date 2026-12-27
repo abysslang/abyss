@@ -1,7 +1,7 @@
 --! Filesystem I/O, directory traversal, and compile-time file embedding utilities.
 --!
 --! Provides low-level `FileStream` and `DirStream` handles, higher-level `File` and `Dir`
---! namespaces, fail-fast top-level helpers, and `Embed` code generators.
+--! namespaces, fail-fast top-level helpers, and `Embed` byte archives.
 --!
 --! ```abyss
 --! if File.exists("notes.txt") {
@@ -13,7 +13,6 @@
 Maybe :: @import("core").maybe.Maybe
 Arena :: @import("std/allocator").Arena
 Vec :: @import("std/collections/vec").Vec
-Convert :: @import("std/convert").Convert
 free :: @import("std/mem").free
 malloc :: @import("std/mem").malloc
 Path :: @import("std/path").Path
@@ -295,7 +294,7 @@ read_file :: fn(a &Arena, path &u8) Str {
         write_console(Str.of("\n\x1b[1;31merror:\x1b[0m cannot open file '"))
         write_console(Str.of(path))
         write_console("': file not found or permission denied\n")
-        #fall
+        fall(@source_location())
     }
     source
 }
@@ -316,7 +315,7 @@ write_file :: fn(path &u8, content Str) bool {
         write_console(Str.of("\n\x1b[1;31merror:\x1b[0m failed to write file '"))
         write_console(Str.of(path))
         write_console("'\n")
-        #fall
+        fall(@source_location())
     }
     true
 }
@@ -328,7 +327,7 @@ append_file :: fn(path &u8, content Str) bool {
         write_console(Str.of("\n\x1b[1;31merror:\x1b[0m failed to append to file '"))
         write_console(Str.of(path))
         write_console("'\n")
-        #fall
+        fall(@source_location())
     }
     true
 }
@@ -497,42 +496,47 @@ sort_strings :: fn(v &Vec(Str)) {
     }
 }
 
---- Compile-time helpers that generate Abyss source embedding files into a binary.
 Embed :: struct {
-    --- Generates a block expression returning embedded contents for files under `root` matching `ext`.
+    append :: fn(a &Arena, out &String(Arena), name, path Str) {
+        content := read_file(a, to_cstr(a, path))
+        out.push_str(name)
+        out.push_char(0)
+        size := content.len
+        for i in 8 {
+            out.push_char(size as u8)
+            size = size >> 8
+        }
+        out.push_str(content)
+    }
+
+    lookup :: fn(data, name Str) Str {
+        i: u64 = 0
+        while i < data.len {
+            start := i
+            while i < data.len and data[i] != 0 { i += 1 }
+            if data.len - i < 9 { break }
+            key := data.sub(start, i - start)
+            i += 1
+            size: u64 = 0
+            for j in 8 { size = (size << 8) | data[i + 7 - j as u64] as u64 }
+            i += 8
+            if size > data.len - i { break }
+            if key.eq(name) { ret data.sub(i, size) }
+            i += size
+        }
+        Str.empty()
+    }
+
     tree :: fn(a &Arena, root Str, ext Str) Str {
         files := Dir.walk(a, root, ext)
         sort_strings(&files)
         out := String(Arena).new(a)
-        out.push_str("{\n")
-        i: u64 = 0
-        while i < files.len {
-            p := files.get(i)
-            c_p := to_cstr(a, p)
-            content := read_file(a, c_p)
-            out.push_str("    if path.eq(Str.of(")
-            Convert.quote_source(&out, p)
-            out.push_str(")) { ret Str.of(")
-            Convert.quote_source(&out, content)
-            out.push_str(") }\n")
-            i = i + 1
-        }
-        out.push_str("    Str.empty()\n}")
+        for path in files { Embed.append(a, &out, path, path) }
         out.as_str()
     }
 
-    --- Generates a `Str.of(...)` expression containing the bytes of `path`.
-    file :: fn(a &Arena, path Str) Str {
-        c_p := to_cstr(a, path)
-        content := read_file(a, c_p)
-        out := String(Arena).new(a)
-        out.push_str("Str.of(")
-        Convert.quote_source(&out, content)
-        out.push_str(")")
-        out.as_str()
-    }
+    file :: fn(a &Arena, path Str) Str { read_file(a, to_cstr(a, path)) }
 
-    --- Generates dispatch code embedding `core` and `std` `.a` sources (excluding tests and vendored files).
     sources :: fn(a &Arena) Str {
         pods_prefix := if Dir.exists(c"pods") {
             Str.of("pods")
@@ -566,17 +570,10 @@ Embed :: struct {
                 rel_p.starts_with("std/tests/")
             if not is_test_or_vendor {
                 full_p := Path.join(a, pods_prefix, rel_p)
-                c_full := to_cstr(a, full_p)
-                content := read_file(a, c_full)
-                out.push_str("if mod_path.eq(Str.of(")
-                Convert.quote_source(&out, rel_p)
-                out.push_str(")) {\n    ret Str.of(")
-                Convert.quote_source(&out, content)
-                out.push_str(")\n}\n")
+                Embed.append(a, &out, rel_p, full_p)
             }
             i = i + 1
         }
-        out.push_str("Str.empty()\n")
         out.as_str()
     }
 }
