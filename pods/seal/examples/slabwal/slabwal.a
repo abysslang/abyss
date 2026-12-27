@@ -1,0 +1,122 @@
+WAL_MAGIC :: 0x57414C31 as u32
+WAL_OP_PUT :: 1 as u8
+WAL_OP_DEL :: 2 as u8
+U64_MAX :: 0xffff_ffff_ffff_ffff as u64
+
+Slab :: struct {
+    cap   u64
+    count u64
+    hint  u64
+    gen   u64
+}
+
+WalRecord :: struct {
+    magic  u32
+    op     u8
+    commit u8
+    slot   u16
+    seq    u64
+    value  u64
+    crc    u64
+}
+
+wal_crc :: extern fn(buf &u8, n u64) u64 {
+    acc: u64 = 0
+    i: u64 = 0
+    while i < n {
+        acc = acc * 31 + (buf[i] as u64)
+        i = i + 1
+    }
+    acc
+}
+
+wal_mask_page :: extern fn(dst, src &u8, n u64, key u8) {
+    i: u64 = 0
+    while i < n {
+        dst[i] = src[i] ^ key
+        i = i + 1
+    }
+}
+
+wal_copy_page :: extern fn(dst, src &u8, n u64) {
+    wal_mask_page(dst, src, n, 0)
+}
+
+slab_init :: extern fn(s &Slab, used &u8, cap u64) {
+    s.cap = cap
+    s.count = 0
+    s.hint = 0
+    s.gen = 1
+    i: u64 = 0
+    while i < cap {
+        used[i] = 0
+        i = i + 1
+    }
+}
+
+slab_alloc :: extern fn(s &Slab, used &u8) u64 {
+    if s.count >= s.cap { ret s.cap }
+    i: u64 = 0
+    while i < s.cap {
+        if used[i] == 0 {
+            used[i] = 1
+            s.count = s.count + 1
+            s.hint = i
+            if s.gen < U64_MAX { s.gen = s.gen + 1 }
+            ret i
+        }
+        i = i + 1
+    }
+    s.cap
+}
+
+slab_put :: extern fn(s &Slab, used &u8, slots &u64, idx, val u64) u64 {
+    if idx >= s.cap { ret 1 }
+    if used[idx] == 0 { ret 2 }
+    slots[idx] = val
+    0
+}
+
+wal_commit_put :: extern fn(rec &WalRecord, raw &u8, raw_len, slot, seq, val u64) u64 {
+    if slot > 65535 { ret 1 }
+    if raw_len < 8 { ret 2 }
+    *(raw as &u64) = val
+    sum := wal_crc(raw, raw_len)
+    rec.magic = WAL_MAGIC
+    rec.op = WAL_OP_PUT
+    rec.commit = 1
+    rec.slot = slot as u16
+    rec.seq = seq
+    rec.value = val
+    rec.crc = sum
+    0
+}
+
+wal_verify_record :: extern fn(rec &WalRecord, raw &u8, raw_len u64) u64 {
+    if rec.magic != WAL_MAGIC { ret 1 }
+    if rec.commit != 1 { ret 2 }
+    if rec.op != WAL_OP_PUT and rec.op != WAL_OP_DEL { ret 3 }
+    if raw_len < 8 { ret 4 }
+    expected := wal_crc(raw, raw_len)
+    if rec.crc != expected { ret 5 }
+    0
+}
+
+wal_apply_put :: extern fn(
+    s       &Slab
+    used    &u8
+    slots   &u64
+    rec     &WalRecord
+    raw     &u8
+    raw_len u64
+) u64 {
+    err := wal_verify_record(rec, raw, raw_len)
+    if err != 0 { ret err }
+    if rec.op != WAL_OP_PUT { ret 6 }
+    idx := rec.slot as u64
+    perr := slab_put(s, used, slots, idx, rec.value)
+    if perr != 0 { ret 6 + perr }
+    0
+}
+
+main :: fn() {}

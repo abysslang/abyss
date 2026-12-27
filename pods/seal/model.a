@@ -88,6 +88,25 @@ Effect :: struct {
     fact Fact
     prev &Effect
 }
+latest :: fn(slot &Slot, id u32) &Slot {
+    while slot != null() and slot.id != id { slot = slot.prev }
+    slot
+}
+intact :: fn(f &Frame, id u32) bool {
+    if latest(f.mem, id) != null() { ret false }
+    e := f.effects
+    while e != null() {
+        if e.fact.left.ptr.id == id { ret false }
+        e = e.prev
+    }
+    true
+}
+Fold :: struct {
+    id                   u32
+    version              &Slot
+    length, seed, result Word
+    rule                 &Expr
+}
 Input :: struct {
     name Str
     bits Word
@@ -105,6 +124,7 @@ Context :: struct {
     initial, prior     &Slot
     checks             AList(Check)
     inputs             AList(Input)
+    folds              AList(Fold)
     guard, wires       u32
     count              u64
     chain, link_offset u64
@@ -125,6 +145,7 @@ Context :: struct {
             prior:       null()
             checks:      .new(a)
             inputs:      .new(a)
+            folds:       .new(a)
             guard:       1
             wires:       2
             count:       0
@@ -341,11 +362,22 @@ Context :: struct {
             if binding.v.ptr != null() and binding.v.ptr.id == p.id { name = binding.name, break }
         }
         pos := literal(p.offset)
+        key := Str.empty()
+        for binding in self.bindings {
+            if binding.v.ptr == null() and same(binding.v.bits, p.offset) {
+                key = binding.name
+                break
+            }
+        }
         label := if pos.is_some() {
             fmt(self.a, "{}[{}]", .(name, pos.unwrap())).as_str()
         } else if f.active != null() and same(p.offset, f.active.cursor.bits) {
             fmt(self.a, "{}[{}]", .(name, f.active.cut.name)).as_str()
-        } else fmt(self.a, "{}[offset{}]", .(name, self.inputs.len)).as_str()
+        } else if key.len != 0 { fmt(self.a, "{}[{}]", .(name, key)).as_str() } else fmt(
+            self.a
+            "{}[offset{}]"
+            .(name, self.inputs.len)
+        ).as_str()
         v := self.input(label, size * 8)
         base := v
         for k in hits.len {

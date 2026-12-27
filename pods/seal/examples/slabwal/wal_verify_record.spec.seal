@@ -1,0 +1,17 @@
+layout WalRecord { magic: u32, op: u8, commit: u8, slot: u16, seq: u64, value: u64, crc: u64 }
+
+fn wal_crc(buf:ptr, n:u64) -> u64
+region(buf,n)
+invariant i fold(buf,n,0,acc * 31 + byte) variant n - i
+ensures fold(buf,n,0,acc * 31 + byte)
+
+fn wal_verify_record(rec:WalRecord, raw:ptr, raw_len:u64) -> u64
+region(rec,0x20)
+region(raw,raw_len)
+disjoint(rec,raw)
+ensures result <= 5
+ensures (rec.magic != 0x57414C31) => result == 1
+ensures (rec.magic == 0x57414C31 and rec.commit != 1) => result == 2
+ensures (rec.magic == 0x57414C31 and rec.commit == 1 and rec.op != 1 and rec.op != 2) => result == 3
+ensures (rec.magic == 0x57414C31 and rec.commit == 1 and (rec.op == 1 or rec.op == 2) and raw_len < 8) => result == 4
+ensures (rec.magic == 0x57414C31 and rec.commit == 1 and (rec.op == 1 or rec.op == 2) and raw_len >= 8) => result == select(rec.crc == fold(raw,raw_len,0,acc * 31 + byte),0,5)

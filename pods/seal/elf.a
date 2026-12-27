@@ -1,6 +1,7 @@
 Function :: struct {
     address u64
     code    Str
+    name    Str
 }
 
 word :: fn(p &u8, n u64) u64 {
@@ -44,6 +45,7 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
         strings = span(file, word(strtab + 24, 8), word(strtab + 32, 8))
         if table.len == 0 or table.len % 24 != 0 or strings.len == 0 { ret .none() }
     }
+    label := name
     address: u64 = 0
     size: u64 = 0
     offset: u64 = 0
@@ -57,6 +59,12 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
             not strings.sub(at, name.len).eq(name) { cont }
         if target != 0 and word(sym + 8, 8) != target { cont }
         if private and sym[4] != 2 { ret .none() }
+        if name.len == 0 {
+            end := at
+            while end < strings.len and strings.ptr[end] != 0 { end += 1 }
+            if end <= at or end == strings.len or end - at > 255 { ret .none() }
+            label = strings.sub(at, end - at)
+        }
         idx := word(sym + 6, 2)
         if size != 0 or (sym[4] != 0x12 and (not local or sym[4] != 2)) or idx == 0 or
             idx >= sections { ret .none() }
@@ -89,7 +97,7 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
         found = true
     }
     if not found { ret .none() }
-    .some(.{ address, code: file.sub(offset, size) })
+    .some(.{ address, code: file.sub(offset, size), name: label })
 }
 
 section_bytes :: fn(file Str, s &u8) Str { span(file, word(s + 24, 8), word(s + 32, 8)) }

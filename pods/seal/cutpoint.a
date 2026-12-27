@@ -10,6 +10,29 @@ zero :: m.zero
 ir :: @import("./ir")
 
 locate :: fn(t &Context, program &ir.Program) {
+    if t.spec.cuts.len == 0 and t.spec.post.len == 1 {
+        e := t.spec.post.get(0)
+        if e.op.eq("map") or e.op.eq("fill") or e.op.eq("fold") {
+            for b in program.order {
+                if not b.header { cont }
+                cut: ct.Cut
+                cut.name = "loop_index"
+                cut.pc = b.pc
+                cut.auto = true
+                cut.used = false
+                cut.counter = 0
+                cut.fact = e
+                cut.more = .new(t.a)
+                index := syn.allocate(t.a, ct.Expr.{ op: cut.name, num: 0, xs: .empty() })
+                args := AList(&ct.Expr).new(t.a)
+                args.push(e.arg(if e.op.eq("fold") { 1 } else 2))
+                args.push(index)
+                cut.rank = syn.allocate(t.a, ct.Expr.{ op: "sub", num: 0, xs: args.as_slice() })
+                t.spec.cuts.push(syn.allocate(t.a, cut))
+                break
+            }
+        }
+    }
     idx: u64 = 0
     for cut in t.spec.cuts {
         if not cut.auto { cont }
@@ -85,6 +108,11 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
     if cut.auto {
         if inst.op == .compare {
             cut.counter = inst.a
+        } else if inst.op == .load and inst.index == ir.none and inst.next < block.end and
+            program.instructions[inst.next].op == .compare and
+            program.instructions[inst.next].b == inst.dst and
+            program.instructions[inst.next].a != ir.none {
+            cut.counter = program.instructions[inst.next].a
         } else if (inst.op == .load or inst.op == .store) and inst.index != ir.none {
             cut.counter = inst.index
             rotated = true
@@ -161,13 +189,13 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
     if cond.effect(cut.fact) {
         l.fact = cond.fact(t, f, cut.fact)
         p := cond.pointer(t, l.fact.left)
-        if not m.same(p.offset, zero()) or f.mem != null() {
+        if not m.same(p.offset, zero()) or not m.intact(f, p.id) {
             t.fail("invariant", "Begin a range proof on intact input objects.")
             ret
         }
         if l.fact.op.eq("map") {
             q := cond.pointer(t, l.fact.right)
-            if q.id == p.id or not m.same(q.offset, zero()) {
+            if q.id == p.id or not m.same(q.offset, zero()) or not m.intact(f, q.id) {
                 t.fail("frame", "Use distinct map bases.")
                 ret
             }
@@ -202,7 +230,8 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
                 }
                 fact := cond.fact(t, f, e)
                 q := cond.pointer(t, fact.left)
-                if not m.same(q.offset, zero()) or not m.same(fact.n, l.fact.n) or
+                if not m.same(q.offset, zero()) or not m.intact(f, q.id) or
+                    not m.same(fact.n, l.fact.n) or
                     not m.known(fact.right.bits) {
                     t.fail("invariant", "Use equal lengths, region bases and scalar fill values.")
                     ret
@@ -257,7 +286,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
             if l.fact.op.eq("equal") or l.fact.op.eq("contains") {
                 q := cond.pointer(t, l.fact.right)
                 t.access(f, q, l.fact.n, false)
-                if not m.same(q.offset, zero()) {
+                if not m.same(q.offset, zero()) or not m.intact(f, q.id) {
                     t.fail("invariant", "Use region bases for equality.")
                     ret
                 }
@@ -375,7 +404,7 @@ finish :: fn(t &Context, f &Frame) {
             t.g.equal(t.add(l.cursor.bits, c.constant(1), false), l.fact.n)
         )
         f.mem = l.before
-    } else if f.mem != l.before { t.check(f.path, "frame", 0) }
+    } else if l.fact.op.len != 0 and f.mem != l.before { t.check(f.path, "frame", 0) }
     if l.fact.op.len != 0 {
         if l.next != null() { t.check(f.path, "loop_exit", l.cursor.ptr.nil) } else {
             end := t.g.equal(l.cursor.bits, l.fact.n)

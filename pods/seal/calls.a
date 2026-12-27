@@ -20,10 +20,10 @@ entry :: fn(e &ct.Expr) bool {
     true
 }
 summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
-    if f.effects != null() or f.active != null() {
+    if f.active != null() {
         for arg in s.formals {
             if arg.bits == 65 {
-                t.fail("call_pre", "Use an intact input region for a memory summary.")
+                t.fail("call_pre", "Only use scalar summaries inside a loop.")
                 ret
             }
         }
@@ -80,6 +80,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 }
             }
             p := cond.pointer(t, v)
+            if t.e.failed() { ret }
             t.check(f.path, "call_pre", t.g.inv(p.nil))
             t.access(f, p, zero(), false)
             slot := t.initial
@@ -94,10 +95,19 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 t.fail("call_pre", "Pass the base of each region.")
                 ret
             }
-            for prev in t.bindings {
-                if prev.v.ptr != null() and prev.v.ptr.id == p.id {
-                    t.fail("call_pre", "Supply separated objects.")
+            alias := s.alias(arg.name)
+            if alias.len != 0 {
+                prior := t.find(alias)
+                if prior.ptr == null() or prior.ptr.id != p.id {
+                    t.fail("call_pre", "Pass the same base to aliased parameters.")
                     ret
+                }
+            } else {
+                for prev in t.bindings {
+                    if prev.v.ptr != null() and prev.v.ptr.id == p.id {
+                        t.fail("call_pre", "Supply separated objects or declare an exact alias.")
+                        ret
+                    }
                 }
             }
         } else if not m.known(v.bits) {
@@ -114,7 +124,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             t.check(f.path, "call_pre", t.fits(p.offset, n, t.region(p.id).length))
         } else if e.op.eq("modifies") { writable = true } else if e.op.eq("let") {
             t.bind(e.arg(0).op, cond.eval(t, f, e.arg(1), true))
-        } else if not e.op.eq("disjoint") {
+        } else if not e.op.eq("disjoint") and not e.op.eq("alias") and not e.op.eq("readonly") {
             t.fail(
                 "call_pre"
                 "Inline functions that require nested objects or runtime allocation."
@@ -131,6 +141,10 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         result := cond.slice(cond.eval(t, f, e.arg(1), true), s.output)
         abi.clobber(f)
         abi.output(f, result, s.output)
+    } else if e.op.eq("fold") and s.post.len == 1 and not writable and s.output == 64 {
+        value := cond.fold(t, f, e, true)
+        abi.clobber(f)
+        abi.output(f, value, 64)
     } else if (e.op.eq("fill") or e.op.eq("map")) and s.output == 0 {
         if borrowed != null() {
             t.fail("call_frame", "Use a fixed scalar summary for stack objects.")
@@ -305,10 +319,6 @@ finish :: fn(t &Context, f &Frame) {
         } else if not m.known(v.bits) {
             t.fail("abi_return", "Initialize all declared return bits.")
         }
-    }
-    if f.effects != null() and f.effects.fact.op.eq("fill") and f.mem != null() {
-        t.fail("frame", "Keep summarized fills separate from other effects.")
-        ret
     }
     for e in t.spec.post {
         if cond.effect(e) {

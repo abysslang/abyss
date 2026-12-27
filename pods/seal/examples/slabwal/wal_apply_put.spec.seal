@@ -1,0 +1,47 @@
+layout Slab { cap: u64, count: u64, hint: u64, gen: u64 }
+
+layout WalRecord { magic: u32, op: u8, commit: u8, slot: u16, seq: u64, value: u64, crc: u64 }
+
+fn wal_crc(buf:ptr, n:u64) -> u64
+region(buf,n)
+invariant i fold(buf,n,0,acc * 31 + byte) variant n - i
+ensures fold(buf,n,0,acc * 31 + byte)
+
+fn wal_verify_record(rec:WalRecord, raw:ptr, raw_len:u64) -> u64
+region(rec,0x20)
+region(raw,raw_len)
+disjoint(rec,raw)
+ensures result <= 5
+ensures (rec.magic != 0x57414C31) => result == 1
+ensures (rec.magic == 0x57414C31 and rec.commit != 1) => result == 2
+ensures (rec.magic == 0x57414C31 and rec.commit == 1 and rec.op != 1 and rec.op != 2) => result == 3
+ensures (rec.magic == 0x57414C31 and rec.commit == 1 and (rec.op == 1 or rec.op == 2) and raw_len < 8) => result == 4
+
+fn slab_put(s:Slab, used:ptr, slots:ptr, idx:u64, val:u64) -> u64
+region(s,0x20)
+let(cap,s.cap)
+region(used,cap)
+region(slots,cap * 8)
+disjoint(s,used) disjoint(s,slots) disjoint(used,slots)
+modifies(slots,0,cap * 8)
+requires cap > 0 and cap <= 1024
+ensures result <= 2
+ensures (idx >= cap) => result == 1
+ensures (idx < cap and load8(used,idx) == 0) => result == 2
+ensures (idx < cap and load8(used,idx) != 0) => result == 0
+
+fn wal_apply_put(s:Slab, used:ptr, slots:ptr, rec:WalRecord, raw:ptr, raw_len:u64) -> u64
+region(s,32)
+let(cap,s.cap)
+region(used,cap)
+region(slots,cap * 8)
+region(rec,32)
+region(raw,raw_len)
+disjoint(s,used) disjoint(s,slots) disjoint(s,rec) disjoint(s,raw)
+disjoint(used,slots) disjoint(used,rec) disjoint(used,raw)
+disjoint(slots,rec) disjoint(slots,raw) disjoint(rec,raw)
+modifies(slots,0,cap * 8)
+requires cap > 0 and cap <= 1024
+ensures result <= 8
+ensures (rec.magic != 0x57414C31) => result == 1
+ensures (result == 0) => (rec.op == 1 and rec.slot < cap and load8(used,rec.slot) != 0)

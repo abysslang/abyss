@@ -47,6 +47,7 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
         ret t.find(op)
     }
     if op.eq("old") { ret eval(t, f, e.arg(0), true) }
+    if op.eq("fold") { ret fold(t, f, e, old) }
     a := eval(t, f, e.arg(0), old)
     if t.e.failed() { ret scalar(zero()) }
     if op.eq("null") { ret bit(t.eq(a, scalar(zero()))) }
@@ -157,6 +158,35 @@ eval :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
     }
 }
 
+closed :: fn(rule &Expr) bool {
+    if rule.xs.len == 0 { ret rule.op.len == 0 or rule.op.eq("acc") or rule.op.eq("byte") }
+    match rule.op {
+        "add", "sub", "mul", "and", "bitand", "or", "xor", "select", "le", "lt", "eq", "not" {}
+        else { ret false }
+    }
+    for arg in rule.xs { if not closed(arg) { ret false } }
+    true
+}
+fold :: fn(t &Context, f &Frame, e &Expr, old bool) Value {
+    ptr := pointer(t, eval(t, f, e.arg(0), old))
+    n := eval(t, f, e.arg(1), old).bits
+    seed := eval(t, f, e.arg(2), old).bits
+    rule := e.arg(3)
+    if not closed(rule) or not m.same(ptr.offset, zero()) or not m.known(n) or not m.known(seed) {
+        t.fail("call_summary", "Fold a region base with a closed byte/acc expression.")
+        ret scalar(zero())
+    }
+    t.access(f, ptr, n, false)
+    version := m.latest(if old { t.prior } else f.mem, ptr.id)
+    for prev in t.folds {
+        if prev.id == ptr.id and prev.version == version and m.same(n, prev.length) and
+            m.same(seed, prev.seed) and
+            rule.equal(prev.rule) { ret scalar(prev.result) }
+    }
+    result := t.g.choose(t.g.equal(n, zero()), seed, t.input("fold_result", 64), 64)
+    t.folds.push(.{ id: ptr.id, version, length: n, seed, result, rule })
+    scalar(result)
+}
 mapped :: fn(t &Context, f &Frame, rule &Expr, byte Word) Word {
     save := t.bindings.len
     t.bind("byte", scalar(byte))
@@ -209,15 +239,38 @@ store :: fn(e &Expr) bool {
 }
 setup :: fn(t &Context, f &Frame) {
     for i, arg in count(), t.spec.formals {
-        v := if arg.bits == 65 { t.object(zero(), 0, false) } else scalar(
+        alias := t.spec.alias(arg.name)
+        v := if alias.len != 0 { t.find(alias) } else if arg.bits == 65 {
+            t.object(zero(), 0, false)
+        } else scalar(
             t.input(arg.name, arg.bits)
         )
+        if alias.len != 0 and (arg.bits != 65 or v.ptr == null()) {
+            t.fail("alias", "Alias a pointer to an earlier pointer argument.")
+            ret
+        }
         t.bind(arg.name, v)
         abi.parameter(f, i, v, arg.bits)
     }
     declared := ASet(u32).new(t.a)
     for e in t.spec.setup {
         if t.e.failed() { ret }
+        if e.op.eq("alias") or e.op.eq("readonly") {
+            for arg in e.xs {
+                valid := false
+                for formal in t.spec.formals {
+                    if formal.name.eq(arg.op) and formal.bits == 65 { valid = true }
+                }
+                if not valid or arg.xs.len != 0 { t.fail("alias", "Name a pointer argument."), ret }
+            }
+            if e.op.eq("alias") {
+                if e.arg(0).op.eq(e.arg(1).op) or not t.spec.alias(e.arg(0).op).eq(e.arg(1).op) {
+                    t.fail("alias", "Alias each pointer at most once to an earlier argument.")
+                    ret
+                }
+            }
+            cont
+        }
         if e.op.eq("runtime") or e.op.eq("inline") {
             if e.arg(0).xs.len != 0 or e.arg(0).op.len == 0 {
                 t.fail("contract", "Select one named dependency.")
@@ -318,6 +371,16 @@ setup :: fn(t &Context, f &Frame) {
             t.chain_next = next.ptr
             declared.insert(next.ptr.id)
             t.initial = t.slot(t.initial, child.ptr.id, c.constant(t.link_offset), 8, next)
+        }
+    }
+    for e in t.spec.setup {
+        if not e.op.eq("readonly") { cont }
+        obj := pointer(t, t.find(e.arg(0).op))
+        for r in t.ranges {
+            if r.id == obj.id {
+                t.fail("permission", "A read-only object cannot grant writes through any alias.")
+                ret
+            }
         }
     }
     for obj in t.objects {

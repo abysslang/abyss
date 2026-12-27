@@ -237,10 +237,10 @@ Expr :: struct {
         p.need(")")
         x.xs = items.as_slice()
         arity := match at {
-            "old", "null", "not", "aligned", "fresh", "base", "inline", "runtime", "offset" {
+            "old", "null", "not", "aligned", "fresh", "base", "readonly", "inline", "runtime", "offset" {
                 1 as u64
             }
-            "let", "region", "disjoint", "add", "sub", "mul", "div", "rem", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
+            "let", "region", "alias", "disjoint", "add", "sub", "mul", "div", "rem", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
                 2 as u64
             }
             "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
@@ -303,6 +303,12 @@ Spec :: struct {
     cuts             AList(&Cut)
     body             elf.Function
     stores_pointer   bool
+    alias :: fn(self &Self, name Str) Str {
+        for item in self.setup {
+            if item.op.eq("alias") and item.arg(0).op.eq(name) { ret item.arg(1).op }
+        }
+        ""
+    }
     parse :: fn(p &Parser, file Str, env &Layout) &Self {
         env.args.len = 0
         a := p.arena
@@ -318,7 +324,7 @@ Spec :: struct {
                 pre:            .new(a)
                 post:           .new(a)
                 cuts:           .new(a)
-                body:           .{ address: 0, code: "" }
+                body:           .{ address: 0, code: "", name: "" }
                 stores_pointer: false
             }
         )
