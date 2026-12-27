@@ -119,14 +119,14 @@ synth_type_node :: fn(eng &Engine, id u32) u32 {
     if id == hir.hir_none() {
         ret types.ty_id_none()
     }
-    db := &(*eng).nexus
+    db := &eng.nexus
     existing := db.get_const_type(id)
     if existing != types.ty_id_none() {
         ret existing
     }
-    tbl := &(*db).hir
+    tbl := &db.hir
     k := hir.hir_kind
-    curr := (tbl).kind(id)
+    curr := tbl.kind(id)
 
     if curr == k.ident {
         synth_ident(eng, id)
@@ -149,32 +149,32 @@ synth_type_node :: fn(eng &Engine, id u32) u32 {
         ret db.get_const_type(id)
     }
     if curr == k.unary_addr_of {
-        child := (tbl).lhs(id)
+        child := tbl.lhs(id)
         child_ty := synth_type_node(eng, child)
         if child_ty != types.ty_id_none() {
-            ptr_ty := (&(*db).types).alloc_ptr(child_ty)
+            ptr_ty := db.types.alloc_ptr(child_ty)
             db.set_const_type(id, ptr_ty)
-            slot := (&(*db).unify).get_slot(id)
+            slot := db.unify.get_slot(id)
             if slot == SlotId.none {
-                slot = (&(*db).unify).new_slot(id)
+                slot = db.unify.new_slot(id)
             }
-            (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_type())
+            db.unify.bind_type(&db.types, slot, types.ty_id_type())
             ret ptr_ty
         }
     }
     if curr == k.binary_bit_or {
-        lhs := (tbl).lhs(id)
-        rhs := (tbl).rhs(id)
+        lhs := tbl.lhs(id)
+        rhs := tbl.rhs(id)
         lhs_ty := synth_type_node(eng, lhs)
         rhs_ty := synth_type_node(eng, rhs)
         if (lhs_ty != types.ty_id_none()) and (rhs_ty != types.ty_id_none()) {
-            union_ty := (&(*db).types).make_union_2(lhs_ty, rhs_ty)
+            union_ty := db.types.make_union_2(lhs_ty, rhs_ty)
             db.set_const_type(id, union_ty)
-            slot := (&(*db).unify).get_slot(id)
+            slot := db.unify.get_slot(id)
             if slot == SlotId.none {
-                slot = (&(*db).unify).new_slot(id)
+                slot = db.unify.new_slot(id)
             }
-            (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_type())
+            db.unify.bind_type(&db.types, slot, types.ty_id_type())
             ret union_ty
         }
     }
@@ -191,25 +191,25 @@ synth_type_node :: fn(eng &Engine, id u32) u32 {
 }
 
 synth_var_or_binding :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
+    db := &eng.nexus
+    tbl := &db.hir
+    unify_ptr := &db.unify
+    types_ptr := &db.types
 
-    ident_id := (tbl).lhs(id)
-    type_id := (tbl).rhs(id)
-    value_id := (tbl).extra(id)
+    ident_id := tbl.lhs(id)
+    type_id := tbl.rhs(id)
+    value_id := tbl.extra(id)
 
-    slot := (unify_ptr).new_slot(id)
+    slot := unify_ptr.new_slot(id)
 
-    ident_slot := (unify_ptr).get_slot(ident_id)
+    ident_slot := unify_ptr.get_slot(ident_id)
     if ident_slot == SlotId.none {
-        ident_slot = (unify_ptr).new_slot(ident_id)
+        ident_slot = unify_ptr.new_slot(ident_id)
     }
     if type_id != hir.hir_none() {
-        type_slot := (unify_ptr).get_slot(type_id)
+        type_slot := unify_ptr.get_slot(type_id)
         if type_slot != SlotId.none {
-            (&(*db).unify).bind_type(&(*db).types, type_slot, types.ty_id_type())
+            db.unify.bind_type(&db.types, type_slot, types.ty_id_type())
         }
         type_value := db.get_const_type(type_id)
         if type_value == types.ty_id_none() {
@@ -235,13 +235,12 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
             db.type_error(id, "uninitialized variable cannot have type 'never'")
             ret
         }
-        (&(*db).unify).bind_type(&(*db).types, ident_slot, type_value)
+        db.unify.bind_type(&db.types, ident_slot, type_value)
         db.set_const_type(ident_id, type_value)
         db.set_const_type(id, type_value)
     }
     if value_id != hir.hir_none() {
-        if ((tbl).kind(id) == hir.hir_kind.binding) and
-            ((tbl).kind(value_id) == hir.hir_kind.struct_) {
+        if (tbl.kind(id) == hir.hir_kind.binding) and (tbl.kind(value_id) == hir.hir_kind.struct_) {
             structural := db.get_const_type(value_id)
             kind := types_ptr.kind(structural)
             if (kind != types.TyKind.struct_) and (kind != types.TyKind.nominal) {
@@ -276,11 +275,11 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
                     type_common.check_value(eng, value_id, expected)
                 }
             }
-            val_slot = (unify_ptr).get_slot(value_id)
-            (&(*db).unify).union(&(*db).types, ident_slot, val_slot)
+            val_slot = unify_ptr.get_slot(value_id)
+            db.unify.union(&db.types, ident_slot, val_slot)
         }
     }
-    (&(*db).unify).union(&(*db).types, slot, ident_slot)
+    db.unify.union(&db.types, slot, ident_slot)
 
     constant := tbl.kind(id) == hir.hir_kind.binding
     db.set_is_const(id, constant)
@@ -296,26 +295,26 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
 }
 
 synth_arg :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
+    unify_ptr := &db.unify
+    types_ptr := &db.types
 
-    ident_id := (tbl).lhs(id)
-    ty_id := (tbl).rhs(id)
+    ident_id := tbl.lhs(id)
+    ty_id := tbl.rhs(id)
 
     if ident_id != hir.hir_none() {
-        ident_slot := (unify_ptr).get_slot(ident_id)
+        ident_slot := unify_ptr.get_slot(ident_id)
         if ident_slot == SlotId.none {
-            ident_slot = (unify_ptr).new_slot(ident_id)
+            ident_slot = unify_ptr.new_slot(ident_id)
         }
         if ty_id != hir.hir_none() {
             type_val := db.get_const_type(ty_id)
             if type_val != types.ty_id_none() {
                 if type_val == types.ty_id_type() {
-                    t_infer := (&(*types_ptr)).alloc_infer(ident_slot)
+                    t_infer := types_ptr.alloc_infer(ident_slot)
                     db.set_const_type(ident_id, t_infer)
                     db.set_const_type(id, t_infer)
                 } else {
-                    (&(*db).unify).bind_type(&(*db).types, ident_slot, type_val)
+                    db.unify.bind_type(&db.types, ident_slot, type_val)
                     db.set_const_type(ident_id, type_val)
                     db.set_const_type(id, type_val)
                 }

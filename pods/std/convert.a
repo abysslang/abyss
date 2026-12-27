@@ -3,6 +3,34 @@ String :: @import("std/string").String
 sys :: @import("std/sys")
 Formatter :: @import("./formatter").Formatter
 
+decimal_value :: fn(text Str) f64 {
+    whole := 0.0 as f64
+    fraction := 0.0 as f64
+    scale := 0.0 as f64
+    exponent: u32 = 0
+    in_exponent := false
+    negative_power := false
+    for byte in text {
+        if byte == '_' or byte == '+' { cont }
+        if byte == '-' { negative_power = in_exponent, cont }
+        if byte == '.' { scale = 1.0, cont }
+        if byte == 'e' or byte == 'E' { in_exponent = true, cont }
+        digit := byte - '0'
+        if in_exponent {
+            if exponent < 400 { exponent = exponent * 10 + digit as u32 }
+        } else if scale != 0.0 {
+            scale *= 10.0
+            fraction += digit as f64 / scale
+        } else { whole = whole * 10.0 + digit as f64 }
+    }
+    value := whole + fraction
+    if exponent > 400 { exponent = 400 }
+    for i in exponent {
+        if negative_power { value /= 10.0 } else { value *= 10.0 }
+    }
+    if text.len != 0 and text[0] == '-' { -value } else { value }
+}
+
 --- Writes an unsigned 64-bit integer in base 10 to `out`.
 write_unsigned64 :: fn(out &S: type, value u64) {
     digits: [20]u8

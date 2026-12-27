@@ -94,9 +94,8 @@ TypeStorage :: struct {
     nominal_creators           Map(u32, u32, HeapAlloc)
     nominal_creator_items      Vec(u32)
     nominal_struct_node        Map(u32, HirId, HeapAlloc)
-    dependent_funcs            Set(TypeId, HeapAlloc)
     new :: fn() Self {
-        result: Self = .{ kinds: Vec(TyKind).new(), flags: Vec(u8).new(), payloads: Vec(u32).new(), next: Vec(TypeId).new(), extra_data: Vec(u32).new(), intern: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), names: Vec(Str).new(), origin_types: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), nominal_creators: Map(u32, u32, HeapAlloc).new(allocator.heap()), nominal_creator_items: Vec(u32).new(), nominal_struct_node: Map(u32, HirId, HeapAlloc).new(allocator.heap()), dependent_funcs: Set(TypeId, HeapAlloc).new(allocator.heap()) }
+        result: Self = .{ kinds: Vec(TyKind).new(), flags: Vec(u8).new(), payloads: Vec(u32).new(), next: Vec(TypeId).new(), extra_data: Vec(u32).new(), intern: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), names: Vec(Str).new(), origin_types: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), nominal_creators: Map(u32, u32, HeapAlloc).new(allocator.heap()), nominal_creator_items: Vec(u32).new(), nominal_struct_node: Map(u32, HirId, HeapAlloc).new(allocator.heap()) }
         builtins: [8]TyKind = .[ TyKind.unknown, TyKind.untyped_int, TyKind.untyped_float, TyKind.bool, TyKind.type_, TyKind.unit, TyKind.never, TyKind.error ]
         builtin_flags: [8]u8 = .[ TY_HAS_INFER, TY_HAS_UNTYPED, TY_HAS_UNTYPED, 0, TY_HAS_PARAM, 0, 0, TY_HAS_INFER ]
         i: u64 = 0
@@ -126,7 +125,6 @@ TypeStorage :: struct {
         self.nominal_creators.destroy()
         self.nominal_creator_items.destroy()
         self.nominal_struct_node.destroy()
-        self.dependent_funcs.destroy()
     }
 
     len :: fn(self &Self) u32 {
@@ -225,9 +223,6 @@ TypeStorage :: struct {
         id
     }
 
-    intern_type :: fn(self &Self, kind TyKind, header Slice(u32), items Slice(u32)) u32 {
-        self.intern_type_flagged(kind, 0, header, items)
-    }
 
     get_or_insert_simple :: fn(self &Self, kind TyKind, flag u8, payload u32) u32 {
         self.intern_type_flagged(kind, flag, Slice(u32).new(&payload, 1), Slice(u32).empty())
@@ -573,14 +568,6 @@ TypeStorage :: struct {
         result
     }
 
-    extend_union :: fn(self &Self, members &Vec(u32), id u32) {
-        if self.kind(id) == TyKind.union_ {
-            items := self.union_members(id)
-            members.extend(items.ptr, items.len)
-        } else {
-            members.push(id)
-        }
-    }
 
     infer_slot :: fn(self &Self, id u32) SlotId {
         self.payload(id) as SlotId
@@ -610,17 +597,6 @@ TypeStorage :: struct {
         self.items(func, 2, self.func_params_len(func) as u64)
     }
 
-    record_dependent_func :: fn(self &Self, func u32) {
-        self.dependent_funcs.insert(TypeId.new(func))
-        if func < self.len() {
-            self.flags.set(func as u64, self.flags.get(func as u64) | TY_FUNC_PARAM)
-        }
-    }
-
-    is_dependent_func :: fn(self &Self, func u32) bool {
-        self.dependent_funcs.contains(TypeId.new(func))
-    }
-
     func_has_type_param :: fn(self &Self, func u32) bool {
         if self.kind(func) != TyKind.func {
             ret false
@@ -641,9 +617,6 @@ TypeStorage :: struct {
         self.extra(id, 0) >> 2
     }
 
-    struct_is_extern :: fn(self &Self, id u32) bool {
-        self.record_flags(id) == 1
-    }
 
     get_struct_fields :: fn(self &Self, id u32) Slice(u32) {
         if id == ty_id_none() {

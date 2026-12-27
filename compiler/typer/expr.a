@@ -18,32 +18,36 @@ type_defs :: @import("compiler/types")
 type_common :: @import("./common")
 synth_type_node :: @import("./var").synth_type_node
 
-synth_lit_int :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
-
-    slot := unify_ptr.new_slot(id)
-    value := tbl.int_value(id)
-    unify_ptr.bind_type(types_ptr, slot, type_defs.literal_type(value))
+synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
+    db := &eng.nexus
+    slot := db.unify.new_slot(id)
     db.set_is_const(id, true)
-    db.set_const_val(id, value)
-}
-
-synth_lit_float :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    slot := (&(*db).unify).new_slot(id)
-    (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_untyped_float())
-    db.set_is_const(id, true)
-}
-
-synth_lit_bool :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    slot := (&(*db).unify).new_slot(id)
-    (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_bool())
-    db.set_is_const(id, true)
-    b_val: u64 = 0
-    if tbl.kind(id) == hir.hir_kind.lit_bool_true {
-        b_val = 1
+    ty := match kind {
+        .lit_int {
+            value := db.hir.int_value(id)
+            db.set_const_val(id, value)
+            type_defs.literal_type(value)
+        }
+        .lit_float { type_defs.ty_id_untyped_float() }
+        .lit_bool_true, .lit_bool_false {
+            db.set_const_val(id, (kind == hir.hir_kind.lit_bool_true) as u64)
+            type_defs.ty_id_bool()
+        }
+        .lit_char {
+            text := db.interner.get(db.hir.lhs(id))
+            db.set_const_val(id, decode_char_lit(text) as u64)
+            type_defs.ty_id_untyped_int()
+        }
+        .lit_str {
+            if db.str_type == type_defs.ty_id_none() and is_plain_import_lit(db, id) { ret }
+            eng.get_str_type()
+        }
+        .lit_cstr { db.types.alloc_ptr(db.types.alloc_uint(8)) }
+        else { @trap(), ret }
     }
-    db.set_const_val(id, b_val)
+    if ty == type_defs.ty_id_none() { ret }
+    db.bind_type(slot, ty)
+    if kind == hir.hir_kind.lit_str or kind == hir.hir_kind.lit_cstr { db.set_const_type(id, ty) }
 }
 
 is_plain_import_lit :: fn(db &Nexus, id u32) bool {
@@ -58,39 +62,6 @@ is_plain_import_lit :: fn(db &Nexus, id u32) bool {
         if ch == '\\' { ret false }
     }
     true
-}
-
-synth_lit_str :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    slot := (&(*db).unify).new_slot(id)
-    if db.str_type == type_defs.ty_id_none() and is_plain_import_lit(db, id) {
-        db.set_is_const(id, true)
-        ret
-    }
-    str_ty := eng.get_str_type()
-    if str_ty != type_defs.ty_id_none() {
-        (&(*db).unify).bind_type(&(*db).types, slot, str_ty)
-        db.set_const_type(id, str_ty)
-    }
-    db.set_is_const(id, true)
-}
-
-synth_lit_char :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    slot := (&(*db).unify).new_slot(id)
-    (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_untyped_int())
-    db.set_is_const(id, true)
-    raw := db.interner.get(tbl.lhs(id))
-    c_val := decode_char_lit(raw) as u64
-    db.set_const_val(id, c_val)
-}
-
-synth_lit_cstr :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    slot := (&(*db).unify).new_slot(id)
-    u8_ty := (&(*db).types).alloc_uint(8 as u16)
-    ptr_ty := (&(*db).types).alloc_ptr(u8_ty)
-    (&(*db).unify).bind_type(&(*db).types, slot, ptr_ty)
-    db.set_const_type(id, ptr_ty)
-    db.set_is_const(id, true)
 }
 
 synth_unary_num :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
@@ -492,10 +463,10 @@ make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
     db.set_or_unwrap(
         id
         .{
-            source: adapted
-            item: item_node
-            check: check_call
-            unwrap: unwrap_call
+            source:    adapted
+            item:      item_node
+            check:     check_call
+            unwrap:    unwrap_call
             target_ty: target_ty
         }
     )
@@ -544,10 +515,10 @@ bind_or_union :: fn(eng &Engine, id, adapted, rhs, target_ty u32) {
     db.set_or_unwrap(
         id
         .{
-            source: adapted
-            item: hir.hir_none()
-            check: hir.hir_none()
-            unwrap: hir.hir_none()
+            source:    adapted
+            item:      hir.hir_none()
+            check:     hir.hir_none()
+            unwrap:    hir.hir_none()
             target_ty: target_ty
         }
     )
@@ -613,10 +584,10 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
                 db.set_or_unwrap(
                     id
                     .{
-                        source: adapted
-                        item: hir.hir_none()
-                        check: hir.hir_none()
-                        unwrap: hir.hir_none()
+                        source:    adapted
+                        item:      hir.hir_none()
+                        check:     hir.hir_none()
+                        unwrap:    hir.hir_none()
                         target_ty: type_defs.ty_id_none()
                     }
                 )
@@ -701,8 +672,7 @@ synth_cast :: fn(eng &Engine, id u32) {
             db.type_error(id, "union does not contain target type in cast")
             ret
         }
-        if tbl.extra(id) == 1 and has_unwrap_protocol(db, lhs_type) and
-            not (src_num and dst_num) {
+        if tbl.extra(id) == 1 and has_unwrap_protocol(db, lhs_type) and not (src_num and dst_num) {
             adapted := adapt_or_source(eng, lhs)
             if db.type_failed or adapted == hir.hir_none() { ret }
             adapted_ty := db.get_node_type(adapted)
@@ -746,27 +716,7 @@ synth_cast :: fn(eng &Engine, id u32) {
 
 quote_source_path :: fn(db &Nexus, value Str) Str {
     out := String(Arena).new(&db.comptime_arena)
-    out.push_char('"')
-    i: u64 = 0
-    while i < value.len {
-        c := value.ptr[i]
-        if (c == '"') or (c == '\\') {
-            out.push_char('\\')
-            out.push_char(c)
-        } else if c == '\n' {
-            out.push_str("\\n")
-        } else if c == '\r' {
-            out.push_str("\\r")
-        } else if c == '\t' {
-            out.push_str("\\t")
-        } else if c == 0 {
-            out.push_str("\\0")
-        } else {
-            out.push_char(c)
-        }
-        i = i + 1
-    }
-    out.push_char('"')
+    @import("std").convert.write_quoted(&out, value)
     out.as_str()
 }
 
@@ -794,7 +744,7 @@ synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
     )
     line := tbl.push_int(pos.line as u64)
     column := tbl.push_int(pos.col as u64)
-    synth_lit_str(eng, file)
+    synth_literal(eng, file, .lit_str)
     u32_ty := db.types.alloc_uint(32)
     db.bind_type(db.ensure_slot(line), u32_ty)
     db.bind_type(db.ensure_slot(column), u32_ty)
@@ -908,18 +858,18 @@ synth_numeric_type :: fn(eng &Engine, id u32, slot SlotId, name Str, args Slice(
 }
 
 synth_builtin_call :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
+    db := &eng.nexus
+    tbl := &db.hir
+    unify_ptr := &db.unify
+    types_ptr := &db.types
 
-    slot := (unify_ptr).get_slot(id)
+    slot := unify_ptr.get_slot(id)
     if slot == SlotId.none {
-        slot = (unify_ptr).new_slot(id)
+        slot = unify_ptr.new_slot(id)
     }
-    name_id := (tbl).lhs(id)
+    name_id := tbl.lhs(id)
     name := db.interner.get(name_id)
-    args_list_id := (tbl).rhs(id)
+    args_list_id := tbl.rhs(id)
     args := db.get_list(args_list_id)
 
     if name.eq("import") {
@@ -997,8 +947,8 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
             db.type_error(arg_node, "@sizeof argument must be a type")
             ret
         }
-        u64_ty := (&(*types_ptr)).alloc_uint(64)
-        (&(*db).unify).bind_type(&(*db).types, slot, u64_ty)
+        u64_ty := types_ptr.alloc_uint(64)
+        db.unify.bind_type(&db.types, slot, u64_ty)
         db.set_const_type(id, target_ty)
         db.set_is_const(id, true)
         ret
@@ -1010,10 +960,10 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         }
         arg_node := args.ptr[0]
         tyck.synth_node(eng, arg_node)
-        arg_slot := (unify_ptr).get_slot(arg_node)
+        arg_slot := unify_ptr.get_slot(arg_node)
         arg_ty := type_defs.ty_id_none()
         if arg_slot != SlotId.none {
-            arg_ty = (unify_ptr).resolve_type_deep(types_ptr, arg_slot)
+            arg_ty = unify_ptr.resolve_type_deep(types_ptr, arg_slot)
         }
         if arg_ty == type_defs.ty_id_none() {
             arg_ty = db.get_const_type(arg_node)
@@ -1022,7 +972,7 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
             db.type_error(arg_node, "cannot determine type for @typeof")
             ret
         }
-        (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_type())
+        db.unify.bind_type(&db.types, slot, type_defs.ty_id_type())
         db.set_const_type(id, arg_ty)
         db.set_is_const(id, true)
         ret
@@ -1040,7 +990,7 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
             db.type_error(ty_node, "second argument to @is must be a type")
             ret
         }
-        (&(*db).unify).bind_type(&(*db).types, slot, type_defs.ty_id_bool())
+        db.unify.bind_type(&db.types, slot, type_defs.ty_id_bool())
         db.set_const_type(id, target_ty)
         ret
     }
@@ -1051,8 +1001,8 @@ synth_builtin_call :: fn(eng &Engine, id u32) {
         }
         val_node := args.ptr[0]
         tyck.synth_node(eng, val_node)
-        u32_ty := (&(*types_ptr)).alloc_uint(32)
-        (&(*db).unify).bind_type(&(*db).types, slot, u32_ty)
+        u32_ty := types_ptr.alloc_uint(32)
+        db.unify.bind_type(&db.types, slot, u32_ty)
         ret
     }
     db.type_error(id, fmt(&db.comptime_arena, "unknown builtin function '@{}'", .(name)).as_str())
@@ -1067,10 +1017,10 @@ c_literal :: fn(db &Nexus, node u32) Str {
 }
 
 synth_array_type_node :: fn(eng &Engine, id u32) u32 {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types_ptr := &(*db).types
-    unify_ptr := &(*db).unify
+    db := &eng.nexus
+    tbl := &db.hir
+    types_ptr := &db.types
+    unify_ptr := &db.unify
 
     len_node := tbl.lhs(id)
     elem_node := tbl.rhs(id)
@@ -1140,10 +1090,10 @@ synth_array_init :: fn(eng &Engine, id u32) {
 }
 
 synth_index :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types_ptr := &(*db).types
-    unify_ptr := &(*db).unify
+    db := &eng.nexus
+    tbl := &db.hir
+    types_ptr := &db.types
+    unify_ptr := &db.unify
 
     lhs := tbl.lhs(id)
     idx := tbl.rhs(id)
@@ -1172,7 +1122,14 @@ synth_index :: fn(eng &Engine, id u32) {
             db.type_error(idx, "reflection field does not exist")
             ret
         }
-        if @import("compiler/visibility").check_field_access(db, id, db.get_hir_file(id), lhs_ty, field, key) {
+        if @import("compiler/visibility").check_field_access(
+            db
+            id
+            db.get_hir_file(id)
+            lhs_ty
+            field
+            key
+        ) {
             tbl.set_extra(id, key)
             db.bind_type(db.ensure_slot(id), field)
         }

@@ -20,17 +20,17 @@ check_value :: common.check_value
 synth_type_node :: @import("./var").synth_type_node
 
 synth_func :: fn(eng &Engine, id u32) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    unify_ptr := &(*db).unify
-    types_ptr := &(*db).types
+    db := &eng.nexus
+    tbl := &db.hir
+    unify_ptr := &db.unify
+    types_ptr := &db.types
 
     if db.get_const_type(id) != types.ty_id_none() {
         ret
     }
     slot := db.ensure_slot(id)
-    params_list_id := (tbl).lhs(id)
-    ret_hir_id := (tbl).rhs(id)
+    params_list_id := tbl.lhs(id)
+    ret_hir_id := tbl.rhs(id)
 
     is_extern := db.is_extern_fn(id)
     has_captures := signatures.prepare(eng, id)
@@ -105,9 +105,9 @@ synth_func :: fn(eng &Engine, id u32) {
         func_ty = signatures.dependent(db, func_ty)
     }
     if tbl.kind(id) == hir.hir_kind.function_type {
-        (&(*db).unify).bind_type(&(*db).types, slot, types.ty_id_type())
+        db.unify.bind_type(&db.types, slot, types.ty_id_type())
     } else {
-        (&(*db).unify).bind_type(&(*db).types, slot, func_ty)
+        db.unify.bind_type(&db.types, slot, func_ty)
     }
     db.set_const_type(id, func_ty)
 
@@ -209,10 +209,10 @@ synth_type_func_call :: fn(
     args      Slice(u32)
     params    Slice(u32)
 ) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types_ptr := &(*db).types
-    unify_ptr := &(*db).unify
+    db := &eng.nexus
+    tbl := &db.hir
+    types_ptr := &db.types
+    unify_ptr := &db.unify
     for argument in args {
         if signatures.pending_value_capture(db, argument) {
             signatures.placeholder(db, id, slot)
@@ -295,20 +295,13 @@ synth_generic_call :: fn(
     args      Slice(u32)
     params    Slice(u32)
 ) {
-    db := &(*eng).nexus
-    tbl := &(*db).hir
-    types_ptr := &(*db).types
-    unify_ptr := &(*db).unify
+    db := &eng.nexus
+    tbl := &db.hir
+    types_ptr := &db.types
+    unify_ptr := &db.unify
 
-    func_node := id_none()
-    c_kind := tbl.kind(callee)
-    if (c_kind == hir.hir_kind.ident) or (c_kind == hir.hir_kind.member) {
-        sym := db.get_hir_symbol(callee)
-        if sym.is_some() {
-            func_node = db.get_fn_node(sym)
-        }
-    } else if c_kind == hir.hir_kind.function {
-        func_node = callee
+    func_node := if tbl.kind(callee) == hir.hir_kind.function { callee } else {
+        db.get_fn_node(db.get_hir_symbol(callee))
     }
     tmpl_slots := Vec(SlotId).new()
     defer tmpl_slots.destroy()
@@ -389,12 +382,12 @@ synth_generic_call :: fn(
     tp_i = 0
     while tp_i < fresh_slots.len {
         f_s := fresh_slots.get(tp_i)
-        r_ty := (unify_ptr).resolve_type_deep(types_ptr, f_s)
+        r_ty := unify_ptr.resolve_type_deep(types_ptr, f_s)
         if types_ptr.kind(r_ty) == types.TyKind.untyped_int {
             r_ty = types_ptr.default_int(r_ty)
             db.bind_type(f_s, r_ty)
         } else if r_ty == types.ty_id_untyped_float() {
-            r_ty = (&(*types_ptr)).alloc_float(64)
+            r_ty = types_ptr.alloc_float(64)
             db.bind_type(f_s, r_ty)
         }
         tp_i = tp_i + 1
@@ -406,9 +399,9 @@ synth_generic_call :: fn(
     while p_i < params.len {
         if params.ptr[p_i] == types.ty_id_type() {
             param_slot := fresh_slots.get(tp_seen)
-            param_ty := (unify_ptr).resolve_type_deep(types_ptr, param_slot)
+            param_ty := unify_ptr.resolve_type_deep(types_ptr, param_slot)
             if param_ty == types.ty_id_none() {
-                param_ty = (&(*types_ptr)).alloc_infer(param_slot)
+                param_ty = types_ptr.alloc_infer(param_slot)
             }
             mono_p_vec.push(param_ty)
             tp_seen = tp_seen + 1
@@ -512,7 +505,7 @@ synth_generic_call :: fn(
         if db.has_union_coerce(arg_node) {
             source_union := db.get_union_coerce_ty(arg_node)
             source_idx := db.get_union_coerce_idx(arg_node)
-            source_members := (&(*types_ptr)).union_members(source_union)
+            source_members := types_ptr.union_members(source_union)
             source_ty := specialize.resolve_ty_id(eng, source_members.ptr[source_idx as u64])
             final_params := types_ptr.func_params(mono_func_ty)
             target_ty := final_params.ptr[i]
