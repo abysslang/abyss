@@ -97,6 +97,11 @@ synth_func :: fn(eng &Engine, id u32) {
         ret_ty = val
     }
     func_ty := types_ptr.alloc_func(params_vec.as_slice(), ret_ty, is_extern)
+    if signatures.deferred_result(tbl, ret_hir_id) and not dependent and
+        not types_ptr.func_has_type_param(func_ty) {
+        db.type_error(ret_hir_id, "inferred result requires a generic or compile-time parameter")
+        ret
+    }
     if is_extern and ret_ty == types.ty_id_type() {
         db.type_error(ret_hir_id, "external functions cannot be generic")
         ret
@@ -332,9 +337,9 @@ synth_generic_call :: fn(
             fresh_slots.push(unify_ptr.tmp_slot())
         }
     }
-    constant_keys := Vec(u32).new()
+    constant_keys := Vec(u32).empty()
     defer constant_keys.destroy()
-    constant_values := Vec(u32).new()
+    constant_values := Vec(u32).empty()
     defer constant_values.destroy()
     matcher: signatures.Match = .{
         eng:       eng
@@ -447,14 +452,9 @@ synth_generic_call :: fn(
         }
         final_ret = types_ptr.alloc_array(synth_type_node(eng, tbl.rhs(ret_hir_id)), size as u32)
     }
-    constant_args := Vec(u32).new()
-    defer constant_args.destroy()
-    p_i = 0
-    while p_i < params.len {
-        if (p_i < fn_args_slice.len) and (tbl.extra(fn_args_slice.ptr[p_i]) == 1) {
-            arg_idx := p_i
-            constant_args.push(arg_idx as u32)
-            arg_node := args.ptr[arg_idx]
+    for index, param in count(), fn_args_slice {
+        if tbl.extra(param) == 1 {
+            arg_node := args.get(index)
             if not db.is_const(arg_node) {
                 db.type_error(arg_node, "compile-time parameter requires a constant argument")
                 ret
@@ -469,36 +469,25 @@ synth_generic_call :: fn(
                 len := storage.reflection_read(db, value, db.str_type, "len")
                 key = db.interner.intern(Str.new(ptr, len)) as u64
             }
-            constant_keys.push(p_i as u32)
+            constant_keys.push(param)
             constant_keys.push(key as u32)
             constant_keys.push((key >> 32) as u32)
-            constant_values.push(p_i as u32)
+            constant_values.push(param)
             constant_values.push(value as u32)
             constant_values.push((value >> 32) as u32)
         }
-        p_i = p_i + 1
     }
+    keys := constant_keys.as_slice()
+    values := constant_values.as_slice()
+    parameters := mono_p_vec.as_slice()
     if signatures.deferred_result(tbl, ret_hir_id) {
-        prototype := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
-        key := if constant_keys.len == 0 { prototype } else {
-            db.specialize_const_func(
-                prototype
-                constant_keys.as_slice()
-                constant_values.as_slice()
-            )
-        }
+        prototype := types_ptr.alloc_func(parameters, final_ret, false)
+        key := db.specialize_const_func(prototype, keys, values)
         final_ret = signatures.infer_result(eng, func_node, key, id)
         if db.type_failed { ret }
     }
-    mono_func_ty := types_ptr.alloc_func(mono_p_vec.as_slice(), final_ret, false)
-    if constant_keys.len > 0 {
-        mono_func_ty = db.specialize_const_func(
-            mono_func_ty
-            constant_keys.as_slice()
-            constant_values.as_slice()
-        )
-    }
-    db.set_const_call_args(id, db.add_list(constant_args.as_slice()))
+    base := types_ptr.alloc_func(parameters, final_ret, false)
+    mono_func_ty := db.specialize_const_func(base, keys, values)
     i: u64 = 0
     while i < args.len {
         arg_node := args.ptr[i]

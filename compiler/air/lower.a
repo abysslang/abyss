@@ -269,43 +269,26 @@ Module :: struct {
         output := if storage.aggregate(db, result) { Ty.void_ } else {
             storage.scalar(db, result, func)
         }
-        key := if need > 16 {
-            heap_params := Vec(Ty).with_cap(need)
-            if storage.aggregate(db, result) { heap_params.push(Ty.ptr) }
-            position: u64 = 0
-            while position < args.len {
-                ty := args.get(position)
-                if runtime_arg(db, template, func, position, ty) {
-                    heap_params.push(storage.scalar(db, ty, func))
-                }
-                position = position + 1
-            }
-            k := self.air.declare(db.interner.get(name), heap_params.as_slice(), output, external)
-            heap_params.destroy()
-            k
-        } else {
-            stack_params: [16]Ty
-            param_count: u64 = 0
-            if storage.aggregate(db, result) {
-                stack_params[0] = Ty.ptr
-                param_count = 1
-            }
-            position: u64 = 0
-            while position < args.len {
-                ty := args.get(position)
-                if runtime_arg(db, template, func, position, ty) {
-                    stack_params[param_count] = storage.scalar(db, ty, func)
-                    param_count = param_count + 1
-                }
-                position = position + 1
-            }
-            params_slice := if param_count == 0 {
-                Slice(Ty).empty()
-            } else {
-                Slice(Ty).new(&stack_params[0], param_count)
-            }
-            self.air.declare(db.interner.get(name), params_slice, output, external)
+        stack: [16]Ty
+        params := scratch(&stack[0], 16, need)
+        defer { if params != &stack[0] { mem.free(params as &u8) } }
+        count_args := 0 as u64
+        if storage.aggregate(db, result) {
+            params[0] = Ty.ptr
+            count_args = 1
         }
+        for position, ty in count(), args {
+            if runtime_arg(db, template, func, position, ty) {
+                params[count_args] = storage.scalar(db, ty, func)
+                count_args += 1
+            }
+        }
+        key := self.air.declare(
+            db.interner.get(name)
+            Slice(Ty).new(params, count_args)
+            output
+            external
+        )
         decl := self.air.declarations.ptr_at(key as u64 - 1)
         decl.exported = db.is_extern_fn(func) and not external
         decl.foreign_module = db.extern_module(func)
@@ -2389,9 +2372,9 @@ iterator_is_ref :: fn(db &Nexus, ty_id u32) bool {
     db.resolve_sym(creator) == db.resolve_sym(ref_sym)
 }
 
-scratch_values :: fn(stack &Val, capacity, count u64) &Val {
+scratch :: fn(stack &T: type, capacity, count u64) &T {
     if count <= capacity { ret stack }
-    values := mem.malloc(count * @sizeof(Val)) as &Val
+    values := mem.malloc(count * @sizeof(T)) as &T
     if values == null() { @trap() }
     values
 }
@@ -2402,14 +2385,14 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     iterators := items(db, table.rhs(header))
     variables := items(db, table.lhs(header))
     stack: [12]Val
-    states := scratch_values(&stack[0], 12, iterators.len * 2)
+    states := scratch(&stack[0], 12, iterators.len * 2)
+    defer { if states != &stack[0] { mem.free(states as &u8) } }
     values := states + iterators.len
     position: u64 = 0
     for iter in iterators {
         source := if table.kind(iter) == k.for_iter { table.lhs(iter) } else { iter }
         state := expr(ctx, source)
         if not ctx.open() {
-            if states != &stack[0] { mem.free(states as &u8) }
             ret Val.none
         }
         if table.kind(iter) == k.for_iter {
@@ -2475,7 +2458,6 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
         unpack(ctx, pattern, db.get_node_type(pattern), values[position], null())
         position = position + 1
     }
-    if states != &stack[0] { mem.free(states as &u8) }
     saved := ctx.loop
     ctx.loop = &exit
     expr(ctx, table.rhs(node))
@@ -2697,25 +2679,12 @@ call :: fn(ctx &Context, node u32, dest Val) Val {
         module_effect(ctx, db.hir.lhs(callee))
         if not ctx.open() { ret Val.none }
     }
-    list := db.call_args(node)
+    raw_args := items(db, db.call_args(node))
     stack: [16]Val
-    args := scratch_values(&stack[0], 16, items(db, list).len + 1)
-    value := emit_call(ctx, node, list, sig, dest, target, address, args)
-    if args != &stack[0] { mem.free(args as &u8) }
-    value
-}
-
-emit_call :: fn(
-    ctx             &Context
-    node, list, sig u32
-    dest            Val
-    target          Symbol
-    address         Val
-    args            &Val
-) Val {
-    db := ctx.db
+    args := scratch(&stack[0], 16, raw_args.len + 1)
+    defer { if args != &stack[0] { mem.free(args as &u8) } }
+    template := template_params(db, sym)
     result := db.types.func_return(sig)
-    raw_args := items(db, list)
     arg_count: u64 = 0
     result_slot := if storage.aggregate(db, result) {
         if dest != Val.none { dest } else { ctx.slot(result, node) }
@@ -2726,31 +2695,23 @@ emit_call :: fn(
         args[0] = result_slot
         arg_count = 1
     }
-    index: u32 = 0
-    for arg in raw_args {
+    for index, arg in count(), raw_args {
         ty := db.get_node_type(arg)
-        if not db.is_const_call_arg(node, index) and ty != types.ty_id_type() {
-            value := expr(ctx, arg)
-            if not ctx.open() { ret Val.none }
-            if ty != types.ty_id_unit() {
-                if target != Symbol.none {
-                    decl := ctx.module.air.get(target)
-                    if arg_count < decl.count as u64 {
-                        want := ctx.module.air.types.get(decl.params as u64 + arg_count)
-                        value = ctx.out.cast(want, value)
-                    }
-                }
-                args[arg_count] = value
-                arg_count = arg_count + 1
+        if ty != types.ty_id_unit() and not runtime_arg(db, template, func, index, ty) { cont }
+        value := expr(ctx, arg)
+        if not ctx.open() { ret Val.none }
+        if ty == types.ty_id_unit() { cont }
+        if target != Symbol.none {
+            decl := ctx.module.air.get(target)
+            if arg_count < decl.count as u64 {
+                want := ctx.module.air.types.get(decl.params as u64 + arg_count)
+                value = ctx.out.cast(want, value)
             }
         }
-        index = index + 1
+        args[arg_count] = value
+        arg_count += 1
     }
-    args_slice := if arg_count == 0 {
-        Slice(Val).empty()
-    } else {
-        Slice(Val).new(args, arg_count)
-    }
+    args_slice := Slice(Val).new(args, arg_count)
     ty := if result_slot != Val.none { Ty.void_ } else { storage.scalar(db, result, node) }
     value := if target == Symbol.none {
         ctx.out.call_abi(address, ty, args_slice, ctx.module.abi_type(sig, node))

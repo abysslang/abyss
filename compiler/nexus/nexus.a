@@ -41,17 +41,28 @@ OrUnwrap :: struct {
     target_ty u32
 }
 
-MonoNominal :: struct {
-    sym    ids.SymbolId
-    arg_id u32
-    res_ty ids.TypeId
+Instance :: struct {
+    args   Slice(u32)
+    result ids.TypeId
+    next   &Instance
 }
 
-ConstFunc :: struct {
-    base  u32
-    ty    u32
-    key   u32
-    value u32
+Instances :: Map(u64, &Instance, HeapAlloc)
+
+instance_key :: fn(base u32, args Slice(u32)) u64 {
+    hash := @import("std").hash.hash_words(args, 2166136261)
+    ((base as u64) << 32) | hash as u64
+}
+
+lookup_instance :: fn(table &Instances, key u64, args Slice(u32)) u32 {
+    head := table.get(key)
+    if head == null() { ret ids.id_none() }
+    item := *head
+    while item != null() {
+        if item.args.equals(args) { ret item.result.value() }
+        item = item.next
+    }
+    ids.id_none()
 }
 
 NodeLoc :: struct {
@@ -146,10 +157,10 @@ Nexus :: struct {
     mono_first_pending        u64
     mono_heads                Map(ids.SymbolId, ids.MonoId, HeapAlloc)
     sym_to_mono               SideTable(ids.SymbolId, ids.MonoId)
-    const_funcs               Vec(ConstFunc)
-    const_call_args           Map(u32, u32, HeapAlloc)
+    const_funcs               Instances
+    constant_values           Map(u32, u32, HeapAlloc)
     call_targets              Map(u32, ids.SymbolId, HeapAlloc)
-    mono_nominals             Vec(MonoNominal)
+    mono_nominals             Instances
     union_coerce              Map(u32, u64, HeapAlloc)
     auto_deref_depth          Map(u32, u32, HeapAlloc)
     for_sources               Map(u32, u32, HeapAlloc)
@@ -224,10 +235,10 @@ Nexus :: struct {
                 allocator.heap()
             )
             sym_to_mono:               SideTable(ids.SymbolId, ids.MonoId).new()
-            const_funcs:               Vec(ConstFunc).new()
-            const_call_args:           Map(u32, u32, HeapAlloc).new(allocator.heap())
+            const_funcs:               Instances.empty(allocator.heap())
+            constant_values:           Map(u32, u32, HeapAlloc).new(allocator.heap())
             call_targets:              Map(u32, ids.SymbolId, HeapAlloc).new(allocator.heap())
-            mono_nominals:             Vec(MonoNominal).new()
+            mono_nominals:             Instances.empty(allocator.heap())
             union_coerce:              Map(u32, u64, HeapAlloc).new(allocator.heap())
             auto_deref_depth:          Map(u32, u32, HeapAlloc).new(allocator.heap())
             for_sources:               Map(u32, u32, HeapAlloc).new(allocator.heap())
@@ -275,7 +286,7 @@ Nexus :: struct {
         self.mono_heads.destroy()
         self.sym_to_mono.destroy()
         self.const_funcs.destroy()
-        self.const_call_args.destroy()
+        self.constant_values.destroy()
         self.call_targets.destroy()
         self.mono_nominals.destroy()
         self.union_coerce.destroy()
@@ -1037,88 +1048,39 @@ Nexus :: struct {
         printf("{}:{}:{}", .(path, pos.line, pos.col))
     }
 
-    specialize_const_func :: fn(self &Self, base u32, key Slice(u32), values Slice(u32)) u32 {
-        i: u64 = 0
-        while i < self.const_funcs.len {
-            cf := self.const_funcs.get(i)
-            if cf.base == base {
-                stored := self.get_list(cf.key)
-                same := stored.len == key.len
-                j: u64 = 0
-                while same and (j < key.len) {
-                    if stored.ptr[j] != key.ptr[j] {
-                        same = false
-                    }
-                    j = j + 1
-                }
-                if same {
-                    ret cf.ty
-                }
-            }
-            i = i + 1
+    record_instance :: fn(self &Self, table &Instances, key u64, args Slice(u32), ty u32) {
+        item := self.comptime_arena.alloc(@sizeof(Instance)) as &Instance
+        head := table.get(key)
+        *item = .{
+            args:   self.get_list(self.add_list(args))
+            result: ids.TypeId.new(ty)
+            next:   if head == null() { null() } else { *head }
         }
-        ty := self.types.push(type_defs.TyKind.func, self.types.payload(base))
-        self.const_funcs.push(
-            .{ base: base, ty: ty, key: self.add_list(key), value: self.add_list(values) }
-        )
+        table.insert(key, item)
+    }
+
+    specialize_const_func :: fn(self &Self, base u32, args, values Slice(u32)) u32 {
+        if args.len == 0 { ret base }
+        key := instance_key(base, args)
+        cached := lookup_instance(&self.const_funcs, key, args)
+        if cached != ids.id_none() { ret cached }
+        ty := self.types.push(.func, self.types.payload(base))
+        self.record_instance(&self.const_funcs, key, args, ty)
+        self.constant_values.insert(ty, self.add_list(values))
         ty
     }
 
-    const_param_value :: fn(self &Self, ty u32, index u32) u64 {
-        i: u64 = 0
-        while i < self.const_funcs.len {
-            cf := self.const_funcs.get(i)
-            if cf.ty == ty {
-                values := self.get_list(cf.value)
-                j: u64 = 0
-                while j < values.len {
-                    if values.ptr[j] == index {
-                        ret (values.ptr[j + 1] as u64) | ((values.ptr[j + 2] as u64) << 32)
-                    }
-                    j = j + 3
-                }
-            }
-            i = i + 1
+    const_param_value :: fn(self &Self, ty, param u32) u64 {
+        list := self.constant_values.get(ty)
+        if list == null() { ret 0 }
+        for item in self.get_list(*list).chunks(3) {
+            if item.get(0) == param { ret (item.get(1) as u64) | ((item.get(2) as u64) << 32) }
         }
         0
     }
 
     is_const_func_type :: fn(self &Self, ty u32) bool {
-        i: u64 = 0
-        while i < self.const_funcs.len {
-            if self.const_funcs.get(i).ty == ty {
-                ret true
-            }
-            i = i + 1
-        }
-        false
-    }
-
-    set_const_call_args :: fn(self &Self, call u32, list_id u32) {
-        node := self.hir.body.find(call)
-        if node != null() { node.const_args = list_id, ret }
-        self.const_call_args.insert(call, list_id)
-    }
-
-    is_const_call_arg :: fn(self &Self, call u32, index u32) bool {
-        node := self.hir.body.find(call)
-        list := if node != null() { node.const_args } else {
-            entry := self.const_call_args.get(call)
-            if entry == null() { ret false }
-            *entry
-        }
-        if list == ids.id_none() {
-            ret false
-        }
-        args := self.get_list(list)
-        i: u64 = 0
-        while i < args.len {
-            if args.ptr[i] == index {
-                ret true
-            }
-            i = i + 1
-        }
-        false
+        self.constant_values.contains_key(ty)
     }
 
     static_owner :: fn(self &Self, callee u32) u32 {
@@ -1294,17 +1256,11 @@ Nexus :: struct {
     }
 
     find_mono_nominal :: fn(self &Self, sym ids.SymbolId, args Slice(u32)) u32 {
-        for instance in self.mono_nominals.as_slice() {
-            if instance.sym == sym and self.get_list(instance.arg_id).equals(args) {
-                ret instance.res_ty.value()
-            }
-        }
-        type_defs.ty_id_none()
+        lookup_instance(&self.mono_nominals, instance_key(sym.value(), args), args)
     }
 
     add_mono_nominal :: fn(self &Self, sym ids.SymbolId, args Slice(u32), res_ty u32) {
-        list_id := self.add_list(args)
-        self.mono_nominals.push(.{ sym: sym, arg_id: list_id, res_ty: ids.TypeId.new(res_ty) })
+        self.record_instance(&self.mono_nominals, instance_key(sym.value(), args), args, res_ty)
     }
 
     set_union_coerce :: fn(self &Self, expr, ty, idx u32) {
@@ -1555,7 +1511,6 @@ Nexus :: struct {
                 rhs:         self.hir.rhs(id)
                 extra:       self.hir.extra(id)
                 deref:       0
-                const_args:  none
                 for_sources: none
                 call_target: ids.SymbolId.none
                 bits:        0
