@@ -1,11 +1,12 @@
+type_defs :: @import("compiler/types")
 ids :: @import("compiler/nexus/id")
 SlotId :: ids.SlotId
-TypeStorage :: @import("compiler/types").TypeStorage
-TyKind :: @import("compiler/types").TyKind
-ty_id_none :: @import("compiler/types").ty_id_none
-ty_id_type :: @import("compiler/types").ty_id_type
-ty_id_bool :: @import("compiler/types").ty_id_bool
-ty_id_unit :: @import("compiler/types").ty_id_unit
+TypeStorage :: type_defs.TypeStorage
+TyKind :: type_defs.TyKind
+ty_id_none :: type_defs.ty_id_none
+ty_id_type :: type_defs.ty_id_type
+ty_id_bool :: type_defs.ty_id_bool
+ty_id_unit :: type_defs.ty_id_unit
 hash_combine :: @import("std").hash.hash_combine
 Arena :: @import("std").allocator.Arena
 String :: @import("std").string.String
@@ -23,8 +24,8 @@ expect_name :: fn(types &TypeStorage, id u32, expected Str) {
 
 main :: fn() {
     types := TypeStorage.new()
-    expect(types.len() == @import("compiler/types").ty_builtin_count())
-    literal_type :: @import("compiler/types").literal_type
+    expect(types.len() == type_defs.ty_builtin_count())
+    literal_type :: type_defs.literal_type
     expect(types.default_int(literal_type(2147483647)) == types.alloc_int(32))
     expect(types.default_int(literal_type(2147483648)) == types.alloc_int(64))
     expect(types.default_int(literal_type(0x8000000000000000)) == types.alloc_uint(64))
@@ -50,11 +51,12 @@ main :: fn() {
     expect(types.alloc_func(args, int, false) != func)
     expect(types.alloc_func(args.sub(0, 2), ptr, false) != func)
     expect(types.func_has_type_param(func))
-    expect(types.func_has_type_param(func))
-    dependent := types.alloc_func(args.sub(2, 1), ptr, false)
-    expect(not types.func_has_type_param(dependent))
-    types.record_dependent_func(dependent)
+    plain := types.alloc_func(args.sub(2, 1), ptr, false)
+    expect(not types.func_has_type_param(plain))
+    dependent := types.push_flagged(.func, type_defs.TY_FUNC_PARAM, types.payload(plain))
     expect(types.func_has_type_param(dependent))
+    expect(not types.func_has_type_param(plain))
+    expect(types.func_params(dependent).equals(types.func_params(plain)))
 
     fields: [4]u32 = .[ 20, ptr, 10, int ]
     fields_slice := Slice(u32).new(&fields[0], 4)
