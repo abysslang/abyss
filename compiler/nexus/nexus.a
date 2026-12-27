@@ -15,14 +15,17 @@ SideTable :: @import("./side_table").SideTable
 
 Visibility :: @import("compiler/visibility").State
 
-MonoFunc :: struct {
+MonoKey :: struct {
     orig_sym ids.SymbolId
     mono_ty  ids.TypeId
     template ids.TypeId
     owner    ids.TypeId
-    mono_sym ids.SymbolId
-    previous ids.MonoId
     parent   &ir.TypedBody
+}
+
+MonoFunc :: struct {
+    key      MonoKey
+    mono_sym ids.SymbolId
     body     &ir.TypedBody
     failed   bool
 }
@@ -155,7 +158,7 @@ Nexus :: struct {
     associated_bodies         Map(u64, &ir.TypedBody, HeapAlloc)
     mono_funcs                Vec(MonoFunc)
     mono_first_pending        u64
-    mono_heads                Map(ids.SymbolId, ids.MonoId, HeapAlloc)
+    mono_targets              Map(MonoKey, ids.SymbolId, HeapAlloc)
     sym_to_mono               SideTable(ids.SymbolId, ids.MonoId)
     const_funcs               Instances
     constant_values           Map(u32, u32, HeapAlloc)
@@ -231,9 +234,7 @@ Nexus :: struct {
             associated_bodies:         Map(u64, &ir.TypedBody, HeapAlloc).new(allocator.heap())
             mono_funcs:                Vec(MonoFunc).new()
             mono_first_pending:        0
-            mono_heads:                Map(ids.SymbolId, ids.MonoId, HeapAlloc).new(
-                allocator.heap()
-            )
+            mono_targets:              Map(MonoKey, ids.SymbolId, HeapAlloc).new(allocator.heap())
             sym_to_mono:               SideTable(ids.SymbolId, ids.MonoId).new()
             const_funcs:               Instances.empty(allocator.heap())
             constant_values:           Map(u32, u32, HeapAlloc).new(allocator.heap())
@@ -283,7 +284,7 @@ Nexus :: struct {
         self.specialized_results.destroy()
         self.associated_bodies.destroy()
         self.mono_funcs.destroy()
-        self.mono_heads.destroy()
+        self.mono_targets.destroy()
         self.sym_to_mono.destroy()
         self.const_funcs.destroy()
         self.constant_values.destroy()
@@ -1119,56 +1120,28 @@ Nexus :: struct {
         func := self.get_fn_node(orig_sym)
         parent := self.hir.body.scope(func)
         if parent != null() and parent.function == func { parent = parent.parent }
-        head := self.mono_heads.get(orig_sym)
-        previous := if head == null() { ids.MonoId.none } else { *head }
-        index := previous
-        while index.is_some() {
-            f := self.mono_funcs.ptr_at(index as u64)
-            if f.mono_ty == ids.TypeId.new(mono_ty) and f.template == template and
-                f.owner == ids.TypeId.new(owner) and
-                f.parent == parent {
-                self.set_call_target(site, f.mono_sym)
-                ret
-            }
-            index = f.previous
+        key: MonoKey = .{
+            orig_sym: orig_sym
+            mono_ty:  ids.TypeId.new(mono_ty)
+            template: template
+            owner:    ids.TypeId.new(owner)
+            parent:   parent
         }
-        self.set_call_target(
-            site
-            self.alloc_mono_sym(orig_sym, mono_ty, owner, template, previous, parent)
-        )
-    }
-
-    alloc_mono_sym :: fn(
-        self           &Self
-        orig_sym       ids.SymbolId
-        mono_ty, owner u32
-        template       ids.TypeId
-        previous       ids.MonoId
-        parent         &ir.TypedBody
-    ) ids.SymbolId {
-        sym_id := self.new_symbol(
+        target := self.mono_targets.get(key)
+        if target != null() {
+            self.set_call_target(site, *target)
+            ret
+        }
+        sym := self.new_symbol(
             self.sym_file(orig_sym)
             self.sym_name(orig_sym)
             ids.id_none()
             ir.hir_none()
         )
-        idx := self.mono_funcs.len as ids.MonoId
-        self.mono_funcs.push(
-            .{
-                orig_sym: orig_sym
-                mono_ty:  ids.TypeId.new(mono_ty)
-                template: template
-                owner:    ids.TypeId.new(owner)
-                mono_sym: sym_id
-                previous: previous
-                parent:   parent
-                body:     null()
-                failed:   false
-            }
-        )
-        self.sym_to_mono.set(sym_id, idx, ids.MonoId.none)
-        self.mono_heads.insert(orig_sym, idx)
-        sym_id
+        self.sym_to_mono.set(sym, self.mono_funcs.len as ids.MonoId, ids.MonoId.none)
+        self.mono_funcs.push(.{ key: key, mono_sym: sym, body: null(), failed: false })
+        self.mono_targets.insert(key, sym)
+        self.set_call_target(site, sym)
     }
 
     get_mono_orig_sym :: fn(self &Self, sym ids.SymbolId) ids.SymbolId {
@@ -1176,7 +1149,7 @@ Nexus :: struct {
         if idx.is_none() {
             ret ids.SymbolId.none
         }
-        self.mono_funcs.get(idx as u64).orig_sym
+        self.mono_funcs.get(idx as u64).key.orig_sym
     }
 
     get_mono_type :: fn(self &Self, sym ids.SymbolId) u32 {
@@ -1184,17 +1157,17 @@ Nexus :: struct {
         if idx.is_none() {
             ret type_defs.ty_id_none()
         }
-        self.mono_funcs.get(idx as u64).mono_ty.value()
+        self.mono_funcs.get(idx as u64).key.mono_ty.value()
     }
 
     mono_template :: fn(self &Self, sym ids.SymbolId) u32 {
         idx := self.mono_index(sym)
         if idx.is_none() { ret type_defs.ty_id_none() }
-        self.mono_funcs.get(idx as u64).template.value()
+        self.mono_funcs.get(idx as u64).key.template.value()
     }
 
     mono_context :: fn(self &Self, sym ids.SymbolId) u32 {
-        f := self.mono_funcs.get(self.sym_to_mono.get(sym) as u64)
+        f := self.mono_funcs.get(self.sym_to_mono.get(sym) as u64).key
         if f.owner.is_some() { ret f.owner.value() }
         result := self.types.unwrap_ptr(self.types.func_return(f.mono_ty.value()))
         if self.returns_self(f.orig_sym) and self.types.kind(result) == type_defs.TyKind.nominal {
@@ -1221,7 +1194,13 @@ Nexus :: struct {
             ret
         }
         f := self.mono_funcs.ptr_at(idx as u64)
-        f.mono_ty = ids.TypeId.new(ty)
+        if f.key.mono_ty.value() == ty { ret }
+        self.mono_targets.remove(f.key)
+        f.key.mono_ty = ids.TypeId.new(ty)
+        current := self.mono_targets.get(f.key)
+        if current == null() or current.value() < sym.value() {
+            self.mono_targets.insert(f.key, sym)
+        }
     }
 
     set_call_target :: fn(self &Self, id u32, sym ids.SymbolId) {
@@ -1541,6 +1520,6 @@ Nexus :: struct {
     }
 
     mono_parent :: fn(self &Self, sym ids.SymbolId) &ir.TypedBody {
-        self.mono_funcs.get(self.mono_index(sym) as u64).parent
+        self.mono_funcs.get(self.mono_index(sym) as u64).key.parent
     }
 }

@@ -44,7 +44,8 @@ Classic compilers represent code as deeply nested, pointer-heavy trees. Every tr
 The Abyss compiler stores the program differently:
 
 - Tokens, HIR nodes, unification slots and symbols each use a dense array of records. A unification slot keeps its parent, rank, origin and type together. Path compression and rank keep repeated lookups cheap.
-- A specialization key combines a declaration or base type with a hash of the argument words. A hit still requires an exact argument comparison. Type parameters and compile-time values stay out of the runtime calling convention.
+- Nominal types and constant arguments use a hash of the argument words followed by an exact comparison. Type parameters and compile-time values stay out of the runtime calling convention.
+- A call target is indexed by the original symbol, concrete signature, template signature, owner type and enclosing typed frame. Resolving an inferred signature updates the index. Repeated calls reuse the target without scanning other specializations of the same symbol.
 - Nexus uses distinct 32-bit IDs for HIR nodes, types, symbols, files, unification slots, and monomorphizations. The maximum `u32` represents an absent ID.
 - Symbols refer directly to declarations. A symbol ID never encodes a second kind of reference. Root paths, exports and visibility caches live together in `visibility.State`.
 - Child lists have stable arena storage. A specialization can add lists without invalidating an existing slice.

@@ -73,7 +73,7 @@ On-demand module loading, type checking, unification, comptime and typed iterati
 ### 2. `Nexus` (`compiler/nexus/nexus.a`)
 Nexus holds the state of one compilation. `visibility.State` owns module roots and exports. Each HIR list has stable arena storage. Symbol IDs always refer to real symbols. Every valid symbol ID can use all 32 bits except the reserved `.none` value.
 
-The parser records a return's owner directly. Generic calls and typed iteration reuse HIR with distinct typed frames. Local function lowering uses the frame's typed node for identity. Constant and nominal specialization tables compare all argument words on hash hits. AIR declaration and call lowering share `runtime_arg`. The interpreter and native bridge live under `pods/keel/host`. Each AIR module caches metadata by source file and type to keep visibility checks local to the caller.
+The parser records a return's owner directly. Generic calls and typed iteration reuse HIR with distinct typed frames. Local function lowering uses the frame's typed node for identity. Constant and nominal specialization tables compare all argument words on hash hits. Keep the call target index keyed by symbol, concrete signature, template signature, owner and enclosing typed frame. Reindex when a signature resolves. AIR declaration and call lowering share `runtime_arg`. The interpreter and native bridge live under `pods/keel/host`. Each AIR module caches metadata by source file and type to keep visibility checks local to the caller.
 
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
 - **Tokens**: A stream stores one contiguous vector of token records. AbyssLS owns its cached copies.
