@@ -90,6 +90,7 @@ parse_for :: fn(p &Parser) u32 {
     sp_start := p.span()
     p.bump()
     env_mark := p.env.mark()
+    unroll := p.consume(t.kw_cmpt)
 
     vars := Vec(u32).new()
     vars.push(parse_expr(p, Precedence.above_var_def as u8))
@@ -121,8 +122,27 @@ parse_for :: fn(p &Parser) u32 {
     seen := Set(u32, HeapAlloc).new(allocator.heap())
     for pattern in vars { decl.prepare_pattern(p, pattern, &seen, decl.PatternUse.local) }
     seen.destroy()
+    if unroll and not p.failed {
+        variable := vars.get(0)
+        if vars.len != 1 or p.hir.kind(variable) != k.wildcard {
+            p.error_at("for cmpt expects a single name", sp_start)
+        }
+        p.db.set_sym_is_const(p.db.get_hir_symbol(variable), true)
+    }
     vars.destroy()
     iters.destroy()
+    if unroll and not p.failed {
+        variable := p.db.get_list(vars_id).get(0)
+        count := p.db.get_list(iters_id).get(0)
+        enclosing := p.loop
+        p.loop = null()
+        block := parse_body(p, "expected body after for cmpt")
+        p.loop = enclosing
+        p.env.reset(env_mark)
+        owner := p.hir.push(k.unroll, variable, count, block)
+        p.db.set_branch_owner(count, owner)
+        ret parse_common.set_span(p, owner, span_merge(sp_start, p.previous_span()))
+    }
 
     header := p.hir.push(k.k_for, vars_id, iters_id, hir.hir_none())
     parse_common.set_span(p, header, span_merge(sp_start, p.previous_span()))

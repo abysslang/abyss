@@ -291,7 +291,7 @@ writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
             base_kind := db.types.kind(db.get_node_type(base))
             ret base_kind == type_defs.TyKind.ptr or
                 (
-                    kind == hir.hir_kind.index and
+                    kind == hir.hir_kind.index and tbl.extra(node) == id_none() and
                         (
                             base_kind == type_defs.TyKind.struct_ or
                                 base_kind == type_defs.TyKind.nominal
@@ -812,7 +812,7 @@ synth_source_location :: fn(eng &Engine, id u32, slot SlotId) {
     db.hir.set_extra(id, literal)
 }
 
-import_path :: fn(eng &Engine, id u32) Str {
+constant_string :: fn(eng &Engine, id u32, message Str) Str {
     db := &eng.nexus
     if db.hir.kind(id) == hir.hir_kind.lit_str {
         raw := db.interner.get(db.hir.lhs(id))
@@ -834,13 +834,13 @@ import_path :: fn(eng &Engine, id u32) Str {
     constant := kind == hir.hir_kind.lit_str or db.has_const_val(id) or
         (binding and db.is_sym_const(db.get_hir_symbol(id)))
     if db.get_node_type(id) != ty or not constant {
-        db.type_error(id, "@import path must be a compile-time Str")
+        db.type_error(id, message)
         ret Str.empty()
     }
     tyck.process_mono_funcs(eng)
     bits := eval_const(db, id)
     if bits == 0 {
-        db.type_error(id, "@import path must be a compile-time Str")
+        db.type_error(id, message)
         ret Str.empty()
     }
     Str.new(
@@ -856,7 +856,7 @@ synth_import :: fn(eng &Engine, id u32, slot SlotId, args Slice(u32)) {
         ret
     }
     arg := args.ptr[0]
-    path := import_path(eng, arg)
+    path := constant_string(eng, arg, "@import path must be a compile-time Str")
     if db.type_failed { ret }
     fid := db.get_hir_file(id)
     module := eng.load_module(fid, db.get_hir_span(arg), db.get_file_path(fid), path)
@@ -1163,6 +1163,21 @@ synth_index :: fn(eng &Engine, id u32) {
     idx_slot := unify_ptr.get_slot(idx)
     idx_ty := unify_ptr.resolve_type(idx_slot)
     idx_k := types_ptr.kind(idx_ty)
+    if (k == type_defs.TyKind.struct_ or k == type_defs.TyKind.nominal) and idx_ty == db.str_type {
+        name := constant_string(eng, idx, "field name must be a compile-time Str")
+        if db.type_failed { ret }
+        key := db.interner.intern(name)
+        field := types_ptr.field_type(lhs_ty, key)
+        if field == type_defs.ty_id_none() {
+            db.type_error(idx, "reflection field does not exist")
+            ret
+        }
+        if @import("compiler/visibility").check_field_access(db, id, db.get_hir_file(id), lhs_ty, field, key) {
+            tbl.set_extra(id, key)
+            db.bind_type(db.ensure_slot(id), field)
+        }
+        ret
+    }
     if (idx_k != type_defs.TyKind.int) and (idx_k != type_defs.TyKind.uint) and
         (idx_k != type_defs.TyKind.untyped_int) and
         (idx_k != type_defs.TyKind.infer) {
@@ -1203,25 +1218,11 @@ synth_index :: fn(eng &Engine, id u32) {
     }
     if types_ptr.kind(t) == type_defs.TyKind.struct_ {
         ptr_name := db.interner.intern("ptr")
-        fields := types_ptr.get_struct_fields(t)
-        count := fields.len / 2
-        found_elem_ty := type_defs.ty_id_none()
-        f_i: u64 = 0
-        while f_i < count {
-            f_name := fields.ptr[f_i * 2]
-            if f_name == ptr_name {
-                f_ty := fields.ptr[(f_i * 2) + 1]
-                if types_ptr.kind(f_ty) == type_defs.TyKind.ptr {
-                    found_elem_ty = types_ptr.payload(f_ty)
-                    break
-                }
-            }
-            f_i = f_i + 1
-        }
-        if found_elem_ty != type_defs.ty_id_none() {
-            res_slot := unify_ptr.new_slot(id)
-            db.bind_type(res_slot, found_elem_ty)
-            db.set_const_type(id, found_elem_ty)
+        field := types_ptr.field_type(t, ptr_name)
+        if field != type_defs.ty_id_none() and types_ptr.kind(field) == type_defs.TyKind.ptr {
+            elem := types_ptr.payload(field)
+            db.bind_type(db.ensure_slot(id), elem)
+            db.set_const_type(id, elem)
             ret
         }
     }

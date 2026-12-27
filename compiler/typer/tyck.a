@@ -472,6 +472,42 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
     true
 }
 
+unroll :: fn(eng &Engine, count, owner u32) bool {
+    db := &eng.nexus
+    tbl := &db.hir
+    match db.types.kind(db.get_node_type(count)) {
+        .int, .uint, .untyped_int {}
+        else { db.type_error(count, "for cmpt expects an integer count"), ret true }
+    }
+    if not db.is_const(count) {
+        db.type_error(count, "for cmpt requires a compile-time count")
+        ret true
+    }
+    n := eval_const(db, count)
+    variable := tbl.lhs(owner)
+    end := tbl.extra(owner) + 1
+    if n > 65536 or n * ((end - variable) as u64) > 1048576 {
+        db.type_error(count, "for cmpt expansion exceeds the compiler limit")
+        ret true
+    }
+    slot := db.ensure_slot(owner)
+    db.bind_type(slot, type_defs.ty_id_unit())
+    frames := db.comptime_arena.alloc(n * @sizeof(&hir.TypedBody)) as &&hir.TypedBody
+    parent := tbl.body
+    for i in n {
+        if db.type_failed { break }
+        frame := db.new_body(variable, variable, end, SymbolId.none, parent)
+        frames[i] = frame
+        db.use_body(frame)
+        db.bind_type(db.ensure_slot(variable), db.types.alloc_uint(64))
+        db.set_const_val(variable, i)
+        type_check(eng, count + 1, end)
+        db.use_body(parent)
+    }
+    db.unrolled.insert(slot, Slice(&hir.TypedBody).new(frames, n))
+    true
+}
+
 synth_range :: fn(eng &Engine, start u32, len u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -502,6 +538,8 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
                     try_prune_if(eng, i, owner)
                 } else if owner_kind == k.k_match {
                     try_prune_match(eng, i, owner)
+                } else if owner_kind == k.unroll {
+                    unroll(eng, i, owner)
                 } else {
                     false
                 }

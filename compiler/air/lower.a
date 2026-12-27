@@ -1264,6 +1264,9 @@ place :: fn(ctx &Context, node u32) Val {
             base := record_base(ctx, left)
             if not ctx.open() { ret Val.none }
             source := db.get_node_type(left)
+            if table.extra(node) != none() {
+                ret record_field(ctx, base, source, table.extra(node), node)
+            }
             if db.types.kind(source) == Kind.nominal or db.types.kind(source) == Kind.struct_ {
                 base = ctx.out.load(
                     Ty.ptr
@@ -1915,6 +1918,15 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.address(ctx.module.function_address(db.get_hir_symbol(node), node))
         }
         .call { ret call(ctx, node, dest) }
+        .unroll {
+            for frame in *db.unrolled.get(db.unify.get_slot(node)) {
+                previous := db.use_body(frame)
+                expr(ctx, extra)
+                db.use_body(previous)
+                if not ctx.open() { break }
+            }
+            ret Val.none
+        }
         .block {
             xs := items(db, left)
             if xs.len == 0 { ret Val.none }
@@ -2209,6 +2221,15 @@ mark_addressed :: fn(ctx &Context, node u32) {
         .call {
             mark_addressed(ctx, left)
             for arg in items(db, db.call_args(node)) { mark_addressed(ctx, arg) }
+        }
+        .unroll {
+            frames := db.unrolled.get(db.unify.get_slot(node))
+            if frames == null() { ret }
+            for frame in *frames {
+                previous := db.use_body(frame)
+                mark_addressed(ctx, extra)
+                db.use_body(previous)
+            }
         }
         .block {
             for item in items(db, left) { mark_addressed(ctx, item) }
