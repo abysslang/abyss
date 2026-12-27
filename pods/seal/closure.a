@@ -33,6 +33,7 @@ Provider :: struct {
 }
 Node :: struct {
     name, provider, spec_path, proof_path, source, script, header, bytes Str
+    fields Slice(ct.Field)
     calls AList(&Node)
     assumed, libc, visiting, stale bool
     issue Str
@@ -89,6 +90,7 @@ Plan :: struct {
                 node.issue = if e.failed() { e.hint } else "one matching fn per spec file"
                 ret
             }
+            node.fields = layout.fields.as_slice()
             for item in s.setup {
                 if item.op.eq("runtime") and item.arg(0).op.eq("libc") { node.libc = true }
             }
@@ -121,6 +123,7 @@ Plan :: struct {
                 spec_path:  fmt(a, "seal/specs/{}.spec.seal", .(name)).as_str()
                 proof_path: "<default>"
                 bytes:      ""
+                fields:     .empty()
                 calls:      .new(a)
                 assumed
                 libc:     false
@@ -197,15 +200,36 @@ Plan :: struct {
     }
     manifest :: fn(self &Self) Str {
         result := AString.new(self.a)
-        headers := AList(Str).new(self.a)
+        layouts := AList((Str, Str)).new(self.a)
         for node in self.order {
-            if node.header.len == 0 { cont }
-            found := false
-            for header in headers { if header.eq(node.header) { found = true } }
-            if not found {
-                headers.push(node.header)
-                result.push_str(node.header)
-                result.push_char('\n')
+            i: u64 = 0
+            while i < node.fields.len {
+                name := node.fields.get(i).owner
+                body := AString.new(self.a)
+                while i < node.fields.len and node.fields.get(i).owner.eq(name) {
+                    field := node.fields.get(i)
+                    if body.as_str().len != 0 { body.push_char(',') }
+                    body.push_str(field.name)
+                    body.push_char(':')
+                    body.push_str(field.ty)
+                    i += 1
+                }
+                prior: Str = ""
+                for .(owner, fields) in layouts { if owner.eq(name) { prior = fields, break } }
+                if prior.len != 0 {
+                    if not prior.eq(body.as_str()) {
+                        node.issue = fmt(self.a, "conflicting layout {}", .(name)).as_str()
+                        self.fail(fmt(self.a, "{}: {}", .(node.spec_path, node.issue)).as_str())
+                        ret ""
+                    }
+                    cont
+                }
+                layouts.push(.(name, body.as_str()))
+                result.push_str("layout ")
+                result.push_str(name)
+                result.push_char('{')
+                result.push_str(body.as_str())
+                result.push_str("}\n")
             }
         }
         for node in self.order {

@@ -14,7 +14,7 @@ env = dict(os.environ, ABYSS_DEV=str(root), ABYSS_COMPILER=str(compiler), ABYSS_
 
 def run(*args, cwd=None, reject=False):
     proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=30)
-    assert proc.returncode == int(reject), (args, proc.stdout[-800:], proc.stderr[-800:])
+    assert proc.returncode == int(reject), (args, proc.stdout[:800], proc.stderr[-800:])
     return proc.stdout
 
 
@@ -22,7 +22,7 @@ def replay(image, spec, work):
     cert = work / (image.name + spec.stem + ".vc")
     issued = json.loads(run(seal, "prove", image, spec, "-o", cert, "--json"))
     checked = json.loads(run(seal, "check", image, spec, cert, "--json"))
-    for key in ("manifest", "calls", "local_lemmas", "events", "decoded_rules"):
+    for key in ("manifest", "calls", "local_lemmas", "events", "decoded_rules", "checked_updates"):
         assert issued[key] == checked[key]
     assert checked["goals"][0]["proved"] and checked["decoded_rules"]
     return checked
@@ -40,8 +40,27 @@ def slabwal(work):
     for spec in specs:
         result = replay(native, spec, work)
         if spec.name == "wal_apply_put.spec.seal":
+            assert result["checked_updates"] > 0
             targets = {c["target"] for c in result["calls"] if c["kind"] == "summary"}
             assert targets == {"wal_crc", "wal_verify_record", "slab_put"}, targets
+    bundle = work / "wal"
+    contracts = bundle / "seal/specs"
+    contracts.mkdir(parents=True)
+    for spec in specs:
+        name = spec.name.split(".")[0]
+        source_text = spec.read_text()
+        body = source_text[source_text.index("fn " + name + "("):]
+        types = [line for line in source_text.splitlines() if line.startswith("layout ")]
+        (contracts / spec.name).write_text("\n".join(types + [body]))
+    mask = (folder / "wal_copy_page.spec.seal").read_text().split("fn wal_copy_page")[0]
+    (contracts / "wal_mask_page.spec.seal").write_text(mask)
+    for mode in ("prove", "check"):
+        data = json.loads(run(seal, "bundle", mode, native, "--json", cwd=bundle))
+        assert data["ok"] and len(data["functions"]) == 12
+    mixed = contracts / "wal_apply_put.spec.seal"
+    mixed.write_text(mixed.read_text().replace("gen: u64", "gen: u32"))
+    data = json.loads(run(seal, "bundle", "check", native, "--json", cwd=bundle, reject=True))
+    assert "conflicting layout Slab" in data["error"]
     forward = work / "forward.spec.seal"
     crc = (folder / "wal_crc.spec.seal").read_text()
     forward.write_text(crc + "fn forward_crc(buf:ptr,n:u64) -> u64 region(buf,n) "
@@ -60,7 +79,7 @@ def slabwal(work):
     run(compiler, "b", "-O2", source, src)
     run("gcc", "-O2", "-fcf-protection=none", "-no-pie", src, "-o", gcc, "-lm", "-pthread")
     replay(gcc, folder / "wal_copy_page.spec.seal", work)
-    print("PASS  Seal replayed eleven slab and WAL manifests, rejected changed frames and folds")
+    print("PASS  Seal replayed eleven slab and WAL manifests and one bundle, rejected conflicting layouts, frames and folds")
 
 
 def imports(work):
