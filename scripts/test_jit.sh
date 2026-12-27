@@ -84,7 +84,7 @@ reject 'requires a program for the host target' r --jit --target windows "$work/
 cat > "$work/embed.a" <<'ABYSS'
 keel :: @import("pods/keel")
 jit :: @import("pods/keel/target/jit")
-host :: @import("compiler/air/host")
+host :: @import("pods/keel/host")
 abi :: @import("pods/keel/abi_types")
 fs :: @import("std").fs
 io :: @import("std").io
