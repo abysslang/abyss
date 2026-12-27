@@ -877,7 +877,15 @@ def certificate_tests(work, image, folder):
         cert = work / f"{name}.vc"
         report = invoke("prove", image, spec, "-o", cert)
         raw = cert.read_bytes()
-        assert report["format"] == "SEALVC04" and report["certificate_bytes"] == len(raw)
+        assert report["format"] == "SEALVC05" and report["certificate_bytes"] == len(raw)
+        assert report["events"] > 0 and report["decoded_rules"] > 0 and report["local_lemmas"] >= 13
+        for tag in (0x494e5354, 0x4348454b, 0x47415445, 0x4c454d4d):
+            index = raw.index(tag.to_bytes(4, "little"), 104) + 4
+            tampered = bytearray(raw[:-32])
+            tampered[index] ^= 1
+            invalid = work / "forged.vc"
+            invalid.write_bytes(tampered + digest(tampered))
+            invoke("check", image, spec, invalid, expected=1)
         assert raw[8:40] == digest(image.read_bytes()) and raw[40:72] == digest(spec.read_bytes())
         assert raw[72:104] == digest(report["model"].encode()) and raw[-32:] == digest(raw[:-32])
         checked = invoke("check", image, spec, cert)
@@ -888,7 +896,8 @@ def certificate_tests(work, image, folder):
     zero = work / "zero.spec.seal"
     zero.write_text("fn product(x:u64,y:u64) -> u64 runtime(libc) requires x == 0 ensures result == 0")
     small = work / "zero.vc"
-    assert invoke("prove", image, zero, "-o", small)["nodes"] == 0
+    reduced = invoke("prove", image, zero, "-o", small)
+    assert reduced["nodes"] == 0 and reduced["local_lemmas"] > 13
     invoke("check", image, zero, small)
     zero.write_text(zero.read_text().replace("runtime(libc)", ""))
     assert invoke("check", image, zero, small, expected=1)["code"] == "S507"

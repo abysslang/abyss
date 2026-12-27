@@ -88,52 +88,52 @@ Flags :: struct {
     carry, zero, sign, overflow, less u32
 }
 
-Truth :: struct {
-    roots [4]u32
-    atoms [6]u32
-    len   u32
-    value :: fn(self &Self, g &Circuit, wire u32) u64 {
-        if wire < 2 { ret 0 - wire as u64 }
-        if wire >= first_gate {
-            for root in self.roots {
-                if wire != root { cont }
-                gate := g.gates.get((wire - first_gate) as u64)
-                t := self.value(g, gate.test)
-                y := self.value(g, gate.yes)
-                n := self.value(g, gate.no)
-                ret (t & y) | (~t & n)
-            }
+Shape :: struct {
+    roots  [4]u32
+    atoms  [6]u32
+    len    u32
+    expand bool
+    code :: fn(self &Self, wire u32) u32 {
+        if wire < 2 { ret wire }
+        if self.expand and wire >= first_gate {
+            for j in 4 { if self.roots[j] == wire { ret 8 + j as u32 } }
         }
-        patterns := [6]u64.[
-            0xaaaaaaaaaaaaaaaa
-            0xcccccccccccccccc
-            0xf0f0f0f0f0f0f0f0
-            0xff00ff00ff00ff00
-            0xffff0000ffff0000
-            0xffffffff00000000
-        ]
-        for j in self.len { if j < 6 and self.atoms[j] == wire { ret patterns[j] } }
-        if self.len >= 6 { self.len = 7, ret 0 }
+        for j in self.len { if self.atoms[j] == wire { ret j as u32 + 2 } }
+        if self.len == 6 { ret 15 }
         self.atoms[self.len] = wire
         self.len += 1
-        patterns[self.len - 1]
+        self.len + 1
     }
-    valid :: fn(g &Circuit, test, yes, no, out u32) bool {
-        if test == 0 { ret out == no }
-        if test == 1 or yes == no { ret out == yes }
-        if yes == 1 and no == 0 { ret out == test }
+    record :: fn(g &Circuit, test, yes, no, out u32) {
         if out >= first_gate {
             gate := g.gates.get((out - first_gate) as u64)
-            if gate.test == test and gate.yes == yes and gate.no == no { ret true }
+            if gate.test == test and gate.yes == yes and gate.no == no { ret }
         }
-        table: Self
-        table.roots = .[ test, yes, no, out ]
-        table.len = 0
-        t := table.value(g, test)
-        y := table.value(g, yes)
-        n := table.value(g, no)
-        v := table.value(g, out)
-        table.len <= 6 and ((t & y) | (~t & n)) == v
+        tape := g.index.tape
+        s: Self
+        s.roots = .[ test, yes, no, out ]
+        s.len = 0
+        s.expand = test > 1 and yes != no and (yes != 1 or no != 0)
+        key: u64 = 0
+        for j in 4 {
+            root := s.roots[j]
+            n := s.code(root)
+            if n == 15 { tape.failed = true, ret }
+            key |= n as u64 << (4 * j as u64)
+            if n != 8 + j as u32 { cont }
+            gate := g.gates.get((root - first_gate) as u64)
+            shift := 16 + 12 * j as u64
+            for child in .[ gate.test, gate.yes, gate.no ] {
+                bit := s.code(child)
+                if bit == 15 { tape.failed = true, ret }
+                key |= bit as u64 << shift
+                shift += 4
+            }
+        }
+        if not tape.seen.contains(key) {
+            tape.seen.insert(key)
+            tape.rules.push(key)
+        }
     }
 }
 Circuit :: struct {
@@ -196,9 +196,8 @@ Circuit :: struct {
     }
     mux :: fn(self &Self, test, yes, no u32) u32 {
         out := self.reduce(test, yes, no)
-        if self.index != null() and self.index.tape != null() and out != unknown and
-            not Truth.valid(self, test, yes, no, out) {
-            self.index.tape.failed = true
+        if self.index != null() and self.index.tape != null() and out != unknown {
+            Shape.record(self, test, yes, no, out)
         }
         out
     }
@@ -288,9 +287,12 @@ Circuit :: struct {
         }
         self.unsigned(a, b)
     }
+    compare_bit :: fn(self &Self, a, b, lower u32) u32 {
+        self.mux(self.xor_bit(a, b), b, lower)
+    }
     unsigned :: fn(self &Self, a, b Word) u32 {
         lower: u32 = 0
-        for i in 64 { lower = self.mux(self.xor_bit(a[i], b[i]), b[i], lower) }
+        for i in 64 { lower = self.compare_bit(a[i], b[i], lower) }
         lower
     }
     minus_one :: fn(self &Self, a Word) Word {
@@ -360,15 +362,18 @@ Circuit :: struct {
         }
         out
     }
+    adder :: fn(self &Self, x, y, carry u32) (u32, u32) {
+        toggle := self.xor_bit(x, y)
+        .(self.xor_bit(toggle, carry), self.mux(toggle, carry, x))
+    }
     arithmetic :: fn(self &Self, a, b Word, sub bool, flags &Flags, width u32) Word {
         out := constant(0)
         carry := if sub { 1 as u32 } else 0
         zero: u32 = 1
         for i in width {
             rhs := if sub { self.inv(b[i]) } else b[i]
-            toggle := self.xor_bit(a[i], rhs)
-            out[i] = self.xor_bit(toggle, carry)
-            next := self.mux(toggle, carry, a[i])
+            .(bit, next) := self.adder(a[i], rhs, carry)
+            out[i] = bit
             if i as u32 + 1 == width { flags.overflow = self.xor_bit(carry, next) }
             carry = next
             zero = self.mux(out[i], 0, zero)

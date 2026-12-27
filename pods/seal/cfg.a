@@ -3,6 +3,7 @@ cond :: @import("./conditions")
 ct :: @import("./contract")
 ir :: @import("./ir")
 phi :: @import("./phi")
+evidence :: @import("./evidence")
 elf :: @import("./elf")
 c :: @import("./circuit")
 syn :: @import("./syntax")
@@ -15,6 +16,7 @@ alloc :: syn.allocate
 
 Code :: struct {
     base    u64
+    bytes   Str
     program ir.Program
     name    Str
     private bool
@@ -66,7 +68,10 @@ Graph :: struct {
         if not program.valid {
             self.t.fail("cfg_target", "Check instruction boundaries and branch targets.")
         }
-        alloc(self.t.a, Code.{ base: body.address, program, name: "", private: false })
+        alloc(
+            self.t.a
+            Code.{ base: body.address, bytes: body.code, program, name: "", private: false }
+        )
     }
     queue :: fn(self &Self, code &Code, f Frame, parent &Task) {
         if self.work.len > 1024 {
@@ -235,6 +240,8 @@ Graph :: struct {
                     self.loops.push(f.active)
                 }
             }
+            tape := t.g.index.tape
+            evidence.instruction(tape, job.code.base, job.code.bytes, i, block, f.path)
             f.pc = i.next
             match i.op {
                 .return_ { self.finish(job), ret }
@@ -260,6 +267,11 @@ Graph :: struct {
                         ret
                     }
                     reduced := @import("./slice").specialize(t.g, f.path, test)
+                    if tape != null() {
+                        tape.event(0x42524e43, t.pc)
+                        tape.put(test)
+                        tape.put(reduced)
+                    }
                     if reduced <= 1 { test = reduced, self.pruned += 1 }
                     skip := *f
                     skip.path = t.g.assume(f.path, t.g.inv(test))
@@ -269,7 +281,7 @@ Graph :: struct {
                     break
                 }
                 else {
-                    if not abi.execute(t, f, i) {
+                    if not evidence.execute(t, f, i) {
                         t.fail(
                             "decode"
                             "Check instruction boundaries, initialized values, stack and pointer operands."
@@ -282,6 +294,13 @@ Graph :: struct {
         self.queue(job.code, *f, job.parent)
     }
     record :: fn(self &Self, edge Edge) {
+        tape := self.t.g.index.tape
+        if tape != null() {
+            tape.event(0x43414c4c, edge.pc)
+            tape.wide(edge.target)
+            tape.text(edge.name)
+            tape.text(edge.kind)
+        }
         for prev in self.edges { if prev.pc == edge.pc { ret } }
         self.edges.push(edge)
     }

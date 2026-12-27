@@ -244,6 +244,11 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                     )
                     field(&out, "model", transport.model)
                     format(&out, `,"certificate_bytes":{}`, .(transport.header + 32 + 4 * tape.pos))
+                    format(
+                        &out
+                        `,"events":{},"decoded_rules":{},"checked_updates":{},"local_lemmas":{}`
+                        .(tape.events, tape.decoded, tape.updates, tape.lemmas)
+                    )
                 }
                 format(
                     &out
@@ -278,21 +283,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                     out.push_char('}')
                 }
                 out.push_char(']')
-                if rep.kind.len != 0 {
-                    field(&out, "obligation", rep.kind)
-                    format(&out, `,"pc":{}`, .(rep.pc))
-                }
-                if rep.witness != null() {
-                    out.push_str(`,"counterexample":[`)
-                    for i, input in count(), rep.inputs {
-                        if i != 0 { out.push_char(',') }
-                        out.push_str(`{"name":`)
-                        quote(&out, input.name)
-                        format(&out, `,"value":"{}"`, .(bdd.value(rep.witness, input.bits, 64)))
-                        out.push_char('}')
-                    }
-                    out.push_char(']')
-                }
+                rep.diagnostics(&out)
             } else if image.width == 0 { out.push_str(`,"inputs":256`) } else {
                 out.push_str(`,"method":"bdd","inputs":`)
                 out.push_str(

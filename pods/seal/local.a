@@ -1,0 +1,61 @@
+c :: @import("./circuit")
+transport :: @import("./certificate")
+bdd :: @import("./bdd")
+sh :: @import("./shannon")
+hol :: @import("./seal")
+
+term :: fn(g &c.Circuit, key, at u64) u32 {
+    n := (key >> (4 * at)) & 15
+    if n < 8 { ret n as u32 }
+    base := 4 + 3 * (n - 8)
+    g.mux(term(g, key, base), term(g, key, base + 1), term(g, key, base + 2))
+}
+add :: fn(q &c.Claim, actual, expected u32) {
+    q.left[q.lanes] = actual
+    q.right[q.lanes] = expected
+    q.lanes += 1
+}
+principles :: fn(g &c.Circuit, q &c.Claim) {
+    .(x, y, z) := .(2 as u32, 3 as u32, 4 as u32)
+    .(sum, carry) := g.adder(x, y, z)
+    parity := g.mux(y, g.inv(z), z)
+    add(q, sum, g.mux(x, g.inv(parity), parity))
+    add(q, carry, g.mux(x, g.mux(y, 1, z), g.mux(y, z, 0)))
+    add(q, g.xor_bit(x, x), 0)
+    less := g.compare_bit(x, y, z)
+    add(q, less, g.mux(x, g.mux(y, z, 0), g.mux(y, 1, z)))
+    .(diff, no_borrow) := g.adder(x, g.inv(y), g.inv(z))
+    add(q, diff, sum)
+    add(q, g.inv(no_borrow), less)
+    add(q, g.xor_bit(z, carry), g.mux(g.xor_bit(x, y), 0, g.xor_bit(x, sum)))
+    add(q, g.mux(less, g.mux(y, 1, g.mux(x, 0, z)), 1), 1)
+    add(q, g.mux(less, 1, g.mux(x, 1, g.mux(y, 0, g.inv(z)))), 1)
+    pick := g.mux(x, y, z)
+    add(q, g.mux(x, pick, y), y)
+    add(q, g.mux(x, z, pick), z)
+    add(q, g.mux(g.xor_bit(pick, y), x, 0), 0)
+    add(q, g.mux(g.xor_bit(pick, z), x, 1), 1)
+}
+batch :: fn(t &transport.Tape, r sh.Rules, cursor &u64) hol.Thm {
+    g := c.Circuit.{ gates: .new(t.a), width: 6, cells: 0, index: null() }
+    q := c.Claim.{ guard: 1, lanes: 0, left: c.constant(0), right: c.constant(0) }
+    t.event(0x4c454d4d, *cursor)
+    if *cursor == 0 { principles(&g, &q) }
+    while *cursor < t.rules.len and q.lanes < 64 {
+        key := t.rules.get(*cursor)
+        *cursor += 1
+        t.wide(key)
+        actual := g.mux(term(&g, key, 0), term(&g, key, 1), term(&g, key, 2))
+        add(&q, actual, term(&g, key, 3))
+    }
+    t.lemmas += q.lanes as u64
+    cert := bdd.record(t.a, r, &g, q, 1, t)
+    k := r.k
+    if t.failed or not cert.complete or cert.example.found or cert.vacuous or
+        not k.is_thm(cert.equation) or
+        not k.is_thm(cert.theorem) { ret .invalid }
+    raw := r.raw(&g, q)
+    if raw == .invalid or k.concl(cert.equation) != raw or k.concl(cert.theorem) != r.goal(raw) or
+        k.hyp(cert.theorem).len != 0 { ret .invalid }
+    cert.theorem
+}

@@ -1,15 +1,18 @@
 digest :: @import("./sha256").digest
-magic :: "SEALVC04"
-model :: "seal/fn/4 sysv-amd64 little-endian flat-regions df-clear libc-if-declared hol-shannon-v1"
+magic :: "SEALVC05"
+model :: "seal/fn/5 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v1 hol-local-v1"
 limit :: 67108864 as u64
 header :: 104 as u64
 
 Tape :: struct {
-    a               &Arena
+    a &Arena
     reading, failed bool
-    data            Str
-    words           AList(u32)
-    pos             u64
+    data Str
+    words AList(u32)
+    pos u64
+    events, decoded, updates, lemmas u64
+    rules AList(u64)
+    seen ASet(u64)
     init :: fn(a &Arena, reading bool, data Str, elf, spec Str) Self {
         out := AString.new(a)
         out.push_str(magic)
@@ -23,10 +26,16 @@ Tape :: struct {
         .{
             a
             reading
-            failed: bad
-            data:   if reading { data } else out.as_str()
-            words:  .new(a)
-            pos:    0
+            failed:  bad
+            data:    if reading { data } else out.as_str()
+            words:   .new(a)
+            pos:     0
+            events:  0
+            decoded: 0
+            updates: 0
+            lemmas:  0
+            rules:   .new(a)
+            seen:    .new(a)
         }
     }
     get :: fn(self &Self) u32 {
@@ -45,6 +54,29 @@ Tape :: struct {
             self.words.push(x)
             self.pos += 1
         }
+    }
+    wide :: fn(self &Self, x u64) {
+        self.put(x as u32)
+        self.put((x >> 32) as u32)
+    }
+    word :: fn(self &Self, w [64]u32) {
+        i: u64 = 0
+        while i < 64 {
+            start := i
+            i += 1
+            while i < 64 and w[i] == w[start] { i += 1 }
+            self.put((i - start) as u32)
+            self.put(w[start])
+        }
+    }
+    text :: fn(self &Self, s Str) {
+        self.put(s.len as u32)
+        for i in s.len { self.put(s.ptr[i] as u32) }
+    }
+    event :: fn(self &Self, tag u32, at u64) {
+        self.events += 1
+        self.put(tag)
+        self.wide(at)
     }
     complete :: fn(self &Self) bool {
         not self.failed and (not self.reading or header + 4 * self.pos + 32 == self.data.len)

@@ -30,6 +30,12 @@ read :: fn(s &ir.State, r u8) Value { .{ bits: s.regs[r], ptr: s.base[r] } }
 address :: fn(a &Arena, id, nil u32, offset Word) Value {
     .{ bits: c.input(0, 0), ptr: alloc(a, Addr.{ region: .destination, id, nil, offset }) }
 }
+evidence :: fn(t &@import("./certificate").Tape, v Value) {
+    if v.ptr == null() { t.put(0), t.word(v.bits), ret }
+    t.put(v.ptr.id)
+    t.put(v.ptr.nil)
+    t.word(v.ptr.offset)
+}
 Binding :: struct {
     name Str
     v    Value
@@ -171,7 +177,8 @@ Context :: struct {
         }
         tape := self.g.index.tape
         if tape != null() {
-            tape.put((self.pc - self.spec.body.address) as u32)
+            tape.event(0x4348454b, self.pc)
+            tape.text(kind)
             tape.put(path)
             tape.put(test)
         }
@@ -244,6 +251,16 @@ Context :: struct {
             self.fail("bounds", "Use a declared pointer for each memory operand.")
             ret
         }
+        tape := self.g.index.tape
+        if tape != null() {
+            tape.event(0x41434353, self.pc)
+            tape.put(f.path)
+            tape.put(store as u32)
+            tape.put(p.id)
+            tape.put(p.nil)
+            tape.word(p.offset)
+            tape.word(size)
+        }
         effect := f.effects
         while effect != null() {
             if effect.fact.left.ptr.id == p.id {
@@ -297,6 +314,14 @@ Context :: struct {
         scalar(zero())
     }
     slot :: fn(self &Self, prev &Slot, id u32, off Word, size u32, value Value) &Slot {
+        tape := self.g.index.tape
+        if tape != null() {
+            tape.event(0x534c4f54, self.pc)
+            tape.put(id)
+            tape.put(size)
+            tape.word(off)
+            evidence(tape, value)
+        }
         alloc(self.a, Slot.{ prev, id, off, size, value })
     }
     load :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {

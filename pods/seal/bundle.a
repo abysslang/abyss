@@ -86,13 +86,12 @@ document :: fn(plan &Plan, elf_hash, manifest_hash, cert_hash Str) Str {
     out.push_str("\n]}\n")
     out.as_str()
 }
-verify :: fn(plan &Plan, tape &transport.Tape, contract, tactics Str) bool {
+verify :: fn(plan &Plan, rep &manifest.Report, tape &transport.Tape, contract, tactics Str) bool {
     e := syn.Error.clear()
     a := plan.a
     s := proof.Session.new(a, &e)
     s.register("tactics", "std/tactics.seal", tactics)
     s.p = syn.Parser.new(a, &e, contract)
-    rep := manifest.Report.new(a)
     rep.tape = tape
     ready := not tape.failed and not e.failed() and manifest.verify(&s, plan.file, rep)
     if not ready or not tape.complete() or e.failed() {
@@ -155,6 +154,7 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     cert := if data.len == 0 { "" } else digest(a, data)
     current := document(&plan, elf_hash, spec_hash, cert)
     replayed := false
+    rep := manifest.Report.new(a)
     if not writing {
         if prior.len == 0 { plan.fail("unproved: run sonar seal prove") } else if data.len == 0 or
             not prior.eq(current) {
@@ -166,7 +166,7 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     if not status and plan.error.len == 0 {
         tape := transport.Tape.init(a, not writing, data, file, contract)
         for byte in transport.digest(a, key.as_str()) { tape.put(byte as u32) }
-        if verify(&plan, &tape, contract, tactics) {
+        if verify(&plan, rep, &tape, contract, tactics) {
             if writing {
                 data = tape.bytes()
                 cert = digest(a, data)
@@ -194,6 +194,7 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     field(&out, "certificate", cache)
     field(&out, "cert_digest", cert)
     field(&out, "error", plan.error)
+    rep.diagnostics(&out)
     out.push_str(if replayed { `,"replayed":true` } else { `,"replayed":false` })
     out.push_str(`,"functions":[`)
     specific := false
@@ -207,6 +208,17 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
         } else "proved"
         row := line(a, n, state)
         out.push_str(row.sub(0, row.len - 1))
+        if state.eq("stale") {
+            out.push_str(`,"stale_callees":[`)
+            first := true
+            for child in n.calls {
+                if not child.stale { cont }
+                if not first { out.push_char(',') }
+                first = false
+                quote(&out, child.name)
+            }
+            out.push_char(']')
+        }
         field(&out, "resolved_spec_path", n.spec_path)
         field(&out, "resolved_proof_path", n.proof_path)
         out.push_char('}')

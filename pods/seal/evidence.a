@@ -1,0 +1,165 @@
+ir :: @import("./ir")
+c :: @import("./circuit")
+abi :: @import("./machine")
+m :: @import("./model")
+Tape :: @import("./certificate").Tape
+
+delta :: fn(code Str, at, n u64) u64 {
+    v: u64 = 0
+    for j in n { v |= code.ptr[at + j] as u64 << (8 * j as u64) }
+    if code.ptr[at + n - 1] >= 128 { v -= 1 as u64 << (8 * n) }
+    v
+}
+encoding :: fn(code Str, i &ir.Inst, t &Tape) bool {
+    p := i.pc
+    if i.next <= p or i.next > code.len { ret false }
+    half := code.ptr[p] == 0x66
+    if half { p += 1 }
+    rex: u8 = 0
+    if p < i.next and code.ptr[p] >> 4 == 4 { rex = code.ptr[p], p += 1 }
+    if p >= i.next { ret false }
+    op := code.ptr[p]
+    p += 1
+    t.decoded += 1
+    if op == 0xc3 { ret i.op == .return_ and i.next == p and not half }
+    if op == 0xe8 or op == 0xe9 or op == 0xeb or op >> 4 == 7 or
+        (op == 15 and p < i.next and code.ptr[p] >> 4 == 8) {
+        n := if op == 0xeb or op >> 4 == 7 { 1 as u64 } else 4
+        if op == 15 { op = code.ptr[p], p += 1 }
+        if half or i.next != p + n or i.target != i.next + delta(code, p, n) { ret false }
+        if op == 0xe8 { ret i.op == .call }
+        if op == 0xe9 or op == 0xeb {
+            ret if i.target >= code.len { i.op == .tail } else i.op == .jump
+        }
+        ret i.op == .branch and i.pred == (op & 15)
+    }
+    move := (op & 0xfc) == 0x88
+    if p >= i.next or (not move and (op & 0xc4) != 0) or (not move and code.ptr[p] < 192) {
+        t.decoded -= 1
+        ret true
+    }
+    b := code.ptr[p]
+    p += 1
+    reg := ((b >> 3) & 7) + ((rex & 4) * 2)
+    rm := (b & 7) + ((rex & 1) * 8)
+    width := if (op & 1) == 0 { 8 as u32 } else if half { 16 } else if (rex & 8) == 0 { 32 } else 64
+    if i.width != width or (width == 8 and rex == 0 and (reg >= 4 or (b >= 192 and rm >= 4))) {
+        ret false
+    }
+    reverse := (op & 2) != 0
+    if b < 192 {
+        idx := ir.none
+        scale: u8 = 0
+        if (b & 7) == 4 {
+            if p == i.next { ret false }
+            sib := code.ptr[p]
+            p += 1
+            rm = (sib & 7) + ((rex & 1) * 8)
+            idx = ((sib >> 3) & 7) + ((rex & 2) * 4)
+            if idx == 4 { idx = ir.none } else { scale = sib >> 6 }
+        }
+        n := if b < 64 { 0 as u64 } else if b < 128 { 1 } else 4
+        if (n == 0 and (rm & 7) == 5) or i.next != p + n or i.index != idx or i.scale != scale or
+            i.a != rm or
+            i.from != width or
+            i.signed { ret false }
+        if i.imm != (if n == 0 { 0 as u64 } else delta(code, p, n)) { ret false }
+        ret if reverse { i.op == .load and i.dst == reg } else i.op == .store and i.b == reg
+    }
+    if p != i.next { ret false }
+    if reverse { .(rm, reg) = .(reg, rm) }
+    if move { ret i.op == .copy and i.dst == rm and i.a == reg }
+    if i.mode != op >> 3 or i.a != rm or i.b != reg or i.signed { ret false }
+    if i.mode == 7 { ret i.op == .compare }
+    i.op == .alu and i.dst == rm and i.mode != 2 and i.mode != 3
+}
+
+instruction :: fn(t &Tape, base u64, code Str, i &ir.Inst, b &ir.Block, path u32) {
+    if t == null() { ret }
+    t.event(0x494e5354, base + i.pc)
+    if not encoding(code, i, t) { t.failed = true, ret }
+    t.wide(i.next)
+    t.wide(i.target)
+    t.wide(i.imm)
+    t.put(i.op as u32)
+    for x in .[ i.dst, i.a, i.b, i.index, i.scale, i.mode, i.pred ] { t.put(x as u32) }
+    t.put(i.width)
+    t.put(i.from)
+    t.put(i.signed as u32)
+    t.put(path)
+    if b.pc == i.pc {
+        t.wide(b.end)
+        t.put(b.live)
+        t.put(b.header as u32)
+        t.wide(if b.dom == null() { ~(0 as u64) } else b.dom.pc)
+    }
+}
+arithmetic :: fn(g &c.Circuit, s &ir.State, i &ir.Inst, a, b c.Word) bool {
+    sub := i.mode == 5
+    carry := sub as u32
+    z: u32 = 1
+    overflow: u32 = 0
+    out := s.regs[i.dst]
+    for j in i.width {
+        rhs := if sub { g.inv(b[j]) } else b[j]
+        .(bit, next) := g.adder(a[j], rhs, carry)
+        if bit != out[j] { ret false }
+        if j as u32 + 1 == i.width { overflow = g.xor_bit(carry, next) }
+        carry = next
+        z = g.mux(bit, 0, z)
+    }
+    sign := out[i.width - 1]
+    unsigned := if sub { g.inv(carry) } else carry
+    signed := g.xor_bit(sign, overflow)
+    predicates := .[
+        overflow
+        unsigned
+        z
+        g.mux(unsigned, 1, z)
+        sign
+        c.unknown
+        signed
+        g.mux(signed, 1, z)
+    ]
+    for j in 8 {
+        bit := predicates[j]
+        if s.tests[2 * j] != bit or s.tests[2 * j + 1] != g.inv(bit) { ret false }
+    }
+    true
+}
+execute :: fn(ctx &m.Context, f &m.Frame, i &ir.Inst) bool {
+    g := ctx.g
+    t := g.index.tape
+    if t == null() { ret abi.execute(ctx, f, i) }
+    s := &f.cpu
+    check := i.op == .copy or
+        (
+            i.op == .alu and (i.mode == 0 or i.mode == 5) and i.from != 0 and
+                s.base[i.a] == null() and
+                (i.b == ir.none or s.base[i.b] == null())
+        )
+    if check {
+        a := m.read(s, i.a)
+        b := if i.b == ir.none { c.constant(i.imm) } else s.regs[i.b]
+        prior := s.regs[i.dst]
+        if not abi.execute(ctx, f, i) { ret false }
+        t.event(0x53544550, ctx.pc)
+        t.updates += 1
+        m.evidence(t, a)
+        t.word(b)
+        if i.op == .copy {
+            for j in i.width { if s.regs[i.dst][j] != a.bits[j] { ret false } }
+            if i.width == 64 and s.base[i.dst] != a.ptr { ret false }
+        } else if not arithmetic(g, s, i, a.bits, b) { ret false }
+        if i.width < 64 and s.base[i.dst] != null() { ret false }
+        for j in range(i.width as u64, 64) {
+            expected := if i.width == 32 { 0 as u32 } else prior[j]
+            if s.regs[i.dst][j] != expected { ret false }
+        }
+    } else if not abi.execute(ctx, f, i) { ret false }
+    if i.dst != ir.none { m.evidence(t, m.read(&f.cpu, i.dst)) }
+    if i.op == .alu or i.op == .compare or i.op == .test or i.op == .memop {
+        for x in f.cpu.tests { t.put(x) }
+    }
+    true
+}

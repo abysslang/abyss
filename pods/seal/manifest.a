@@ -26,6 +26,27 @@ Report :: struct {
     gates, steps, nodes u32
     inputs              AList(m.Input)
     witness             &u8
+    diagnostics :: fn(self &Self, out &AString) {
+        if self.kind.len != 0 {
+            out.push_str(`,"obligation":`)
+            @import("../json").write_string(out, self.kind)
+            @import("std").fmt.fmt_into(out, `,"pc":{}`, .(self.pc))
+        }
+        if self.witness == null() { ret }
+        out.push_str(`,"counterexample":[`)
+        for i, input in count(), self.inputs {
+            if i != 0 { out.push_char(',') }
+            out.push_str(`{"name":`)
+            @import("../json").write_string(out, input.name)
+            @import("std").fmt.fmt_into(
+                out
+                `,"value":"{}"`
+                .(bdd.value(self.witness, input.bits, 64))
+            )
+            out.push_char('}')
+        }
+        out.push_char(']')
+    }
     new :: fn(a &Arena) &Self {
         syn.allocate(
             a
@@ -105,6 +126,12 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
         if s.e.failed() { report.pc = t.pc, report.kind = t.kind, ret false }
         guard := if @import("./slice").inhabited(&g, t.guard) { 1 as u32 } else t.guard
         report.gates += g.gates.len as u32
+        if tape != null() {
+            tape.event(0x47415445, spec.body.address)
+            tape.put(t.guard)
+            tape.put(g.gates.len as u32)
+            for gate in g.gates { tape.put(gate.test), tape.put(gate.yes), tape.put(gate.no) }
+        }
         start_index: u64 = 0
         while true {
             n := t.checks.len - start_index
@@ -263,6 +290,28 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
         proven.push(spec)
     }
     if s.e.failed() or total == .invalid { ret false }
+    if tape != null() {
+        cursor: u64 = 0
+        while true {
+            local := @import("./local").batch(tape, r, &cursor)
+            if not k.is_thm(local) {
+                s.e.fail(
+                    "machine"
+                    "S507"
+                    "Invalid local rule evidence"
+                    "Check the reduction rules and regenerate the trace."
+                )
+                ret false
+            }
+            total = join(&r, total, local)
+            target = k.mk_comb(k.mk_comb(r.both, target), k.concl(local))
+            if not k.is_thm(total) or k.concl(total) != target or k.hyp(total).len != 0 {
+                s.e.fail("machine", "S504", "Invalid evidence conjunction", "Reject the manifest.")
+                ret false
+            }
+            if cursor == tape.rules.len { break }
+        }
+    }
     labels := AList((logic.Term, Str)).new(a)
     labels.push(
         .(

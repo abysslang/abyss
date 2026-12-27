@@ -109,6 +109,11 @@ merge :: fn(t &m.Context, a, b &m.Frame, live u32) bool {
     if not local { ret false }
     .(external, heap) := slots(t, a, b, a.mem, b.mem, test)
     if not external { ret false }
+    tape := g.index.tape
+    if tape != null() {
+        tape.event(0x504849, a.pc)
+        for x in .[ a.path, b.path, test, path, live ] { tape.put(x) }
+    }
     a.stack = stack
     a.mem = heap
     a.cpu.zeros &= b.cpu.zeros
@@ -118,10 +123,12 @@ merge :: fn(t &m.Context, a, b &m.Frame, live u32) bool {
             a.cpu.write(r as u8, c.input(0, 0), 64)
         } else if a.cpu.base[r] == null() and not m.same(a.cpu.regs[r], b.cpu.regs[r]) {
             a.cpu.regs[r] = g.choose(test, a.cpu.regs[r], b.cpu.regs[r], 64)
+            if tape != null() { tape.put(r as u32), tape.word(a.cpu.regs[r]) }
         }
         if a.cpu.tests[r] != b.cpu.tests[r] {
             a.cpu.tests[r] = g.mux(test, a.cpu.tests[r], b.cpu.tests[r])
         }
     }
+    if tape != null() { tape.put(16) }
     true
 }
