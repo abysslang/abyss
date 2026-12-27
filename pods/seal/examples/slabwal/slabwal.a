@@ -54,6 +54,16 @@ slab_init :: extern fn(s &Slab, used &u8, cap u64) {
     }
 }
 
+slab_count_used :: extern fn(used &u8, cap u64) u64 {
+    acc: u64 = 0
+    i: u64 = 0
+    while i < cap {
+        if used[i] != 0 { acc = acc + 1 }
+        i = i + 1
+    }
+    acc
+}
+
 slab_alloc :: extern fn(s &Slab, used &u8) u64 {
     if s.count >= s.cap { ret s.cap }
     i: u64 = 0
@@ -70,10 +80,28 @@ slab_alloc :: extern fn(s &Slab, used &u8) u64 {
     s.cap
 }
 
+slab_free :: extern fn(s &Slab, used &u8, idx u64) u64 {
+    if idx >= s.cap { ret 1 }
+    if used[idx] == 0 { ret 2 }
+    if s.count == 0 { ret 3 }
+    used[idx] = 0
+    s.count = s.count - 1
+    if idx < s.hint { s.hint = idx }
+    if s.gen < U64_MAX { s.gen = s.gen + 1 }
+    0
+}
+
 slab_put :: extern fn(s &Slab, used &u8, slots &u64, idx, val u64) u64 {
     if idx >= s.cap { ret 1 }
     if used[idx] == 0 { ret 2 }
     slots[idx] = val
+    0
+}
+
+slab_get :: extern fn(s &Slab, used &u8, slots &u64, idx u64, out &u64) u64 {
+    if idx >= s.cap { ret 1 }
+    if used[idx] == 0 { ret 2 }
+    *out = slots[idx]
     0
 }
 
@@ -119,4 +147,5 @@ wal_apply_put :: extern fn(
     0
 }
 
+forward_crc :: extern fn(buf &u8, n u64) u64 { wal_crc(buf, n) }
 main :: fn() {}

@@ -37,6 +37,7 @@ build_host_tool "${COMPILER}" "${ROOT_DIR}/pods/seal/main.a" "${BUILD_DIR}/seal"
 python3 "${ROOT_DIR}/scripts/test_seal.py" "${BUILD_DIR}/seal"
 if [[ "${ABYSS_TEST_OBJECT}" == true ]]; then
     python3 "${ROOT_DIR}/scripts/test_seal_binary.py" "${COMPILER}" "${BUILD_DIR}/seal"
+    python3 "${ROOT_DIR}/scripts/test_seal_packages.py" "${COMPILER}" "${BUILD_DIR}/seal" "${SONAR_BIN}"
 fi
 
 PODS=(core std test json simd fmt cli seal)

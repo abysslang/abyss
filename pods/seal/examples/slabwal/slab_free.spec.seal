@@ -1,0 +1,22 @@
+layout Slab { cap: u64, count: u64, hint: u64, gen: u64 }
+
+fn slab_free(s:Slab, used:ptr, idx:u64) -> u64
+region(s,0x20)
+let(cap,s.cap)
+let(cnt,s.count)
+let(h,s.hint)
+let(g,s.gen)
+region(used,cap)
+disjoint(s,used)
+modifies(s,8,0x18)
+modifies(used,0,cap)
+requires cap > 0 and cap <= 1024
+ensures result <= 3
+ensures s.cap == cap
+ensures s.count <= cnt
+ensures s.hint <= h
+ensures s.gen >= g
+ensures (idx >= cap) => result == 1
+ensures (idx < cap and load8(used,idx) == 0 and old(load8(used,idx)) == 0) => (result == 2 and s.count == cnt)
+ensures (idx < cap and old(load8(used,idx)) != 0 and cnt == 0) => (result == 3 and s.count == 0)
+ensures (idx < cap and old(load8(used,idx)) != 0 and cnt > 0) => (result == 0 and s.count == cnt - 1 and load8(used,idx) == 0)
