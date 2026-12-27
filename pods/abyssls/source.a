@@ -132,17 +132,64 @@ number :: fn(value json.JsonVal) Maybe(u64) {
     Maybe(u64).some(result)
 }
 
+library_path :: fn(arena &Arena, cwd, path Str) Str {
+    norm := Path.normalize(arena, path)
+    if norm.starts_with("std/") or norm.starts_with("core/") { ret norm }
+    dev := Str.of(Env.get(c"ABYSS_DEV"))
+    dev_root := if dev.len > 0 and not dev.eq("1") and not dev.eq("true") {
+        dev
+    } else {
+        Str.empty()
+    }
+    cwd_base := if cwd.len > 0 { Path.base(cwd) } else { Str.empty() }
+    cwd_parent := if cwd.len > 0 { Path.dir(cwd) } else { Str.empty() }
+    inferred := if (cwd_base.eq("std") or cwd_base.eq("core")) and
+        Path.base(cwd_parent).eq("pods") {
+        Path.dir(cwd_parent)
+    } else {
+        Str.empty()
+    }
+    for root in .[ dev_root, Env.abyss_home(arena), cwd, inferred ] {
+        if root.len == 0 { cont }
+        for lib in .[ "core", "std" ] {
+            prefix := String(Arena).new(arena)
+            prefix.append(Path.normalize(arena, Path.join(arena, root, Path.join(arena, "pods", lib))))
+            prefix.push_char('/')
+            pre := prefix.as_str()
+            if norm.starts_with(pre) {
+                rest := norm.sub(pre.len, norm.len - pre.len)
+                if rest.starts_with("tests/") { ret norm }
+                rel := String(Arena).new(arena)
+                rel.append(lib)
+                rel.push_char('/')
+                rel.append(rest)
+                ret rel.as_str()
+            }
+        }
+    }
+    norm
+}
+
 disk_path :: fn(arena &Arena, cwd, path, text Str) Str {
     if Path.is_absolute(path) { ret path }
     if path.starts_with("std/") or path.starts_with("core/") {
         dev := Str.of(Env.get(c"ABYSS_DEV"))
-        for root in .[ dev, Env.abyss_home(arena), cwd ] {
+        dev_root := if dev.len > 0 and not dev.eq("1") and not dev.eq("true") {
+            dev
+        } else {
+            Str.empty()
+        }
+        fallback := Str.empty()
+        for root in .[ dev_root, Env.abyss_home(arena), cwd ] {
             if root.len == 0 { cont }
             full := Path.join(arena, root, Path.join(arena, "pods", path))
             data := fs.File.read_to_string(arena, full)
-            if data.is_some() and data.unwrap().eq(text) { ret full }
+            if data.is_some() {
+                if data.unwrap().eq(text) { ret full }
+                if fallback.len == 0 { fallback = full }
+            }
         }
-        ret Str.empty()
+        ret fallback
     }
     Path.normalize(arena, Path.join(arena, cwd, path))
 }

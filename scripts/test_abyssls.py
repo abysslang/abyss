@@ -366,6 +366,26 @@ def pods_and_visibility(server, root):
     ]
     assert lex_diags and not lex_diags[-1], lex_diags
 
+    thread_file = repo_root / "pods" / "std" / "thread.a"
+    thread_text = thread_file.read_text(encoding="utf-8")
+    thread_uri = thread_file.as_uri()
+    for ws_root in (repo_root, repo_root / "pods" / "std"):
+        thread_events, _ = run(server, ws_root, [
+            message("initialize", {"rootUri": ws_root.as_uri()}, 0),
+            message("initialized"),
+            opened(thread_uri, thread_text),
+            changed(thread_uri, 2, thread_text + "\nprobe_visibility :: fn() i32 { 1 }\n"),
+            message("shutdown", request=1),
+            message("exit"),
+        ])
+        thread_diags = [
+            item["params"]["diagnostics"]
+            for item in thread_events
+            if item.get("method") == "textDocument/publishDiagnostics"
+            and item["params"]["uri"] == thread_uri
+        ]
+        assert thread_diags and not thread_diags[-1], (ws_root, thread_diags)
+
     project = root / "pod_project"
     app_dir = project / "app"
     dep_dir = project / "deps" / "mylib"
