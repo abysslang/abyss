@@ -6,6 +6,9 @@ Tag :: enum {
     saved
     empty
     partial
+    raw
+    page
+    distance
 }
 Value :: struct {
     tag          Tag
@@ -15,9 +18,11 @@ Value :: struct {
         self.tag == other.tag and self.n == other.n and self.owner == other.owner and
             self.lease == other.lease and
             self.tag != .unknown and
-            self.tag != .partial
+            self.tag != .partial and
+            self.tag != .distance
     }
-    ptr :: fn(self &Self) bool { self.tag == .stack or self.tag == .data }
+    dynamic :: fn(self &Self) bool { self.tag == .raw or self.tag == .page }
+    ptr :: fn(self &Self) bool { self.tag == .stack or self.tag == .data or self.dynamic() }
     low :: fn(self &Self, width u32) Self {
         if self.tag == .partial {
             ret if width <= self.owner { num(self.n & mask(width)) } else opaque()
@@ -32,6 +37,8 @@ Value :: struct {
         .{ tag: self.tag, n: self.n + delta, owner: self.owner, lease: self.lease }
     }
 }
+raw_ptr :: fn(id u32) Value { .{ tag: .raw, n: 0, owner: id, lease: 0 } }
+page_ptr :: fn(id u32, n u64) Value { .{ tag: .page, n, owner: id, lease: 0 } }
 num :: fn(n u64) Value { .{ tag: .scalar, n, owner: 0, lease: 0 } }
 opaque :: fn() Value { .{ tag: .unknown, n: 0, owner: 0, lease: 0 } }
 mask :: fn(w u32) u64 { ~(0 as u64) >> (64 - w as u64) }

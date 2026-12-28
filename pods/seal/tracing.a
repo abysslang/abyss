@@ -1,0 +1,421 @@
+v :: @import("./values")
+V :: v.Value
+Graph :: @import("./reachability").Graph
+Span :: @import("std").gc.Span
+Slot :: struct {
+    p V
+    extent u64
+    atomic, live, marked, retired bool
+}
+Trace :: struct {
+    slots AList(Slot)
+    todo AList(u64)
+    graph Graph
+    handle V
+    allocating, tracing, resizing, replacing u32
+    requested u64
+    retiring, force_atomic bool
+    size, extent, first, last u64
+    touched u32
+    atomic, covered bool
+    allocations, collections, retained, reclaimed, spans, automatic u64
+    new :: fn(a &Arena) Self {
+        .{
+            slots:        .new(a)
+            todo:         .new(a)
+            graph:        .new(a, 0)
+            handle:       v.opaque()
+            allocating:   0
+            tracing:      0
+            resizing:     0
+            replacing:    0
+            requested:    0
+            retiring:     false
+            force_atomic: false
+            size:         0
+            extent:       0
+            first:        0
+            last:         0
+            touched:      0
+            atomic:       false
+            covered:      false
+            allocations:  0
+            collections:  0
+            retained:     0
+            reclaimed:    0
+            spans:        0
+            automatic:    0
+        }
+    }
+    find :: fn(self &Self, p V) &Slot {
+        if p.lease == 0 or p.lease as u64 > self.slots.len { ret null() }
+        s := self.slots.ptr_at(p.lease as u64 - 1)
+        if s.retired or not s.live or s.p.owner != p.owner or p.n < s.p.n or
+            p.n - s.p.n >= s.extent { ret null() }
+        s
+    }
+    permit :: fn(self &Self, M type, m &M, p V, n u64, write bool) bool {
+        if p.tag != .page { ret true }
+        if p.lease != 0 {
+            if p.lease as u64 > self.slots.len {
+                ret m.fail("generation", "Unknown allocation identity.")
+            }
+            slot := self.slots.ptr_at(p.lease as u64 - 1)
+            if slot.retired or not slot.live or slot.p.owner != p.owner {
+                ret m.fail("generation", "Use a currently live managed object.")
+            }
+            if p.n < slot.p.n or p.n - slot.p.n >= slot.extent or
+                n > slot.extent - (p.n - slot.p.n) {
+                ret m.fail("slot_bounds", "An access crosses the managed allocation.")
+            }
+            if write and self.tracing != 0 {
+                ret m.fail("frame", "Preserve live payloads during collection.")
+            }
+            ret true
+        }
+        if self.allocating != 0 and self.tracing == 0 and write {
+            if self.touched == 0 { self.touched = p.owner, self.first = p.n, self.last = p.n + n }
+            if self.touched != p.owner {
+                ret m.fail("allocation", "Initialize one allocation at a time.")
+            }
+            if p.n < self.first { self.first = p.n }
+            if self.last < p.n + n { self.last = p.n + n }
+            ret true
+        }
+        if self.resizing != 0 and self.replacing != 0 {
+            slot := self.slots.get(self.replacing as u64 - 1)
+            if slot.p.owner == p.owner and p.n >= slot.p.n and p.n + n <= slot.p.n + slot.extent {
+                ret true
+            }
+        }
+        if self.tracing != 0 and not write {
+            b := m.store.block(p)
+            if b.stride != 0 and p.n < b.size {
+                lease := b.leases[(p.n - b.split) / b.stride]
+                if lease != 0 {
+                    slot := self.slots.get(lease as u64 - 1)
+                    if slot.live and slot.marked and p.n + n <= slot.p.n + slot.extent { ret true }
+                }
+            }
+        }
+        m.fail("generation", "This access does not carry a managed allocation identity.")
+    }
+    release :: fn(self &Self, M type, m &M, owner u32) bool {
+        for i in self.slots.len {
+            s := self.slots.ptr_at(i)
+            if not s.live or s.p.owner != owner { cont }
+            if self.tracing != 0 {
+                if s.marked {
+                    ret m.fail("reachability", "A released span still has reachable objects.")
+                }
+            } else { s.live = false }
+        }
+        true
+    }
+    edge :: fn(self &Self, M type, m &M, src u64, x V) bool {
+        if x.tag == .scalar and x.n <= 65535 { ret true }
+        if x.tag != .page {
+            ret m.fail(
+                "edge"
+                "A scanned word needs an unambiguous managed target or small scalar."
+            )
+        }
+        s := self.find(x)
+        if s == null() { ret m.fail("dangling", "A reachable edge names a dead allocation.") }
+        dst := x.lease as u64 - 1
+        self.graph.edges.push(.(src, dst))
+        m.bounds.links += 1
+        if m.bounds.links > 16384 { ret m.fail("budget", "Reduce reachable graph edges.") }
+        if not s.marked { s.marked = true, self.todo.push(dst) }
+        true
+    }
+    begin :: fn(self &Self, M type, m &M, roots, len V) bool {
+        if len.tag != .scalar or len.n > 4096 {
+            ret m.fail("roots", "Use an explicit bounded root array.")
+        }
+        n := self.slots.len
+        m.bounds.vertices += n
+        if m.bounds.vertices > 16384 { ret m.fail("budget", "Reduce the sum of graph sizes.") }
+        self.graph = .new(m.a, n)
+        self.todo.len = 0
+        for i in n { self.slots.ptr[i].marked = false }
+        if self.resizing != 0 and not self.retiring {
+            if not self.edge(M, m, n, self.slots.get(self.replacing as u64 - 1).p) { ret false }
+        }
+        for i in len.n {
+            if not self.edge(M, m, n, m.read(roots.plus(i * 8), 8)) { ret false }
+        }
+        j: u64 = 0
+        while j < self.todo.len {
+            i := self.todo.get(j)
+            s := self.slots.get(i)
+            if not s.atomic {
+                for k in s.extent / 8 {
+                    if not self.edge(M, m, i, m.read(s.p.plus(8 * k), 8)) { ret false }
+                }
+            }
+            j += 1
+        }
+        true
+    }
+    enter :: fn(self &Self, M type, m &M, name Str) bool {
+        if name.eq("abyss_gc_read_roots") {
+            ret m.fail(
+                "roots"
+                "Use GC.with_roots or collect_from. Ambient stack and register roots are outside the dynamic profile."
+            )
+        }
+        alloc := name.eq("gc_allocate")
+        if name.eq("gc_resize") or name.eq("gc_retire") {
+            old := m.regs[6]
+            if old.is(v.num(0)) { ret true }
+            s := self.find(old)
+            if self.resizing != 0 or self.tracing != 0 or s == null() or not s.p.is(old) {
+                ret m.fail("generation", "Resize or retire a live managed base.")
+            }
+            self.retiring = name.eq("gc_retire")
+            self.requested = m.regs[1].n
+            if not self.retiring {
+                flag := m.regs[8].low(8)
+                if m.regs[1].tag != .scalar or self.requested == 0 or flag.tag != .scalar or
+                    flag.n > 1 {
+                    ret m.fail("resize", "Use a positive known size and an explicit tracing mode.")
+                }
+                self.force_atomic = flag.n != 0
+            }
+            self.resizing = m.frame().id
+            self.replacing = old.lease
+            ret true
+        }
+        if not alloc and not name.eq("gc_trace") { ret true }
+        if self.tracing != 0 or (self.allocating != 0 and (alloc or self.touched != 0)) {
+            ret m.fail("reentry", "Collect only between allocations or before slot initialization.")
+        }
+        h := m.regs[7]
+        if self.handle.tag == .unknown { self.handle = h }
+        if not self.handle.is(h) { ret m.fail("heap", "Keep a single stable heap per entry.") }
+        if not alloc {
+            if self.allocating != 0 { self.automatic += 1 }
+            self.tracing = m.frame().id
+            ret self.begin(M, m, m.regs[6], m.regs[2])
+        }
+        n := m.regs[6]
+        atomic := m.regs[2].low(8)
+        if n.tag != .scalar or atomic.tag != .scalar or atomic.n > 1 or self.slots.len >= 8192 {
+            ret m.fail(
+                "extent"
+                "Require a known object size and atomic flag within the graph budget."
+            )
+        }
+        self.size = n.n
+        self.atomic = atomic.n != 0
+        self.extent = if n.n == 0 { 1 } else n.n
+        self.allocating = m.frame().id
+        self.touched = 0
+        true
+    }
+    register :: fn(self &Self, M type, m &M) bool {
+        p := m.regs[0]
+        if p.tag != .page or self.touched != p.owner or self.first != p.n or
+            self.last != p.n + self.extent {
+            ret m.fail("allocation", "Return the exact initialized range of a new span slot.")
+        }
+        b := m.store.block(p)
+        if b == null() { ret m.fail("lifetime", "The backing allocation must be live.") }
+        raw := v.raw_ptr(p.owner)
+        span: Span
+        base := &span as u64
+        stride := m.read(raw.plus(&span.stride as u64 - base), 8)
+        cap := m.read(raw.plus(&span.capacity as u64 - base), 8)
+        start := m.read(raw.plus(&span.base as u64 - base), 8)
+        if stride.tag != .scalar or stride.n < self.extent or stride.n > b.size or
+            cap.tag != .scalar or
+            cap.n == 0 or
+            cap.n > 2048 or
+            not start.is(v.page_ptr(p.owner, b.split)) or
+            (p.n - b.split) % stride.n != 0 or
+            cap.n * stride.n != b.size - b.split {
+            ret m.fail("span", "Check the actual span base, slot stride and capacity.")
+        }
+        index := (p.n - b.split) / stride.n
+        words := (cap.n + 63) >> 6
+        if b.capacity == 0 {
+            if b.split != @sizeof(Span) + 16 * words + cap.n * 4 + 4095 {
+                ret m.fail("span", "Check the size of the span metadata.")
+            }
+            b.capacity = cap.n
+            b.stride = stride.n
+            b.bitmap = @sizeof(Span)
+            b.leases = m.a.alloc(cap.n * 4) as &u32
+            for j in cap.n { b.leases[j] = 0 }
+            self.spans += 1
+        }
+        if b.capacity != cap.n or b.stride != stride.n or index >= cap.n or b.leases[index] != 0 {
+            ret m.fail("alias", "The new slot overlaps a live object or changed its layout.")
+        }
+        if stride.n <= 8192 {
+            entries := raw.plus(@sizeof(Span) + 16 * words)
+            meta := self.extent << 16 | self.size | (self.atomic as u64 << 15)
+            if not m.read(raw.plus(&span.slots as u64 - base), 8).is(entries) or
+                not m.read(entries.plus(index * 4), 4).is(v.num(meta)) {
+                ret m.fail(
+                    "descriptor"
+                    "The requested size or tracing flag disagrees with the linked slot."
+                )
+            }
+        } else if cap.n != 1 or
+            not m.read(raw.plus(&span.large_size as u64 - base), 8).is(v.num(self.size)) or
+            not m.read(raw.plus(&span.large_atomic as u64 - base), 1).is(
+                v.num(self.atomic as u64)
+            ) {
+            ret m.fail("descriptor", "Check the large allocation metadata.")
+        }
+        b.leases[index] = self.slots.len as u32 + 1
+        for j in self.extent {
+            if not b.bytes[p.n + j].v.is(v.num(0)) {
+                ret m.fail("zeroed", "Initialize every allocated byte to zero.")
+            }
+        }
+        self.allocations += 1
+        p.lease = self.slots.len as u32 + 1
+        self.slots.push(
+            .{
+                p
+                extent:  self.extent
+                atomic:  self.atomic
+                live:    true
+                marked:  false
+                retired: false
+            }
+        )
+        m.regs[0] = p
+        m.record(p)
+        true
+    }
+    sweep :: fn(self &Self, M type, m &M) bool {
+        freed: u64 = 0
+        live: u64 = 0
+        for j in (self.slots.len + 63) / 64 { self.graph.words.push(0) }
+        for j in m.store.blocks.len {
+            b := m.store.blocks.ptr_at(j)
+            if not b.live or b.capacity == 0 { cont }
+            raw := v.raw_ptr(j as u32 + 1)
+            span: Span
+            base := &span as u64
+            words := (b.capacity + 63) / 64
+            next := if b.bitmap == @sizeof(Span) { b.bitmap + words * 8 } else @sizeof(Span)
+            bits := raw.plus(next)
+            cleared := raw.plus(b.bitmap)
+            if not m.read(raw.plus(&span.allocated as u64 - base), 8).is(bits) or
+                not m.read(raw.plus(&span.marked as u64 - base), 8).is(cleared) or
+                not m.read(raw.plus(&span.capacity as u64 - base), 8).is(v.num(b.capacity)) or
+                not m.read(raw.plus(&span.cursor as u64 - base), 8).is(v.num(0)) {
+                ret m.fail("span", "Rotate the mark bitmap and reset its cursor.")
+            }
+            b.bitmap = next
+            for w in words {
+                expected: u64 = 0
+                for k in 64 {
+                    idx := w * 64 + k as u64
+                    if idx >= b.capacity { break }
+                    lease := b.leases[idx]
+                    if lease == 0 { cont }
+                    if self.slots.get(lease as u64 - 1).marked {
+                        expected |= 1 as u64 << k as u64
+                    } else { b.leases[idx] = 0 }
+                }
+                if not m.read(bits.plus(w * 8), 8).is(v.num(expected)) or
+                    not m.read(cleared.plus(w * 8), 8).is(v.num(0)) {
+                    ret m.fail(
+                        "reachability"
+                        "The linked sweep bitmap differs from the reachable set."
+                    )
+                }
+            }
+        }
+        for i in self.slots.len {
+            s := self.slots.ptr_at(i)
+            if not s.live { cont }
+            if s.marked { self.graph.words.ptr[i >> 6] |= 1 as u64 << (i & 63), live += 1 } else {
+                s.live = false
+                freed += 1
+            }
+        }
+        if not m.regs[0].is(v.num(freed)) {
+            ret m.fail("reclaimed", "Return exactly the number of unmarked objects.")
+        }
+        m.bounds.graphs.push(self.graph)
+        self.collections += 1
+        self.retained += live
+        self.reclaimed += freed
+        if live + freed > 0 { self.covered = true }
+        true
+    }
+    leave :: fn(self &Self, M type, m &M) bool {
+        id := m.frame().id
+        if self.resizing == id {
+            s := self.slots.ptr_at(self.replacing as u64 - 1)
+            b := m.store.block(s.p)
+            if b == null() { ret m.fail("lifetime", "Keep the retired span alive until sweep.") }
+            shrink := not self.retiring and self.requested <= s.extent
+            first := if shrink { self.requested } else 0
+            for j in range(first, s.extent) {
+                if not b.bytes[s.p.n + j].v.is(v.num(0)) {
+                    ret m.fail("retire", "Clear the discarded bytes before retirement.")
+                }
+            }
+            if shrink {
+                p := v.page_ptr(s.p.owner, s.p.n)
+                if not p.is(m.regs[0]) or self.slots.len >= 8192 {
+                    ret m.fail(
+                        "resize"
+                        "Shrink the current slot in place within the generation budget."
+                    )
+                }
+                s.live = false
+                p.lease = self.slots.len as u32 + 1
+                b.leases[(p.n - b.split) / b.stride] = p.lease
+                atomic := s.atomic or self.force_atomic
+                self.slots.push(
+                    .{
+                        p
+                        extent: self.requested
+                        atomic
+                        live:    true
+                        marked:  false
+                        retired: false
+                    }
+                )
+                m.regs[0] = p
+                m.record(p)
+            } else {
+                if not self.retiring {
+                    target := self.find(m.regs[0])
+                    if target == null() or target == s or target.extent != self.requested or
+                        target.atomic != (s.atomic or self.force_atomic) or
+                        not target.p.is(m.regs[0]) {
+                        ret m.fail(
+                            "resize"
+                            "Return a replacement allocation of the requested extent and tracing mode."
+                        )
+                    }
+                }
+                s.retired = true
+            }
+            self.resizing = 0
+            self.replacing = 0
+        }
+        if self.allocating == id { self.allocating = 0, ret self.register(M, m) }
+        if self.tracing == id { self.tracing = 0, ret self.sweep(M, m) }
+        if m.frames.len == 1 {
+            if m.store.require_gc and not self.covered {
+                ret m.fail("coverage", "Every path must collect a populated dynamic heap.")
+            }
+            self.handle = v.opaque()
+            self.covered = false
+            self.slots.len = 0
+            ret m.store.finish(M, m)
+        }
+        true
+    }
+}

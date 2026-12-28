@@ -61,7 +61,7 @@ memory :: fn(m &Machine, i Inst) bool {
     if i.op == .load { m.put(i.dst, i.width, v.extend(x, i.from, i.signed)), ret true }
     y := operand(m, i.b, i.target, i.from)
     if i.signed { .(x, y) = .(y, x) }
-    if i.mode == 7 { m.flags.compare(x, y, i.from), ret true }
+    if i.mode == 7 { m.store.compare(&m.flags, x, y, i.from), ret true }
     z := m.flags.alu(i.mode, x, y, i.from)
     if i.signed { m.put(i.dst, i.width, z), ret true }
     m.write(p, n, z)
@@ -78,14 +78,21 @@ arithmetic :: fn(m &Machine, i Inst) bool {
         .constant { z = y }
         .compare {
             if same { x = v.num(0), y = x }
-            m.flags.compare(x, y, w)
+            m.store.compare(&m.flags, x, y, w)
             ret true
         }
         .test { _ := m.flags.alu(4, x, y, w), ret true }
         .alu {
             if same and (i.mode == 5 or i.mode == 6) { x = v.num(0), y = x }
             prev := m.flags
-            z = m.flags.alu(i.mode, x, y, w)
+            if w == 64 and i.mode == 4 and x.dynamic() and y.is(v.num(~(4095 as u64))) {
+                m.flags.clear()
+                z = m.store.align(Machine, m, x)
+            } else if w == 64 and i.mode == 5 and (x.dynamic() or y.dynamic()) and
+                y.tag != .scalar {
+                m.store.compare(&m.flags, x, y, w)
+                z = m.store.difference(x, y)
+            } else { z = m.flags.alu(i.mode, x, y, w) }
             if i.signed { m.flags = prev }
             if i.from == 0 { for j in range(2, 8) { if j != 4 and j != 5 { m.flags.bits[j] = 2 } } }
             m.put(i.dst, w, z)
@@ -131,6 +138,7 @@ step :: fn(m &Machine, base u64, i Inst) bool {
     f := m.frame()
     match i.op {
         .call { ret m.call(base + i.target, next) }
+        .trap { ret m.fail("trap", "A reachable assertion or explicit trap blocks this proof.") }
         .return_ { ret m.leave() }
         .branch { if m.branch(m.flags.bits[i.pred]) { next = base + i.target } }
         .jump { m.pc = base + i.target, ret true }
@@ -161,9 +169,9 @@ step :: fn(m &Machine, base u64, i Inst) bool {
     true
 }
 run :: fn(m &Machine, entry Str) bool {
-    f := elf.select(m.file, entry, false, 0, false, true) or
+    f := lift.resolve(m.a, m.file, entry) or
         {
-            m.fail("entry", "Link a unique global function with ELF symbols.")
+            m.fail("entry", "Keep a unique function symbol or choose a qualified entry.")
             ret false
         }
     root := m.body(f)
@@ -173,7 +181,7 @@ run :: fn(m &Machine, entry Str) bool {
             if m.tape.failed {
                 ret m.fail("certificate", "Replay diverged or the certificate budget was exceeded.")
             }
-            if m.steps >= 500000 {
+            if m.steps >= (if m.store.enabled { 12000000 as u64 } else 500000) {
                 ret m.fail("budget", "Check termination or split the program into smaller proofs.")
             }
             m.steps += 1
@@ -189,19 +197,12 @@ run :: fn(m &Machine, entry Str) bool {
             if prev != null() { i = *prev } else {
                 r := lift.Reader.{ code: body.code, pos: pc, bad: false }
                 if not r.decode_mode(&i, true) or r.bad or r.pos - pc > 15 or i.dst == 4 {
-                    if body.code.len - pc >= 2 and elf.word(body.code.ptr + pc, 2) == 0x0b0f {
-                        ret m.fail(
-                            "trap"
-                            "A reachable assertion or explicit trap blocks this proof."
-                        )
-                    }
                     ret m.fail("decode", "This instruction is outside the closed x86 profile.")
                 }
                 i.next = r.pos
                 m.code.insert(key, i)
             }
-            m.tape.event(0x53544550, m.pc)
-            m.tape.put(i.op as u32)
+            if not m.store.enabled { m.tape.event(0x53544550, m.pc), m.tape.put(i.op as u32) }
             if not step(m, body.address, i) { ret false }
         }
         if not m.more() { break }
@@ -209,6 +210,5 @@ run :: fn(m &Machine, entry Str) bool {
     if not m.bounds.prove(m.tape) {
         ret m.fail("bounds_proof", "Check the graph or byte extent evidence and the proof budget.")
     }
-    if not m.tape.complete() { ret m.fail("certificate", "Unexpected or missing replay evidence.") }
     true
 }

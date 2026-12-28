@@ -40,6 +40,8 @@ Machine :: struct {
     address V
     width u64
     storing bool
+    store @import("./dynamic").Store
+    gc @import("./tracing").Trace
     heap @import("./regions").Monitor
     bounds @import("./bounds").Ledger
     new :: fn(a &Arena, file Str, tape &Tape) &Self {
@@ -56,6 +58,8 @@ Machine :: struct {
         out.choices = .new(a)
         out.bounds = .new(a)
         out.heap.pools = .new(a)
+        out.store = .new(a)
+        out.gc = .new(a)
         out.issue = ""
         out.hint = ""
         out
@@ -139,6 +143,8 @@ Machine :: struct {
                 ret self.fail("abi_saved", "Restore all SysV callee-saved registers.")
             }
         }
+        if self.store.enabled and
+            (not self.store.arenas.leave(Self, self) or not self.gc.leave(Self, self)) { ret false }
         if self.heap.enabled and not self.heap.leave(Self, self) { ret false }
         self.tape.event(0x45584954, self.pc)
         self.pc = f.resume
@@ -167,6 +173,7 @@ Machine :: struct {
             }
             callee := elf.lookup(self.file, "", true, target) or
                 {
+                    if self.store.enabled { ret self.store.imported(Self, self, target, resume) }
                     self.fail(
                         "call_target"
                         "Provide the actual linked definition. External imports and indirect calls are outside the closed profile."
@@ -179,7 +186,14 @@ Machine :: struct {
         for addr in f.body.calls { if addr == target { seen = true, break } }
         if not seen { f.body.calls.push(target) }
         if not self.enter(next, f.bottom - 8, resume) { ret false }
+        if self.store.enabled {
+            ret self.store.arenas.enter(Self, self, next.f.name) and
+                self.gc.enter(Self, self, next.f.name)
+        }
         not self.heap.enabled or self.heap.enter(Self, self, next.f.name)
+    }
+    over_budget :: fn(self &Self) bool {
+        self.traffic > (if self.store.enabled { 67108864 as u64 } else 16777216)
     }
     resize :: fn(self &Self, next u64) bool {
         f := self.frame()
@@ -193,7 +207,7 @@ Machine :: struct {
                 }
             }
             self.traffic += f.bottom - next
-            if self.traffic > 16777216 { ret self.fail("budget", "Reduce stack traffic.") }
+            if self.over_budget() { ret self.fail("budget", "Reduce stack traffic.") }
             for j in range(next, f.bottom) { self.stack[j].v.tag = .empty }
         }
         f.bottom = next
@@ -227,19 +241,25 @@ Machine :: struct {
         self.address = p
         self.width = n
         self.storing = write
-        self.tape.event(if write { 0x57524954 as u32 } else 0x52454144, self.pc)
-        self.record(p)
-        self.tape.wide(n)
-        if n > v.capacity or self.traffic > 16777216 {
+        if not self.store.enabled {
+            self.tape.event(if write { 0x57524954 as u32 } else 0x52454144, self.pc)
+            self.record(p)
+            self.tape.wide(n)
+        }
+        if n > v.capacity or self.over_budget() {
             self.fail("budget", "Reduce the memory footprint or provide a symbolic range proof.")
             ret null()
         }
+        if p.dynamic() { ret self.store.access(Self, self, p, n, write) }
         start: u64 = 0
         len: u64 = 0
         base: &Byte = null()
         if p.tag == .stack {
-            for f in self.frames {
+            for j, f in count(), self.frames {
                 if f.id == p.owner {
+                    if self.store.enabled and not write and j > 0 and p.n >= f.top + 8 {
+                        f = self.frames.get(j - 1)
+                    }
                     start = f.bottom
                     len = f.top - f.bottom
                     base = self.stack + start
@@ -279,13 +299,13 @@ Machine :: struct {
         if x.tag == .empty {
             self.fail("initialization", "Initialize the entire operand before loading it.")
         }
-        self.record(x)
+        if not self.store.enabled { self.record(x) }
         x
     }
     write :: fn(self &Self, p V, n u64, x V) bool {
         bytes := self.access(p, n, true)
         if bytes == null() { ret false }
-        self.record(x)
+        if not self.store.enabled { self.record(x) }
         for j in n { bytes[j] = v.unit_byte(x, j as u8) }
         true
     }
