@@ -26,11 +26,18 @@ Reader :: struct {
         shift := 64 - 8 * n
         ((v << shift) as i64 >> shift as i64) as u64
     }
-    decode :: fn(self &Self, i &Inst) bool {
+    decode :: fn(self &Self, i &Inst) bool { self.decode_mode(i, false) }
+    decode_mode :: fn(self &Self, i &Inst, closed bool) bool {
         op := self.byte()
+        if closed and (op == 0xfc or op == 0xfd) {
+            i.op = .direction
+            i.imm = (op & 1) as u64
+            ret true
+        }
         repeated := op == 0xf3
         if repeated {
             op = self.byte()
+            if closed and op == 0xa4 { i.op = .move_bytes, ret true }
             if op == 0xaa { i.op = .repeat, i.a = 7, i.index = 1, i.b = 0, ret true }
         }
         half := op == 0x66
@@ -90,6 +97,12 @@ Reader :: struct {
         if mode == 3 and ext and half and op == 0xef and r == rm {
             i.op = .vector_zero
             i.mode = r
+            ret true
+        }
+        if closed and mode == 0 and (modrm & 7) == 5 and not ext and op == 0x8d and width == 64 {
+            i.op = .relative
+            i.dst = r
+            i.imm = self.signed(4)
             ret true
         }
         if mode != 3 {
@@ -233,6 +246,14 @@ Reader :: struct {
             i.a = rm
             i.dst = rm
             i.imm = if op == 0xd1 { 1 } else self.byte() as u64 & (if width == 64 { 63 } else 31)
+            ret true
+        }
+        if closed and op == 0xd3 and (group == 4 or group == 5) {
+            i.op = .variable_shift
+            i.mode = group
+            i.a = rm
+            i.dst = rm
+            i.b = 1
             ret true
         }
         if op == 0xff and group < 2 {

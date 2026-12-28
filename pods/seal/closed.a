@@ -1,0 +1,214 @@
+s :: @import("./stack")
+v :: @import("./values")
+elf :: @import("./elf")
+lift :: @import("./lift")
+ir :: @import("./ir")
+Machine :: s.Machine
+V :: v.Value
+Inst :: ir.Inst
+
+operand :: fn(m &Machine, d u8, imm u64, w u32) V {
+    if d == ir.none { ret v.num(imm & v.mask(w)) }
+    m.regs[d].low(w)
+}
+address :: fn(m &Machine, i Inst) V {
+    x := m.regs[i.a]
+    if i.index != ir.none {
+        idx := m.regs[i.index]
+        if idx.tag == .scalar { x = x.plus(idx.n << i.scale as u64) } else if x.tag == .scalar and
+            i.scale == 0 { x = idx.plus(x.n) } else { ret v.opaque() }
+    }
+    x.plus(i.imm)
+}
+transfer :: fn(m &Machine, copy bool) bool {
+    size := m.regs[1]
+    n := size.n
+    if size.tag != .scalar or n > v.capacity {
+        ret m.fail("extent", "Bound the byte count for the repeated transfer.")
+    }
+    if n == 0 { ret true }
+    back := m.backward
+    delta := if back { 0 - n } else n
+    offset := if back { 1 - n } else 0
+    dst := m.access(m.regs[7].plus(offset), n, true)
+    if dst == null() { ret false }
+    if copy {
+        src := m.access(m.regs[6].plus(offset), n, false)
+        if src == null() { ret false }
+        for j in n {
+            k := if back { n - 1 - j } else j
+            if src[k].v.tag == .empty {
+                ret m.fail("initialization", "Initialize the entire source of a byte transfer.")
+            }
+            dst[k] = src[k]
+        }
+        m.regs[6] = m.regs[6].plus(delta)
+    } else {
+        b := v.unit_byte(m.regs[0].low(8), 0)
+        for j in n { dst[j] = b }
+    }
+    m.regs[1] = v.num(0)
+    m.regs[7] = m.regs[7].plus(delta)
+    true
+}
+memory :: fn(m &Machine, i Inst) bool {
+    p := address(m, i)
+    n := i.from as u64 / 8
+    if i.op == .address { m.put(i.dst, i.width, p), ret true }
+    if i.op == .store { ret m.write(p, n, operand(m, i.b, i.target, i.from)) }
+    x := m.read(p, n)
+    if m.issue.len != 0 { ret false }
+    if i.op == .load { m.put(i.dst, i.width, v.extend(x, i.from, i.signed)), ret true }
+    y := operand(m, i.b, i.target, i.from)
+    if i.signed { .(x, y) = .(y, x) }
+    if i.mode == 7 { m.flags.compare(x, y, i.from), ret true }
+    z := m.flags.alu(i.mode, x, y, i.from)
+    if i.signed { m.put(i.dst, i.width, z), ret true }
+    m.write(p, n, z)
+}
+arithmetic :: fn(m &Machine, i Inst) bool {
+    w := i.width
+    x := operand(m, i.a, 0, w)
+    y := operand(m, i.b, i.imm, w)
+    same := i.a == i.b and i.a != ir.none
+    z := v.opaque()
+    match i.op {
+        .copy { z = x }
+        .extend { z = v.extend(m.regs[i.a], i.from, i.signed) }
+        .constant { z = y }
+        .compare {
+            if same { x = v.num(0), y = x }
+            m.flags.compare(x, y, w)
+            ret true
+        }
+        .test { _ := m.flags.alu(4, x, y, w), ret true }
+        .alu {
+            if same and (i.mode == 5 or i.mode == 6) { x = v.num(0), y = x }
+            prev := m.flags
+            z = m.flags.alu(i.mode, x, y, w)
+            if i.signed { m.flags = prev }
+            if i.from == 0 { for j in range(2, 8) { if j != 4 and j != 5 { m.flags.bits[j] = 2 } } }
+            m.put(i.dst, w, z)
+            ret true
+        }
+        .mul {
+            m.flags.clear()
+            if x.tag == .scalar and y.tag == .scalar { z = v.num(x.n * y.n) }
+            m.put(i.dst, w, z)
+            ret true
+        }
+        .divide {
+            hi := m.regs[2]
+            if hi.tag != .scalar or hi.n != 0 or y.tag != .scalar or y.n == 0 {
+                ret m.fail("division", "Prove a nonzero divisor and a zero high dividend.")
+            }
+            m.flags.clear()
+            if x.tag == .scalar { z = v.num(x.n / y.n), m.regs[2] = v.num(x.n % y.n) } else {
+                m.regs[2] = v.opaque()
+            }
+        }
+        .shift, .variable_shift {
+            if i.op == .variable_shift { y = m.regs[1].low(8) }
+            n := y.n & (if w == 64 { 63 as u64 } else 31)
+            if y.tag == .scalar and n == 0 { z = x } else {
+                m.flags.clear()
+                if x.tag == .scalar and y.tag == .scalar {
+                    z = v.num(if i.mode == 4 { x.n << n } else x.n >> n)
+                }
+            }
+            m.put(i.dst, w, z)
+            ret true
+        }
+        .condition { z = v.num(m.branch(m.flags.bits[i.pred]) as u64) }
+        .select { z = if m.branch(m.flags.bits[i.pred]) { x } else y }
+        else { ret m.fail("instruction", "Use a supported scalar instruction.") }
+    }
+    m.put(i.dst, w, z)
+    true
+}
+step :: fn(m &Machine, base u64, i Inst) bool {
+    next := base + i.next
+    f := m.frame()
+    match i.op {
+        .call { ret m.call(base + i.target, next) }
+        .return_ { ret m.leave() }
+        .branch { if m.branch(m.flags.bits[i.pred]) { next = base + i.target } }
+        .jump { m.pc = base + i.target, ret true }
+        .direction { m.backward = i.imm != 0, m.pc = next, ret true }
+        .move_bytes, .repeat { if not transfer(m, i.op == .move_bytes) { ret false } }
+        .relative { m.put(i.dst, 64, m.global(next + i.imm)) }
+        .push {
+            if not m.resize(f.bottom - 8) or not m.write(m.regs[4], 8, m.regs[i.a]) { ret false }
+        }
+        .pop, .restore {
+            if i.op == .restore {
+                bp := m.regs[5]
+                if bp.tag != .stack or bp.owner != f.id or bp.n < f.bottom or not m.resize(bp.n) {
+                    ret m.fail("abi_return", "Restore the current frame pointer before leave.")
+                }
+            }
+            x := m.read(m.regs[4], 8)
+            if m.issue.len != 0 or not m.resize(f.bottom + 8) { ret false }
+            m.put(i.dst, 64, x)
+        }
+        .adjust { m.flags.clear(), if not m.resize(f.bottom + i.imm) { ret false } }
+        .address, .store, .load, .memop { if not memory(m, i) { ret false } }
+        .nop {}
+        else { if not arithmetic(m, i) { ret false } }
+    }
+    if m.issue.len != 0 { ret false }
+    m.pc = next
+    true
+}
+run :: fn(m &Machine, entry Str) bool {
+    f := elf.select(m.file, entry, false, 0, false, true) or
+        {
+            m.fail("entry", "Link a unique global function with ELF symbols.")
+            ret false
+        }
+    root := m.body(f)
+    while true {
+        if not m.start(root) { ret false }
+        while m.frames.len > 0 {
+            if m.tape.failed {
+                ret m.fail("certificate", "Replay diverged or the certificate budget was exceeded.")
+            }
+            if m.steps >= 500000 {
+                ret m.fail("budget", "Check termination or split the program into smaller proofs.")
+            }
+            m.steps += 1
+            m.width = 0
+            body := m.frame().body.f
+            pc := m.pc - body.address
+            if pc >= body.code.len {
+                ret m.fail("control_flow", "Keep branches inside the current symbol.")
+            }
+            key := .(body.address, pc)
+            prev := m.code.get(key)
+            i := Inst.new(pc)
+            if prev != null() { i = *prev } else {
+                r := lift.Reader.{ code: body.code, pos: pc, bad: false }
+                if not r.decode_mode(&i, true) or r.bad or r.pos - pc > 15 or i.dst == 4 {
+                    if body.code.len - pc >= 2 and elf.word(body.code.ptr + pc, 2) == 0x0b0f {
+                        ret m.fail(
+                            "trap"
+                            "A reachable assertion or explicit trap blocks this proof."
+                        )
+                    }
+                    ret m.fail("decode", "This instruction is outside the closed x86 profile.")
+                }
+                i.next = r.pos
+                m.code.insert(key, i)
+            }
+            m.tape.event(0x53544550, m.pc)
+            m.tape.put(i.op as u32)
+            if not step(m, body.address, i) { ret false }
+        }
+        if not m.more() { break }
+    }
+    if not m.bounds.prove(m.tape) {
+        ret m.fail("bounds_proof", "Check the graph or byte extent evidence and the proof budget.")
+    }
+    if not m.tape.complete() { ret m.fail("certificate", "Unexpected or missing replay evidence.") }
+    true
+}

@@ -1,0 +1,302 @@
+v :: @import("./values")
+V :: v.Value
+Byte :: v.Byte
+elf :: @import("./elf")
+ir :: @import("./ir")
+lift :: @import("./lift")
+syn :: @import("./syntax")
+Tape :: @import("./certificate").Tape
+Body :: struct {
+    f      elf.Function
+    calls  AList(u64)
+    visits u64
+}
+Frame :: struct {
+    body                &Body
+    top, bottom, resume u64
+    id                  u32
+    saved               [6]V
+}
+Data :: struct {
+    addr, len u64
+    ptr       &Byte
+}
+Machine :: struct {
+    a &Arena
+    file Str
+    tape &Tape
+    bodies AList(&Body)
+    code AMap((u64, u64), ir.Inst)
+    stack &Byte
+    globals AList(Data)
+    frames AList(Frame)
+    regs [16]V
+    flags v.Flags
+    backward bool
+    choices AList(bool)
+    decision, pc, steps, paths, accesses, peak, traffic u64
+    epoch u32
+    issue, hint Str
+    address V
+    width u64
+    storing bool
+    heap @import("./regions").Monitor
+    bounds @import("./bounds").Ledger
+    new :: fn(a &Arena, file Str, tape &Tape) &Self {
+        out := a.alloc(@sizeof(Self)) as &Self
+        @import("std").mem.mem_set(out as &u8, 0, @sizeof(Self))
+        out.a = a
+        out.file = file
+        out.tape = tape
+        out.bodies = .new(a)
+        out.code = .new(a)
+        out.stack = a.alloc(v.capacity * @sizeof(Byte)) as &Byte
+        out.globals = .new(a)
+        out.frames = .new(a)
+        out.choices = .new(a)
+        out.bounds = .new(a)
+        out.heap.pools = .new(a)
+        out.issue = ""
+        out.hint = ""
+        out
+    }
+    fail :: fn(self &Self, kind, reason Str) bool {
+        if self.issue.len == 0 { self.issue = kind, self.hint = reason }
+        false
+    }
+    frame :: fn(self &Self) &Frame { self.frames.ptr_at(self.frames.len - 1) }
+    record :: fn(self &Self, x V) {
+        self.tape.put(x.tag as u32)
+        self.tape.put(x.owner)
+        self.tape.put(x.lease)
+        self.tape.wide(x.n)
+    }
+    branch :: fn(self &Self, bit u8) bool {
+        if bit < 2 { ret bit == 1 }
+        if self.decision >= 128 {
+            ret self.fail("paths", "Reduce the number of input-dependent branches.")
+        }
+        if self.choices.len == self.decision { self.choices.push(false) }
+        self.decision += 1
+        chosen := self.choices.get(self.decision - 1)
+        self.tape.event(0x464f524b, self.pc)
+        self.tape.put(chosen as u32)
+        chosen
+    }
+    more :: fn(self &Self) bool {
+        while self.choices.len != 0 {
+            i := self.choices.len - 1
+            if not self.choices.get(i) { self.choices.ptr[i] = true, ret true }
+            self.choices.len -= 1
+        }
+        false
+    }
+    enter :: fn(self &Self, body &Body, top, resume u64) bool {
+        if top > v.capacity or self.frames.len >= 128 {
+            ret self.fail("stack_depth", "Check recursion and the stack budget.")
+        }
+        self.epoch += 1
+        f: Frame
+        f.body = body
+        f.id = self.epoch
+        f.top = top
+        f.bottom = top
+        f.resume = resume
+        for i, r in count(), lift.preserved { f.saved[i] = self.regs[r] }
+        self.frames.push(f)
+        self.regs[4] = .{ tag: .stack, n: top, lease: 0, owner: f.id }
+        self.pc = body.f.address
+        body.visits += 1
+        self.tape.event(0x454e5452, self.pc)
+        self.tape.wide(top)
+        true
+    }
+    start :: fn(self &Self, root &Body) bool {
+        if self.paths >= 256 {
+            ret self.fail("paths", "Split the program or supply symbolic function proofs.")
+        }
+        self.paths += 1
+        self.tape.event(0x50415448, self.paths)
+        self.heap.covered = false
+        self.decision = 0
+        self.backward = false
+        self.flags.clear()
+        for i in 16 { self.regs[i] = v.opaque() }
+        for r in lift.preserved { self.regs[r] = .{ tag: .saved, n: r as u64, lease: 0, owner: 0 } }
+        for data in self.globals { for j in data.len { data.ptr[j] = v.unit_byte(v.opaque(), 0) } }
+        self.enter(root, v.capacity, 0)
+    }
+    leave :: fn(self &Self) bool {
+        f := self.frame()
+        if f.bottom != f.top or self.backward {
+            ret self.fail(
+                "abi_return"
+                "Restore the entry stack pointer and clear the direction flag."
+            )
+        }
+        for i, r in count(), lift.preserved {
+            if not self.regs[r].is(f.saved[i]) {
+                ret self.fail("abi_saved", "Restore all SysV callee-saved registers.")
+            }
+        }
+        if self.heap.enabled and not self.heap.leave(Self, self) { ret false }
+        self.tape.event(0x45584954, self.pc)
+        self.pc = f.resume
+        self.frames.len -= 1
+        if self.frames.len != 0 {
+            parent := self.frame()
+            self.regs[4] = .{ tag: .stack, n: parent.bottom, lease: 0, owner: parent.id }
+        }
+        true
+    }
+    body :: fn(self &Self, f elf.Function) &Body {
+        item := syn.allocate(self.a, Body.{ f, calls: .new(self.a), visits: 0 })
+        self.bodies.push(item)
+        item
+    }
+    call :: fn(self &Self, target, resume u64) bool {
+        f := self.frame()
+        if f.bottom < 8 or self.backward or (f.bottom & 15) != 8 {
+            ret self.fail("abi_call", "Provide an aligned stack and a clear direction flag.")
+        }
+        next: &Body = null()
+        for item in self.bodies { if item.f.address == target { next = item, break } }
+        if next == null() {
+            if target == 0 or self.bodies.len >= 512 {
+                ret self.fail("call_target", "Require a bounded direct call graph.")
+            }
+            callee := elf.lookup(self.file, "", true, target) or
+                {
+                    self.fail(
+                        "call_target"
+                        "Provide the actual linked definition. External imports and indirect calls are outside the closed profile."
+                    )
+                    ret false
+                }
+            next = self.body(callee)
+        }
+        seen := false
+        for addr in f.body.calls { if addr == target { seen = true, break } }
+        if not seen { f.body.calls.push(target) }
+        if not self.enter(next, f.bottom - 8, resume) { ret false }
+        not self.heap.enabled or self.heap.enter(Self, self, next.f.name)
+    }
+    resize :: fn(self &Self, next u64) bool {
+        f := self.frame()
+        if next > f.top {
+            ret self.fail("stack_bounds", "Keep the stack pointer inside the active frame.")
+        }
+        if next < f.bottom {
+            for pool in self.heap.pools {
+                if pool.base.owner == f.id and f.bottom > pool.base.n and next < pool.end() {
+                    ret self.fail("lifetime", "Keep the pool frame reserved until return.")
+                }
+            }
+            self.traffic += f.bottom - next
+            if self.traffic > 16777216 { ret self.fail("budget", "Reduce stack traffic.") }
+            for j in range(next, f.bottom) { self.stack[j].v.tag = .empty }
+        }
+        f.bottom = next
+        self.regs[4].n = next
+        if v.capacity - next > self.peak { self.peak = v.capacity - next }
+        true
+    }
+    global :: fn(self &Self, addr u64) V {
+        for j, g in count(), self.globals {
+            if g.addr == addr { ret .{ tag: .data, n: addr, lease: 0, owner: j as u32 } }
+        }
+        n := elf.data_size(self.file, addr)
+        if n == 0 or self.globals.len >= 64 or addr + n > 0xffffffff {
+            self.fail("global", "Use a bounded, writable ELF data object.")
+            ret v.opaque()
+        }
+        for g in self.globals {
+            if addr < g.addr + g.len and g.addr < addr + n {
+                self.fail("alias", "Use non-overlapping static objects.")
+                ret v.opaque()
+            }
+        }
+        p := self.a.alloc(n * @sizeof(Byte)) as &Byte
+        for j in n { p[j] = v.unit_byte(v.opaque(), 0) }
+        self.globals.push(.{ addr, len: n, ptr: p })
+        .{ tag: .data, n: addr, lease: 0, owner: self.globals.len as u32 - 1 }
+    }
+    access :: fn(self &Self, p V, n u64, write bool) &Byte {
+        self.traffic += n
+        self.accesses += 1
+        self.address = p
+        self.width = n
+        self.storing = write
+        self.tape.event(if write { 0x57524954 as u32 } else 0x52454144, self.pc)
+        self.record(p)
+        self.tape.wide(n)
+        if n > v.capacity or self.traffic > 16777216 {
+            self.fail("budget", "Reduce the memory footprint or provide a symbolic range proof.")
+            ret null()
+        }
+        start: u64 = 0
+        len: u64 = 0
+        base: &Byte = null()
+        if p.tag == .stack {
+            for f in self.frames {
+                if f.id == p.owner {
+                    start = f.bottom
+                    len = f.top - f.bottom
+                    base = self.stack + start
+                    break
+                }
+            }
+            if base == null() {
+                self.fail("lifetime", "This stack frame has already returned.")
+                ret null()
+            }
+        } else if p.tag == .data and p.owner as u64 < self.globals.len {
+            g := self.globals.get(p.owner as u64)
+            start = g.addr
+            len = g.len
+            base = g.ptr
+        } else {
+            self.fail(
+                "provenance"
+                "Trace the address to a live stack frame or a declared static object."
+            )
+            ret null()
+        }
+        if p.n < start or p.n - start > len or not self.bounds.within(p.n - start + n, len) {
+            self.fail(
+                "bounds"
+                "Check the access width and offset against the owning frame or static object."
+            )
+            ret null()
+        }
+        if self.heap.enabled and not self.heap.permit(Self, self, p, n, write) { ret null() }
+        base + (p.n - start)
+    }
+    read :: fn(self &Self, p V, n u64) V {
+        bytes := self.access(p, n, false)
+        if bytes == null() { ret v.opaque() }
+        x := v.load(bytes, n)
+        if x.tag == .empty {
+            self.fail("initialization", "Initialize the entire operand before loading it.")
+        }
+        self.record(x)
+        x
+    }
+    write :: fn(self &Self, p V, n u64, x V) bool {
+        bytes := self.access(p, n, true)
+        if bytes == null() { ret false }
+        self.record(x)
+        for j in n { bytes[j] = v.unit_byte(x, j as u8) }
+        true
+    }
+    put :: fn(self &Self, d u8, w u32, x V) {
+        x = x.low(w)
+        if w >= 32 { self.regs[d] = x, ret }
+        prev := self.regs[d]
+        if x.tag == .scalar and prev.tag == .scalar {
+            self.regs[d] = v.num((prev.n & ~v.mask(w)) | (x.n & v.mask(w)))
+        } else if x.tag == .scalar {
+            self.regs[d] = .{ tag: .partial, n: x.n & v.mask(w), lease: 0, owner: w }
+        } else { self.regs[d] = v.opaque() }
+    }
+}

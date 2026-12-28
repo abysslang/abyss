@@ -45,6 +45,17 @@ line :: fn(a &Arena, n &closure.Node, state Str) Str {
         ).as_str()
     )
     field(&out, "function_sha256", n.bytes)
+    if n.members.len > 1 {
+        out.push_str(`,"instances":[`)
+        for j, body in count(), n.members {
+            if j != 0 { out.push_char(',') }
+            out.push_char('{')
+            out.push_str(fmt(a, `"address":{}`, .(body.address)).as_str())
+            field(&out, "sha256", digest(a, body.code))
+            out.push_char('}')
+        }
+        out.push_char(']')
+    }
     field(&out, "spec_sha256", digest(a, n.source))
     field(&out, "proof_sha256", digest(a, n.script))
     if n.issue.len != 0 { field(&out, "issue", n.issue) }
@@ -123,16 +134,35 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     if not writing and not status and not mode.eq("check") { ret 2 }
     file := closure.read(a, args.get(2), transport.limit).unwrap_or("")
     plan := Plan.new(a, file)
+    memory := false
+    heap := false
     i: u64 = 3
     while i < args.len {
-        if args.get(i).eq("--library") and args.len - i >= 3 {
+        arg := args.get(i)
+        if arg.eq("--heap") and not heap {
+            heap = true
+            i += 1
+        } else if arg.eq("--memory") and not memory {
+            memory = true
+            i += 1
+        } else if arg.eq("--library") and args.len - i >= 3 {
             plan.providers.push(.{ name: args.get(i + 1), dir: args.get(i + 2) })
             i += 3
-        } else if args.get(i).eq("--entry") and args.len - i >= 2 and plan.entry.len == 0 {
+        } else if arg.eq("--entry") and args.len - i >= 2 and plan.entry.len == 0 {
             plan.entry = args.get(i + 1)
             if plan.entry.len == 0 { ret 2 }
             i += 2
         } else { ret 2 }
+    }
+    if memory or heap {
+        ret @import("./safety").main(
+            a
+            mode
+            file
+            if plan.entry.len == 0 { "main" } else plan.entry
+            json
+            heap
+        )
     }
     if file.len == 0 { plan.fail("missing executable") } else { plan.discover() }
     prior := closure.read(a, lock, 4194304).unwrap_or("")
@@ -194,6 +224,7 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     field(&out, "certificate", cache)
     field(&out, "cert_digest", cert)
     field(&out, "error", plan.error)
+    out.push_str(`,"end_to_end":false`)
     rep.diagnostics(&out)
     out.push_str(if replayed { `,"replayed":true` } else { `,"replayed":false` })
     out.push_str(`,"functions":[`)

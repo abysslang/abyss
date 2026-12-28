@@ -1,0 +1,164 @@
+std :: @import("std")
+fs :: std.fs
+fmt :: std.fmt.fmt
+transport :: @import("./certificate")
+closure :: @import("./closure")
+bundle :: @import("./bundle")
+field :: bundle.field
+digest :: closure.digest
+Machine :: @import("./stack").Machine
+model :: "seal/closed/1 sysv-amd64 frame-static explicit-transfer"
+
+report :: fn(m &Machine, entry, elf, cache, cert Str) Str {
+    a := m.a
+    out := AString.new(a)
+    out.push_str(`{"property":"frame_and_static_memory_safety","object_safety":false`)
+    field(&out, "profile", if m.heap.enabled { "heap" } else "memory")
+    out.push_str(
+        `,"assumptions":["sysv-amd64","mapped-static-image","private-stack-128KiB","stack-above-4GiB-below-2^63","no-asynchronous-interference"]`
+    )
+    if m.heap.enabled {
+        out.push_str(
+            fmt(
+                a
+                `,"pool_protocol":"explicit-roots-v1","allocations":{},"collections":{},"reclaimed":{},"survivors":{}`
+                .(m.heap.allocations, m.heap.collections, m.heap.reclaimed, m.heap.edges)
+            ).as_str()
+        )
+    }
+    out.push_str(
+        fmt(a, `,"graph_edges":{},"graph_slots":{}`, .(m.bounds.links, m.bounds.vertices)).as_str()
+    )
+    field(&out, "model_version", model)
+    field(&out, "entry", entry)
+    field(&out, "elf_sha256", elf)
+    field(&out, "certificate", cache)
+    field(&out, "cert_digest", cert)
+    out.push_str(
+        fmt(
+            a
+            `,"paths":{},"steps":{},"peak_stack":{},"accesses":{},"hol_bounds":{}`
+            .(m.paths, m.steps, m.peak, m.accesses, m.bounds.claims.len)
+        ).as_str()
+    )
+    out.push_str(`,"functions":[`)
+    for j, b in count(), m.bodies {
+        if j != 0 { out.push_char(',') }
+        out.push_char('{')
+        out.push_str(fmt(a, `"address":{},"visits":{}`, .(b.f.address, b.visits)).as_str())
+        field(&out, "symbol", b.f.name)
+        field(&out, "sha256", digest(a, b.f.code))
+        out.push_str(`,"callees":[`)
+        for k, target in count(), b.calls {
+            if k != 0 { out.push_char(',') }
+            out.push_str(fmt(a, "{}", .(target)).as_str())
+        }
+        out.push_str("]}")
+    }
+    out.push_str("]}")
+    out.as_str()
+}
+main :: fn(a &Arena, mode, file, entry Str, json, heap bool) i32 {
+    writing := mode.eq("prove")
+    lock := if heap { "seal/heap.lock" } else "seal/memory.lock"
+    contract := fmt(a, "{} {} {}", .(model, entry, heap)).as_str()
+    elf := digest(a, file)
+    key := digest(a, fmt(a, "{} {} {}", .(transport.model, elf, contract)).as_str())
+    cache := fmt(a, ".abyss/seal-cache/{}.vc", .(key)).as_str()
+    data := if writing { "" } else closure.read(a, cache, transport.limit).unwrap_or("")
+    tape := transport.Tape.init(a, not writing, data, file, contract)
+    m := Machine.new(a, file, &tape)
+    m.heap.enabled = heap
+    if file.len == 0 { m.fail("elf", "Provide a linked ELF executable.") } else if tape.failed {
+        m.fail(
+            "stale"
+            "The certificate is absent or out of date. Run prove with the same profile."
+        )
+    } else if not @import("./closed").run(m, entry) {
+        m.fail("execution", "The entry did not close.")
+    } else if writing { data = tape.bytes() }
+    info := report(m, entry, elf, cache, digest(a, data))
+    if m.issue.len == 0 {
+        if writing {
+            for dir in .[ "seal", ".abyss", ".abyss/seal-cache" ] {
+                path := fs.to_cstr(a, dir)
+                if not fs.Dir.exists(path) and not fs.Dir.create(path) {
+                    m.fail("io", "Cannot create the evidence directory.")
+                }
+            }
+            if m.issue.len == 0 and
+                (not bundle.publish(a, cache, data) or not bundle.publish(a, lock, info)) {
+                m.fail("io", "Cannot publish certificate and lock.")
+            }
+        } else if not closure.read(a, lock, 4194304).unwrap_or("").eq(info) {
+            m.fail("stale", "The memory lock does not match the replayed program.")
+        }
+    }
+    ok := m.issue.len == 0
+    accepted := ok and mode.eq("check") and entry.eq("main")
+    out := AString.new(a)
+    out.push_str(info.sub(0, info.len - 1))
+    field(&out, "mode", mode)
+    field(&out, "scope", if entry.eq("main") { "hosted_main_to_return" } else "function_to_return")
+    out.push_str(if ok { `,"ok":true` } else `,"ok":false`)
+    out.push_str(if ok and not writing { `,"replayed":true` } else `,"replayed":false`)
+    out.push_str(
+        if ok and heap and not writing { `,"heap_checked":true` } else `,"heap_checked":false`
+    )
+    out.push_str(if accepted { `,"end_to_end":true` } else `,"end_to_end":false`)
+    if not ok {
+        out.push_str(`,"call_stack":[`)
+        for j, f in count(), m.frames {
+            if j != 0 { out.push_char(',') }
+            bundle.quote(&out, f.body.f.name)
+        }
+        out.push_str(`],"branch_choices":[`)
+        for j in m.decision {
+            if j != 0 { out.push_char(',') }
+            out.push_str(if m.choices.get(j) { "true" } else "false")
+        }
+        out.push_char(']')
+        if m.width != 0 {
+            out.push_str(`,"last_access":{`)
+            out.push_str(
+                fmt(
+                    a
+                    `"bytes":{},"owner":{},"generation":{},"address":{}`
+                    .(m.width, m.address.owner, m.address.lease, m.address.n)
+                ).as_str()
+            )
+            field(&out, "mode", if m.storing { "write" } else "read")
+            field(
+                &out
+                "space"
+                if m.address.tag == .stack { "stack_offset" } else if m.address.tag == .data {
+                    "static_va"
+                } else "unresolved"
+            )
+            out.push_char('}')
+        }
+        field(&out, "code", "S610")
+        field(&out, "obligation", m.issue)
+        field(&out, "symbol", if m.frames.len == 0 { entry } else m.frame().body.f.name)
+        field(&out, "hint", m.hint)
+        out.push_str(fmt(a, `,"pc":{}`, .(m.pc)).as_str())
+    }
+    out.push_char('}')
+    if json { print(out.as_str()) } else if ok {
+        printf(
+            "{} {} paths, {} steps, {} checked bounds, {}\n"
+            .(mode, m.paths, m.steps, m.bounds.claims.len, cache)
+        )
+    } else {
+        printf(
+            "S610 {} at {}+{}: {}\n"
+            .(
+                m.issue
+                if m.frames.len == 0 { entry } else m.frame().body.f.name
+                if m.frames.len == 0 { m.pc } else m.pc - m.frame().body.f.address
+                m.hint
+            )
+        )
+    }
+    if ok { 0 } else 1
+}

@@ -1,0 +1,275 @@
+v :: @import("./values")
+V :: v.Value
+allocate :: @import("./syntax").allocate
+Action :: enum {
+    open
+    create
+    collect
+}
+Pool :: struct {
+    handle, base, bitmap V
+    stride, count, live, cycles, issued u64
+    atomic bool
+    generations &u32
+    reachable &bool
+    todo AList(u64)
+    graph @import("./reachability").Graph
+    end :: fn(self &Self) u64 { self.base.n + self.count * self.stride }
+    visit :: fn(self &Self, M type, m &M, x V, src u64) bool {
+        if x.tag == .scalar and x.n <= 0xffffffff { ret true }
+        if x.tag != .stack or x.n > v.capacity {
+            ret m.fail("edge", "A graph word must be a known small scalar or a stack address.")
+        }
+        if x.n < self.base.n or x.n >= self.end() {
+            if x.lease != 0 { ret m.fail("edge", "Keep managed references within their pool.") }
+            ret true
+        }
+        i := (x.n - self.base.n) / self.stride
+        if x.owner != self.base.owner or x.lease == 0 or self.generations[i] != x.lease {
+            ret m.fail("dangling", "A root or live edge refers to a retired or untracked slot.")
+        }
+        m.bounds.links += 1
+        if m.bounds.links > 16384 { ret m.fail("budget", "Reduce the number of graph references.") }
+        self.graph.edges.push(.(src, i))
+        if not self.reachable[i] {
+            self.reachable[i] = true
+            self.todo.push(i)
+        }
+        true
+    }
+    trace :: fn(self &Self, M type, m &M, roots, size V) bool {
+        if size.tag != .scalar or size.n > 4096 {
+            ret m.fail("roots", "Supply a bounded array of explicit roots.")
+        }
+        m.bounds.vertices += self.count
+        if m.bounds.vertices > 16384 {
+            ret m.fail("budget", "Reduce the total slots across collections.")
+        }
+        self.graph = .new(m.a, self.count)
+        for i in self.count { self.reachable[i] = false }
+        self.todo.len = 0
+        for i in size.n {
+            if not self.visit(M, m, m.read(roots.plus(i * 8), 8), self.count) { ret false }
+        }
+        cursor: u64 = 0
+        while not self.atomic and cursor < self.todo.len {
+            i := self.todo.get(cursor)
+            p := self.base.plus(i * self.stride)
+            p.lease = self.generations[i]
+            for j in self.stride / 8 {
+                if not self.visit(M, m, m.read(p.plus(8 * j), 8), i) { ret false }
+            }
+            cursor += 1
+        }
+        true
+    }
+    compare :: fn(self &Self, M type, m &M, initial bool) bool {
+        bits := m.read(self.bitmap, 8)
+        if bits.tag != .stack or bits.owner != self.base.owner or bits.lease != 0 {
+            ret m.fail("bitmap", "Keep the survivor bitmap in the owning frame.")
+        }
+        for j in (self.count + 63) / 64 {
+            expected: u64 = 0
+            for b in 64 {
+                i := 64 * j + b as u64
+                if i < self.count and not initial and self.reachable[i] {
+                    expected |= 1 as u64 << b as u64
+                }
+            }
+            actual := m.read(bits.plus(8 * j), 8)
+            if not initial { self.graph.words.push(actual.n) }
+            m.tape.event(0x4c495645, expected)
+            if actual.tag != .scalar or actual.n != expected {
+                ret m.fail(
+                    "reachability"
+                    "The survivor bitmap must equal the closure of the explicit roots, including interior edges."
+                )
+            }
+        }
+        true
+    }
+}
+Monitor :: struct {
+    enabled, covered bool
+    pools AList(&Pool)
+    active &Pool
+    id u32
+    action Action
+    touched, allocations, collections, reclaimed, edges, slots u64
+    enter :: fn(self &Self, M type, m &M, name Str) bool {
+        open := name.eq("gc_pool_open")
+        create := name.eq("gc_pool_create")
+        if not open and not create and not name.eq("gc_pool_collect") { ret true }
+        if self.active != null() {
+            ret m.fail("reentry", "Finish the current pool operation before starting another.")
+        }
+        self.id = m.frame().id
+        handle := m.regs[7]
+        p := m.regs[6]
+        count := m.regs[2]
+        if open {
+            stride := count
+            count = m.regs[1]
+            bitmap := m.regs[8]
+            atomic := m.regs[9].low(8)
+            if p.owner == self.id or handle.tag != .stack or p.tag != .stack or
+                p.owner != handle.owner or
+                p.lease != 0 or
+                handle.lease != 0 or
+                bitmap.tag != .stack or
+                bitmap.owner != p.owner or
+                bitmap.lease != 0 or
+                count.tag != .scalar or
+                stride.tag != .scalar or
+                stride.n == 0 or
+                stride.n > 8192 or
+                stride.n % 8 != 0 or
+                count.n == 0 or
+                count.n > 32768 / stride.n or
+                atomic.tag != .scalar or
+                atomic.n > 1 {
+                ret m.fail("pool", "Supply a fixed, word-aligned pool descriptor on the stack.")
+            }
+            if self.pools.len >= 64 or self.slots + count.n > 65536 {
+                ret m.fail("budget", "Reduce the number of registered slots.")
+            }
+            if m.access(p, count.n * stride.n, false) == null() { ret false }
+            for pool in self.pools {
+                if pool.handle.is(handle) { ret m.fail("pool", "Initialize each pool once.") }
+            }
+            self.slots += count.n
+            entries := m.a.alloc(count.n * 4) as &u32
+            for j in count.n { entries[j] = 0 }
+            self.active = allocate(
+                m.a
+                Pool.{
+                    handle
+                    base: p
+                    bitmap
+                    stride:      stride.n
+                    count:       count.n
+                    live:        0
+                    cycles:      0
+                    issued:      0
+                    atomic:      atomic.n == 1
+                    generations: entries
+                    reachable:   m.a.alloc(count.n * @sizeof(bool)) as &bool
+                    todo:        .new(m.a)
+                    graph:       .new(m.a, count.n)
+                }
+            )
+            self.action = .open
+            self.pools.push(self.active)
+            ret true
+        }
+        for pool in self.pools {
+            if not pool.handle.is(handle) { cont }
+            self.active = pool
+            self.touched = pool.count
+            if create { self.action = .create, ret true }
+            self.action = .collect
+            ret pool.trace(M, m, p, count)
+        }
+        m.fail("pool", "Open the pool before allocation or collection and keep its address stable.")
+    }
+    permit :: fn(self &Self, M type, m &M, p V, n u64, write bool) bool {
+        if p.tag != .stack { ret true }
+        for pool in self.pools {
+            if p.n >= pool.end() or p.n + n <= pool.base.n { cont }
+            if p.n < pool.base.n or p.n + n > pool.end() {
+                ret m.fail("slot_bounds", "An access crosses the pool boundary.")
+            }
+            i := (p.n - pool.base.n) / pool.stride
+            if (p.n - pool.base.n) % pool.stride + n > pool.stride {
+                ret m.fail("slot_bounds", "An access crosses an object boundary.")
+            }
+            if p.owner != pool.base.owner {
+                ret m.fail("lifetime", "Keep the pool on its owning frame.")
+            }
+            if p.lease != 0 and pool.generations[i] == p.lease {
+                if not write or self.active == null() { ret true }
+                ret m.fail("frame", "Collector operations must preserve live payloads.")
+            }
+            if self.active == pool and self.action == .create and pool.generations[i] == 0 and
+                p.lease == 0 {
+                if self.touched != pool.count and self.touched != i {
+                    ret m.fail("allocation", "Initialize only one free slot.")
+                }
+                self.touched = i
+                ret true
+            }
+            if p.lease == 0 and self.active == pool and self.action == .collect and not write and
+                pool.generations[i] != 0 { ret true }
+            ret m.fail(
+                "generation"
+                "Use a live allocation from this pool. A recycled address does not renew a stale pointer."
+            )
+        }
+        if p.lease != 0 {
+            ret m.fail("slot_bounds", "Keep a managed pointer within its original allocation.")
+        }
+        true
+    }
+    finish :: fn(self &Self, M type, m &M, p &Pool) bool {
+        result := m.regs[0]
+        if self.action == .open { ret p.compare(M, m, true) }
+        if self.action == .collect {
+            if not p.compare(M, m, false) { ret false }
+            if result.tag != .scalar or result.n != p.live - p.todo.len {
+                ret m.fail("reclaimed", "Return exactly the number of unreachable objects.")
+            }
+            for j in p.count { if not p.reachable[j] { p.generations[j] = 0 } }
+            m.bounds.graphs.push(p.graph)
+            self.collections += 1
+            self.reclaimed += result.n
+            self.edges += p.todo.len
+            p.live = p.todo.len
+            if p.issued != 0 { p.cycles += 1, self.covered = true }
+            ret true
+        }
+        if p.live == p.count and result.is(v.num(0)) { ret true }
+        if result.tag != .stack or result.owner != p.base.owner or result.n < p.base.n or
+            result.n >= p.end() or
+            (result.n - p.base.n) % p.stride != 0 {
+            ret m.fail("allocation", "Return a free slot base or null when the pool is full.")
+        }
+        i := (result.n - p.base.n) / p.stride
+        if p.generations[i] != 0 or self.touched != i {
+            ret m.fail("allocation", "Initialize and return a unique free slot.")
+        }
+        for j in p.stride {
+            if not m.stack[result.n + j].v.is(v.num(0)) {
+                ret m.fail("zeroed", "Clear every byte of the new object.")
+            }
+        }
+        self.allocations += 1
+        p.live += 1
+        p.issued += 1
+        p.generations[i] = self.allocations as u32
+        m.regs[0].lease = p.generations[i]
+        m.record(m.regs[0])
+        true
+    }
+    leave :: fn(self &Self, M type, m &M) bool {
+        id := m.frame().id
+        if self.active != null() and self.id == id {
+            if not self.finish(M, m, self.active) { ret false }
+            self.active = null()
+        }
+        while self.pools.len != 0 {
+            p := self.pools.get(self.pools.len - 1)
+            if p.base.owner != id { break }
+            if p.cycles == 0 or p.issued == 0 {
+                ret m.fail(
+                    "coverage"
+                    "Exercise allocation and collection on every registered pool."
+                )
+            }
+            self.pools.len -= 1
+        }
+        if m.frames.len == 1 and (not self.covered or self.pools.len != 0) {
+            ret m.fail("coverage", "Every path must execute the pool protocol through collection.")
+        }
+        true
+    }
+}
