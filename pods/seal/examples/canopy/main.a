@@ -1,0 +1,65 @@
+index :: fn(n u64) u64 {
+    a := Arena.new(64)
+    defer a.destroy()
+    seen := ASet(u64).new(&a)
+    scores := AMap(u64, u64).new(&a)
+    keys := AList(u64).new(&a)
+    for i in n {
+        if not seen.insert(i) { @trap() }
+        scores.insert(i, i * 3)
+        keys.push(i)
+    }
+    total: u64 = 0
+    while not keys.is_empty() {
+        k := keys.pop()
+        p := scores.get(k)
+        if p == null() or *p != k * 3 { @trap() }
+        total += *p
+        if not seen.remove(k) or not scores.remove(k) { @trap() }
+    }
+    a.reset()
+    p := a.alloc(8) as &u64
+    *p = total
+    *p
+}
+Node :: struct {
+    next  &Node
+    value u64
+}
+run :: fn(n u64) u64 {
+    roots := .[ 0 as u64 ]
+    h := GC.with_roots(n * 44 + 16, as_slice(&roots))
+    defer h.destroy()
+    nodes := h.list_with_cap(&Node, n / 2)
+    values := Vec(u64).new()
+    defer values.destroy()
+    for i in n {
+        x := h.create(Node)
+        x.next = x
+        x.value = i
+        nodes.push(x)
+        roots[0] = nodes.ptr as u64
+        values.push(i)
+        y := h.create(Node)
+        y.next = y
+    }
+    if h.collections != 0 { @trap() }
+    total: u64 = 0
+    for i in n {
+        x := nodes.get(i)
+        if x.next != x or x.value != values.get(i) { @trap() }
+        total += x.value
+        y := h.create(Node)
+        y.next = x
+        nodes.set(i, y)
+    }
+    if h.collections != 1 or h.total_freed_objects != n + 1 { @trap() }
+    if h.collect() != 0 { @trap() }
+    for i in n {
+        if nodes.get(i).next.value != i { @trap() }
+        nodes.set(i, null())
+    }
+    if h.collect() != 2 * n { @trap() }
+    total
+}
+main :: fn() { if run(512) * 3 != index(512) { @trap() } }

@@ -211,8 +211,126 @@ def package(work):
     print("PASS  Sonar verifies real graph collection, replay integrity, stale edges and recycled slots")
 
 
+def scopes(work):
+    image = native(work, """First :: struct {
+    value :: fn(n u64) u64 { n+1 }
+}
+Second :: struct {
+    value :: fn(n u64) u64 { n+2 }
+}
+left :: fn(n u64) u64 { First.value(n) }
+right :: fn(n u64) u64 { Second.value(n) }
+main :: fn() {
+    if left(1)+right(2)!=6 { @trap() }
+}
+""", "-O0")
+    spec = work / "value.spec.seal"
+    for suffix, code in [("", "S502"), (" from left", ""), (" from main/main/right", "S402"),
+                         (" from missing", "S502"), (" instances", "S402")]:
+        spec.write_text(f"fn value(n:u64) -> u64{suffix} ensures result == n+1")
+        d = report(work, seal, "binary", image, spec, reject=bool(code))
+        if code:
+            assert d["code"] == code, d
+    qualified = report(work, seal, "bundle", "prove", image, "--memory", "--entry", "left/value")
+    assert qualified["functions"][0]["symbol"] == "value" and not qualified["end_to_end"]
+    print("PASS  Local ELF bodies resolve through unique direct calls without exported wrappers")
+
+
+def allocations(work):
+    def probe(body, expected, profile="--dynamic"):
+        image = native(work, 'mem :: @import("std").mem\nmain :: fn() {\n' + body + '\n}')
+        d = report(work, seal, "bundle", "prove", image, profile, reject=True)
+        assert d["obligation"] == expected, (body, d["obligation"], d["hint"])
+        assert d["code"] == "S610" and d["call_stack"] and d["pc"]
+    probe("p := mem.malloc(8)\np[0] = 4", "leak")
+    probe("p := mem.malloc(8)\nmem.free(p+1)", "release")
+    probe("p := mem.malloc(8)\nmem.free(p)\nmem.free(p)", "release")
+    probe("p := mem.malloc(8)\np[8] = 1\nmem.free(p)", "bounds")
+    probe("p := mem.malloc(8)\nif p[7] == 1 { @trap() }\nmem.free(p)", "initialization")
+    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\np[0] = 1\nmem.free(q)", "lifetime")
+    arena = "a := Arena.new(64)\np := a.alloc(4)\np[0]=1\n"
+    probe(arena + "p[4]=1\na.destroy()", "arena_bounds")
+    probe(arena + "a.reset()\nq:=a.alloc(4)\nq[0]=2\np[0]=3\na.destroy()", "arena_generation")
+    probe(arena + "q:=a.realloc(p,4,8)\nq[0]=1\np[0]=2\na.destroy()", "arena_generation")
+    roots = "roots:=.[0 as u64]\nh:=GC.with_roots(8192,as_slice(&roots))\np:=h.alloc(16)\n"
+    probe(roots + "q:=h.realloc(p,16,8)\nq[0]=1\np[0]=2\nh.destroy()", "generation", "--gc")
+    probe(roots + "q:=h.realloc(p,16,8)\nq[8]=1\nh.destroy()", "slot_bounds", "--gc")
+    probe(roots + "p[16]=1\nh.destroy()", "slot_bounds", "--gc")
+    probe(roots + "h.collect()\nq:=h.alloc(16)\nq[0]=2\np[0]=1\nh.destroy()", "generation", "--gc")
+    probe(roots + "h.collect()\nroots[0]=p as u64\nh.collect()\nh.destroy()", "dangling", "--gc")
+    probe(roots + "p[0]=1\nh.destroy()", "coverage", "--gc")
+    probe("h:=GC.new()\nh.alloc(8)\nh.collect()\nh.destroy()", "roots", "--gc")
+    print("PASS  Dynamic profiles reject leaks, invalid accesses, stale generations and missing roots")
+
+
+def spans(work):
+    image = native(work, """main :: fn() {
+    roots := .[0 as u64]
+    h := GC.with_roots(100000,as_slice(&roots))
+    defer h.destroy()
+    x := h.alloc(16)
+    y := h.alloc_atomic(9001)
+    *(x as &u64)=(y+9000) as u64
+    roots[0]=(x+3) as u64
+    y[9000]=19
+    if h.collect()!=0 or y[9000]!=19 { @trap() }
+    roots[0]=0
+    if h.collect()!=2 { @trap() }
+}
+""")
+    run(work, image)
+    for mode in ("prove", "check"):
+        d = report(work, seal, "bundle", mode, image, "--gc")
+        assert d["spans"] == d["allocations"] == d["reclaimed"] == 2
+        assert d["collections"] == 2 and d["graph_edges"] == 2
+    print("PASS  Interior roots and edges retain large atomic allocations through the actual sweep")
+
+
+def canopy(work):
+    import shutil
+    shutil.copytree(grove.parent / "canopy", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".abyss", "*.lock"))
+    for mode in ("prove", "check"):
+        d = report(work, sonar, "seal", mode)
+        assert d["end_to_end"] == d["heap_checked"] == (mode == "check")
+        assert d["requires_successful_allocation"] and d["profile"] == "gc"
+        assert d["blocks"] == d["released"] and d["reallocations"] > 0
+        assert d["arena_allocations"] and d["arena_resets"] == d["paths"] and d["arena_resizes"]
+        assert d["allocations"] == 1538*d["paths"] and d["reclaimed"] == 1537*d["paths"]
+        assert d["automatic_collections"] == d["paths"] and d["collections"] == 3*d["paths"]
+        assert d["graph_edges"] > 2000 and d["hol_bounds"] > 0
+        proved = [n for n in d["contracts"] if n["status"] == "proved"]
+        assumed = [n for n in d["contracts"] if n["status"] == "assumed"]
+        assert {n["symbol"] for n in assumed} == {"malloc", "free"}
+        assert all(n["provider"] == "std" for n in proved)
+        assert {n["symbol"] for n in proved} == set((work / "seal/uses").read_text().split())
+        arena = next(n for n in proved if n["symbol"] == "arena_alloc")
+        assert any(body["symbol"] == "new" for body in arena["inline"])
+        assert any(len(n.get("instances", [])) >= 3 for n in d["contracts"])
+    image = work / ".abyss/seal-cache/canopy"
+    run(work, image)
+    spec = work / "limit.spec.seal"
+    sizes = (root / "pods/std/seal/specs/class_index.spec.seal").read_text()
+    spec.write_text(sizes.replace("unroll 6", "unroll 5"))
+    err = report(work, seal, "binary", image, spec, reject=True)
+    assert err["obligation"] == "unroll_limit" and 4096 < int(err["counterexample"][0]["value"]) <= 8192
+    for budget in ("0", "129", "1 unroll 2"):
+        spec.write_text(sizes.replace("unroll 6", "unroll " + budget))
+        report(work, seal, "binary", image, spec, reject=True)
+    key = work / d["certificate"]
+    data = key.read_bytes()
+    key.write_bytes(data[:-33] + bytes([data[-33] ^ 1]) + data[-32:])
+    assert report(work, sonar, "seal", "check", reject=True)["obligation"] == "stale"
+    key.write_bytes(data)
+    uses = work / "seal/uses"
+    uses.write_text(uses.read_text().replace("arena_fits", ""))
+    assert report(work, sonar, "seal", "check", reject=True)["obligation"] == "stale"
+    uses.write_text("missing_contract")
+    assert report(work, sonar, "seal", "prove", reject=True)["obligation"] == "contract"
+    print("PASS  Canopy replays std contracts, GC cycles, generic containers and arena reuse in one ELF")
+
+
 with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, dynamic, package):
+    for case in (machine, graphs, families, defaults, dynamic, package, scopes, allocations, spans, canopy):
         work = Path(tmp) / case.__name__
         work.mkdir()
         case(work)
