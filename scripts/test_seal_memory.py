@@ -236,6 +236,37 @@ main :: fn() {
     print("PASS  Local ELF bodies resolve through unique direct calls without exported wrappers")
 
 
+def nested_helpers(work):
+    chain = [f"level{i} :: fn(n u64) u64 {{ level{i + 1}(n)+1 }}" for i in range(9)]
+    chain.append("level9 :: fn(n u64) u64 { n }")
+    chain.append("main :: fn() { if level0(5)!=14 { @trap() } }")
+    image = native(work, "\n".join(chain), "-O0")
+    spec = work / "nested.spec.seal"
+
+    def contract(start, end):
+        hints = " ".join(f"inline(level{i})" for i in range(start + 1, end + 1))
+        spec.write_text(f"fn level{start}(n:u64) -> u64 {hints} ensures result == n+{9-start}")
+
+    contract(1, 9)
+    d = report(work, seal, "binary", image, spec)
+    assert len(d["calls"]) == 8 and all(edge["kind"] == "inline" for edge in d["calls"])
+    for start, end in ((0, 9), (1, 8)):
+        contract(start, end)
+        d = report(work, seal, "binary", image, spec, reject=True)
+        assert d["obligation"] == "call_target", d
+    recursive = native(work, """cycle :: fn(n u64) u64 {
+    if n==0 { ret 0 }
+    cycle(n-1)+1
+}
+start :: fn(n u64) u64 { cycle(n) }
+main :: fn() { if start(1)!=1 { @trap() } }
+""", "-O0")
+    spec.write_text("fn start(n:u64) -> u64 inline(cycle) ensures result == n")
+    d = report(work, seal, "binary", recursive, spec, reject=True)
+    assert d["obligation"] == "call_target", d
+    print("PASS  Explicit nested helpers require a complete acyclic chain within the depth limit")
+
+
 def allocations(work):
     def probe(body, expected, profile="--dynamic"):
         image = native(work, 'mem :: @import("std").mem\nmain :: fn() {\n' + body + '\n}')
@@ -385,11 +416,26 @@ def canopy(work):
     assert report(work, sonar, "seal", "check", reject=True)["obligation"] == "stale"
     uses.write_text("missing_contract")
     assert report(work, sonar, "seal", "prove", reject=True)["obligation"] == "contract"
-    print("PASS  Canopy replays std contracts, GC cycles, generic containers and arena reuse in one ELF")
+    uses.write_text((grove.parent / "canopy/seal/uses").read_text())
+    debug = native(work, (work / "main.a").read_text(), "-O0")
+    run(work, debug)
+    for mode in ("prove", "check"):
+        debug_report = report(work, seal, "bundle", mode, debug, "--gc", "--library", "std",
+                              root / "pods/std/seal")
+        assert debug_report["end_to_end"] == (mode == "check")
+        assert debug_report["elf_sha256"] != d["elf_sha256"]
+        assert {n["symbol"] for n in debug_report["contracts"]} == {n["symbol"] for n in d["contracts"]}
+        assert debug_report["allocations"] == 1538*debug_report["paths"]
+        assert debug_report["pinned_roots"] == debug_report["paths"]
+    reset = (root / "pods/std/seal/specs/arena_reset.spec.seal").read_text()
+    spec.write_text(reset.replace("cleared(h,16,0)", "cleared(h,16,1)"))
+    bad = report(work, seal, "binary", debug, spec, reject=True)
+    assert bad["code"] == "S402" and bad["obligation"] == "invariant_store"
+    print("PASS  Canopy replays the same std contracts, collections and arena reuse at -O0 and -O2")
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, dynamic, package, scopes, allocations, pins, spans, canopy):
+    for case in (machine, graphs, families, defaults, dynamic, package, scopes, nested_helpers, allocations, pins, spans, canopy):
         work = Path(tmp) / case.__name__
         work.mkdir()
         case(work)
