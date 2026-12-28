@@ -120,6 +120,20 @@ Graph :: struct {
         }
         self.work.ptr[n] = next
     }
+    inline_target :: fn(self &Self, target u64) &Code {
+        if target == 0 or target == self.t.spec.body.address { ret null() }
+        for body in self.inline_code { if body.base == target { ret body } }
+        for e in self.t.spec.setup {
+            if not e.op.eq("inline") { cont }
+            name := e.arg(0).op
+            selected := elf.lookup(self.file, name, true, target) or { cont }
+            body := self.code(selected)
+            body.name = name
+            self.inline_code.push(body)
+            ret body
+        }
+        null()
+    }
     call :: fn(self &Self, job &Task, target u64) {
         t := self.t
         f := &job.frame
@@ -154,27 +168,17 @@ Graph :: struct {
             t.fail("invariant", "Prove a scalar summary before calling inside a loop.")
             ret
         }
-        if job.parent == null() {
-            for e in t.spec.setup {
-                if not e.op.eq("inline") { cont }
-                name := e.arg(0).op
-                exists := false
-                for body in self.inline_code { if body.base == target { exists = true } }
-                if exists { break }
-                selected := elf.lookup(self.file, name, true, target)
-                if selected.is_some() and target != 0 and target != t.spec.body.address {
-                    code := self.code(selected.unwrap())
-                    code.name = name
-                    self.inline_code.push(code)
-                    break
+        body := self.inline_target(target)
+        if body != null() {
+            frame := job
+            depth: u64 = 0
+            while frame != null() {
+                if frame.code.base == target or depth >= 8 {
+                    t.fail("call_target", "Inline only acyclic call paths up to eight levels deep.")
+                    ret
                 }
-            }
-        }
-        for body in self.inline_code {
-            if body.base != target { cont }
-            if job.parent != null() {
-                t.fail("call_target", "Use a proved summary for deeper calls.")
-                ret
+                depth += 1
+                frame = frame.parent
             }
             inner := abi.start(t)
             abi.pass(f, &inner)

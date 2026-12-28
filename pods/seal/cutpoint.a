@@ -106,7 +106,12 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
     rotated := false
     pointer: &m.Addr = null()
     if cut.auto {
-        if cut.fact.op.eq("cleared") {
+        spilled := inst.op == .load and inst.from == 64 and inst.index == ir.none and
+            inst.imm == 0 and
+            inst.a < 16 and
+            f.cpu.base[inst.a] != null() and
+            f.cpu.base[inst.a].id == 1
+        if cut.fact.op.eq("cleared") and not spilled {
             cut.counter = ir.none
             for r in 16 {
                 ptr := f.cpu.base[r]
@@ -128,10 +133,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
         } else if (inst.op == .load or inst.op == .store) and inst.index != ir.none {
             cut.counter = inst.index
             rotated = true
-        } else if inst.op == .load and inst.from == 64 and inst.index == ir.none and
-            inst.imm == 0 and
-            f.cpu.base[inst.a] != null() and
-            f.cpu.base[inst.a].id == 1 {
+        } else if spilled {
             spill = f.cpu.base[inst.a]
             cut.counter = inst.dst
         } else {
@@ -259,7 +261,7 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
             }
         }
         if l.fact.op.eq("cleared") {
-            if spill != null() or rotated {
+            if rotated {
                 t.fail("invariant", "Keep a linked cursor in a value slot.")
                 ret
             }
@@ -281,7 +283,6 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
             }
             l.next = t.chain_next
             l.cursor = m.address(t.a, p.id, t.input("suffix_empty", 1)[0], zero())
-            l.cursor.put(&f.cpu, counter)
             if m.literal(l.fact.right.bits).is_none() or not m.known(l.fact.n) {
                 t.fail("invariant", "Use a fixed non-link field and scalar value.")
                 ret
@@ -316,11 +317,12 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
         l.cursor = m.scalar(i)
         if pointer != null() {
             m.address(t.a, pointer.id, pointer.nil, i).put(&f.cpu, counter)
-        } else if spill == null() { l.cursor.put(&f.cpu, counter) } else {
-            f.stack = t.slot(f.stack, 1, spill.offset, 8, l.cursor)
         }
-        l.rank = cond.eval(t, f, cut.rank, false).bits
     }
+    if spill != null() {
+        f.stack = t.slot(f.stack, 1, spill.offset, 8, l.cursor)
+    } else if pointer == null() { l.cursor.put(&f.cpu, counter) }
+    if l.next == null() { l.rank = cond.eval(t, f, cut.rank, false).bits }
     for i in 16 {
         if not cut.live[i] and i as u8 != counter { f.cpu.write(i as u8, c.input(0, 0), 64) }
     }
