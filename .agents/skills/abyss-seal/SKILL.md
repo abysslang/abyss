@@ -7,7 +7,8 @@ description: >-
   independent .spec.seal contracts, including u8/u16/u32/u64 arithmetic,
   branches, overflow, preconditions, postconditions, counterexamples and
   bounds, guarded stores, CFG cuts, SysV call summaries, object frames, map and fold loops,
-  layouts, certificate replay, Sonar package locks, closure reports and Seal tactic imports.
+  layouts, certificate replay, Sonar package locks, closed memory, fixed GC pools,
+  monomorphized instances, closure reports and Seal tactic imports.
 ---
 
 # Proving goals with Seal
@@ -47,15 +48,24 @@ An explicit proof script can precede `-o`. `binary ELF SPEC [PROOF]` accepts eve
 2. On `S507` reject the trace. Keep the inputs and the exact checker revision. Regenerate on every changed ELF or specification. Do not retry on a different optimization level and attribute success to the failed image.
 3. Report the [shared trust boundary](../../../pods/seal/README.md#trust-boundary). Replay compares IR, branch, memory, phi, call and gate events, checks selected x86 encodings and scalar updates, validates propagation, bounds and guard evidence, and checks the dependency-ordered BDD derivation. The kernel also proves normalized local selector, arithmetic and comparison equations. Inspect `events`, `decoded_rules`, `checked_updates` and `local_lemmas` even for zero residual nodes. The binding to actual wires and semantics stays trusted. The script and proof search are outside acceptance. Replay, hashing, parsing, the lifter, CFG and SSA, ABI and memory effects, word identities, slicing and VC generation still require trust. Zero nodes can mean the shared translation simplified everything. A successful replay certifies the conditional residual equations under this model.
 
+### Verify memory from hosted main
+
+- Pin the property, entry point, exact ELF, approved assumptions and checker independently. Read [closed verification](../../../docs/04-reference/09-seal.md#check-a-closed-executable). Use `sonar seal prove --memory --json` and `sonar seal check --memory --json` from a pod, or `seal bundle check ELF --memory --json` with issued evidence. A fresh pod defaults to memory. Pin `"seal":"heap"` in `pod.json` and use `--heap` to require the explicit-root pool protocol. This profile ignores specs. Verify behavioral contracts separately.
+- Require exit zero, `mode=check`, `ok`, `replayed`, `end_to_end` and the expected profile. For pools require `heap_checked`. Inspect the ELF hash, `assumptions` and function addresses. No other mode counts as acceptance. Save the matching `seal/memory.lock` or `seal/heap.lock` and .vc. Closed status replays but never grants end-to-end status.
+- Treat the result as frame and static object bounds from hosted main to return with optional managed slot checks. `object_safety=false` excludes general subobject guarantees. The runtime, conservative `Heap`, imports and arbitrary aliases are outside scope. HOL checks finite bound and graph facts. Execution, ABI and extraction of those claims are trusted.
+- For `S610` inspect `obligation`, `symbol`, `pc`, `call_stack`, `branch_choices`, `last_access` and `hint`. Unknown paths may be conservative. Preserve failures and report unsupported behavior. Never relax the profile, remove a branch or regenerate evidence during independent checking.
+
 ### Verify a package or entry point
 
-1. Pin the expected roots, full ELF, contracts, checker and allowed assumptions independently. From the pod root use `sonar seal status --entry NAME --json`. On Linux x86-64 all three actions relink with `-O2` by default. Keep the optimization flag and entry fixed. No entry means all local specs. Ordinary Sonar builds and tests skip Seal.
+1. Pin the expected roots, full ELF, contracts, checker and allowed assumptions independently. From the pod root use `sonar seal status --entry NAME --json`. On Linux x86-64 all three actions relink with `-O2` by default. Keep the optimization flag and entry fixed. In the contracts profile, no entry means all local specs. Ordinary Sonar builds and tests skip Seal.
 2. Place one matching `fn` per `seal/specs/NAME.spec.seal`. Optional `seal/proofs/NAME.seal` scripts each prove the combined goal. Resolved dependencies supply contracts by linked symbol. Never copy a dependency contract into the consumer. Missing and duplicate providers, indirect calls and recursion block full coverage. Review the [consumer example](../../../docs/04-reference/08-pods-and-testing.md#verifying-a-pod-with-seal).
 3. When authorized to issue evidence, run `sonar seal prove --entry NAME --json`. Preserve `seal/seal.lock` and the named `.abyss/seal-cache/*.vc` as paired artifacts. For an existing release image use `seal bundle prove ELF --entry NAME --library POD DIR --json` from the same package root. DIR is the provider's `seal/` directory. Keep an existing lock unchanged during independent verification.
 4. Require the matching `check` command, exit zero, `ok` and `replayed`. Match each row and assumption to the reviewed policy. `status` only compares hashes. Check every `stale_callees` chain and `resolved_spec_path`, starting at changed leaves. Reject unexpected `assumed` rows. Inspect `obligation`, `pc` and named counterexamples. Closure discovery, model interpretation and artifact selection remain trusted. A successful entry closure covers only its declared properties.
 5. Declare an exact pointer alias with `region(p,n) alias(view,p)`. The earlier argument owns the sole region. `readonly(p)` forbids write grants through both names. A scalar scan can write before return if every continuing edge preserves memory. Keep affected regions intact before a range cut. A sole `fill`, `map` or `fold` postcondition can supply an automatic inlined cut. Consume pure `u64` fold results in `ensures` with the identical closed recurrence, snapshot, length and seed. See [the slab and WAL contracts](../../../pods/seal/examples/slabwal/).
 
 ### Verify a manifest of linked functions
+
+Use `instances` after a shared `fn` signature to require every same-name body, as in the [vector example](../../../pods/seal/examples/grove/vector.spec.seal). Match each intended type's ABI and layout before reusing a contract. Check the per-address manifest. If the code was inlined, verify the caller. A name match alone conveys no type information.
 
 Use [function manifests](../../../pods/seal/README.md#function-manifests) for stack frames, direct calls, multiple regions, wide operations and branched loops. Keep one `.spec.seal` file with callees first and the requested entry last. Use the default proof or supply `prove result by bdd(machine)`. Start from the [worked ELF examples](../../../pods/seal/examples/functions/).
 

@@ -410,6 +410,66 @@ The [slab and WAL examples](../../pods/seal/examples/slabwal/) combine disjoint 
 
 The HOL kernel checks the conditional selector equations and their conjunction. Numeric cuts also carry the finite HOL induction rule. The TCB includes the manifest and verification condition generator (VCGen), the x86-64 lifter into Seal’s internal bitvector IR, dominators, liveness, guarded SSA and memory phi joins, call handling, ABI, stack and object modeling, ELF mappings and runtime import resolution. Arithmetic rewrites, projection, memory effects and the relationship between the generated conditions and the input remain trusted. Certificate replay compares typed instruction, branch, memory, merge, call and gate records, checks selected x86 encodings and scalar updates, verifies propagation and bound steps and checks domain and selector evidence. The kernel also derives the local Boolean rules for selector rewrites, addition, subtraction and comparisons. Inspect `events`, `decoded_rules`, `checked_updates` and `local_lemmas` for coverage. The hardware interpretation of these steps, binding of rules to wires, closure discovery and artifact selection remain trusted. This removes the proof script and search strategies from the acceptance decision. The replay rules, hash implementation, layout expansion and shared translation still belong to the TCB. The proof covers the remaining equations. Inspect `residual`, `joins` and `pruned` in each manifest entry. A zero residual node count can still include HOL proofs of local equations. It does not imply a machine-level HOL theorem. The compiler backend supplies no proof facts. Machine semantics still depend on the target. The connection to execution, prefix reasoning and finite-list traversal remain trusted. Keep the assumptions about the caller, loader, backing storage and libc with the result. A successful check covers the selected functions under those assumptions. It gives no general guarantee about the compiler, system allocator, GC or complete program.
 
+### Verify every linked instance
+
+A generic can produce several local functions with the same symbol. The `instances` modifier requires one shared ABI contract to hold at every matching address. Here is the [vector example](../../pods/seal/examples/grove/vector.spec.seal).
+
+```text
+layout Vector { data:u64, len:u64, cap:u64 }
+fn is_empty(v:Vector) -> u8 instances
+region(v,24) readonly(v)
+ensures result == select(v.len == 0,1,0)
+```
+
+On the unoptimized [Grove program](../../pods/seal/examples/grove/main.a) this checks both the traversal vector and the collector worklist. Each body receives fresh verification conditions and loop cuts. The package lock lists addresses and hashes for multiple bodies. A missing family, ambiguous address or failed member rejects the group. The limit is 128 members per name and 512 functions per manifest. A plain `fn` still requires a unique symbol.
+
+Match ABI and layout independently. Every matching name is included, even one from an unrelated module. Use separate exported wrappers for different widths or layouts. An inlined specialization has no standalone symbol. Verify its caller. The result covers the actual linked bodies and does not quantify over future type instantiations.
+
+## Check a closed executable
+
+Use the Linux x86-64 native build with symbols. In a project directory run
+
+```sh
+sonar seal prove --heap --json
+sonar seal check --heap --json
+```
+
+For an existing non-PIE image, use `seal bundle prove ./app --heap --json` and `seal bundle check ./app --heap --json`. Replace `--heap` with `--memory` for a program without managed pools. These profiles have a fixed property. They do not consume user-written contracts, scripts, external summaries or assumed library calls. See [Sonar profile selection](08-pods-and-testing.md#verifying-a-pod-with-seal) for defaults.
+
+| Field | Acceptance rule |
+| --- | --- |
+| `mode`, `ok`, `replayed` | Require `check`, true, true and exit status zero. |
+| `end_to_end` | Require true for coverage from global hosted `main` to return along all modeled paths. An alternate symbol, an ordinary contract bundle, `status` or `prove` leaves this false. |
+| `profile`, `property` | Check the selected profile and `frame_and_static_memory_safety`. `object_safety` remains false for arbitrary subobjects in a frame. |
+| `heap_checked` | Require true for the explicit-root protocol in addition to the checks above. |
+| `elf_sha256`, `assumptions` | Match the intended release artifact and approved environment. Pin the checker and policy outside the proof author's workspace. |
+
+The checker resolves every direct call by address. It executes a bounded abstract machine starting with unknown input registers, distinct saved values and a symbolic stack base. It explores both branches of an unresolved condition. Infeasible combinations can produce conservative rejections. An unknown address, an unsupported instruction or a reachable trap fails verification. A successful result requires all explored paths to return with the SysV stack and saved registers restored. The verifier never executes the target as part of proof checking.
+
+Every load, store and repeated byte transfer must stay inside its owning live stack frame or a selected writable ELF data object. Return slots are protected. Stack storage starts uninitialized on reservation. Initial static values are opaque. The profile assumes a mapped, immutable executable image, disjoint static storage below 4 GiB, a private 128 KiB stack above 4 GiB and below the signed 64-bit limit, SysV entry alignment, a clear direction flag and no asynchronous interference. It excludes process startup, the runtime after return, indirect calls, imported functions, the red zone, arbitrary pointers supplied by the environment and general heap allocations.
+
+### Check the pool protocol
+
+The [explicit-root pool](05-allocators-and-mem.md#fixed-storage-with-explicit-roots) uses the following direct-call protocol. The verifier still checks the bodies of all three operations.
+
+| Symbol | Observations |
+| --- | --- |
+| `gc_pool_open` | Handle, payload base, stride, capacity, address of the survivor bitmap pointer and atomic flag. The backing slots start zeroed and the bitmap empty. |
+| `gc_pool_create` | A zeroed, unique slot with a fresh generation, or null when full. |
+| `gc_pool_collect` | Handle, explicit root array and count. The observed bitmap must equal the reachable slots and the returned count must equal the number reclaimed. |
+
+Every path must register a pool and exercise allocation followed by collection in each registered pool. Pointer copies retain their generation. A stale pointer does not become valid when its address is reused. Aligned words can point into an object's interior. The monitor walks reachable words, skips atomic payloads and rejects ambiguous edges. Nonpointer payload words in scanned objects are limited to known small scalars or unambiguous addresses. The monitor checks live payload preservation and rejects cross-pool references. It relies on the protocol names, descriptor values, atomic classification and explicit root convention. Disappearing protocol boundaries can cause rejection after optimization. Verify each final ELF separately.
+
+The HOL rules check ground byte bounds and finite graph facts. Root membership and edge implications supply the premises for each survivor. The kernel discharges the path to each marked slot, so an isolated cycle cannot justify itself. The recorded roots and traversed edges must also agree with the reported set. The [graph fixture](../../pods/seal/examples/grove/graphs.a) exercises all 64 choices of directed edges and roots on two slots. These are finite claims about extracted graphs. They do not prove the collector for arbitrary heaps.
+
+### Replay limits and trust
+
+The certificate binds the ELF, model, profile and entry. Keep the corresponding `seal/memory.lock` or `seal/heap.lock` and local `.abyss/seal-cache/*.vc` together. Replay regenerates the execution, path choices, memory events and kernel obligations. The lock and the exact evidence must match. Counters aggregate all explored paths. The number of distinct byte bounds can be much smaller than the access count.
+
+The limits include 500,000 instructions total, 256 paths, 128 unknown choices per path, 128 frames, 512 called bodies, 16 MiB of memory traffic, 8192 distinct bounds, 16,384 graph vertices and edges each, and 8192 path-premise discharges. Exhaustion is a rejection. `S610` reports the failed obligation, symbol, PC, call stack, branch choices, a repair hint and, where available, the latest memory access. A stack address in diagnostics is relative to the modeled stack region. Unknown branch choices describe an abstract path and need not be a concrete input.
+
+The trusted code includes ELF resolution, x86 decoding and semantics, path enumeration, stack and pointer tags, generation tracking, graph extraction, construction of the HOL propositions and their connection to machine events, hashes, replay, and the HOL kernel. There is no axiom for a GC operation. The dynamic `Heap`, conservative root capture, system allocation, finalization and arbitrary source-level lifetimes require more modeling. Passing the closed profile does not certify functional intent, address every form of undefined behavior or prove a general theorem about native execution.
+
 ## What verification establishes
 
 Seal evaluates proof functions in a separate process. Their work adds no runtime cost to an Abyss program. Each run starts with a fresh kernel. It accepts a theorem only when all assumptions have been discharged and the conclusion matches the goal up to renaming bound variables.

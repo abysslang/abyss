@@ -78,7 +78,13 @@ Git dependencies with the same URL share one shallow cache in `.abyss/sonar/cach
 
 ### Verifying a pod with Seal
 
-Seal is optional. Ordinary builds and tests do not invoke the verifier. On Linux x86-64 put the following in a pod's `main.a`.
+Seal is optional. Ordinary builds and tests do not invoke the verifier.
+
+A fresh pod can run `sonar seal prove --json` followed by `sonar seal check --json` without authoring a specification. For a full-entry selection with no `seal/specs` directory or `seal/seal.lock`, Sonar selects `memory`, or `heap` when `seal/heap.lock` exists. A named `--entry` defaults to contracts. Set the optional `seal` field in `pod.json` to `"contracts"`, `"memory"` or `"heap"` to select a default explicitly. An explicit `--heap` requests the stronger pool profile and `--memory` cannot lower a declared heap policy. The closed profiles ignore function specs. Use separate verification jobs when both claims matter.
+
+For a [closed executable](09-seal.md#check-a-closed-executable), require exit zero and check `profile`, `mode`, `ok`, `replayed` and `end_to_end` against an independently controlled policy. Closed `status` replays the evidence but leaves `end_to_end` false. Contract `status` only checks freshness.
+
+For a function contract, start with a pod using the contracts profile. On Linux x86-64 put the following in a pod's `main.a`.
 
 ```abyss
 mem :: @import("std").mem
@@ -108,7 +114,7 @@ sonar seal status --entry clear --json
 sonar seal check --entry clear --json
 ```
 
-The default optimization level is `-O2`. Use the same entry and level (`-O0` through `-O3`) for every step. Without `--entry` every local contract is a root. Sonar builds a non-PIE ELF in `.abyss/seal-cache/` and supplies Seal with the resolved dependency directories and the installed `std`. You can set `ABYSS_SEAL` to an absolute path to the checker. `mem_zero` and `mem_set` come from [the standard library](../../pods/std/seal/specs/). The verifier follows the calls retained by this exact link. It checks inlined code in its caller.
+The default optimization level is `-O2`. Use the same entry and level (`-O0` through `-O3`) for every step. In the contracts profile, omitting `--entry` selects all local contracts as roots. Sonar builds a non-PIE ELF in `.abyss/seal-cache/` and supplies Seal with the resolved dependency directories and the installed `std`. You can set `ABYSS_SEAL` to an absolute path to the checker. `mem_zero` and `mem_set` come from [the standard library](../../pods/std/seal/specs/). The verifier follows the calls retained by this exact link. It checks inlined code in its caller.
 
 Ship one matching `fn` per `seal/specs/NAME.spec.seal` and optionally `seal/proofs/NAME.seal`. The lock at `seal/seal.lock` describes one selection. Its rows include provider, digests, direct callees and assumptions. Keep the aggregate `.vc` with the build artifacts for replay on another machine. Missing evidence, different ELF bytes, changed proof text or a modified lock cause `check` to fail. The JSON report gives `resolved_spec_path`, `resolved_proof_path`, `stale_callees` on stale rows, and counterexamples for failed verification conditions. Repair a failing leaf and run `prove` again after reviewing the intended changes.
 

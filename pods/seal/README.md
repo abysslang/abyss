@@ -347,6 +347,21 @@ The version 5 trace records typed IR instructions with absolute PCs, live block 
 
 [Local rules](local.a) generalize each distinct selector rewrite over at most six Boolean inputs. The checker reconstructs each side with simplification disabled and checks the recorded Shannon derivation. It conjoins these equations with adder, borrow, overflow, comparison, propagation and high-bit lemmas and the manifest goal. The JSON fields `events`, `decoded_rules`, `checked_updates` and `local_lemmas` count event records, independent encoding checks, checked update instances and Boolean equations respectively. `nodes` measures the residual function claims separately. A trace can have zero residual nodes and still contain nontrivial local proofs.
 
+#### Closed memory replay
+
+For a linked Linux x86-64 executable with a global `main`, run these commands from a writable project directory.
+
+```sh
+seal bundle prove ./app --memory --json
+seal bundle check ./app --memory --json
+```
+
+Use `--heap` instead for the stronger [explicit-root pool protocol](../../docs/04-reference/09-seal.md#check-a-closed-executable). [Grove](examples/grove/main.a) exercises cyclic graphs, slot recycling, an atomic pool and a vector traversal. The [small graph fixture](examples/grove/graphs.a) covers the 16 directed graphs on two labeled objects and all four root subsets. The [test driver](../../scripts/test_seal_memory.py) also checks rejection of stale pointers and forged evidence.
+
+These profiles derive a fixed property from the ELF without reading user specs. They store separate `seal/memory.lock` or `seal/heap.lock` and local certificates. Pin the full ELF, policy and checker independently. Require exit zero, `mode=check`, `ok`, `replayed`, `end_to_end` and the expected profile. For managed pools also require `heap_checked`. Coverage runs from the selected hosted `main` to its return, under the listed stack, static image and machine assumptions. Other entries only certify the selected function. Generic stack slots have no source-level object boundaries. `object_safety` remains false.
+
+The [machine](closed.a) explores all modeled paths within strict limits, including both outcomes of unknown guards. It rejects unsupported instructions, external calls, traps, invalid transfers and exhausted budgets. The [stack model](stack.a) protects frame ownership, return slots and initialization. The [pool monitor](regions.a) checks generations, zeroing, reachable payloads and sweep results. The HOL kernel checks [byte extents](bounds.a) and [finite reachability implications](reachability.a). The decoder, execution and scheduling rules, pointer tags, ABI, extraction of edges and binding of claims to bytes are trusted. These checks cover executions in the stated profile. The dynamic conservative collector, host runtime, operating system and arbitrary allocators remain outside the result.
+
 #### Package verification
 
 From a pod root put one `fn` in `seal/specs/NAME.spec.seal`. Its file stem must match the linked symbol. Put any layout declarations before that function. Optionally add `seal/proofs/NAME.seal`. The default script is `prove result by bdd(machine)`. The [Sonar workflow](../../docs/04-reference/08-pods-and-testing.md#verifying-a-pod-with-seal) links a native ELF and supplies the resolved package directories. To verify an existing executable from another build system, use the same [bundle driver](bundle.a) directly.
@@ -355,6 +370,8 @@ From a pod root put one `fn` in `seal/specs/NAME.spec.seal`. Its file stem must 
 seal bundle prove ./app --entry clear --library std /path/to/abyss/pods/std/seal --json
 seal bundle check ./app --entry clear --library std /path/to/abyss/pods/std/seal --json
 ```
+
+Add `instances` after a function signature to require the same ABI contract at every matching linked address. The [vector example](examples/grove/vector.spec.seal) applies to both local `is_empty` functions in the unoptimized Grove executable. Each member receives a separate check. An inlined body has no separate symbol. Use a distinct wrapper if the ABI or layout differs. The checker cannot infer type parameters from a stripped symbol name.
 
 The [closure walk](closure.a) starts at the specified symbol or all local specification stems in sorted order. It follows syntactically reachable direct calls and tail transfers, including both branch arms, resolves each contract once and rejects ambiguous providers, missing symbols, unsupported instructions and recursion. A callee removed by inlining has no separate edge. Only explicitly declared modeled runtime imports can be assumed. The budget is 256 symbols, depth 64, 64 KiB per function body and 64 KiB for the combined manifest. The bundler merges shared layouts by name, ordered fields and types. It rejects conflicting declarations. Each original file still contributes its own exact digest.
 

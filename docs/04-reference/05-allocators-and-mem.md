@@ -173,6 +173,28 @@ Small objects up to 8 KiB share spans of equal-sized slots. Larger objects get d
 
 `GC.new()` starts with a 1 MiB collection threshold. Use `GC.with_threshold(bytes)` to choose another minimum or `heap.set_threshold(bytes)` to adjust it later. The default next threshold is the greater of this minimum and twice the surviving payload bytes. `heap.stats().live_bytes` includes allocations since the last collection and excludes slot padding, reserved spans and allocator metadata. Lower thresholds can reduce memory consumption at the cost of more frequent scans. Call `heap.collect()` to collect explicitly, including while automatic collection is disabled.
 
+### Fixed storage with explicit roots
+
+Use `std.gc.FixedHeap(T, N)` for a stationary, single-span pool with a bounded worklist. Each object occupies a positive multiple of eight bytes up to 8192 bytes and all `N` objects together fit in 32 KiB. Metadata and the worklist require additional space. The pool reuses the collector's slot allocation, interior lookup, marking and bitmap rotation.
+
+```abyss
+std :: @import("std")
+Node :: struct { next &Node, value u64 }
+
+main :: fn() {
+    pool: std.gc.FixedHeap(Node, 8)
+    pool.init()
+    root := pool.create()
+    root.next = pool.create()
+    roots := .[ root ]
+    if pool.collect(as_slice(&roots)) != 0 { @trap() }
+}
+```
+
+Call `init` once at the final address. The pool stores pointers into itself. Keep it in place and pass it by reference. `create` returns a zeroed slot or null when full. Initialize all fields required by the type before using the payload. `collect` returns the number of freed objects. Include every live external reference in the root slice and use aligned word fields for references. The collector accepts interior addresses, follows candidate pointers conservatively and skips atomic payloads. Pointers to reclaimed objects stay invalid even if a later call reuses the address.
+
+This pool has no runtime root scan, finalizers, cross-pool tracing or automatic growth. The dynamic `Heap` remains the general allocator. The [closed heap profile](09-seal.md#check-a-closed-executable) checks bounded uses of fixed pools.
+
 ## 5. Ownership Discipline
 
 Use an arena by default when allocations share a lifetime. Keep ownership explicit for every allocation strategy.
