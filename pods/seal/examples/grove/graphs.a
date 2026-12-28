@@ -1,0 +1,25 @@
+std :: @import("std")
+Node :: struct {
+    left, right &Node
+}
+
+main :: fn() {
+    pool: std.gc.FixedHeap(Node, 2)
+    pool.init()
+    a := pool.create()
+    b := pool.create()
+    if pool.create() != null() { @trap() }
+    bits := std.env.Env.args_len()
+    if bits & 1 != 0 { a.left = a }
+    if bits & 2 != 0 { a.right = b }
+    if bits & 4 != 0 { b.left = a }
+    if bits & 8 != 0 { b.right = b }
+    roots: [2]&Node
+    roots[0] = if bits & 16 != 0 { a } else null()
+    roots[1] = if bits & 32 != 0 { b } else null()
+    n := pool.collect(as_slice(&roots))
+    for i in n {
+        if pool.create() == null() { @trap() }
+    }
+    if pool.create() != null() { @trap() }
+}

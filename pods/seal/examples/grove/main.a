@@ -1,0 +1,62 @@
+std :: @import("std")
+gc :: std.gc
+Vec :: std.Vec
+Node :: struct {
+    left, right &Node
+    value       u64
+}
+walk :: fn(tree &Node) u64 {
+    storage: [8]&Node
+    queue := Vec(&Node).{ ptr: &storage[0], len: 0, cap: 8 }
+    queue.push(tree)
+    total: u64 = 0
+    visited: u64 = 0
+    while not queue.is_empty() {
+        node := queue.pop()
+        bit := 1 as u64 << node.value
+        if visited & bit != 0 { cont }
+        visited |= bit
+        total += node.value
+        if node.left != null() { queue.push(node.left) }
+        if node.right != null() { queue.push(node.right) }
+    }
+    total
+}
+
+main :: fn() {
+    pool: gc.FixedHeap(Node, 8)
+    pool.init()
+    root := pool.create()
+    a := pool.create()
+    b := pool.create()
+    unused := pool.create()
+    if unused == null() { @trap() }
+    root.value = 1
+    a.value = 2
+    root.left = a
+    root.right = b
+    if std.env.Env.args_len() > 1 {
+        a.right = root
+        b.left = a
+    } else {
+        a.left = b
+        b.right = root
+    }
+    b.value = 42
+    unused.right = unused
+    roots := .[ root ]
+    if pool.collect(as_slice(&roots)) != 1 { @trap() }
+    replacement := pool.create()
+    if replacement != unused or replacement.right != null() { @trap() }
+    replacement.left = root
+    if walk(replacement) != 45 { @trap() }
+    if root.right.value != 42 { @trap() }
+    if pool.collect(Slice(&Node).empty()) != 4 { @trap() }
+    nums: gc.FixedHeap(u64, 4)
+    nums.init()
+    word := nums.create()
+    *word = 99
+    only := .[ word, word ]
+    if nums.collect(as_slice(&only)) != 0 or *word != 99 { @trap() }
+    if nums.collect(Slice(&u64).empty()) != 1 { @trap() }
+}
