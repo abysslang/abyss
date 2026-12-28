@@ -13,19 +13,19 @@ Object :: layout.Object
 --- Collection of GC spans indexed by page number and small-object size class.
 Space :: struct {
     --- All live spans managed by this space.
-    spans        Vec(&Span)
+    spans Vec(&Span)
     --- Head of the active span list for each small-object size class.
-    active       [layout.CLASS_COUNT]&Span
+    active [layout.CLASS_COUNT]&Span
     --- Map from 4 KiB page number to owning span (or null tombstone for released pages).
-    pages        Map(u64, &Span, HeapAlloc)
+    pages Map(u64, &Span, HeapAlloc)
     --- Count of tombstone entries in `pages` awaiting table compaction.
     unused_pages u64
     --- Lowest registered page number across all spans.
-    first_page   u64
+    first_page u64
     --- Highest registered page number across all spans.
-    last_page    u64
+    last_page u64
     --- Single-entry cache of the most recently matched span for faster lookups.
-    recent       &Span
+    recent &Span
 
     --- Destroys all spans, internal containers, and zeroes this `Space`.
     destroy :: fn(self &Self) {
@@ -48,6 +48,7 @@ Space :: struct {
 
     --- Marks `span`'s pages as unused tombstones in the page index and destroys `span`.
     release :: fn(self &Self, span &Span) {
+        if self.pages.len == 0 { span.destroy(), ret }
         for page in range(span.first_page(), span.last_page() + 1) {
             entry := self.pages.get(page)
             *entry = null()
@@ -61,7 +62,9 @@ Space :: struct {
         span := Span.new(stride)
         if span != null() {
             self.spans.push(span)
-            self.register(span)
+            if self.pages.len != 0 { self.register(span) } else if self.spans.len > 8 {
+                for item in self.spans { self.register(item) }
+            }
         }
         span
     }
@@ -96,6 +99,15 @@ Space :: struct {
         if span != null() and address - span.base as u64 < span.stride * span.capacity {
             ret span
         }
+        if self.pages.len == 0 {
+            for item in self.spans {
+                if address - item.base as u64 < item.stride * item.capacity {
+                    self.recent = item
+                    ret item
+                }
+            }
+            ret null()
+        }
         entry := self.pages.get(address >> layout.PAGE_SHIFT)
         if entry == null() { ret null() }
         span = *entry
@@ -109,7 +121,9 @@ Space :: struct {
     --- Resolves an arbitrary address (possibly interior) to its GC `Object`, or `Object.none()`.
     find :: fn(self &Self, address u64) Object {
         page := address >> layout.PAGE_SHIFT
-        if page < self.first_page or page > self.last_page { ret Object.none() }
+        if self.pages.len != 0 and (page < self.first_page or page > self.last_page) {
+            ret Object.none()
+        }
         span := self.lookup(address)
         if span == null() { ret Object.none() }
         span.lookup(address - span.base as u64)

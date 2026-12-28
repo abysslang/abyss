@@ -42,21 +42,21 @@ DEFAULT_GROWTH_PERCENT :: 200 as u64
 --- Snapshot of garbage collector accounting and scheduling statistics.
 Stats :: struct {
     --- Number of live tracked objects.
-    live_objects          u64
+    live_objects u64
     --- Total live bytes across tracked allocations.
-    live_bytes            u64
+    live_bytes u64
     --- Cumulative bytes allocated over the heap's lifetime.
     total_allocated_bytes u64
     --- Cumulative bytes reclaimed by completed collections.
-    total_freed_bytes     u64
+    total_freed_bytes u64
     --- Cumulative objects reclaimed by completed collections.
-    total_freed_objects   u64
+    total_freed_objects u64
     --- Number of collection cycles started.
-    collections           u64
+    collections u64
     --- Live-byte threshold that triggers the next automatic collection.
-    next_gc               u64
+    next_gc u64
     --- Number of objects currently pinned against collection.
-    pinned_objects        u64
+    pinned_objects u64
 }
 
 --- Returns the number of conservative root words currently reported by the runtime.
@@ -91,37 +91,38 @@ collect_roots :: fn(arena &Arena) Slice(u64) {
 --- Conservative mark-and-sweep heap managing garbage-collected allocations.
 Heap :: struct {
     --- Span registry and page lookup table.
-    space                 Space
+    space Space
     --- Reusable buffer holding root words during collection.
-    roots                 Vec(u64)
+    roots          Vec(u64)
+    explicit_roots Maybe(Slice(u64))
     --- Mark-phase traversal stack of non-atomic word slices.
-    worklist              Vec(Slice(u64))
+    worklist Vec(Slice(u64))
     --- Object temporarily kept alive across reallocation.
-    protected_object      Object
+    protected_object Object
     --- Current count of live allocated objects.
-    live_objects          u64
+    live_objects u64
     --- Current sum of live allocated extents in bytes.
-    live_bytes            u64
+    live_bytes u64
     --- Cumulative bytes allocated since heap creation.
     total_allocated_bytes u64
     --- Cumulative bytes reclaimed by collections.
-    total_freed_bytes     u64
+    total_freed_bytes u64
     --- Cumulative objects reclaimed by collections.
-    total_freed_objects   u64
+    total_freed_objects u64
     --- Total number of collections run.
-    collections           u64
+    collections u64
     --- Minimum floor for `next_gc` in bytes.
-    min_threshold         u64
+    min_threshold u64
     --- Live-byte threshold triggering the next automatic collection.
-    next_gc               u64
+    next_gc u64
     --- Post-collection heap growth percentage (at least `110`).
-    growth_percent        u64
+    growth_percent u64
     --- Count of objects with a nonzero pin count.
-    pinned_objects        u64
+    pinned_objects u64
     --- Whether automatic collections are enabled on allocation.
-    enabled               bool
+    enabled bool
     --- Re-entrancy guard set while a collection or destruction is in progress.
-    collecting            bool
+    collecting bool
 
     --- Creates a heap with `DEFAULT_THRESHOLD` (1 MiB) and automatic collection enabled.
     new :: fn() Self {
@@ -141,6 +142,7 @@ Heap :: struct {
         )
         heap.set_threshold(initial_threshold)
         heap.growth_percent = DEFAULT_GROWTH_PERCENT
+        heap.explicit_roots = .none()
         heap.enabled = true
         heap
     }
@@ -198,14 +200,14 @@ Heap :: struct {
     --- Returns a `Stats` snapshot of current heap metrics.
     stats :: fn(self &Self) Stats {
         .{
-            live_objects: self.live_objects
-            live_bytes: self.live_bytes
+            live_objects:          self.live_objects
+            live_bytes:            self.live_bytes
             total_allocated_bytes: self.total_allocated_bytes
-            total_freed_bytes: self.total_freed_bytes
-            total_freed_objects: self.total_freed_objects
-            collections: self.collections
-            next_gc: self.next_gc
-            pinned_objects: self.pinned_objects
+            total_freed_bytes:     self.total_freed_bytes
+            total_freed_objects:   self.total_freed_objects
+            collections:           self.collections
+            next_gc:               self.next_gc
+            pinned_objects:        self.pinned_objects
         }
     }
 
@@ -281,7 +283,9 @@ Heap :: struct {
     }
 
     --- Zeroes and logically shrinks a non-pinned allocation so it holds no live references.
-    retire :: fn(self &Self, ptr &u8) {
+    retire :: fn(self &Self, ptr &u8) { self.gc_retire(ptr) }
+
+    gc_retire :: fn(self &Self, ptr &u8) {
         obj := self.space.find(ptr as u64)
         if obj.span != null() { obj.retire() }
     }
@@ -303,7 +307,10 @@ Heap :: struct {
     --- Allocates zero-initialized space for `count` elements of `T`.
     allocate_sized :: fn(self &Self, T type, count u64, atomic bool) &u8 {
         if @sizeof(T) != 0 and count > (~(0 as u64)) / @sizeof(T) { ret null() }
-        size := @sizeof(T) * count
+        self.gc_allocate(@sizeof(T) * count, atomic)
+    }
+
+    gc_allocate :: fn(self &Self, size u64, atomic bool) &u8 {
         extent := if size == 0 { 1 as u64 } else { size }
         raw: &u8 = null()
         if extent <= layout.SMALL_LIMIT and
@@ -348,11 +355,11 @@ Heap :: struct {
     }
 
     --- Shared reallocation implementation preserving finalizers and protecting the old block during allocation.
-    realloc_impl :: fn(
-        self &Self
-        old_ptr &u8
-        old_size u64
-        new_size u64
+    gc_resize :: fn(
+        self         &Self
+        old_ptr      &u8
+        old_size     u64
+        new_size     u64
         force_atomic bool
     ) &u8 {
         if old_ptr == null() { ret self.allocate(new_size, force_atomic) }
@@ -379,12 +386,12 @@ Heap :: struct {
 
     --- Resizes a GC-managed allocation, preserving its atomicity flag and any attached finalizer.
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
-        self.realloc_impl(old_ptr, old_size, new_size, false)
+        self.gc_resize(old_ptr, old_size, new_size, false)
     }
 
     --- Resizes a GC-managed allocation forcing the resulting block to be atomic (pointer-free).
     realloc_atomic :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
-        self.realloc_impl(old_ptr, old_size, new_size, true)
+        self.gc_resize(old_ptr, old_size, new_size, true)
     }
 
     --- Allocates a zero-initialized object of type `T`, automatically marking it atomic if pointer-free.
@@ -509,7 +516,8 @@ Heap :: struct {
             word := words.ptr[i]
             i += 1
             page := word >> layout.PAGE_SHIFT
-            if page < self.space.first_page or page > self.space.last_page { cont }
+            if self.space.pages.len != 0 and
+                (page < self.space.first_page or page > self.space.last_page) { cont }
             span := self.space.lookup(word)
             if span != null() { self.mark(span.lookup(word - span.base as u64)) }
         }
@@ -541,6 +549,23 @@ Heap :: struct {
     --- Performs a conservative mark-and-sweep collection cycle and returns the number of freed objects.
     collect :: fn(self &Self) u64 {
         if self.collecting { ret 0 }
+        if self.explicit_roots.is_some() { ret self.collect_from(self.explicit_roots.unwrap()) }
+        if self.live_objects != 0 { self.capture_roots() }
+        self.gc_trace(self.roots.ptr, self.roots.len)
+    }
+
+    with_roots :: fn(threshold u64, roots Slice(u64)) Self {
+        heap := Self.with_threshold(threshold)
+        heap.explicit_roots = .some(roots)
+        heap
+    }
+
+    collect_from :: fn(self &Self, roots Slice(u64)) u64 {
+        self.gc_trace(roots.ptr, roots.len)
+    }
+
+    gc_trace :: fn(self &Self, roots &u64, count u64) u64 {
+        if self.collecting { ret 0 }
         self.collections += 1
         if self.live_objects == 0 {
             if not self.space.spans.is_empty() { self.space.sweep() }
@@ -548,14 +573,13 @@ Heap :: struct {
             ret 0
         }
         self.collecting = true
-        self.capture_roots()
         previous_count := self.live_objects
         previous_bytes := self.live_bytes
         self.live_objects = 0
         self.live_bytes = 0
         self.mark(self.protected_object)
         self.mark_pins()
-        self.mark_words(self.roots.as_slice())
+        self.mark_words(Slice(u64).new(roots, count))
         self.roots.clear()
         while not self.worklist.is_empty() {
             self.mark_words(self.worklist.pop())

@@ -739,9 +739,36 @@ test_fixed_heap :: fn(t &Test) {
     t.assert_true(atomic.create() == b, "reuse")
 }
 
+test_explicit_roots :: fn(t &Test) {
+    roots := .[ 0 as u64 ]
+    heap := GC.with_roots(48, as_slice(&roots))
+    defer heap.destroy()
+    x := heap.alloc_atomic(16)
+    roots[0] = (x + 7) as u64
+    x[7] = 19
+    _ = heap.alloc(16)
+    y := heap.alloc(16)
+    t.assert_eq(u64, heap.collections, 1, "")
+    t.assert_eq(u64, heap.total_freed_objects, 1, "")
+    t.assert_eq(u8, x[7], 19, "")
+    *(y as &u64) = x as u64
+    roots[0] = y as u64
+    t.assert_eq(u64, heap.collect(), 0, "")
+    heap.disable()
+    large: [10]&u8
+    for i in 10 { large[i] = heap.alloc_atomic(9000 + i as u64) }
+    for i in 10 { t.assert_eq(u64, heap.size_of(large[i] + 5), 9000 + i as u64, "") }
+    t.assert_eq(u64, heap.collect(), 10, "")
+    t.assert_eq(u8, x[7], 19, "")
+    roots[0] = 0
+    t.assert_eq(u64, heap.collect(), 2, "")
+    t.assert_eq(u64, heap.collect(), 0, "")
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
+    suite.add("explicit_roots", test_explicit_roots)
     suite.add("fixed_heap", test_fixed_heap)
     suite.add("gc_global_roots", test_gc_global_roots)
     suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
