@@ -1,6 +1,6 @@
 digest :: @import("./sha256").digest
 magic :: "SEALVC05"
-model :: "seal/fn/5 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v1 hol-local-v1"
+model :: "seal/fn/5 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v2 hol-local-v1"
 limit :: 67108864 as u64
 header :: 104 as u64
 
@@ -82,11 +82,16 @@ Tape :: struct {
         not self.failed and (not self.reading or header + 4 * self.pos + 32 == self.data.len)
     }
     bytes :: fn(self &Self) Str {
-        out := AString.new(self.a)
-        out.push_str(self.data)
-        for w in self.words { for i in 4 { out.push_char((w >> (8 * i as u32)) as u8) } }
-        out.push_str(digest(self.a, out.as_str()))
-        out.as_str()
+        size := self.data.len + self.words.len * 4
+        bytes := self.a.alloc(size + 32)
+        @memcpy(bytes, self.data.ptr, self.data.len)
+        for j, w in count(), self.words {
+            at := self.data.len + j * 4
+            for i in 4 { bytes[at + i as u64] = (w >> (8 * i as u32)) as u8 }
+        }
+        hash := digest(self.a, Str.new(bytes, size))
+        @memcpy(bytes + size, hash.ptr, 32)
+        Str.new(bytes, size + 32)
     }
 }
 checking :: fn(t &Tape) bool { t != null() and t.reading }

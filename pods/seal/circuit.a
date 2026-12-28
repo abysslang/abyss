@@ -248,11 +248,19 @@ Circuit :: struct {
             for wire in a { if wire == unknown { ret unknown } }
             ret 1
         }
+        if self.index != null() and self.index.choices.len != 0 {
+            ret self.relation(a, b, self.index.choices.len, 0, true)
+        }
+        self.equal_bits(a, b)
+    }
+    equal_bit :: fn(self &Self, a, b, lower u32) u32 { self.mux(self.xor_bit(a, b), 0, lower) }
+    equal_bits :: fn(self &Self, a, b Word) u32 {
         same: u32 = 1
-        for i in 64 { same = self.mux(self.xor_bit(a[i], b[i]), 0, same) }
+        for i in 64 { same = self.equal_bit(a[i], b[i], same) }
         same
     }
     less :: fn(self &Self, a, b Word) u32 {
+        bit := unknown
         if self.index != null() {
             for i in 64 { if a[i] == unknown or b[i] == unknown { ret unknown } }
             if same(a, constant(0)) or same(a, shift(b, 64, -1)) {
@@ -262,11 +270,10 @@ Circuit :: struct {
             if not same(b, constant(0)) and self.index.choices.len != 0 {
                 mask := self.minus_one(b)
                 if self.submask(a, mask) { ret self.inv(self.equal(b, constant(0))) }
-                return_value := self.distribute(a, b, mask, self.index.choices.len, 0)
-                if return_value != unknown { ret return_value }
+                bit = self.relation(a, b, self.index.choices.len, 0, false)
             }
         }
-        bit := self.compare(a, b)
+        if bit == unknown { bit = self.compare(a, b) }
         if self.index != null() and bit > 1 and bit != unknown and
             self.index.comparisons.len < 128 {
             self.index.comparisons.push(.{ x: a, y: b, bit })
@@ -310,22 +317,39 @@ Circuit :: struct {
         }
         true
     }
-    distribute :: fn(self &Self, a, b, mask Word, end, depth u64) u32 {
-        if depth >= 6 { ret unknown }
-        for j in end {
-            idx := end - 1 - j
-            choice := &self.index.choices.ptr[idx]
-            if not same(a, choice.out) { cont }
-            arms: [2]u32
-            for i, v in count(), .[ choice.yes, choice.no ] {
-                if self.submask(v, mask) { arms[i] = self.inv(self.equal(b, constant(0))) } else {
-                    arms[i] = self.distribute(v, b, mask, idx, depth + 1)
-                    if arms[i] == unknown { arms[i] = self.compare(v, b) }
+    relation :: fn(self &Self, a, b Word, end, depth u64, equality bool) u32 {
+        if same(a, b) { ret equality as u32 }
+        if depth < 5 {
+            for j in end {
+                i := end - 1 - j
+                choice := self.index.choices.ptr_at(i)
+                left := same(a, choice.out)
+                right := same(b, choice.out)
+                if not left and not right { cont }
+                tape := self.index.tape
+                if tape != null() {
+                    tape.event(0x52454c4e, i)
+                    tape.put(choice.test)
+                    tape.put(left as u32 | ((equality as u32) << 1))
                 }
+                hi := self.relation(
+                    if left { choice.yes } else a
+                    if right { choice.yes } else b
+                    i
+                    depth + 1
+                    equality
+                )
+                lo := self.relation(
+                    if left { choice.no } else a
+                    if right { choice.no } else b
+                    i
+                    depth + 1
+                    equality
+                )
+                ret self.mux(choice.test, hi, lo)
             }
-            ret self.mux(choice.test, arms[0], arms[1])
         }
-        unknown
+        if equality { self.equal_bits(a, b) } else self.compare(a, b)
     }
     below :: fn(self &Self, offset Word, length u64) u32 {
         less: u32 = 0

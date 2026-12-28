@@ -22,6 +22,16 @@ slicing :: fn(a &Arena) {
     guard := g.assume(nonzero, lt)
     maximum := g.choose(lt, y, x, 64)
     prop := g.equal(maximum, y)
+    minimum := g.choose(lt, x, y, 64)
+    nested := g.choose(nonzero, maximum, minimum, 64)
+    nested_lt := g.less(x, nested)
+    nested_gt := g.less(nested, y)
+    nested_eq := g.equal(nested, maximum)
+    reversed := g.equal(minimum, nested)
+    spread := g.less(minimum, maximum)
+    unknown := x
+    unknown[43] = c.unknown
+    check(g.equal(unknown, unknown) == c.unknown and g.less(unknown, nested) == c.unknown)
     reduced := slice.consequence(&g, guard, prop)
     check(g.assume(guard, g.inv(lt)) == 0)
     check(slice.inhabited(&g, guard))
@@ -35,6 +45,14 @@ slicing :: fn(a &Arena) {
                 bits[66 + b] = ((j >> b) & 1) as u8
             }
             slice.evaluate(&g, bits)
+            top := if i < j { j } else i
+            bottom := if i < j { i } else j
+            selected := if j == 0 { bottom } else top
+            check(bits[nested_lt] == (i < selected) as u8)
+            check(bits[nested_gt] == (selected < j) as u8)
+            check(bits[nested_eq] == (selected == top) as u8)
+            check(bits[reversed] == (selected == bottom) as u8)
+            check(bits[spread] == (i != j) as u8)
             check(bits[below] == (j != 0) as u8)
             check(bits[guard] == (i < j) as u8)
             check(bits[prop] == (i <= j) as u8)

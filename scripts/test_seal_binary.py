@@ -763,6 +763,7 @@ def exercise_functions(work):
     assert results["arena_reset"]["manifest"][0]["loops"] == 1
     arena = results["arena_alloc"]
     assert len(bytes.fromhex(arena["bytes"])) > 192
+    assert arena["nodes"] < 40000, arena["nodes"]
     assert [edge["target"] for edge in arena["calls"]] == ["arena_fits", "new", "malloc", "malloc", "free"]
     bad = work / "bad.spec.seal"
 
@@ -880,7 +881,7 @@ def certificate_tests(work, image, folder):
         report = invoke("prove", image, spec, "-o", cert)
         raw = cert.read_bytes()
         assert report["format"] == "SEALVC05" and report["certificate_bytes"] == len(raw)
-        assert report["events"] > 0 and report["decoded_rules"] > 0 and report["local_lemmas"] >= 13
+        assert report["events"] > 0 and report["decoded_rules"] > 0 and report["local_lemmas"] >= 17
         for tag in (0x494e5354, 0x4348454b, 0x47415445, 0x4c454d4d):
             index = raw.index(tag.to_bytes(4, "little"), 104) + 4
             tampered = bytearray(raw[:-32])
@@ -899,7 +900,7 @@ def certificate_tests(work, image, folder):
     zero.write_text("fn product(x:u64,y:u64) -> u64 runtime(libc) requires x == 0 ensures result == 0")
     small = work / "zero.vc"
     reduced = invoke("prove", image, zero, "-o", small)
-    assert reduced["nodes"] == 0 and reduced["local_lemmas"] > 13
+    assert reduced["nodes"] == 0 and reduced["local_lemmas"] > 17
     invoke("check", image, zero, small)
     zero.write_text(zero.read_text().replace("runtime(libc)", ""))
     assert invoke("check", image, zero, small, expected=1)["code"] == "S507"
