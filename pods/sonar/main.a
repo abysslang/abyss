@@ -536,13 +536,29 @@ cmd_seal :: fn(a &Arena, opts &Options) i32 {
     for arg in .[ "bundle", mode, output ] { cmd.add(arg) }
     if opts.json { cmd.add("--json") }
     profile := manifest.seal
-    if profile.len == 0 and opts.entry.len == 0 and not opts.heap and not opts.memory and
-        not Dir.exists(c"seal/specs") and
-        not File.exists("seal/seal.lock") {
-        profile = if File.exists("seal/heap.lock") { "heap" } else "memory"
+    for .(chosen, name) in .[
+        .(opts.gc, "gc")
+        .(opts.dynamic, "dynamic")
+        .(opts.heap, "heap")
+        .(opts.memory, "memory")
+    ] {
+        if not chosen or (name.eq("memory") and profile.eq("heap")) { cont }
+        if profile.len != 0 and not profile.eq(name) { fail("conflicting seal profiles") }
+        profile = name
     }
-    if opts.heap or profile.eq("heap") { cmd.add("--heap") } else if opts.memory or
-        profile.eq("memory") { cmd.add("--memory") }
+    if profile.len == 0 and opts.entry.len == 0 {
+        for name in .[ "gc", "dynamic", "heap", "memory" ] {
+            if File.exists(Path.join(a, "seal", fmt(a, "{}.lock", .(name)).as_str())) {
+                if profile.len != 0 { fail("multiple memory locks, select a profile in pod.json") }
+                profile = name
+            }
+        }
+        if profile.len == 0 and not Dir.exists(c"seal/specs") and
+            not File.exists("seal/seal.lock") { profile = "memory" }
+    }
+    if profile.len != 0 and not profile.eq("contracts") {
+        cmd.add(fmt(a, "--{}", .(profile)).as_str())
+    }
     if opts.entry.len > 0 { cmd.add("--entry"), cmd.add(opts.entry) }
     for pod in pods {
         if pod.name.eq("std") or pod.name.eq("core") { cont }
@@ -567,6 +583,7 @@ Options :: struct {
     json bool
     memory bool
     heap bool
+    gc, dynamic bool
     entry Str
 }
 
@@ -637,6 +654,22 @@ main :: fn() {
         ).in_command(SEAL)
     )
     options.push(
+        cli.flag(
+            Options
+            "dynamic"
+            "--dynamic"
+            "Check dynamic allocation and arena lifetimes"
+        ).in_command(SEAL)
+    )
+    options.push(
+        cli.flag(
+            Options
+            "gc"
+            "--gc"
+            "Require dynamic memory and a populated heap collection"
+        ).in_command(SEAL)
+    )
+    options.push(
         cli.flag(Options, "json", "--json", "Emit machine-readable proof status").in_command(SEAL)
     )
     options.push(
@@ -703,6 +736,8 @@ main :: fn() {
         json:    false
         memory:  false
         heap:    false
+        gc:      false
+        dynamic: false
         entry:   ""
     }
     argv := cli.process_args()

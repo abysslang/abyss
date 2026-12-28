@@ -9,14 +9,118 @@ digest :: closure.digest
 Machine :: @import("./stack").Machine
 model :: "seal/closed/1 sysv-amd64 frame-static explicit-transfer"
 
-report :: fn(m &Machine, entry, elf, cache, cert Str) Str {
+dynamic_model :: "seal/closed/2 sysv-amd64 dynamic-identity-v1 span-v1 arena-v1"
+
+modules :: fn(plan &closure.Plan, roots &AList(&closure.Node)) Str {
+    path := "seal/uses"
+    if not fs.File.exists(path) { ret "" }
+    text := closure.read(plan.a, path, 8192) or { plan.fail("Cannot read seal/uses."), ret "" }
+    syn := @import("./syntax")
+    e := syn.Error.clear()
+    p := syn.Parser.new(plan.a, &e, text)
+    while p.tok.len != 0 and not e.failed() {
+        name := p.name()
+        if e.failed() or roots.len >= 128 {
+            plan.fail("Use up to 128 function names in seal/uses.")
+            break
+        }
+        root := plan.visit(name, false, 0)
+        if plan.error.len != 0 { break }
+        for item in *roots {
+            if item == root { plan.fail("Duplicate contract in seal/uses."), ret "" }
+        }
+        roots.push(root)
+    }
+    if e.failed() or roots.len == 0 {
+        plan.fail("Supply a nonempty list of function names in seal/uses.")
+    }
+    if plan.error.len != 0 { ret "" }
+    plan.manifest()
+}
+
+connected :: fn(m &Machine, roots Slice(&closure.Node)) bool {
+    for root in roots {
+        found := false
+        for member in root.members {
+            for body in m.bodies { if body.f.address == member.address { found = true, break } }
+        }
+        if not found {
+            ret m.fail(
+                "coverage"
+                fmt(m.a, "{} from seal/uses was never called.", .(root.name)).as_str()
+            )
+        }
+    }
+    true
+}
+
+report :: fn(m &Machine, entry, elf, cache, cert Str, plan &closure.Plan) Str {
     a := m.a
     out := AString.new(a)
-    out.push_str(`{"property":"frame_and_static_memory_safety","object_safety":false`)
-    field(&out, "profile", if m.heap.enabled { "heap" } else "memory")
-    out.push_str(
-        `,"assumptions":["sysv-amd64","mapped-static-image","private-stack-128KiB","stack-above-4GiB-below-2^63","no-asynchronous-interference"]`
+    out.push_str(`{"object_safety":false`)
+    field(
+        &out
+        "property"
+        if m.store.require_gc {
+            "dynamic_memory_and_explicit_reachability"
+        } else if m.store.enabled { "dynamic_memory_safety" } else "frame_and_static_memory_safety"
     )
+    if m.store.enabled {
+        field(&out, "profile", if m.store.require_gc { "gc" } else "dynamic")
+        out.push_str(`,"runtime":["malloc","free","realloc"],"requires_successful_allocation":true`)
+        out.push_str(`,"contracts":[`)
+        for i, node in count(), plan.order {
+            if i != 0 { out.push_char(',') }
+            out.push_str(
+                bundle.line(
+                    a
+                    node
+                    if node.assumed { "assumed" } else if m.issue.len != 0 {
+                        "unconfirmed"
+                    } else "proved"
+                )
+            )
+        }
+        out.push_char(']')
+        ar := &m.store.arenas
+        out.push_str(
+            fmt(
+                a
+                `,"arena_allocations":{},"arena_resets":{},"arena_resizes":{}`
+                .(ar.allocations, ar.resets, ar.resizes)
+            ).as_str()
+        )
+        out.push_str(
+            fmt(
+                a
+                `,"blocks":{},"released":{},"reallocations":{},"peak_bytes":{}`
+                .(m.store.allocs, m.store.frees, m.store.resizes, m.store.peak)
+            ).as_str()
+        )
+        out.push_str(
+            fmt(
+                a
+                `,"allocations":{},"spans":{},"collections":{},"reclaimed":{},"survivors":{},"automatic_collections":{}`
+                .(
+                    m.gc.allocations
+                    m.gc.spans
+                    m.gc.collections
+                    m.gc.reclaimed
+                    m.gc.retained
+                    m.gc.automatic
+                )
+            ).as_str()
+        )
+    } else { field(&out, "profile", if m.heap.enabled { "heap" } else "memory") }
+    out.push_str(
+        `,"assumptions":["sysv-amd64","mapped-static-image","private-stack-128KiB","stack-above-4GiB-below-2^63","no-asynchronous-interference"`
+    )
+    if m.store.enabled {
+        out.push_str(
+            `,"successful-libc-allocations","disjoint-heap-above-64KiB-below-stack","stable-protocol-boundaries"`
+        )
+    }
+    out.push_char(']')
     if m.heap.enabled {
         out.push_str(
             fmt(
@@ -29,7 +133,7 @@ report :: fn(m &Machine, entry, elf, cache, cert Str) Str {
     out.push_str(
         fmt(a, `,"graph_edges":{},"graph_slots":{}`, .(m.bounds.links, m.bounds.vertices)).as_str()
     )
-    field(&out, "model_version", model)
+    field(&out, "model_version", if m.store.enabled { dynamic_model } else model)
     field(&out, "entry", entry)
     field(&out, "elf_sha256", elf)
     field(&out, "certificate", cache)
@@ -58,10 +162,32 @@ report :: fn(m &Machine, entry, elf, cache, cert Str) Str {
     out.push_str("]}")
     out.as_str()
 }
-main :: fn(a &Arena, mode, file, entry Str, json, heap bool) i32 {
+main :: fn(
+    a                 &Arena
+    mode, file, entry Str
+    json, heap        bool
+    dynamic           Str
+    plan              &closure.Plan
+    tactics           Str
+) i32 {
     writing := mode.eq("prove")
     lock := if heap { "seal/heap.lock" } else "seal/memory.lock"
     contract := fmt(a, "{} {} {}", .(model, entry, heap)).as_str()
+    roots := AList(&closure.Node).new(a)
+    manifest := ""
+    if dynamic.len != 0 {
+        manifest = modules(plan, &roots)
+        lock = fmt(a, "seal/{}.lock", .(dynamic)).as_str()
+        binding := AString.new(a)
+        binding.push_str(fmt(a, "{} {} {}", .(dynamic_model, dynamic, entry)).as_str())
+        if roots.len > 0 {
+            binding.push_str(digest(a, tactics))
+            binding.push_str(digest(a, manifest))
+            for root in roots { binding.push_str(digest(a, root.name)) }
+            for n in plan.order { binding.push_str(digest(a, bundle.line(a, n, "linked"))) }
+        }
+        contract = binding.as_str()
+    }
     elf := digest(a, file)
     key := digest(a, fmt(a, "{} {} {}", .(transport.model, elf, contract)).as_str())
     cache := fmt(a, ".abyss/seal-cache/{}.vc", .(key)).as_str()
@@ -69,15 +195,26 @@ main :: fn(a &Arena, mode, file, entry Str, json, heap bool) i32 {
     tape := transport.Tape.init(a, not writing, data, file, contract)
     m := Machine.new(a, file, &tape)
     m.heap.enabled = heap
-    if file.len == 0 { m.fail("elf", "Provide a linked ELF executable.") } else if tape.failed {
+    m.store.enabled = dynamic.len != 0
+    m.store.require_gc = dynamic.eq("gc")
+    if plan.error.len != 0 { m.fail("contract", plan.error) } else if file.len == 0 {
+        m.fail("elf", "Provide a linked ELF executable.")
+    } else if tape.failed {
         m.fail(
             "stale"
             "The certificate is absent or out of date. Run prove with the same profile."
         )
     } else if not @import("./closed").run(m, entry) {
         m.fail("execution", "The entry did not close.")
-    } else if writing { data = tape.bytes() }
-    info := report(m, entry, elf, cache, digest(a, data))
+    } else if roots.len > 0 and connected(m, roots.as_slice()) {
+        rep := @import("./manifest").Report.new(a)
+        if not bundle.verify(plan, rep, &tape, manifest, tactics) { m.fail("contract", plan.error) }
+    }
+    if m.issue.len == 0 and not tape.complete() {
+        m.fail("certificate", "Unexpected or missing replay evidence.")
+    }
+    if m.issue.len == 0 and writing { data = tape.bytes() }
+    info := report(m, entry, elf, cache, digest(a, data), plan)
     if m.issue.len == 0 {
         if writing {
             for dir in .[ "seal", ".abyss", ".abyss/seal-cache" ] {
@@ -103,7 +240,9 @@ main :: fn(a &Arena, mode, file, entry Str, json, heap bool) i32 {
     out.push_str(if ok { `,"ok":true` } else `,"ok":false`)
     out.push_str(if ok and not writing { `,"replayed":true` } else `,"replayed":false`)
     out.push_str(
-        if ok and heap and not writing { `,"heap_checked":true` } else `,"heap_checked":false`
+        if ok and (heap or m.store.require_gc) and not writing {
+            `,"heap_checked":true`
+        } else `,"heap_checked":false`
     )
     out.push_str(if accepted { `,"end_to_end":true` } else `,"end_to_end":false`)
     if not ok {
@@ -133,7 +272,7 @@ main :: fn(a &Arena, mode, file, entry Str, json, heap bool) i32 {
                 "space"
                 if m.address.tag == .stack { "stack_offset" } else if m.address.tag == .data {
                     "static_va"
-                } else "unresolved"
+                } else if m.address.dynamic() { "allocation_offset" } else "unresolved"
             )
             out.push_char('}')
         }

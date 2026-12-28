@@ -35,6 +35,8 @@ Node :: struct {
     name, provider, spec_path, proof_path, source, script, header, bytes Str
     fields Slice(ct.Field)
     members Slice(elf.Function)
+    inline_names AList(Str)
+    inlined AList(elf.Function)
     calls AList(&Node)
     assumed, libc, visiting, stale bool
     issue Str
@@ -95,6 +97,7 @@ Plan :: struct {
             node.members = s.members
             if node.members.len == 0 { node.members = .new(&s.body, 1) }
             for item in s.setup {
+                if item.op.eq("inline") { node.inline_names.push(item.arg(0).op) }
                 if item.op.eq("runtime") and item.arg(0).op.eq("libc") { node.libc = true }
             }
             proof := fmt(a, "{}/proofs/{}.seal", .(pod.dir, node.name)).as_str()
@@ -119,16 +122,18 @@ Plan :: struct {
             a
             Node.{
                 name
-                provider:   ""
-                source:     ""
-                header:     ""
-                script:     standard
-                spec_path:  fmt(a, "seal/specs/{}.spec.seal", .(name)).as_str()
-                proof_path: "<default>"
-                bytes:      ""
-                fields:     .empty()
-                members:    .empty()
-                calls:      .new(a)
+                provider:     ""
+                source:       ""
+                header:       ""
+                script:       standard
+                spec_path:    fmt(a, "seal/specs/{}.spec.seal", .(name)).as_str()
+                proof_path:   "<default>"
+                bytes:        ""
+                fields:       .empty()
+                members:      .empty()
+                inline_names: .new(a)
+                inlined:      .new(a)
+                calls:        .new(a)
                 assumed
                 libc:     false
                 visiting: true
@@ -147,10 +152,17 @@ Plan :: struct {
             n.provider = "runtime(libc)"
         } else { self.contract(n) }
         hashes := AString.new(a)
-        for code in n.members {
+        bodies := AList(elf.Function).new(a)
+        for member in n.members { bodies.push(member) }
+        j: u64 = 0
+        while j < bodies.len {
+            code := bodies.get(j)
+            j += 1
             if n.issue.len != 0 { break }
-            n.bytes = digest(a, code.code)
-            hashes.push_str(n.bytes)
+            if j <= n.members.len {
+                n.bytes = digest(a, code.code)
+                hashes.push_str(n.bytes)
+            }
             program := lift.program(a, code.code)
             if not program.valid { n.issue = "invalid control flow" } else {
                 for pc in program.len {
@@ -161,7 +173,21 @@ Plan :: struct {
                     target := code.address + i.target
                     child := elf.lookup(self.file, "", true, target)
                     if child.is_some() and target != 0 {
-                        n.dependency(self.visit(child.unwrap().name, false, depth + 1))
+                        body := child.unwrap()
+                        expand := false
+                        for id in n.inline_names { if id.eq(body.name) { expand = true, break } }
+                        if j <= n.members.len and expand and target != code.address {
+                            seen := false
+                            for b in n.inlined { if b.address == target { seen = true, break } }
+                            if not seen {
+                                if n.inlined.len >= 128 {
+                                    n.issue = "too many inline bodies"
+                                    break
+                                }
+                                n.inlined.push(body)
+                                bodies.push(body)
+                            }
+                        } else { n.dependency(self.visit(body.name, false, depth + 1)) }
                     } else {
                         external := elf.import_at(self.file, target)
                         if external.len == 0 { n.issue = "unresolved direct target", break }
