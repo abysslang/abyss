@@ -30,6 +30,10 @@ align_up :: fn(n u64) u64 {
     (n + 7) & ~7
 }
 
+arena_fits :: fn(offset, cap, size u64) bool {
+    size <= max_aligned and offset <= cap and align_up(size) <= cap - offset
+}
+
 --- Returns `true` if `info` describes a pointer-free (atomic) type safe to skip during GC tracing.
 info_is_atomic :: fn(info &TypeInfo()) bool {
     match info.kind {
@@ -202,11 +206,11 @@ ArenaChunk :: struct {
     --- Pointer to the previously allocated chunk, or null for the tail.
     next_chunk &u8
     --- Backing byte buffer owned by this chunk.
-    memory     &u8
+    memory &u8
     --- Current bump offset within `memory`.
-    offset     u64
+    offset u64
     --- Total capacity of `memory` in bytes.
-    cap        u64
+    cap u64
     --- Returns the size in bytes of the `ArenaChunk` header struct.
     size :: fn() u64 {
         @sizeof(Self)
@@ -238,7 +242,7 @@ ArenaChunk :: struct {
 --- Individual allocations cannot be freed; call `reset` to reuse chunks or `destroy` to free all memory.
 Arena :: struct {
     --- Most recently allocated chunk used for bump allocation.
-    current            &ArenaChunk
+    current &ArenaChunk
     --- Minimum byte capacity for newly allocated chunks.
     default_chunk_size u64
     --- Formats a summary of the arena into `f`.
@@ -256,12 +260,14 @@ Arena :: struct {
     --- Bump-allocates `s` bytes rounded up to an 8-byte boundary, adding a new chunk if needed.
     ---
     --- Returns null on overflow or allocation failure.
-    alloc :: fn(self &Self, s u64) &u8 {
-        if s > max_aligned { ret 0 as &u8 }
-        aligned_size := align_up(s)
+    alloc :: fn(self &Self, s u64) &u8 { self.arena_alloc(s) }
+
+    arena_alloc :: fn(self &Self, s u64) &u8 {
         curr := self.current
 
-        if curr == (0 as &ArenaChunk) or aligned_size > curr.cap - curr.offset {
+        if curr == (0 as &ArenaChunk) or not arena_fits(curr.offset, curr.cap, s) {
+            if s > max_aligned { ret null() }
+            aligned_size := align_up(s)
             new_cap := if aligned_size > self.default_chunk_size { aligned_size } else {
                 self.default_chunk_size
             }
@@ -271,13 +277,15 @@ Arena :: struct {
             curr = new_chunk
         }
         ptr := curr.memory + curr.offset
-        curr.offset = curr.offset + aligned_size
+        curr.offset = curr.offset + align_up(s)
 
         ptr
     }
 
     --- Resets all chunk offsets to zero so allocated backing memory can be reused.
-    reset :: fn(self &Self) {
+    reset :: fn(self &Self) { self.arena_reset() }
+
+    arena_reset :: fn(self &Self) {
         curr := self.current
         while (curr as &u8) != (0 as &u8) {
             curr.offset = 0
@@ -289,6 +297,10 @@ Arena :: struct {
     ---
     --- Otherwise allocates a new block and copies `old_size` bytes.
     realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        self.arena_resize(old_ptr, old_size, new_size)
+    }
+
+    arena_resize :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
         if new_size > max_aligned { ret 0 as &u8 }
         if new_size <= old_size and old_ptr != (0 as &u8) {
             ret old_ptr
@@ -301,7 +313,7 @@ Arena :: struct {
             last_alloc_ptr := curr.memory + (curr.offset - aligned_old)
             if old_ptr == last_alloc_ptr {
                 diff := aligned_new - aligned_old
-                if diff <= curr.cap - curr.offset {
+                if arena_fits(curr.offset, curr.cap, diff) {
                     curr.offset = curr.offset + diff
                     ret old_ptr
                 }
@@ -335,7 +347,7 @@ Arena :: struct {
 FixedBufferAlloc :: fn(cmpt N u64) type {
     struct {
         --- Inline backing byte storage.
-        buf    [N]u8
+        buf [N]u8
         --- Current bump offset within `buf`.
         offset u64
 
