@@ -535,6 +535,14 @@ cmd_seal :: fn(a &Arena, opts &Options) i32 {
     cmd := shell.Process.new(a, program)
     for arg in .[ "bundle", mode, output ] { cmd.add(arg) }
     if opts.json { cmd.add("--json") }
+    profile := manifest.seal
+    if profile.len == 0 and opts.entry.len == 0 and not opts.heap and not opts.memory and
+        not Dir.exists(c"seal/specs") and
+        not File.exists("seal/seal.lock") {
+        profile = if File.exists("seal/heap.lock") { "heap" } else "memory"
+    }
+    if opts.heap or profile.eq("heap") { cmd.add("--heap") } else if opts.memory or
+        profile.eq("memory") { cmd.add("--memory") }
     if opts.entry.len > 0 { cmd.add("--entry"), cmd.add(opts.entry) }
     for pod in pods {
         if pod.name.eq("std") or pod.name.eq("core") { cont }
@@ -557,6 +565,8 @@ Options :: struct {
     backend Backend
     level Maybe(Str)
     json bool
+    memory bool
+    heap bool
     entry Str
 }
 
@@ -609,6 +619,22 @@ main :: fn() {
     for option in positional { options.push(option) }
     options.push(
         cli.arg(Options, "name", "prove|check|status", "Seal action").in_command(SEAL).require()
+    )
+    options.push(
+        cli.flag(
+            Options
+            "heap"
+            "--heap"
+            "Require closed memory and explicit-root pool verification"
+        ).in_command(SEAL)
+    )
+    options.push(
+        cli.flag(
+            Options
+            "memory"
+            "--memory"
+            "Check closed stack and static memory from the linked entry"
+        ).in_command(SEAL)
     )
     options.push(
         cli.flag(Options, "json", "--json", "Emit machine-readable proof status").in_command(SEAL)
@@ -675,6 +701,8 @@ main :: fn() {
         backend: Backend.c99
         level:   Maybe(Str).none()
         json:    false
+        memory:  false
+        heap:    false
         entry:   ""
     }
     argv := cli.process_args()
