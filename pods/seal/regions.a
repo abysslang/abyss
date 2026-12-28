@@ -159,7 +159,6 @@ Monitor :: struct {
                 }
             )
             self.action = .open
-            self.pools.push(self.active)
             ret true
         }
         for pool in self.pools {
@@ -212,7 +211,16 @@ Monitor :: struct {
     }
     finish :: fn(self &Self, M type, m &M, p &Pool) bool {
         result := m.regs[0]
-        if self.action == .open { ret p.compare(M, m, true) }
+        if self.action == .open {
+            if not p.compare(M, m, true) { ret false }
+            for j in p.count * p.stride {
+                if not m.stack[p.base.n + j].v.is(v.num(0)) {
+                    ret m.fail("zeroed", "Initialize all pool storage before the first allocation.")
+                }
+            }
+            self.pools.push(p)
+            ret true
+        }
         if self.action == .collect {
             if not p.compare(M, m, false) { ret false }
             if result.tag != .scalar or result.n != p.live - p.todo.len {
