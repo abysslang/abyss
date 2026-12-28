@@ -319,6 +319,9 @@ Circuit :: struct {
     }
     relation :: fn(self &Self, a, b Word, end, depth u64, equality bool) u32 {
         if same(a, b) { ret equality as u32 }
+        if not equality and depth != 0 and self.submask(a, self.minus_one(b)) {
+            ret self.inv(self.equal(b, constant(0)))
+        }
         if depth < 5 {
             for j in end {
                 i := end - 1 - j
@@ -370,7 +373,12 @@ Circuit :: struct {
         if self.index != null() and width == 64 and cond > 1 and cond != unknown and
             not same(out, yes) and
             not same(out, no) {
-            for bit in out { if bit == unknown { ret out } }
+            word := false
+            for i, bit in count(), out {
+                if bit == unknown { ret out }
+                if i != 0 and bit != 0 { word = true }
+            }
+            if not word { ret out }
             self.index.choices.push(.{ out, yes, no, test: cond })
         }
         out

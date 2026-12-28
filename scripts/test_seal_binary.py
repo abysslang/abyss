@@ -763,7 +763,7 @@ def exercise_functions(work):
     assert results["arena_reset"]["manifest"][0]["loops"] == 1
     arena = results["arena_alloc"]
     assert len(bytes.fromhex(arena["bytes"])) > 192
-    assert arena["nodes"] < 40000, arena["nodes"]
+    assert arena["nodes"] < 20000, arena["nodes"]
     assert [edge["target"] for edge in arena["calls"]] == ["arena_fits", "new", "malloc", "malloc", "free"]
     bad = work / "bad.spec.seal"
 
