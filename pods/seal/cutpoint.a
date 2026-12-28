@@ -106,7 +106,19 @@ enter :: fn(t &Context, f &Frame, cut &ct.Cut, program &ir.Program, block &ir.Bl
     rotated := false
     pointer: &m.Addr = null()
     if cut.auto {
-        if inst.op == .compare {
+        if cut.fact.op.eq("cleared") {
+            cut.counter = ir.none
+            for r in 16 {
+                ptr := f.cpu.base[r]
+                if not cut.live[r] or ptr == null() or ptr.id as u64 != t.chain { cont }
+                if cut.counter != ir.none { t.fail("invariant", "Ambiguous linked cursor."), ret }
+                cut.counter = r as u8
+            }
+            if cut.counter == ir.none {
+                t.fail("invariant", "Keep a linked list cursor live.")
+                ret
+            }
+        } else if inst.op == .compare {
             cut.counter = inst.a
         } else if inst.op == .load and inst.index == ir.none and inst.next < block.end and
             program.instructions[inst.next].op == .compare and

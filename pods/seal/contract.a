@@ -349,6 +349,18 @@ Spec :: struct {
         }
         if p.eat("->") { s.output = width(p) }
         family := p.eat("instances")
+        path := name
+        if not family and p.eat("from") {
+            caller := AString.new(a)
+            caller.push_str(p.name())
+            while not p.error.failed() and p.eat("/") {
+                caller.push_char('/')
+                caller.push_str(p.name())
+            }
+            caller.push_char('/')
+            caller.push_str(name)
+            path = caller.as_str()
+        }
         while not p.error.failed() and p.tok.len != 0 and not p.tok.eq("fn") {
             if p.eat("requires") { s.pre.push(Expr.parse(p, env, 0, 1)) } else if p.eat("ensures") {
                 s.post.push(Expr.parse(p, env, 0, 1))
@@ -372,13 +384,13 @@ Spec :: struct {
                 s.body = s.members.get(0)
                 ret s
             }
-            f := elf.function(file, name, true)
+            f := abi.resolve(a, file, path)
             if f.is_none() {
                 p.error.fail(
                     name
                     "S502"
                     "Missing or ambiguous executable symbol"
-                    "Link a unique function into a non-PIE x86-64 ELF."
+                    "Keep a unique linked body, select it with from caller, or use instances for a common ABI."
                 )
             } else { s.body = f.unwrap() }
         }

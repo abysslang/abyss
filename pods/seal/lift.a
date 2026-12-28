@@ -53,6 +53,10 @@ Reader :: struct {
         width := if half { 16 as u32 } else if (rex & 8) != 0 { 64 } else 32
         ext := op == 15
         if ext { op = self.byte() }
+        if ext and op == 11 and not padded and not repeated and not half and rex == 0 {
+            i.op = .trap
+            ret true
+        }
         if padded and (not ext or op != 0x1f) { ret false }
         if repeated and (not ext or op != 0x7f or half) { ret false }
         rbit := (rex & 1) << 3
@@ -289,7 +293,8 @@ Reader :: struct {
         ret true
     }
 }
-program :: fn(a &Arena, code Str) ir.Program {
+program :: fn(a &Arena, code Str) ir.Program { graph(a, code, false) }
+graph :: fn(a &Arena, code Str, closed bool) ir.Program {
     p := ir.Program.new(a, code.len)
     owners := a.alloc(code.len)
     for i in code.len { owners[i] = 0 }
@@ -302,14 +307,15 @@ program :: fn(a &Arena, code Str) ir.Program {
         while pc < code.len and p.instructions[pc] == null() {
             r := Reader.{ code, pos: pc, bad: false }
             i := Inst.new(pc)
-            ok := r.decode(&i)
+            ok := r.decode_mode(&i, closed)
             if not ok or r.bad or r.pos - pc > 15 or i.dst == stack { i.op = .invalid }
             i.next = r.pos
             if i.op == .jump and i.target >= code.len { i.op = .tail }
             for b in range(pc, r.pos) { if owners[b] != 0 { p.valid = false }, owners[b] = 1 }
             p.instructions[pc] = syn.allocate(a, i)
             if i.op == .branch or i.op == .jump { todo.push(i.target) }
-            if i.op == .invalid or i.op == .return_ or i.op == .jump or i.op == .tail { break }
+            if i.op == .invalid or i.op == .trap or i.op == .return_ or i.op == .jump or
+                i.op == .tail { break }
             pc = i.next
             if i.ends() { p.leader(pc) }
         }
@@ -324,4 +330,39 @@ program :: fn(a &Arena, code Str) ir.Program {
         p.analyse(saved, kills, params)
     }
     p
+}
+
+called :: fn(a &Arena, file Str, parent elf.Function, name Str) Maybe(elf.Function) {
+    g := graph(a, parent.code, true)
+    if not g.valid { ret .none() }
+    address: u64 = 0
+    for pc in g.len {
+        i := g.instructions[pc]
+        if i == null() { cont }
+        if i.op == .invalid { ret .none() }
+        if i.op != .call and i.op != .tail { cont }
+        target := parent.address + i.target
+        if target == 0 or elf.lookup(file, name, true, target).is_none() { cont }
+        if address != 0 and address != target { ret .none() }
+        address = target
+    }
+    if address == 0 { ret .none() }
+    elf.lookup(file, name, true, address)
+}
+resolve :: fn(a &Arena, file, path Str) Maybe(elf.Function) {
+    current := Maybe(elf.Function).none()
+    start: u64 = 0
+    depth: u64 = 0
+    for i in path.len + 1 {
+        if i < path.len and path.ptr[i] != '/' { cont }
+        if i == start or depth >= 16 { ret .none() }
+        name := path.sub(start, i - start)
+        current = if depth == 0 {
+            elf.select(file, name, true, 0, false, name.eq("main"))
+        } else called(a, file, current.unwrap(), name)
+        if current.is_none() { ret .none() }
+        depth += 1
+        start = i + 1
+    }
+    current
 }
