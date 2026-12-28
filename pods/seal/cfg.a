@@ -85,11 +85,21 @@ Graph :: struct {
         }
         block := code.program.blocks[f.pc]
         if block.header and (parent != null() or self.t.spec.cuts.len == 0) {
-            self.t.fail("invariant", "Give a decreasing invariant for each reachable loop.")
-            ret
+            if parent != null() or self.t.spec.unroll == 0 or
+                code.base != self.t.spec.body.address {
+                self.t.fail("invariant", "Give a decreasing invariant or a bounded unroll limit.")
+                ret
+            }
+            if f.visits >= self.t.spec.unroll {
+                self.t.pc = code.base + f.pc
+                self.t.check(f.path, "unroll_limit", 0)
+                ret
+            }
+            f.visits += 1
         }
         for other in self.work {
             if other.code == code and other.frame.pc == f.pc and other.parent == parent and
+                other.frame.visits == f.visits and
                 phi.merge(
                     self.t
                     &other.frame
@@ -322,7 +332,7 @@ Graph :: struct {
         root := self.code(t.spec.body)
         if t.e.failed() { ret }
         f.redzone = abi.leaf(&root.program, false)
-        cutpoint.locate(t, &root.program)
+        if t.spec.unroll == 0 { cutpoint.locate(t, &root.program) }
         self.queue(root, f, null())
         while not t.e.failed() and self.work.len != 0 {
             job := self.work.get(self.work.len - 1)

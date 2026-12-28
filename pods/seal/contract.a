@@ -304,6 +304,7 @@ Spec :: struct {
     cuts             AList(&Cut)
     body             elf.Function
     members          Slice(elf.Function)
+    unroll           u64
     stores_pointer   bool
     alias :: fn(self &Self, name Str) Str {
         for item in self.setup {
@@ -328,6 +329,7 @@ Spec :: struct {
                 cuts:           .new(a)
                 body:           .{ address: 0, code: "", name: "" }
                 members:        .empty()
+                unroll:         0
                 stores_pointer: false
             }
         )
@@ -362,7 +364,15 @@ Spec :: struct {
             path = caller.as_str()
         }
         while not p.error.failed() and p.tok.len != 0 and not p.tok.eq("fn") {
-            if p.eat("requires") { s.pre.push(Expr.parse(p, env, 0, 1)) } else if p.eat("ensures") {
+            if p.eat("unroll") {
+                if s.unroll != 0 { invalid(p, name, "Give one unroll budget.") }
+                s.unroll = number(p)
+                if s.unroll == 0 or s.unroll > 128 {
+                    invalid(p, name, "Use an unroll budget between 1 and 128.")
+                }
+            } else if p.eat("requires") { s.pre.push(Expr.parse(p, env, 0, 1)) } else if p.eat(
+                "ensures"
+            ) {
                 s.post.push(Expr.parse(p, env, 0, 1))
             } else if p.eat("invariant") { s.cuts.push(Cut.parse(p, env)) } else {
                 item := Expr.parse(p, env, 0, 1)
@@ -372,6 +382,9 @@ Spec :: struct {
                 }
                 if not p.error.failed() { s.setup.push(item) }
             }
+        }
+        if s.unroll != 0 and s.cuts.len != 0 {
+            invalid(p, name, "Choose unroll or induction for this function.")
         }
         if s.post.len == 0 { invalid(p, name, "Supply at least one ensures clause.") }
         if not p.error.failed() {
