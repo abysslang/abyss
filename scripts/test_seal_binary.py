@@ -744,7 +744,9 @@ def exercise_functions(work):
     run("bash", root / "scripts/link_object.sh", obj, "-o", image)
     run(image)
     results = {}
-    for spec in sorted(folder.glob("*.spec.seal")):
+    std_specs = root / "pods/std/seal/specs"
+    for spec in [*sorted(folder.glob("*.spec.seal")), std_specs / "arena_alloc.spec.seal",
+                 std_specs / "arena_reset.spec.seal"]:
         report = verify(image, spec, script, timeout=20)
         assert report["method"] == "vcgen"
         for member in report["manifest"]:
@@ -758,10 +760,10 @@ def exercise_functions(work):
     assert edge["address"] == fill["address"] and fill["loops"] == 1
     assert len(results["advance_twice"]["calls"]) == 2
     assert results["passes"]["manifest"][0]["loops"] == 2
-    assert results["reset"]["manifest"][0]["loops"] == 1
-    arena = results["alloc"]
+    assert results["arena_reset"]["manifest"][0]["loops"] == 1
+    arena = results["arena_alloc"]
     assert len(bytes.fromhex(arena["bytes"])) > 192
-    assert [edge["target"] for edge in arena["calls"]] == ["new", "malloc", "malloc", "free"]
+    assert [edge["target"] for edge in arena["calls"]] == ["arena_fits", "new", "malloc", "malloc", "free"]
     bad = work / "bad.spec.seal"
 
     def reject(text, error, obligation=None, binary=image):
@@ -793,7 +795,7 @@ def exercise_functions(work):
     chain = results["advance_twice"]["contract"]
     reject(chain[:chain.rindex("requires")] + chain[chain.rindex("ensures eq"):], "S402", "call_pre")
     reject(arena["contract"].replace("runtime(libc)", ""), "S503", "call_target")
-    reject(results["reset"]["contract"].replace("variant tail", "variant 1"), "S503", "variant")
+    reject(results["arena_reset"]["contract"].replace("variant tail", "variant 1"), "S503", "variant")
 
     def mutate(name, old, new, error, obligation):
         report = results[name]
