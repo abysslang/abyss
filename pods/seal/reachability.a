@@ -1,0 +1,76 @@
+h :: @import("./seal")
+sh :: @import("./shannon")
+fmt :: @import("std").fmt.fmt
+Tape :: @import("./certificate").Tape
+Edge :: (u64, u64)
+
+Graph :: struct {
+    size  u64
+    edges AList(Edge)
+    words AList(u64)
+    new :: fn(a &Arena, size u64) Self { .{ size, edges: .new(a), words: .new(a) } }
+    marked :: fn(self &Self, i u64) bool {
+        (self.words.get(i >> 6) & (1 as u64 << (i & 63))) != 0
+    }
+    prove :: fn(self &Self, t &Tape, r &sh.Rules, budget &u64) bool {
+        a := t.a
+        k := r.k
+        if self.words.len != (self.size + 63) / 64 { ret false }
+        if self.size % 64 != 0 and self.words.get(self.size >> 6) >> (self.size % 64) != 0 {
+            ret false
+        }
+        t.event(0x47524150, self.size)
+        for word in self.words { t.wide(word) }
+        t.wide(self.edges.len)
+        vars := AList(h.Term).new(a)
+        facts := AList(h.Thm).new(a)
+        for i in self.size {
+            vars.push(k.mk_var(fmt(a, "slot{}", .(i)).as_str(), k.bool_ty()))
+            facts.push(.invalid)
+        }
+        premises := ASet(h.Term).new(a)
+        truth := k.REFL(r.yes)
+        top := k.concl(truth)
+        closed := r.discharge(top, truth)
+        for .(src, dst) in self.edges {
+            if src > self.size or dst >= self.size { ret false }
+            t.put(src as u32)
+            t.put(dst as u32)
+            if t.failed { ret false }
+            goal := vars.get(dst)
+            actual := if self.marked(dst) { top } else r.no
+            if src == self.size {
+                if k.concl(truth) != actual { ret false }
+                premises.insert(goal)
+                facts.ptr[dst] = k.ASSUME(goal)
+                cont
+            }
+            parent := vars.get(src)
+            step := r.imply(parent, goal)
+            premises.insert(step)
+            source := if self.marked(src) { top } else r.no
+            if not k.is_thm(closed) or k.hyp(closed).len != 0 or
+                k.concl(closed) != r.imply(source, actual) { ret false }
+            if facts.get(dst) != .invalid { cont }
+            prev := facts.get(src)
+            if not k.is_thm(prev) { ret false }
+            joint := k.EQ_MP(sh.sym(k, k.ASSUME(step)), prev)
+            sub := .[ .(parent, r.a), .(goal, r.b) ]
+            facts.ptr[dst] = r.cut(joint, k.INST(as_slice(&sub), r.second))
+        }
+        for i in self.size {
+            if not self.marked(i) { cont }
+            th := facts.get(i)
+            goal := vars.get(i)
+            if not k.is_thm(th) or k.concl(th) != goal { ret false }
+            for premise in k.hyp(th) {
+                if *budget == 0 or not premises.contains(premise) { ret false }
+                *budget -= 1
+                th = r.discharge(premise, th)
+                goal = r.imply(premise, goal)
+            }
+            if not k.is_thm(th) or k.hyp(th).len != 0 or k.concl(th) != goal { ret false }
+        }
+        true
+    }
+}

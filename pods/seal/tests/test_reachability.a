@@ -1,0 +1,49 @@
+proof :: @import("../proof")
+syn :: @import("../syntax")
+rules :: @import("../shannon")
+Graph :: @import("../reachability").Graph
+Tape :: @import("../certificate").Tape
+Ledger :: @import("../bounds").Ledger
+
+check :: fn(ok bool) { if not ok { fall(@source_location()) } }
+
+main :: fn() {
+    a := Arena.new(8192)
+    defer a.destroy()
+    err := syn.Error.clear()
+    s := proof.Session.new(&a, &err)
+    defer s.destroy()
+    k := s.g.k
+    r := rules.Rules.new(&s.g)
+    t := Tape.init(&a, false, "", "elf", "claims")
+    g := Graph.new(&a, 65)
+    g.words.push(3)
+    g.words.push(1)
+    g.edges.push(.(65, 0))
+    g.edges.push(.(0, 64))
+    g.edges.push(.(64, 1))
+    g.edges.push(.(1, 0))
+    budget: u64 = 512
+    check(g.prove(&t, &r, &budget))
+    g.words.ptr[0] = 7
+    check(not g.prove(&t, &r, &budget))
+    g.words.ptr[0] = 3
+    g.words.ptr[1] = 0
+    check(not g.prove(&t, &r, &budget))
+    g.words.ptr[1] = 3
+    check(not g.prove(&t, &r, &budget))
+    g.words.ptr[1] = 1
+    g.edges.ptr[0] = .(1, 0)
+    check(not g.prove(&t, &r, &budget))
+    g.edges.ptr[0] = .(65, 65)
+    check(not g.prove(&t, &r, &budget))
+    check(not err.failed() and k.axioms().len == 0)
+    ledger := Ledger.new(&a)
+    for x in 16 as u64 {
+        for y in 16 as u64 { check(ledger.within(x, y) == (x <= y)) }
+    }
+    check(ledger.prove(&t))
+    ledger.claims.push(.(9, 8))
+    check(not ledger.prove(&t))
+    print("Reachability OK")
+}

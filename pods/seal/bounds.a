@@ -1,0 +1,65 @@
+Graph :: @import("./reachability").Graph
+sh :: @import("./shannon")
+proof :: @import("./proof")
+syn :: @import("./syntax")
+Tape :: @import("./certificate").Tape
+
+Bound :: (u32, u32)
+Ledger :: struct {
+    unique          ASet(Bound)
+    claims          AList(Bound)
+    graphs          AList(Graph)
+    vertices, links u64
+    new :: fn(a &Arena) Self {
+        .{ unique: .new(a), claims: .new(a), graphs: .new(a), vertices: 0, links: 0 }
+    }
+    within :: fn(self &Self, end, size u64) bool {
+        if end > size or size > 0xffffffff { ret false }
+        key := .(end as u32, size as u32)
+        if not self.unique.contains(key) {
+            if self.claims.len >= 8192 { ret false }
+            self.unique.insert(key)
+            self.claims.push(key)
+        }
+        true
+    }
+    prove :: fn(self &Self, t &Tape) bool {
+        err := syn.Error.clear()
+        s := proof.Session.new(t.a, &err)
+        defer s.destroy()
+        r := sh.Rules.new(&s.g)
+        k := r.k
+        t.event(0x424e4453, self.claims.len)
+        for .(end, size) in self.claims {
+            t.put(end)
+            t.put(size)
+            if t.failed { ret false }
+            th := k.REFL(r.yes)
+            raw := r.yes
+            x := end
+            y := size
+            while (x | y) != 0 {
+                hi := (x & 1) != 0
+                bit := if (y & 1) != 0 { r.yes } else r.no
+                a := if hi { th } else k.REFL(r.yes)
+                b := if hi { k.REFL(r.no) } else th
+                raw = r.pick(bit, if hi { raw } else r.yes, if hi { r.no } else raw)
+                step := r.combine(k.REFL(bit), a, b)
+                l := k.dest_eq(k.concl(a)).1
+                u := k.dest_eq(k.concl(b)).1
+                th = k.TRANS(step, r.base(bit == r.yes, l, u))
+                if not k.is_thm(th) { ret false }
+                x = x >> 1
+                y = y >> 1
+            }
+            goal := r.goal(k.mk_eq(raw, r.yes))
+            closed := r.close(th)
+            if not k.is_thm(closed) or k.hyp(closed).len != 0 or k.concl(closed) != goal {
+                ret false
+            }
+        }
+        budget: u64 = 8192
+        for g in self.graphs { if not g.prove(t, &r, &budget) { ret false } }
+        not err.failed()
+    }
+}
