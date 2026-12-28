@@ -694,9 +694,55 @@ test_gc_large_churn :: fn(t &Test) {
     heap.destroy()
 }
 
+PoolNode :: struct {
+    next         &PoolNode
+    value, extra u64
+}
+test_fixed_heap :: fn(t &Test) {
+    pool: gc.FixedHeap(PoolNode, 130)
+    pool.init()
+    roots := Slice(&PoolNode).empty()
+    t.assert_eq(u64, pool.collect(roots), 0, "empty")
+    first := pool.create()
+    prev := first
+    for i in 129 as u64 {
+        p := pool.create()
+        p.value = i + 1
+        prev.next = p
+        prev = p
+    }
+    prev.next = first
+    t.assert_true(pool.create() == null(), "full")
+    interior := &prev.value as &PoolNode
+    keep := .[ interior, interior, 0 as &PoolNode ]
+    t.assert_eq(u64, pool.collect(as_slice(&keep)), 0, "reachable cycle")
+    t.assert_true(pool.create() == null(), "full after collection")
+    first.next = null()
+    t.assert_eq(u64, pool.collect(as_slice(&keep)), 128, "sparse survivors")
+    for i in 128 as u64 {
+        p := pool.create()
+        t.assert_true(p != null() and p != first and p != prev, "unique slot")
+        t.assert_true(p.value == 0 and p.next == null(), "cleared payload")
+        p.value = i + 1
+    }
+    t.assert_true(pool.create() == null(), "reused every hole")
+    t.assert_eq(u64, prev.value, 129, "last slot")
+    t.assert_eq(u64, pool.collect(roots), 130, "all unreachable")
+    t.assert_eq(u64, pool.live, 0, "live accounting")
+    atomic: gc.FixedHeap(u64, 2)
+    atomic.init()
+    a := atomic.create()
+    b := atomic.create()
+    *a = b as u64
+    pin := .[ a ]
+    t.assert_eq(u64, atomic.collect(as_slice(&pin)), 1, "atomic payload")
+    t.assert_true(atomic.create() == b, "reuse")
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
+    suite.add("fixed_heap", test_fixed_heap)
     suite.add("gc_global_roots", test_gc_global_roots)
     suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
     suite.add("gc_buffer_edges", test_gc_buffer_edges)

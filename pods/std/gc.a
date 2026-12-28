@@ -132,7 +132,11 @@ Heap :: struct {
     with_threshold :: fn(initial_threshold u64) Self {
         heap: Self
         mem.mem_set(&heap as &u8, 0, @sizeof(Self))
-        heap.space.pages = Map(u64, &@import("./gc/span").Span, @import("./allocator").HeapAlloc).empty(
+        heap.space.pages = Map(
+            u64
+            &@import("./gc/span").Span
+            @import("./allocator").HeapAlloc
+        ).empty(
             @import("./allocator").heap()
         )
         heap.set_threshold(initial_threshold)
@@ -488,8 +492,7 @@ Heap :: struct {
         if span == null() { ret }
         bits := span.marked + (obj.index >> 6)
         mask := layout.bit(obj.index)
-        if (*bits & mask) != 0 { ret }
-        *bits |= mask
+        if not layout.gc_mark_once(bits, mask) { ret }
         span.survivors += 1
         self.live_objects += 1
         self.live_bytes += obj.extent()
@@ -570,3 +573,73 @@ Heap :: struct {
 
 --- Convenience alias for `Heap`.
 GC :: Heap
+
+Span :: layout.Span
+FixedHeap :: fn(T type, cmpt N u64) type { FixedSpan(T, N, (N + 63) >> 6) }
+FixedSpan :: fn(T type, cmpt N u64, cmpt W u64) type {
+    if cmpt {
+        W != (N + 63) >> 6 or N == 0 or @sizeof(T) == 0 or @sizeof(T) > layout.SMALL_LIMIT or
+            @sizeof(T) % 8 != 0 or
+            N > layout.SPAN_BYTES / @sizeof(T)
+    } {
+        @compile_error("FixedHeap needs word-sized slots fitting in one GC span")
+    }
+    struct {
+        data  [N]T
+        slots [N]u32
+        bits  [2][W]u64
+        span  Span
+        work  [N]Slice(u64)
+        live  u64
+
+        init :: fn(self &Self) {
+            mem.mem_set(self as &u8, 0, @sizeof(Self))
+            self.gc_pool_open(&self.data[0], @sizeof(T), N, &self.span.allocated, is_atomic(T))
+        }
+        gc_pool_open :: fn(self &Self, data &T, stride, count u64, allocated &&u64, atomic bool) {
+            s := &self.span
+            s.base = data as &u8
+            s.stride = stride
+            s.capacity = count
+            s.limit = count
+            s.index_scale = (((1 as u64) << 32) + stride - 1) / stride
+            s.large_atomic = atomic
+            *allocated = &self.bits[0][0]
+            s.marked = &self.bits[1][0]
+            s.slots = &self.slots[0]
+        }
+        create :: fn(self &Self) &T { self.gc_pool_create() }
+        gc_pool_create :: fn(self &Self) &T {
+            s := &self.span
+            if s.cursor >= s.limit and not s.find_run() { ret null() }
+            raw := s.take(@sizeof(T), @sizeof(T), s.large_atomic)
+            mem.mem_set(raw, 0, @sizeof(T))
+            self.live += 1
+            raw as &T
+        }
+        visit :: fn(self &Self, tracer &Heap, word u64) {
+            base := self.span.base as u64
+            if word < base or word >= base + @sizeof(T) * N { ret }
+            tracer.mark(self.span.lookup(word - base))
+        }
+        collect :: fn(self &Self, roots Slice(&T)) u64 {
+            self.gc_pool_collect(roots.ptr, roots.len)
+        }
+        gc_pool_collect :: fn(self &Self, roots &&T, count u64) u64 {
+            h: Heap
+            h.worklist = .{ ptr: &self.work[0], len: 0, cap: N }
+            h.live_objects = 0
+            h.live_bytes = 0
+            for i in count { self.visit(&h, roots[i] as u64) }
+            while not h.worklist.is_empty() {
+                words := h.worklist.pop()
+                for i in words.len { self.visit(&h, words.ptr[i]) }
+            }
+            freed := self.live - h.live_objects
+            self.live = h.live_objects
+            self.span.reset_marks()
+            self.span.survivors = 0
+            freed
+        }
+    }
+}
