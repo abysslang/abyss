@@ -242,7 +242,28 @@ def allocations(work):
         d = report(work, seal, "bundle", "prove", image, profile, reject=True)
         assert d["obligation"] == expected, (body, d["obligation"], d["hint"])
         assert d["code"] == "S610" and d["call_stack"] and d["pc"]
+    image = native(work, """mem :: @import("std").mem
+main :: fn() {
+    p := mem.malloc(8)
+    p[7] = 41
+    q := mem.realloc(p, 32)
+    if q[7] != 41 { @trap() }
+    q[0] = 42
+    r := mem.realloc(q, 1)
+    if r[0] != 42 { @trap() }
+    mem.free(r)
+}
+""")
+    run(work, image)
+    for mode in ("prove", "check"):
+        d = report(work, seal, "bundle", mode, image, "--dynamic")
+        assert d["end_to_end"] == (mode == "check") and d["profile"] == "dynamic"
+        assert d["blocks"] == d["released"] == 3 and d["reallocations"] == 2
+    for other in ("--gc", "--memory"):
+        report(work, seal, "bundle", "check", image, other, reject=True)
     probe("p := mem.malloc(8)\np[0] = 4", "leak")
+    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\nif q[8] != 0 { @trap() }\nmem.free(q)", "initialization")
+    probe("p := mem.malloc(8)\nq := mem.realloc(p,1)\nq[1] = 1\nmem.free(q)", "bounds")
     probe("p := mem.malloc(8)\nmem.free(p+1)", "release")
     probe("p := mem.malloc(8)\nmem.free(p)\nmem.free(p)", "release")
     probe("p := mem.malloc(8)\np[8] = 1\nmem.free(p)", "bounds")
