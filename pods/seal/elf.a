@@ -20,6 +20,23 @@ lookup :: fn(file, name Str, local bool, target u64) Maybe(Function) {
     resolve(file, name, local, target, false)
 }
 resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Function) {
+    select(file, name, local, target, private, false)
+}
+select :: fn(file, name Str, local bool, target u64, private, global bool) Maybe(Function) {
+    scan(file, name, local, target, private, global, null())
+}
+instances :: fn(a &Arena, file, name Str) Slice(Function) {
+    matches := AList(Function).new(a)
+    if scan(file, name, true, 0, false, false, &matches).is_none() { ret .empty() }
+    matches.as_slice()
+}
+scan :: fn(
+    file, name      Str
+    local           bool
+    target          u64
+    private, global bool
+    matches         &AList(Function)
+) Maybe(Function) {
     h := file.ptr
     if file.len < 64 or word(h, 4) != 0x464c457f or word(h + 4, 3) != 0x010102 or
         word(h + 16, 4) != 0x003e0002 or
@@ -51,6 +68,7 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
     offset: u64 = 0
     for i in (table.len / 24) {
         sym := table.ptr + i * 24
+        if global and sym[4] != 0x12 { cont }
         at := word(sym, 4)
         if target != 0 and name.len == 0 {
             if sym[4] != 2 and sym[4] != 0x12 { cont }
@@ -58,6 +76,13 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
             strings.ptr[at + name.len] != 0 or
             not strings.sub(at, name.len).eq(name) { cont }
         if target != 0 and word(sym + 8, 8) != target { cont }
+        if matches != null() {
+            addr := word(sym + 8, 8)
+            if addr == 0 or matches.len >= 128 { ret .none() }
+            member := lookup(file, name, true, addr) or { ret .none() }
+            matches.push(member)
+            cont
+        }
         if private and sym[4] != 2 { ret .none() }
         if name.len == 0 {
             end := at
@@ -79,6 +104,7 @@ resolve :: fn(file, name Str, local bool, target u64, private bool) Maybe(Functi
         if span(bytes, address - base, size).len == 0 { ret .none() }
         offset = word(text + 24, 8) + (address - base)
     }
+    if matches != null() and matches.len != 0 { ret .some(matches.get(0)) }
     if size == 0 { ret .none() }
     found := false
     for i in segments {
@@ -142,4 +168,46 @@ import_at :: fn(file Str, pc u64) Str {
         }
     }
     found
+}
+
+data_size :: fn(file Str, address u64) u64 {
+    if file.len < 64 or address == 0 { ret 0 }
+    h := file.ptr
+    sh := span(file, word(h + 40, 8), 64 * word(h + 60, 2))
+    ph := span(file, word(h + 32, 8), 56 * word(h + 56, 2))
+    n: u64 = 0
+    for j in sh.len / 64 {
+        section := sh.ptr + 64 * j
+        if word(section + 4, 4) != 2 or word(section + 56, 8) != 24 { cont }
+        bytes := section_bytes(file, section)
+        for k in bytes.len / 24 {
+            sym := bytes.ptr + 24 * k
+            if (sym[4] & 15) != 1 or word(sym + 8, 8) != address { cont }
+            index := word(sym + 6, 2)
+            if index == 0 or index >= sh.len / 64 { ret 0 }
+            owner := sh.ptr + index * 64
+            if (word(owner + 8, 8) & 7) != 3 or
+                (word(owner + 4, 4) != 1 and word(owner + 4, 4) != 8) { ret 0 }
+            size := word(sym + 16, 8)
+            start := address - word(owner + 16, 8)
+            if size == 0 or start > word(owner + 32, 8) or size > word(owner + 32, 8) - start {
+                ret 0
+            }
+            if n == 0 or size < n { n = size }
+        }
+    }
+    if n == 0 or n > 65536 or address + n < address { ret 0 }
+    found := false
+    for j in ph.len / 56 {
+        seg := ph.ptr + j * 56
+        base := word(seg + 16, 8)
+        end := base + word(seg + 40, 8)
+        if end < base { ret 0 }
+        if end <= address or base >= address + n { cont }
+        if word(seg, 4) == 0x6474e552 { ret 0 }
+        if word(seg, 4) != 1 { cont }
+        if found or word(seg + 4, 4) != 6 or base > address or end < address + n { ret 0 }
+        found = true
+    }
+    if found { n } else 0
 }

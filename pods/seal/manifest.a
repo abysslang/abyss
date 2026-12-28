@@ -93,9 +93,24 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
     total := hol.Thm.invalid
     target := hol.Term.invalid
     layouts := ct.Layout.parse(p)
+    pending := AList(&ct.Spec).new(a)
     while p.tok.len != 0 and not s.e.failed() {
-        spec := ct.Spec.parse(p, file, &layouts)
+        original := ct.Spec.parse(p, file, &layouts)
         if s.e.failed() { ret false }
+        if original.members.len == 0 { pending.push(original) }
+        for body in original.members {
+            item := syn.allocate(a, *original)
+            item.body = body
+            item.cuts = .new(a)
+            for cut in original.cuts { item.cuts.push(syn.allocate(a, *cut)) }
+            pending.push(item)
+        }
+        if pending.len > 512 {
+            ct.invalid(p, original.name, "Split the manifest into smaller groups.")
+            ret false
+        }
+    }
+    for spec in pending {
         for prev in proven {
             if prev.body.address == spec.body.address {
                 ct.invalid(p, spec.name, "Give each function a single contract.")

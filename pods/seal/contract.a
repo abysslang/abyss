@@ -303,6 +303,7 @@ Spec :: struct {
     setup, pre, post AList(&Expr)
     cuts             AList(&Cut)
     body             elf.Function
+    members          Slice(elf.Function)
     stores_pointer   bool
     alias :: fn(self &Self, name Str) Str {
         for item in self.setup {
@@ -326,6 +327,7 @@ Spec :: struct {
                 post:           .new(a)
                 cuts:           .new(a)
                 body:           .{ address: 0, code: "", name: "" }
+                members:        .empty()
                 stores_pointer: false
             }
         )
@@ -346,6 +348,7 @@ Spec :: struct {
             p.need(")")
         }
         if p.eat("->") { s.output = width(p) }
+        family := p.eat("instances")
         while not p.error.failed() and p.tok.len != 0 and not p.tok.eq("fn") {
             if p.eat("requires") { s.pre.push(Expr.parse(p, env, 0, 1)) } else if p.eat("ensures") {
                 s.post.push(Expr.parse(p, env, 0, 1))
@@ -360,6 +363,15 @@ Spec :: struct {
         }
         if s.post.len == 0 { invalid(p, name, "Supply at least one ensures clause.") }
         if not p.error.failed() {
+            if family {
+                s.members = elf.instances(a, file, name)
+                if s.members.len == 0 {
+                    invalid(p, name, "Link 1 to 128 distinct function instances with the same ABI.")
+                    ret s
+                }
+                s.body = s.members.get(0)
+                ret s
+            }
             f := elf.function(file, name, true)
             if f.is_none() {
                 p.error.fail(

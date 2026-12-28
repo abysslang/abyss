@@ -34,6 +34,7 @@ Provider :: struct {
 Node :: struct {
     name, provider, spec_path, proof_path, source, script, header, bytes Str
     fields Slice(ct.Field)
+    members Slice(elf.Function)
     calls AList(&Node)
     assumed, libc, visiting, stale bool
     issue Str
@@ -91,6 +92,8 @@ Plan :: struct {
                 ret
             }
             node.fields = layout.fields.as_slice()
+            node.members = s.members
+            if node.members.len == 0 { node.members = .new(&s.body, 1) }
             for item in s.setup {
                 if item.op.eq("runtime") and item.arg(0).op.eq("libc") { node.libc = true }
             }
@@ -124,6 +127,7 @@ Plan :: struct {
                 proof_path: "<default>"
                 bytes:      ""
                 fields:     .empty()
+                members:    .empty()
                 calls:      .new(a)
                 assumed
                 libc:     false
@@ -138,16 +142,15 @@ Plan :: struct {
             self.fail("closure budget exceeded")
             ret n
         }
-        body := elf.function(self.file, name, true)
         if assumed {
             n.spec_path = ""
             n.provider = "runtime(libc)"
-        } else if body.is_none() {
-            n.issue = "missing or ambiguous ELF symbol"
-        } else {
-            self.contract(n)
-            code := body.unwrap()
+        } else { self.contract(n) }
+        hashes := AString.new(a)
+        for code in n.members {
+            if n.issue.len != 0 { break }
             n.bytes = digest(a, code.code)
+            hashes.push_str(n.bytes)
             program := lift.program(a, code.code)
             if not program.valid { n.issue = "invalid control flow" } else {
                 for pc in program.len {
@@ -169,6 +172,7 @@ Plan :: struct {
                 }
             }
         }
+        if n.members.len > 1 { n.bytes = digest(a, hashes.as_str()) }
         n.visiting = false
         self.order.push(n)
         if n.issue.len != 0 { self.fail(fmt(a, "{}: {}", .(n.name, n.issue)).as_str()) }
