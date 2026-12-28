@@ -173,6 +173,25 @@ Small objects up to 8 KiB share spans of equal-sized slots. Larger objects get d
 
 `GC.new()` starts with a 1 MiB collection threshold. Use `GC.with_threshold(bytes)` to choose another minimum or `heap.set_threshold(bytes)` to adjust it later. The default next threshold is the greater of this minimum and twice the surviving payload bytes. `heap.stats().live_bytes` includes allocations since the last collection and excludes slot padding, reserved spans and allocator metadata. Lower thresholds can reduce memory consumption at the cost of more frequent scans. Call `heap.collect()` to collect explicitly, including while automatic collection is disabled.
 
+### Dynamic heaps with explicit roots
+
+`GC.with_roots(threshold, words)` borrows a stable `Slice(u64)` as the entire root set for manual and threshold-triggered collection. Keep its storage alive at a fixed address until `destroy`. Publish every live reference before an allocation that might collect. Update the slot when a list grows or a buffer moves. An interior address keeps its containing object alive. Dropping the last root allows reclamation even when a local variable still holds the old pointer.
+
+```abyss
+roots := .[0 as u64]
+h := GC.with_roots(4096, as_slice(&roots))
+defer h.destroy()
+p := h.create(u64)
+roots[0] = p as u64
+*p = 42
+h.collect()
+if *p != 42 { @trap() }
+```
+
+`h.collect_from(words)` supplies roots for one cycle. It leaves the heap's normal collection policy unchanged. With either API the same heap still traces pinned objects and protects an object being resized. This mode bypasses ambient register, stack and global capture. Use `GC.new()` for ordinary conservative discovery.
+
+Small heaps look up addresses by span range and switch to page indexing above eight spans. The [Canopy example](../../pods/seal/examples/canopy/main.a) combines automatic and manual collection with a growing managed list. It keeps a pair of linked nodes live with `pin` while clearing the list, then releases the pair with `unpin` before the final sweep.
+
 ### Fixed storage with explicit roots
 
 Use `std.gc.FixedHeap(T, N)` for a stationary, single-span pool with a bounded worklist. Each object occupies a positive multiple of eight bytes up to 8192 bytes and all `N` objects together fit in 32 KiB. Metadata and the worklist require additional space. The pool reuses the collector's slot allocation, interior lookup, marking and bitmap rotation.
