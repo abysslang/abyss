@@ -284,6 +284,43 @@ main :: fn() {
     print("PASS  Dynamic profiles reject leaks, invalid accesses, stale generations and missing roots")
 
 
+def pins(work):
+    body = """main :: fn() {
+    roots := .[0 as u64]
+    h := GC.with_roots(100000,as_slice(&roots))
+    defer h.destroy()
+    x := h.alloc(512)
+    y := h.alloc_atomic(128)
+    *(x as &u64)=(y+31) as u64
+    roots[0] = x as u64
+    y[31] = 77
+    if not h.pin(x+3) or not h.pin(x) { @trap() }
+    roots[0] = 0
+    if h.collect()!=0 or y[31]!=77 { @trap() }
+    if not h.unpin(x+5) { @trap() }
+    h.retire(x)
+    z := h.realloc(x,512,1024)
+    if *(z as &u64) != (y+31) as u64 { @trap() }
+    x = h.realloc(x,512,256)
+    if h.collect()!=1 or y[31]!=77 { @trap() }
+    if not h.unpin(x) or h.unpin(x) { @trap() }
+    if h.collect()!=2 { @trap() }
+}
+"""
+    for level in ("-O0", "-O2"):
+        image = native(work, body, level)
+        run(work, image)
+        for mode in ("prove", "check"):
+            d = report(work, seal, "bundle", mode, image, "--gc")
+            assert d["pinned_roots"] == 2*d["paths"]
+            assert d["collections"] == 3*d["paths"] and d["reclaimed"] == 3*d["paths"]
+    for change in ("h.pin(x)", "x[0]=1"):
+        image = native(work, body.replace("if h.collect()!=2 { @trap() }", "h.collect()\n    " + change))
+        d = report(work, seal, "bundle", "prove", image, "--gc", reject=True)
+        assert d["obligation"] == ("pin" if change.startswith("h.") else "generation")
+    print("PASS  Pin counts retain transitive edges until the last release and reject stale reuse")
+
+
 def spans(work):
     image = native(work, """main :: fn() {
     roots := .[0 as u64]
@@ -317,7 +354,8 @@ def canopy(work):
         assert d["blocks"] == d["released"] and d["reallocations"] > 0
         assert d["arena_allocations"] and d["arena_resets"] == d["paths"] and d["arena_resizes"]
         assert d["allocations"] == 1538*d["paths"] and d["reclaimed"] == 1537*d["paths"]
-        assert d["automatic_collections"] == d["paths"] and d["collections"] == 3*d["paths"]
+        assert d["automatic_collections"] == d["pinned_roots"] == d["paths"]
+        assert d["collections"] == 4*d["paths"]
         assert d["graph_edges"] > 2000 and d["hol_bounds"] > 0
         proved = [n for n in d["contracts"] if n["status"] == "proved"]
         assumed = [n for n in d["contracts"] if n["status"] == "assumed"]
@@ -351,7 +389,7 @@ def canopy(work):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, dynamic, package, scopes, allocations, spans, canopy):
+    for case in (machine, graphs, families, defaults, dynamic, package, scopes, allocations, pins, spans, canopy):
         work = Path(tmp) / case.__name__
         work.mkdir()
         case(work)
