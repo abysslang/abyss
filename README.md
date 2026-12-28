@@ -98,7 +98,7 @@ Seal is experimental. The HOL kernel checks conditional circuit equations, local
 
 ## Dive Deeper
 
-Visit the official website at [jhosein58.github.io/abyss](https://jhosein58.github.io/abyss), or read the [Into the Abyss](docs/README.md) book directly in this repository.
+Visit the official website at [abysslang.github.io](https://abysslang.github.io), or read the [Into the Abyss](docs/README.md) book directly in this repository.
 
 ---
 
