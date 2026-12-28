@@ -139,6 +139,28 @@ def defaults(work):
     print("PASS  Sonar uses memory in a fresh pod and preserves the heap policy")
 
 
+def dynamic(work):
+    image = native(work, """Node :: struct { next &Node, value u64 }
+main :: fn() {
+    h := GC.new()
+    x := h.create(Node)
+    x.next = x
+    x.value = 42
+    _ := h.collect()
+    if x.value != 42 { @trap() }
+    h.destroy()
+}
+""")
+    for mode in ("prove", "check"):
+        marker = report(work, seal, "bundle", mode, image, "--entry", "gc_mark_once",
+                        "--library", "std", root / "pods/std/seal")
+        assert marker["functions"][0]["status"] == "proved" and not marker["end_to_end"]
+    rejected = report(work, seal, "bundle", "prove", image, "--heap", reject=True)
+    assert rejected["obligation"] == "call_target" and not rejected["heap_checked"]
+    assert rejected["elf_sha256"] == marker["elf_sha256"]
+    print("PASS  A symbolic mark proof cannot discharge the general collector's runtime imports")
+
+
 def package(work):
     src = (grove / "main.a").read_text()
     (work / "pod.json").write_text('{"name":"grove","entry":"main.a"}')
@@ -190,7 +212,7 @@ def package(work):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, package):
+    for case in (machine, graphs, families, defaults, dynamic, package):
         work = Path(tmp) / case.__name__
         work.mkdir()
         case(work)
