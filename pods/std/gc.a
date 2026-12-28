@@ -239,25 +239,25 @@ Heap :: struct {
     --- Increments the pin count of the allocation containing `ptr`, preventing collection.
     ---
     --- Returns `false` if `ptr` is unmanaged or the pin counter would overflow.
-    pin :: fn(self &Self, ptr &u8) bool {
-        obj := self.space.find(ptr as u64)
-        if obj.span == null() { ret false }
-        extra := obj.span.extras(obj.index)
-        if extra.pins == ~(0 as u32) { ret false }
-        if extra.pins == 0 { self.pinned_objects += 1 }
-        extra.pins += 1
-        true
-    }
+    pin :: fn(self &Self, ptr &u8) bool { self.gc_pin(ptr, true) }
 
     --- Decrements the pin count of the allocation containing `ptr`.
     ---
     --- Returns `false` if `ptr` is unmanaged or not currently pinned.
-    unpin :: fn(self &Self, ptr &u8) bool {
+    unpin :: fn(self &Self, ptr &u8) bool { self.gc_pin(ptr, false) }
+
+    gc_pin :: fn(self &Self, ptr &u8, retain bool) bool {
         obj := self.space.find(ptr as u64)
-        if obj.span == null() or not obj.pinned() { ret false }
-        extra := obj.span.special + obj.index
-        extra.pins -= 1
-        if extra.pins == 0 { self.pinned_objects -= 1 }
+        if obj.span == null() or (not retain and not obj.pinned()) { ret false }
+        extra := obj.span.extras(obj.index)
+        if retain {
+            if extra.pins == ~(0 as u32) { ret false }
+            if extra.pins == 0 { self.pinned_objects += 1 }
+            extra.pins += 1
+        } else {
+            extra.pins -= 1
+            if extra.pins == 0 { self.pinned_objects -= 1 }
+        }
         true
     }
 

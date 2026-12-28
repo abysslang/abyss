@@ -739,6 +739,28 @@ test_fixed_heap :: fn(t &Test) {
     t.assert_true(atomic.create() == b, "reuse")
 }
 
+test_pin_table :: fn(t &Test) {
+    roots := .[ 0 as u64 ]
+    heap := GC.with_roots(100000, as_slice(&roots))
+    defer heap.destroy()
+    x := heap.alloc(512)
+    y := heap.alloc(512)
+    z := heap.alloc(512)
+    *(x as &u64) = y as u64
+    t.assert_true(heap.pin(x + 7), "")
+    t.assert_true(heap.pin(x), "")
+    finalized_sum = 0
+    *(z as &u64) = 93
+    t.assert_true(heap.set_finalizer(z, record_finalizer), "")
+    t.assert_eq(u64, heap.collect(), 1, "")
+    t.assert_eq(u64, finalized_sum, 93, "")
+    t.assert_true(heap.unpin(x), "")
+    t.assert_eq(u64, heap.collect(), 0, "")
+    t.assert_true(heap.unpin(x + 2), "")
+    t.assert_eq(u64, heap.collect(), 2, "")
+    t.assert_eq(u64, finalized_sum, 93, "")
+}
+
 test_explicit_roots :: fn(t &Test) {
     roots := .[ 0 as u64 ]
     heap := GC.with_roots(48, as_slice(&roots))
@@ -768,6 +790,7 @@ test_explicit_roots :: fn(t &Test) {
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
+    suite.add("pin_table", test_pin_table)
     suite.add("explicit_roots", test_explicit_roots)
     suite.add("fixed_heap", test_fixed_heap)
     suite.add("gc_global_roots", test_gc_global_roots)
