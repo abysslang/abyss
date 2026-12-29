@@ -532,6 +532,8 @@ def compiler_completions(server, root):
         ("|", "prelude"),
         ("compiler.|", "services"),
         ("info(u32).|", "properties"),
+        ("d :: info(u32), d.|", "descriptor"),
+        ("d := info(u32), d.|", "runtime"),
         ('"inf|"', "in_string"),
         ("0 -- inf|", "in_comment"),
     ]
@@ -554,7 +556,9 @@ def compiler_completions(server, root):
     labels = {name: {item["label"] for item in value["items"]} for name, value in replies.items()}
     assert {"import", "info", "typeof", "memcpy", "trap", "source_location"} <= labels["prelude"], labels
     assert {"info", "int", "element_type", "import"} <= labels["services"], labels
-    assert {"name", "size", "kind", "bits"} <= labels["properties"], labels
+    for name in ("properties", "descriptor"):
+        assert {"name", "size", "kind", "bits", "type", "iter", "field"} <= labels[name], labels
+    assert "size" in labels["runtime"] and "type" not in labels["runtime"], labels
     assert not labels["in_string"] and not labels["in_comment"], replies
 
 

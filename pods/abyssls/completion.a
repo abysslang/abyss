@@ -27,8 +27,8 @@ Cursor :: struct {
         dot := first
         while dot > 0 and Ascii.is_whitespace(text.ptr[dot - 1]) { dot -= 1 }
         .{
-            first: first
-            last: last
+            first:  first
+            last:   last
             prefix: text.sub(first, offset - first)
             member: dot > 0 and text.ptr[dot - 1] == '.'
         }
@@ -56,14 +56,14 @@ Items :: struct {
     start :: fn(out &String(Arena), text Str, cursor Cursor) Self {
         out.push_char('[')
         .{
-            out: out
-            text: text
-            cursor: cursor
-            keys: Interner.new()
-            names: Set(u32, HeapAlloc).new(allocator.heap())
+            out:      out
+            text:     text
+            cursor:   cursor
+            keys:     Interner.new()
+            names:    Set(u32, HeapAlloc).new(allocator.heap())
             occupied: Set(u32, HeapAlloc).new(allocator.heap())
-            imports: Set(u32, HeapAlloc).new(allocator.heap())
-            first: true
+            imports:  Set(u32, HeapAlloc).new(allocator.heap())
+            first:    true
         }
     }
 
@@ -140,7 +140,11 @@ file_symbols :: fn(items &Items, db &nexus.Nexus, file FileId) {
     if file.is_none() { ret }
     for index in Range.new(0, db.sym_count() as i32) {
         id := index as SymbolId
-        if db.sym_file(id) == file and (db.sym_tok_start(id) != hir.hir_none() or (file == db.core_prelude and db.module_receiver(db.get_sym_hir(id)).is_some())) {
+        if db.sym_file(id) == file and
+            (
+                db.sym_tok_start(id) != hir.hir_none() or
+                    (file == db.core_prelude and db.module_receiver(db.get_sym_hir(id)).is_some())
+            ) {
             symbol(items, db, id)
         }
     }
@@ -201,8 +205,7 @@ module_symbols :: fn(items &Items, db &nexus.Nexus, caller_fid, module FileId) {
                         }
                     } else if target_ty == types.ty_id_type() {
                         const_ty := db.get_const_type(decl)
-                        if const_ty != types.ty_id_none() and
-                            not db.types.has_infer(const_ty) and
+                        if const_ty != types.ty_id_none() and not db.types.has_infer(const_ty) and
                             visibility.private_type_in(db, target_root, const_ty) !=
                                 types.ty_id_none() {
                             cont
@@ -224,7 +227,7 @@ members :: fn(items &Items, db &nexus.Nexus, caller_fid FileId, node u32) {
     if node == hir.hir_none() { ret }
     module := db.module_receiver(node)
     if module.is_some() { module_symbols(items, db, caller_fid, module), ret }
-    if db.service(node, .describe) { items.local("type", 5, "type") }
+    if db.descriptor_call(node) != hir.hir_none() { items.local("type", 5, "type") }
     value_type := db.get_node_type(node)
     is_type := value_type == types.ty_id_type()
     ty := if is_type { db.get_const_type(node) } else { db.types.unwrap_ptr(value_type) }
