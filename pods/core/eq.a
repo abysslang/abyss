@@ -1,0 +1,44 @@
+--! Structural equality helper used by `match` and generic code.
+--!
+--! Dispatches to `a.eq(*b)` when `T` defines an `eq` method; otherwise
+--! compares unions by tag and active payload, arrays element-by-element,
+--! structs/tuples field-by-field, and scalar values with `==`.
+
+TypeKind :: import("./reflection").TypeKind
+
+--- Returns `true` if `a` and `b` are equal using `T.eq` or structural equality.
+eq :: fn(a, b &T: type) bool {
+    if has_method(T, "eq") {
+        a.eq(*b)
+    } else {
+        match cmpt info(T).kind {
+            .unit { true }
+            .array {
+                for i in info(T).length {
+                    if not eq(&(*a)[i], &(*b)[i]) { ret false }
+                }
+                true
+            }
+            .union_ {
+                if tag(*a) != tag(*b) { ret false }
+                for cmpt i in cmpt info(T).member_count {
+                    if tag(*a) == i as u32 {
+                        M :: compiler.type_from_id(cmpt info(T).members[i].id)
+                        if cmpt info(M).size == 0 { ret true }
+                        x := *a as M
+                        y := *b as M
+                        ret eq(&x, &y)
+                    }
+                }
+                false
+            }
+            .struct_, .nominal, .tuple {
+                for cmpt .(name, _) in T {
+                    if not eq(&(*a)[name], &(*b)[name]) { ret false }
+                }
+                true
+            }
+            else { *a == *b }
+        }
+    }
+}

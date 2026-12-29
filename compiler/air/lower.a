@@ -2481,102 +2481,6 @@ match_value :: fn(ctx &Context, node, ty u32) Val {
     expr(ctx, node)
 }
 
-compare_fields :: fn(ctx &Context, node, ty u32, a, b Val, fail Block) {
-    db := ctx.db
-    if ty == types.ty_id_unit() { ret }
-    if not storage.aggregate(db, ty) {
-        scalar := storage.scalar(db, ty, node)
-        compare_scalar(ctx, ctx.out.load(scalar, a), ctx.out.load(scalar, b), fail)
-        ret
-    }
-    kind := db.types.kind(ty)
-    if ty == db.str_type or kind == Kind.array {
-        length := Val.none
-        elem := types.ty_id_none()
-        if ty == db.str_type {
-            len := ctx.module.sym_len_name
-            ptr := ctx.module.sym_ptr_name
-            length = ctx.out.load(Ty.u64_, record_field(ctx, a, ty, len, node))
-            compare_scalar(
-                ctx
-                length
-                ctx.out.load(Ty.u64_, record_field(ctx, b, ty, len, node))
-                fail
-            )
-            a = ctx.out.load(Ty.ptr, record_field(ctx, a, ty, ptr, node))
-            b = ctx.out.load(Ty.ptr, record_field(ctx, b, ty, ptr, node))
-            elem = db.types.alloc_uint(8)
-        } else {
-            length = ctx.out.constant(Ty.u64_, db.types.get_array_len(ty) as u64)
-            elem = db.types.get_array_type(ty)
-        }
-        head := ctx.out.block_with_param(Ty.u64_)
-        body := ctx.out.block()
-        end := ctx.out.block()
-        jump_to(ctx, head, Ty.u64_, ctx.out.constant(Ty.u64_, 0))
-        ctx.out.begin(head)
-        idx := ctx.out.parameter(head, 0)
-        ctx.out.branch(ctx.out.binary(Op.eq, idx, length), end, body)
-        ctx.out.begin(body)
-        compare_fields(
-            ctx
-            node
-            elem
-            ctx.element(a, idx, elem, node)
-            ctx.element(b, idx, elem, node)
-            fail
-        )
-        jump_to(ctx, head, Ty.u64_, ctx.out.binary(Op.iadd, idx, ctx.out.constant(Ty.u64_, 1)))
-        ctx.out.begin(end)
-        ret
-    }
-    if kind == Kind.union_ {
-        tag := load_union_tag(ctx, a, ty, node)
-        compare_scalar(ctx, tag, load_union_tag(ctx, b, ty, node), fail)
-        end := ctx.out.block()
-        index: u64 = 0
-        for member in db.types.union_members(ty) {
-            body := ctx.out.block()
-            next := ctx.out.block()
-            ctx.out.branch(ctx.out.binary(Op.eq, tag, ctx.out.constant(Ty.u32_, index)), body, next)
-            ctx.out.begin(body)
-            if not member_is_zst(ctx, member, node) {
-                compare_fields(
-                    ctx
-                    node
-                    member
-                    ctx.union_payload(a, ty, node)
-                    ctx.union_payload(b, ty, node)
-                    fail
-                )
-            }
-            ctx.out.jump(end)
-            ctx.out.begin(next)
-            index = index + 1
-        }
-        ctx.out.jump(fail)
-        ctx.out.begin(end)
-        ret
-    }
-    for field in db.types.get_struct_fields(ty).chunks(2) {
-        name := field.get(0)
-        compare_fields(
-            ctx
-            node
-            field.get(1)
-            record_field(ctx, a, ty, name, node)
-            record_field(ctx, b, ty, name, node)
-            fail
-        )
-    }
-}
-
-compare_scalar :: fn(ctx &Context, a, b Val, fail Block) {
-    next := ctx.out.block()
-    ctx.out.branch(ctx.out.binary(Op.eq, a, b), next, fail)
-    ctx.out.begin(next)
-}
-
 match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     db := ctx.db
     taken := db.taken_branch(node)
@@ -2617,8 +2521,15 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
                 }
                 if not ctx.open() { ret Val.none }
                 if not union and storage.aggregate(db, ty) {
-                    compare_fields(ctx, pattern, ty, value, other, next)
-                    ctx.out.jump(pass)
+                    eq_call := db.get_match_eq(node)
+                    eq_args := items(db, table.rhs(eq_call))
+                    a_sym := db.get_hir_symbol(table.lhs(eq_args.get(0)))
+                    b_sym := db.get_hir_symbol(table.lhs(eq_args.get(1)))
+                    ctx.bind_local(a_sym, value)
+                    ctx.bind_local(b_sym, other)
+                    test := expr(ctx, eq_call)
+                    if not ctx.open() { ret Val.none }
+                    ctx.out.branch(test, pass, next)
                 } else if ty == types.ty_id_unit() {
                     ctx.out.jump(pass)
                 } else {

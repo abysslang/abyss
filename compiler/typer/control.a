@@ -67,6 +67,39 @@ pattern_key :: fn(eng &Engine, ty, pat u32) u32 {
     hir.hir_none()
 }
 
+make_match_eq :: fn(eng &Engine, id, ty u32) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    k := hir.hir_kind
+    file := db.get_hir_file(id)
+    span := db.get_hir_span(id)
+    a_name := db.interner.intern("$match_a")
+    b_name := db.interner.intern("$match_b")
+    a_node := tbl.push(k.ident, a_name, hir.hir_none(), hir.ident_reference)
+    b_node := tbl.push(k.ident, b_name, hir.hir_none(), hir.ident_reference)
+    db.alloc_local_symbol(file, a_name, a_node)
+    db.alloc_local_symbol(file, b_name, b_node)
+    db.set_node_loc(a_node, file, span.start, span.end)
+    db.set_node_loc(b_node, file, span.start, span.end)
+    db.bind_type(db.ensure_slot(a_node), ty)
+    db.bind_type(db.ensure_slot(b_node), ty)
+    a_ref := tbl.push(k.unary_addr_of, a_node, hir.hir_none(), hir.hir_none())
+    b_ref := tbl.push(k.unary_addr_of, b_node, hir.hir_none(), hir.hir_none())
+    db.set_node_loc(a_ref, file, span.start, span.end)
+    db.set_node_loc(b_ref, file, span.start, span.end)
+    synth_node(eng, a_ref)
+    synth_node(eng, b_ref)
+    eq_name := db.interner.intern("eq")
+    callee := tbl.push(k.ident, eq_name, hir.hir_none(), hir.ident_reference)
+    db.set_hir_symbol(callee, db.find_local_symbol(db.core_prelude, eq_name))
+    db.set_node_loc(callee, file, span.start, span.end)
+    args: [2]u32 = .[ a_ref, b_ref ]
+    call := tbl.push(k.call, callee, db.add_list(Slice(u32).new(&args[0], 2)), hir.hir_none())
+    db.set_node_loc(call, file, span.start, span.end)
+    synth_node(eng, call)
+    call
+}
+
 synth_match :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -81,6 +114,7 @@ synth_match :: fn(eng &Engine, id u32) {
     covered := Set(u32, HeapAlloc).new(allocator.heap())
     result := type_defs.ty_id_none()
     fallback := false
+    has_patterns := false
     pending := false
     mixed := false
     for index in db.get_list(arms).len {
@@ -93,6 +127,7 @@ synth_match :: fn(eng &Engine, id u32) {
             break
         }
         fallback = patterns.len == 0
+        if not fallback { has_patterns = true }
         for i in patterns.len {
             pat := db.get_list(tbl.lhs(arm)).get(i)
             key := pattern_key(eng, ty, pat)
@@ -155,6 +190,13 @@ synth_match :: fn(eng &Engine, id u32) {
             }
         }
         ret
+    }
+    kind := db.types.kind(ty)
+    if has_patterns and db.get_match_eq(id) == hir.hir_none() and
+        (kind == Kind.struct_ or kind == Kind.nominal or kind == Kind.array) {
+        eq_call := make_match_eq(eng, id, ty)
+        if db.type_failed { ret }
+        db.set_match_eq(id, eq_call)
     }
     if mixed {
         eng.pending.push(slot)
