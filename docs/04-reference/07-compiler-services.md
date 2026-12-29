@@ -91,15 +91,16 @@ main :: fn() {
 | `match` | Select an arm by value or union member type. Enums, unions and booleans allow exhaustive coverage without `else`. |
 | `as` | Cast or union-member conversion. |
 | `ret` | Early return. |
+| `defer` | Run an expression when leaving the enclosing scope. |
 | `break`, `cont` | Loop control (`cont` is skip-to-next; there is no `continue`). |
 | `cmpt` | Compile-time evaluation of an expression or parameter. |
 | `and`, `or`, `not` | Boolean logic. |
-| `true`, `false` | Boolean literals. |
 
-Scalar type names are ordinary bindings in `core/prelude`. They are available without imports and follow normal scope and shadowing rules.
+Boolean constants and scalar type names are ordinary bindings in `core/prelude`. They are available without imports and follow normal scope and shadowing rules.
 
 | Prelude name | Role |
 | :--- | :--- |
+| `true`, `false` | Boolean constants (`1 == 1` and `1 != 1`). |
 | `bool` | The boolean type. |
 | `i8` … `i128`, `u8` … `u128` | Fixed-width signed and unsigned integers (8, 16, 32, 64, 128 bits). |
 | `f32`, `f64` | Floating-point types. |

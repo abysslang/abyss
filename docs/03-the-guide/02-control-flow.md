@@ -408,7 +408,7 @@ main :: fn() {
 
 ### Matching Other Values
 
-Both `true` and `false` cover a `bool`. All other value domains require `else`, even when the subject is a constant. Character literals take the integer type of the subject.
+Both `true` and `false` cover a `bool`. All other value domains require `else`, even when the subject is a constant. Character literals take the integer type of the subject. For structs, nominal types, tuples, arrays, and `Str`, `match` compares values through `core.eq(&a, &b)`, which calls `T.eq(other)` when defined and otherwise compares fields, elements, or union tags and payloads structurally at compile time.
 
 ```abyss
 grade :: fn(c u8) Str {
