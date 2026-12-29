@@ -8,7 +8,7 @@ OUTPUT="$(realpath "$2")"
 cd "${ROOT_DIR}"
 export ABYSS_DEV="${ROOT_DIR}"
 
-WORK_DIR=$(mktemp -d "$(dirname "${OUTPUT}")/seed-bridge.XXXXXX")
+WORK_DIR=$(mktemp -d)
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 build_bridge() {
