@@ -29,6 +29,7 @@ EOF
 
 cat > "$work/pkg/impl.a" <<'EOF'
 secret :: import("./secret")
+Secret :: secret.Secret
 
 Handle :: struct {
     public_val i32
@@ -40,7 +41,34 @@ Handle :: struct {
         if descriptor.field_count != 3 or descriptor.has_private_fields { trap() }
         self.hidden.value
     }
+
+    leak_generic :: fn(self &Self, T type) secret.Secret {
+        .{ value: self.hidden.value }
+    }
+
+    leak_deferred :: fn(self &Self, T type) _ {
+        secret.Secret.{ value: self.hidden.value }
+    }
+
+    leak_static :: fn(T type) secret.Secret {
+        .{ value: 1 }
+    }
 }
+
+Box :: fn(T type) type {
+    struct {
+        value T
+
+        get :: fn(self &Self) T { self.value }
+
+        leak_generic :: fn(self &Self, U type) Secret {
+            .{ value: 1 }
+        }
+    }
+}
+
+make_box :: fn(x T: type) Box(T) { .{ value: x } }
+identity :: fn(x T: type) T { x }
 
 make :: fn(x i32) Handle {
     .{
@@ -66,6 +94,9 @@ unused_broken :: import("./broken")
 sub :: import("./sub")
 
 Handle :: import("./impl").Handle
+Box :: import("./impl").Box
+make_box :: import("./impl").make_box
+identity :: import("./impl").identity
 make :: import("./impl").make
 read :: import("./impl").read
 leak_ret :: import("./impl").leak_ret
@@ -93,12 +124,15 @@ EOF
 
 cat > "$work/ok.a" <<'EOF'
 pkg :: import("pkg")
+LocalSecret :: struct { x i32 }
 main :: fn() {
     h := pkg.make(21)
     h2 := h
     print(h.public_val)
     print(h.get_secret())
     print(pkg.read(h2))
+    print(pkg.identity(LocalSecret.{ x: 5 }).x)
+    print(pkg.make_box(LocalSecret.{ x: 6 }).get().x)
     descriptor := info(pkg.Handle)
     if not descriptor.has_private_fields or descriptor.field_count != 1 { trap() }
     for cmpt .(name, ty) in pkg.Handle {
@@ -114,7 +148,7 @@ main :: fn() {
 }
 EOF
 
-printf '21\n42\n63\n1\n' > "$work/ok.expected"
+printf '21\n42\n63\n5\n6\n1\n' > "$work/ok.expected"
 "$compiler" --map "pkg=$work/pkg" r "$work/ok.a" > "$work/ok.vm"
 diff -u "$work/ok.expected" "$work/ok.vm"
 if [[ "$ABYSS_TEST_JIT" == true ]]; then
@@ -215,3 +249,19 @@ main :: fn() { h := pkg.make(1), .{ public_val, hidden, items } := h, print(publ
 reject_case field_type_reflect "field 'hidden' of 'Handle' is private to root 'pkg'" \
     'pkg :: import("pkg")
 main :: fn() { T :: pkg.Handle["hidden"], print(info(T).size) }'
+reject_case generic_method_leak "private type 'Secret' leaks through public signature of 'leak_generic'" \
+    'pkg :: import("pkg")
+main :: fn() { h := pkg.make(1), s := h.leak_generic(i32), print(s.value) }'
+reject_case generic_method_deferred_leak "private type 'Secret' leaks through public signature of 'leak_deferred'" \
+    'pkg :: import("pkg")
+main :: fn() { h := pkg.make(1), s := h.leak_deferred(i32), print(s.value) }'
+reject_case generic_method_static_leak "private type 'Secret' leaks through public signature of 'leak_static'" \
+    'pkg :: import("pkg")
+main :: fn() { s := pkg.Handle.leak_static(i32), print(s.value) }'
+reject_case generic_method_alias_leak "generic call requires a known function declaration" \
+    'pkg :: import("pkg")
+leak :: pkg.Handle.leak_generic
+main :: fn() { h := pkg.make(1), s := leak(&h, i32), print(s.value) }'
+reject_case generic_box_method_leak "private type 'Secret' leaks through public signature of 'leak_generic'" \
+    'pkg :: import("pkg")
+main :: fn() { b := pkg.make_box(7), s := b.leak_generic(i32), print(s.value) }'

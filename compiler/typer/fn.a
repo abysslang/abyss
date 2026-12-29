@@ -15,6 +15,7 @@ specialize :: import("compiler/typer/specialize")
 signatures :: import("./signatures")
 synth_node :: import("compiler/typer/tyck").synth_node
 types :: import("compiler/types")
+visibility :: import("compiler/visibility")
 common :: import("./common")
 check_value :: common.check_value
 synth_type_node :: import("./var").synth_type_node
@@ -284,6 +285,42 @@ synth_type_func_call :: fn(
     db.set_is_const(id, true)
 }
 
+check_call_visibility :: fn(db &Nexus, id, callee, ty u32) bool {
+    caller_fid := db.get_hir_file(id)
+    if db.hir.kind(callee) == hir.hir_kind.member {
+        owner := db.hir.lhs(callee)
+        name := db.interner.get(db.hir.lhs(db.hir.rhs(callee)))
+        mod_fid := db.module_receiver(owner)
+        if mod_fid.is_some() {
+            ret visibility.check_public_signature(
+                db
+                id
+                caller_fid
+                visibility.file_root(db, mod_fid)
+                name
+                ty
+            )
+        }
+        owner_ty := if db.get_node_type(owner) == types.ty_id_type() {
+            db.get_const_type(owner)
+        } else {
+            db.types.unwrap_ptr(db.get_node_type(owner))
+        }
+        ret visibility.check_method_signature(db, id, caller_fid, owner_ty, name, ty)
+    }
+    sym := db.resolve_sym(db.get_hir_symbol(callee))
+    if sym.is_none() { ret true }
+    name := db.interner.get(db.sym_name(sym))
+    visibility.check_public_signature(
+        db
+        id
+        caller_fid
+        visibility.file_root(db, db.sym_file(sym))
+        name
+        ty
+    )
+}
+
 synth_generic_call :: fn(
     eng       &Engine
     id        u32
@@ -481,6 +518,10 @@ synth_generic_call :: fn(
     }
     base := types_ptr.alloc_func(parameters, final_ret, false)
     mono_func_ty := db.specialize_const_func(base, keys, values)
+    if not types_ptr.has_infer(mono_func_ty) and
+        not check_call_visibility(db, id, callee, mono_func_ty) {
+        ret
+    }
     i: u64 = 0
     while i < args.len {
         arg_node := args.ptr[i]

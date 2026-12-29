@@ -721,12 +721,14 @@ check_method_signature :: fn(
     if cached != null() and *cached == type_defs.ty_id_none() { ret true }
     mkey := pair_key(owner_ty, ty)
     if db.visibility.safe_methods.get(mkey) != null() { ret true }
-    allowed := if db.types.kind(owner_ty) == type_defs.TyKind.nominal {
-        db.types.get_nominal_creator_args(db.types.nominal_origin(owner_ty))
-    } else {
-        Slice(u32).empty()
+    allowed := Vec(u32).new()
+    defer allowed.destroy()
+    if db.types.kind(owner_ty) == type_defs.TyKind.nominal {
+        args := db.types.get_nominal_creator_args(db.types.nominal_origin(owner_ty))
+        allowed.extend(args.ptr, args.len)
     }
-    bad := private_type_in_with(db, target_root, ty, allowed)
+    allowed.push(owner_ty)
+    bad := private_type_in_with(db, target_root, ty, allowed.as_slice())
     if bad == type_defs.ty_id_none() {
         if not db.types.has_infer(ty) {
             db.visibility.safe_methods.insert(mkey, 1)
