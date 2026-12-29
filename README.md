@@ -76,27 +76,6 @@ main :: fn() {
 
 ---
 
-## Typed reflection
-
-A field loop specializes its body for each visible field of a struct or tuple. The name and type are constants, so the same function can read fields of different types.
-
-```abyss
-show :: fn(value T: type) {
-    for cmpt .(name, ty) in T {
-        item: ty = value[name]
-        printf("{} {} = {}\n", .(name, info(ty).name, item))
-    }
-}
-
-main :: fn() {
-    show(.{ count: 7 as u32, ready: true })
-}
-```
-
-See [compiler services and syntax](docs/04-reference/07-compiler-services.md) for type queries, module loading and source locations.
-
----
-
 ## Installation
 
 ```sh
