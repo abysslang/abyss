@@ -628,10 +628,11 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
     db := ctx.db
     table := &db.hir
     match table.kind(node) {
-        .lit_bool_true, .lit_bool_false, .lit_int, .lit_float, .lit_char, .lit_str, .lit_cstr {
+        .lit_int, .lit_float, .lit_char, .lit_str, .lit_cstr {
             ret true
         }
         .ident {
+            if db.is_const(node) and db.has_const_val(node) { ret true }
             sym := db.get_hir_symbol(node)
             ret sym != except_sym and ctx.has_local(sym) and
                 not storage.aggregate(db, db.get_node_type(node))
@@ -1773,9 +1774,6 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
     extra := table.extra(node)
     match kind {
         .empty, .binding, .struct_, .enum_, .nominal_tuple, .tuple_type { ret Val.none }
-        .lit_bool_true, .lit_bool_false {
-            ret ctx.out.constant(Ty.i1, (kind == k.lit_bool_true) as u64)
-        }
         .lit_int, .lit_char {
             value := if kind == k.lit_int { table.int_value(node) } else { db.get_const_val(node) }
             target := storage.scalar(db, ty, node)

@@ -25,10 +25,6 @@ synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
             type_defs.literal_type(value)
         }
         .lit_float { type_defs.ty_id_untyped_float() }
-        .lit_bool_true, .lit_bool_false {
-            db.set_const_val(id, (kind == hir.hir_kind.lit_bool_true) as u64)
-            type_defs.ty_id_bool()
-        }
         .lit_char {
             text := db.interner.get(db.hir.lhs(id))
             db.set_const_val(id, decode_char_lit(text) as u64)
@@ -352,6 +348,12 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     db.bind_type(slot, type_defs.ty_id_bool())
     if db.is_const(lhs) and db.is_const(rhs) {
         db.set_is_const(id, true)
+        narrow := kind == k.untyped_int or kind == k.bool or kind == k.enum_ or
+            ((kind == k.int or kind == k.uint) and db.types.payload(db.get_node_type(lhs)) <= 64)
+        if equality and narrow and db.has_const_val(lhs) and db.has_const_val(rhs) {
+            same := db.get_const_val(lhs) == db.get_const_val(rhs)
+            db.set_const_val(id, (same == (op == hir.hir_kind.binary_eq_eq)) as u64)
+        }
     }
 }
 

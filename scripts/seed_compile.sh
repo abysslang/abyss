@@ -41,4 +41,19 @@ printf '%s\n' 'main :: fn() { for cmpt .(_, _) in struct {} {} }' > "$WORK_DIR/p
 if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
     build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
 fi
+printf '%s\n' 'true :: 1 == 1' 'main :: fn() { _ := true }' > "$WORK_DIR/probe.a"
+if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
+    bridge_dir="${WORK_DIR}/bool-prelude"
+    mkdir -p "${bridge_dir}"
+    tar -C "${ROOT_DIR}" --exclude=.abyss --exclude=.vendor --exclude=node_modules -cf - compiler pods | tar -xf - -C "${bridge_dir}"
+    sed -e '/^true :: 1 == 1$/d' -e '/^false :: 1 != 1$/d' \
+        "${ROOT_DIR}/pods/core/prelude.a" > "${bridge_dir}/pods/core/prelude.a"
+    (cd "${bridge_dir}" && ABYSS_DEV="${bridge_dir}" "${COMPILER}" compiler/main.a "${bridge_dir}/bootstrap.c")
+    if command -v tcc >/dev/null 2>&1; then
+        tcc -std=c99 -D_POSIX_C_SOURCE=200809L "${bridge_dir}/bootstrap.c" -o "${bridge_dir}/abyssc"
+    else
+        "${CC:-cc}" -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 "${bridge_dir}/bootstrap.c" -o "${bridge_dir}/abyssc"
+    fi
+    COMPILER="${bridge_dir}/abyssc"
+fi
 "$COMPILER" compiler/main.a "$OUTPUT"
