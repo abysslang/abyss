@@ -5,6 +5,25 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPILER="${1:-${ROOT_DIR}/abyssc}"
 source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/reflection_codegen.XXXXXX")
+cat > "${WORK_DIR}/scalar.a" <<'ABYSS'
+StaticProjectionOnly :: struct {
+    unique_projection_name u32
+}
+
+main :: fn() {
+    row: info(StaticProjectionOnly).type = .{ unique_projection_name: 17 }
+    for cmpt .(name, ty) in StaticProjectionOnly {
+        value: ty = row[name]
+        if value != 17 or info(ty).size != 4 { trap() }
+    }
+    if info(StaticProjectionOnly).field_count != 1 { trap() }
+}
+ABYSS
+"${COMPILER}" b "${WORK_DIR}/scalar.a" "${WORK_DIR}/scalar.c"
+if grep -Eq 'StaticProjectionOnly|unique_projection_name' "${WORK_DIR}/scalar.c"; then
+    echo "Static reflection retained record metadata" >&2
+    exit 1
+fi
 cat > "${WORK_DIR}/format.a" <<'ABYSS'
 format :: import("std").fmt
 Arena :: import("std").allocator.Arena

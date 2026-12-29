@@ -380,41 +380,17 @@ alias_exports_symbol :: fn(
     ty_name Str
 ) bool {
     if ty_name.len == 0 { ret false }
-    hir_end := db.sym_hir_end(sym)
-    if hir_end == ids.id_none() or hir_end == 0 { ret false }
-    binding := hir_end - 1
-    if db.hir.kind(binding) != hir.hir_kind.binding { ret false }
-    rhs := db.hir.extra(binding)
+    rhs := db.binding_value(sym)
     if rhs == hir.hir_none() or db.hir.kind(rhs) != hir.hir_kind.member { ret false }
     member_name := db.interner.get(db.hir.lhs(db.hir.rhs(rhs)))
     if not member_name.eq(ty_name) { ret false }
     lhs := db.hir.lhs(rhs)
-    req := import_lit_path(db, lhs)
-    if req.len > 0 {
-        ret import_matches_file(db, &db.comptime_arena, sym_fid, def_fid, req)
-    }
     if db.hir.kind(lhs) == hir.hir_kind.ident {
-        mod_sym := db.find_local_symbol(sym_fid, db.hir.lhs(lhs))
-        if mod_sym.is_some() {
-            mod_end := db.sym_hir_end(mod_sym)
-            if mod_end != ids.id_none() and mod_end > 0 {
-                mod_binding := mod_end - 1
-                if db.hir.kind(mod_binding) == hir.hir_kind.binding {
-                    mod_req := import_lit_path(db, db.hir.extra(mod_binding))
-                    if mod_req.len > 0 {
-                        ret import_matches_file(
-                            db
-                            &db.comptime_arena
-                            sym_fid
-                            def_fid
-                            mod_req
-                        )
-                    }
-                }
-            }
-        }
+        module := db.find_local_symbol(sym_fid, db.hir.lhs(lhs))
+        if module.is_none() { ret false }
+        lhs = db.binding_value(module)
     }
-    false
+    import_matches_file(db, &db.comptime_arena, sym_fid, def_fid, import_lit_path(db, lhs))
 }
 
 type_def_name :: fn(db &Nexus, ty u32) Str {

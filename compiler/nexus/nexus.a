@@ -145,6 +145,7 @@ Nexus :: struct {
     file_sources              Vec(Str)
     file_paths                Vec(Str)
     file_keys                 Vec(u32)
+    descriptors               Map(u64, u64, HeapAlloc)
     visibility                Visibility
     node_locs                 Vec(NodeLoc)
     scope_probe               &ScopeProbe
@@ -219,6 +220,7 @@ Nexus :: struct {
             file_sources:              .new()
             file_paths:                .new()
             file_keys:                 .new()
+            descriptors:               .empty(allocator.heap())
             visibility:                .new()
             node_locs:                 .new()
             scope_probe:               null()
@@ -278,6 +280,7 @@ Nexus :: struct {
         self.file_sources.destroy()
         self.file_paths.destroy()
         self.file_keys.destroy()
+        self.descriptors.destroy()
         self.visibility.destroy()
         self.node_locs.destroy()
         self.specialized_results.destroy()
@@ -334,6 +337,24 @@ Nexus :: struct {
         if self.hir.kind(call) != ir.hir_kind.call { ret false }
         ty := self.get_node_type(self.hir.lhs(call))
         self.types.kind(ty) == type_defs.TyKind.service and self.types.payload(ty) == op as u32
+    }
+
+    descriptor_call :: fn(self &Self, node u32) u32 {
+        while node != ir.hir_none() and self.is_const(node) {
+            if self.service(node, .describe) { ret node }
+            sym := self.get_hir_symbol(node)
+            if sym.is_none() or not self.is_sym_const(sym) { break }
+            next := self.binding_value(sym)
+            if next == node { break }
+            node = next
+        }
+        ir.hir_none()
+    }
+
+    described_type :: fn(self &Self, call u32) u32 {
+        arg := self.get_list(self.hir.rhs(call)).get(0)
+        ty := self.get_node_type(arg)
+        if ty == type_defs.ty_id_type() { self.get_const_type(arg) } else { ty }
     }
 
     call_args :: fn(self &Self, call u32) u32 {

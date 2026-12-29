@@ -547,21 +547,18 @@ reflection_kind :: fn(db &Nexus, ty u32) u64 {
     reflected_kind
 }
 
-Descriptors :: Map(u64, u64, import("std").allocator.HeapAlloc)
-
 Reflection :: struct {
     db          &Nexus
     file        import("compiler/nexus/id").FileId
     info, field u32
-    cache       &Descriptors
 
     build :: fn(self &Self, ty u32) u64 {
         db := self.db
         key := ((self.file as u64) << 32) | ty as u64
-        cached := self.cache.get(key)
+        cached := db.descriptors.get(key)
         if cached != null() { ret *cached }
         ptr := reflection_alloc(db, self.info)
-        self.cache.insert(key, ptr as u64)
+        db.descriptors.insert(key, ptr as u64)
         reflection_set(db, ptr, self.info, "id", ty as u64)
         reflection_set(db, ptr, self.info, "kind", reflection_kind(db, ty))
         reflection_set(db, ptr, self.info, "name", reflection_string(db, db.reflection_name(ty)))
@@ -637,7 +634,7 @@ Reflection :: struct {
     }
 }
 
-reflection_value :: fn(db &Nexus, id, info u32, cache &Descriptors) u64 {
+reflection_value :: fn(db &Nexus, id, info u32) u64 {
     for pair in db.types.get_struct_fields(info).chunks(2) {
         if db.interner.get(pair.get(0)).eq("fields") {
             reflection := Reflection.{
@@ -645,9 +642,8 @@ reflection_value :: fn(db &Nexus, id, info u32, cache &Descriptors) u64 {
                 file:  db.get_hir_file(id)
                 info:  info
                 field: db.types.payload(db.types.payload(pair.get(1)))
-                cache: cache
             }
-            ret reflection.build(db.get_const_type(id))
+            ret reflection.build(db.described_type(id))
         }
     }
     error(db, id, "invalid TypeInfo layout")

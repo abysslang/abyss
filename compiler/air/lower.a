@@ -66,7 +66,6 @@ Module :: struct {
     pending          Vec(Pending)
     globals          Vec(GlobalInit)
     metadata         Vec(Metadata)
-    descriptors      storage.Descriptors
     reflected        Map(u64, Symbol, HeapAlloc)
     layout           LayoutCache
     abi_types        Vec(u32)
@@ -104,7 +103,6 @@ Module :: struct {
             pending:          Vec(Pending).new()
             globals:          Vec(GlobalInit).new()
             metadata:         Vec(Metadata).new()
-            descriptors:      storage.Descriptors.empty(allocator.heap())
             reflected:        Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
             layout:           LayoutCache.new(db.types.kinds.len, arch)
             abi_types:        Vec(u32).zeroed(ty_cap)
@@ -135,7 +133,6 @@ Module :: struct {
         self.globals.destroy()
         self.metadata.destroy()
         self.reflected.destroy()
-        self.descriptors.destroy()
         self.layout.destroy()
         self.abi_types.destroy()
         self.abi_layouts.destroy()
@@ -1442,8 +1439,14 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     }
     if table.kind(node) == k.member {
         lhs := table.lhs(node)
-        if db.service(lhs, .describe) and db.interner.get(table.lhs(table.rhs(node))).eq("size") {
-            ret ctx.out.cast(storage.scalar(db, ty, node), ctx.size(db.get_const_type(lhs), node))
+        if db.is_const(node) and db.interner.get(table.lhs(table.rhs(node))).eq("size") {
+            call_id := db.descriptor_call(lhs)
+            if call_id != none() {
+                ret ctx.out.cast(
+                    storage.scalar(db, ty, node)
+                    ctx.size(db.described_type(call_id), node)
+                )
+            }
         }
         lhs_type := db.get_node_type(lhs)
         if lhs_type != types.ty_id_type() and db.module_receiver(lhs).is_none() {
@@ -1472,6 +1475,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret ctx.out.cast(storage.scalar(db, ty, node), value)
         }
     }
+    if db.module_file(ty).is_some() { ret if dest != Val.none { dest } else { ctx.slot(ty, node) } }
     storage.error(db, node, "unresolved runtime name")
     Val.none
 }
@@ -1993,7 +1997,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
 reflection_address :: fn(ctx &Context, node u32) Val {
     db := ctx.db
     ty := db.types.payload(db.get_node_type(node))
-    source := storage.reflection_value(db, node, ty, &ctx.module.descriptors)
+    source := storage.reflection_value(db, node, ty)
     ctx.out.address(ctx.module.reflect(source, ty, 0, node))
 }
 

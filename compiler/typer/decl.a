@@ -511,8 +511,12 @@ synth_member :: fn(eng &Engine, id u32) {
             ret
         }
     } else if not is_type and kind != type_defs.TyKind.enum_ {
-        if db.service(lhs_id, .describe) {
-            target := db.get_const_type(lhs_id)
+        field := types_ptr.field_type(lhs_ty, name_id)
+        descriptor := if db.get_node_type(lhs_id) == eng.info_type {
+            db.descriptor_call(lhs_id)
+        } else { id_none() }
+        if descriptor != id_none() {
+            target := db.described_type(descriptor)
             name := db.interner.get(name_id)
             if name.eq("type") {
                 db.bind_type(slot, type_defs.ty_id_type())
@@ -520,48 +524,14 @@ synth_member :: fn(eng &Engine, id u32) {
                 db.set_is_const(id, true)
                 ret
             }
-            if name.eq("kind") {
-                db.set_const_val(id, storage.reflection_kind(db, target))
-            } else if name.eq("bits") {
-                bits := match types_ptr.kind(target) {
-                    .int, .uint, .float { types_ptr.payload(target) as u64 }
-                    else 0
-                }
-                db.set_const_val(id, bits)
-            } else if name.eq("length") {
-                length := if types_ptr.kind(target) == type_defs.TyKind.array {
-                    types_ptr.get_array_len(target) as u64
-                } else { 0 }
-                db.set_const_val(id, length)
-            } else if name.eq("name") {
-                db.set_const_val(id, storage.reflection_string(db, db.reflection_name(target)))
-            } else if name.eq("id") { db.set_const_val(id, target as u64) } else if name.eq(
-                "size"
-            ) { db.set_is_const(id, true) } else if name.eq("field_count") {
-                if types_ptr.kind(target) == type_defs.TyKind.enum_ {
-                    db.set_const_val(id, types_ptr.enum_variants(target).len / 2)
-                } else {
-                    fields := db.reflection_fields(target, db.get_hir_file(id))
-                    db.set_const_val(id, fields.len / 2)
-                    fields.destroy()
-                }
-            } else if name.eq("member_count") {
-                db.set_const_val(
-                    id
-                    if types_ptr.kind(target) == type_defs.TyKind.union_ {
-                        types_ptr.union_members(target).len
-                    } else { 0 }
-                )
-            } else if name.eq("param_count") {
-                db.set_const_val(
-                    id
-                    if types_ptr.kind(target) == type_defs.TyKind.func {
-                        types_ptr.func_params(target).len
-                    } else { 0 }
-                )
+            if name.eq("size") {
+                db.set_is_const(id, true)
+            } else if field != type_defs.ty_id_none() and
+                types_ptr.kind(field) != type_defs.TyKind.ptr {
+                data := storage.reflection_value(db, descriptor, lhs_ty)
+                db.set_const_val(id, storage.reflection_read(db, data, lhs_ty, name))
             }
         }
-        field := types_ptr.field_type(lhs_ty, name_id)
         if field != type_defs.ty_id_none() {
             if not visibility.check_field_access(
                 db

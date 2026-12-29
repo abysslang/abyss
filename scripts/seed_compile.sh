@@ -37,4 +37,8 @@ printf '%s\n' 'main :: fn() { _ := info(u8).size }' > "$WORK_DIR/probe.a"
 if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
     build_bridge bc32ddd922d1a039134edfb8a45a7a8cc4ebb650 compiler-services
 fi
+printf '%s\n' 'main :: fn() { for cmpt .(_, _) in struct {} {} }' > "$WORK_DIR/probe.a"
+if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
+    build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
+fi
 "$COMPILER" compiler/main.a "$OUTPUT"
