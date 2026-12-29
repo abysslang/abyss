@@ -1,25 +1,33 @@
-Service :: @import("core").compiler.Service
-Engine :: @import("compiler/engine").Engine
-ids :: @import("compiler/nexus/id")
-hir :: @import("compiler/hir")
-types :: @import("compiler/types")
-storage :: @import("compiler/air/layout")
-profile :: @import("pods/keel/profile")
-parse :: @import("compiler/parser/common")
-eval_const :: @import("compiler/air/eval").eval_const
-specialize :: @import("./specialize")
-expr :: @import("./expr")
-reflect :: @import("./reflection")
-common :: @import("./common")
-tyck :: @import("./tyck")
-synth_type_node :: @import("./var").synth_type_node
+Service :: import("core").compiler.Service
+Engine :: import("compiler/engine").Engine
+ids :: import("compiler/nexus/id")
+hir :: import("compiler/hir")
+types :: import("compiler/types")
+storage :: import("compiler/air/layout")
+profile :: import("pods/keel/profile")
+parse :: import("compiler/parser/common")
+eval_const :: import("compiler/air/eval").eval_const
+specialize :: import("./specialize")
+expr :: import("./expr")
+reflect :: import("./reflection")
+common :: import("./common")
+tyck :: import("./tyck")
+synth_type_node :: import("./var").synth_type_node
 
 apply :: fn(eng &Engine, id u32, op Service) {
     db := &eng.nexus
     tbl := &db.hir
     args := db.get_list(tbl.rhs(id))
-    if args.len != op.arity() {
-        db.type_error(id, @import("std").fmt.fmt(&db.comptime_arena, "expected {} arguments, but got {}", .(op.arity(), args.len)).as_str())
+    expected := op.arity()
+    if args.len != expected {
+        db.type_error(
+            id
+            import("std").fmt.fmt(
+                &db.comptime_arena
+                "expected {} argument{}, but got {}"
+                .(expected, if expected == 1 { "" } else { "s" }, args.len)
+            ).as_str()
+        )
         ret
     }
     slot := db.ensure_slot(id)
@@ -37,6 +45,7 @@ apply :: fn(eng &Engine, id u32, op Service) {
             db.set_is_const(id, true)
         }
         .position {
+            eng.get_str_type()
             ty := db.get_const_type(db.get_sym_hir(eng.core_symbol("SourceLocation")))
             pos := db.get_pos(id)
             data := storage.reflection_alloc(db, ty)
@@ -58,12 +67,18 @@ apply :: fn(eng &Engine, id u32, op Service) {
             target := reflect.reflection_target(eng, arg)
             if db.type_failed { ret }
             if op == Service.method {
-                name := expr.constant_string(eng, args.get(1), "method name must be a compile-time Str")
+                name := expr.constant_string(
+                    eng
+                    args.get(1)
+                    "method name must be a compile-time Str"
+                )
                 key := db.interner.intern(name)
                 found := false
                 for binding in db.type_members(db.types.unwrap_ptr(target)) {
                     func := tbl.extra(binding)
-                    if tbl.lhs(tbl.lhs(binding)) == key and tbl.kind(func) == hir.hir_kind.function and db.func_has_self(func) {
+                    if tbl.lhs(tbl.lhs(binding)) == key and
+                        tbl.kind(func) == hir.hir_kind.function and
+                        db.func_has_self(func) {
                         found = true
                         break
                     }
@@ -72,10 +87,14 @@ apply :: fn(eng &Engine, id u32, op Service) {
                 db.set_const_val(id, found as u64)
                 ret
             }
-            eng.get_str_type()
-            ty := specialize.specialize_nominal_from_creator(eng, eng.core_symbol("TypeInfo"), Slice(u32).empty())
-            if ty == types.ty_id_none() { db.type_error(id, "cannot resolve TypeInfo"), ret }
-            db.bind_type(slot, db.types.alloc_ptr(ty))
+            if eng.info_type == types.ty_id_none() {
+                eng.get_str_type()
+                sym := eng.core_symbol("TypeInfo")
+                ty := specialize.specialize_nominal_from_creator(eng, sym, Slice(u32).empty())
+                if ty == types.ty_id_none() { db.type_error(id, "cannot resolve TypeInfo"), ret }
+                eng.info_type = db.types.alloc_ptr(ty)
+            }
+            db.bind_type(slot, eng.info_type)
             db.set_const_type(id, target)
             db.set_is_const(id, true)
         }
@@ -83,22 +102,34 @@ apply :: fn(eng &Engine, id u32, op Service) {
             ty := db.get_node_type(arg)
             if op != Service.type_of {
                 kind := db.types.kind(ty)
-                if not db.is_const(arg) or (kind != types.TyKind.untyped_int and
-                    ((kind != types.TyKind.int and kind != types.TyKind.uint) or db.types.payload(ty) > 64)) {
+                if not db.is_const(arg) or
+                    (
+                        kind != types.TyKind.untyped_int and
+                            (
+                                (kind != types.TyKind.int and kind != types.TyKind.uint) or
+                                    db.types.payload(ty) > 64
+                            )
+                    ) {
                     db.type_error(arg, "expected a compile-time integer of at most 64 bits")
                     ret
                 }
                 n := eval_const(db, arg)
                 if db.type_failed { ret }
                 if op == Service.resolve {
-                    if n >= db.types.len() as u64 or db.types.has_infer(n as u32) or db.types.kind(n as u32) == types.TyKind.service {
+                    if n >= db.types.len() as u64 or db.types.has_infer(n as u32) or
+                        db.types.kind(n as u32) == types.TyKind.service {
                         db.type_error(arg, "invalid reflected type id")
                         ret
                     }
                     ty = n as u32
                 } else {
                     if not op.accepts(n) {
-                        db.type_error(arg, if op == Service.floating { "float width must be 32 or 64" } else { "integer width must be 8, 16, 32, 64, or 128" })
+                        db.type_error(
+                            arg
+                            if op == Service.floating { "float width must be 32 or 64" } else {
+                                "integer width must be 8, 16, 32, 64, or 128"
+                            }
+                        )
                         ret
                     }
                     ty = match op {
@@ -116,8 +147,12 @@ apply :: fn(eng &Engine, id u32, op Service) {
         .header {
             header := expr.c_literal(db, arg)
             symbol := expr.c_literal(db, args.get(1))
-            if not parse.is_c_header_path(header) { db.type_error(arg, "expected a relative C header path") }
-            if not parse.is_c_identifier(symbol) { db.type_error(args.get(1), "expected a C identifier for the external symbol") }
+            if not parse.is_c_header_path(header) {
+                db.type_error(arg, "expected a relative C header path")
+            }
+            if not parse.is_c_identifier(symbol) {
+                db.type_error(args.get(1), "expected a C identifier for the external symbol")
+            }
             ty := synth_type_node(eng, args.get(2))
             kind := db.types.kind(ty)
             if kind != types.TyKind.int and kind != types.TyKind.uint {

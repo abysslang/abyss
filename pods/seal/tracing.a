@@ -1,7 +1,7 @@
-v :: @import("./values")
+v :: import("./values")
 V :: v.Value
-Graph :: @import("./reachability").Graph
-Span :: @import("std").gc.Span
+Graph :: import("./reachability").Graph
+Span :: import("std").gc.Span
 Slot :: struct {
     p V
     extent u64
@@ -278,12 +278,12 @@ Trace :: struct {
         index := (p.n - b.split) / stride.n
         words := (cap.n + 63) >> 6
         if b.capacity == 0 {
-            if b.split != @sizeof(Span) + 16 * words + cap.n * 4 + 4095 {
+            if b.split != info(Span).size + 16 * words + cap.n * 4 + 4095 {
                 ret m.fail("span", "Check the size of the span metadata.")
             }
             b.capacity = cap.n
             b.stride = stride.n
-            b.bitmap = @sizeof(Span)
+            b.bitmap = info(Span).size
             b.leases = m.a.alloc(cap.n * 4) as &u32
             for j in cap.n { b.leases[j] = 0 }
             self.spans += 1
@@ -292,7 +292,7 @@ Trace :: struct {
             ret m.fail("alias", "The new slot overlaps a live object or changed its layout.")
         }
         if stride.n <= 8192 {
-            entries := raw.plus(@sizeof(Span) + 16 * words)
+            entries := raw.plus(info(Span).size + 16 * words)
             meta := self.extent << 16 | self.size | (self.atomic as u64 << 15)
             if not m.read(raw.plus(&span.slots as u64 - base), 8).is(entries) or
                 not m.read(entries.plus(index * 4), 4).is(v.num(meta)) {
@@ -342,7 +342,7 @@ Trace :: struct {
             span: Span
             base := &span as u64
             words := (b.capacity + 63) / 64
-            next := if b.bitmap == @sizeof(Span) { b.bitmap + words * 8 } else @sizeof(Span)
+            next := if b.bitmap == info(Span).size { b.bitmap + words * 8 } else info(Span).size
             bits := raw.plus(next)
             cleared := raw.plus(b.bitmap)
             if not m.read(raw.plus(&span.allocated as u64 - base), 8).is(bits) or

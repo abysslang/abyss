@@ -13,14 +13,14 @@
 --! gc.destroy()
 --! ```
 
-allocator :: @import("./allocator")
+allocator :: import("./allocator")
 Arena :: allocator.Arena
-Vec :: @import("./collections/vec").Vec
-List :: @import("./collections/list").List
-Map :: @import("./collections/map").Map
-Set :: @import("./collections/set").Set
-mem :: @import("./mem")
-String :: @import("./string").String
+Vec :: import("./collections/vec").Vec
+List :: import("./collections/list").List
+Map :: import("./collections/map").Map
+Set :: import("./collections/set").Set
+mem :: import("./mem")
+String :: import("./string").String
 
 --- Re-exported recursive reflection check determining whether a type is pointer-free.
 info_is_atomic :: allocator.info_is_atomic
@@ -30,8 +30,8 @@ is_atomic :: allocator.is_atomic
 --- Runtime hook filling `out[0..cap]` with conservative GC root words and returning total roots found.
 abyss_gc_read_roots :: extern fn(out &u64, cap u64) u64
 
-layout :: @import("./gc/span")
-Space :: @import("./gc/space").Space
+layout :: import("./gc/span")
+Space :: import("./gc/space").Space
 Object :: layout.Object
 Finalizer :: layout.Finalizer
 --- Default initial heap threshold in bytes before the first automatic collection (1 MiB).
@@ -73,14 +73,14 @@ read_roots :: fn(buf Slice(u64)) u64 {
 collect_roots :: fn(arena &Arena) Slice(u64) {
     count := root_count()
     cap := count + 64
-    raw := arena.alloc(cap * @sizeof(u64))
+    raw := arena.alloc(cap * info(u64).size)
     if raw == 0 as &u8 { ret Slice(u64).empty() }
     while true {
         ptr := raw as &u64
         found := abyss_gc_read_roots(ptr, cap)
         if found <= cap { ret Slice(u64).new(ptr, found) }
         next_cap := found + 64
-        next_raw := arena.realloc(raw, cap * @sizeof(u64), next_cap * @sizeof(u64))
+        next_raw := arena.realloc(raw, cap * info(u64).size, next_cap * info(u64).size)
         if next_raw == 0 as &u8 { ret Slice(u64).new(ptr, cap) }
         raw = next_raw
         cap = next_cap
@@ -132,13 +132,13 @@ Heap :: struct {
     --- Creates a heap with the given initial collection threshold in bytes.
     with_threshold :: fn(initial_threshold u64) Self {
         heap: Self
-        mem.mem_set(&heap as &u8, 0, @sizeof(Self))
+        mem.mem_set(&heap as &u8, 0, info(Self).size)
         heap.space.pages = Map(
             u64
-            &@import("./gc/span").Span
-            @import("./allocator").HeapAlloc
+            &import("./gc/span").Span
+            import("./allocator").HeapAlloc
         ).empty(
-            @import("./allocator").heap()
+            import("./allocator").heap()
         )
         heap.set_threshold(initial_threshold)
         heap.growth_percent = DEFAULT_GROWTH_PERCENT
@@ -306,8 +306,8 @@ Heap :: struct {
 
     --- Allocates zero-initialized space for `count` elements of `T`.
     allocate_sized :: fn(self &Self, T type, count u64, atomic bool) &u8 {
-        if @sizeof(T) != 0 and count > (~(0 as u64)) / @sizeof(T) { ret null() }
-        self.gc_allocate(@sizeof(T) * count, atomic)
+        if info(T).size != 0 and count > (~(0 as u64)) / info(T).size { ret null() }
+        self.gc_allocate(info(T).size * count, atomic)
     }
 
     gc_allocate :: fn(self &Self, size u64, atomic bool) &u8 {
@@ -378,7 +378,7 @@ Heap :: struct {
         self.protected_object = Object.none()
         if ptr == null() { ret null() }
         copied := if old_size > 0 and old_size < size { old_size } else { size }
-        if copied > 0 { @memcpy(ptr, base, copied) }
+        if copied > 0 { memcpy(ptr, base, copied) }
         obj.clear_finalizer()
         obj.retire()
         ptr
@@ -421,9 +421,9 @@ Heap :: struct {
         if src.len == 0 { ret Slice(T).empty() }
         out := self.alloc_slice(T, src.len)
         if out.len == 0 { ret out }
-        bytes := src.len * @sizeof(T)
+        bytes := src.len * info(T).size
         if bytes > 0 {
-            @memcpy(out.ptr as &u8, src.ptr as &u8, bytes)
+            memcpy(out.ptr as &u8, src.ptr as &u8, bytes)
         }
         out
     }
@@ -433,7 +433,7 @@ Heap :: struct {
         if text.len == 0 { ret "" }
         raw := self.alloc_atomic(text.len)
         if raw == (0 as &u8) { ret "" }
-        @memcpy(raw, text.ptr, text.len)
+        memcpy(raw, text.ptr, text.len)
         Str.new(raw, text.len)
     }
 
@@ -602,11 +602,11 @@ Span :: layout.Span
 FixedHeap :: fn(T type, cmpt N u64) type { FixedSpan(T, N, (N + 63) >> 6) }
 FixedSpan :: fn(T type, cmpt N u64, cmpt W u64) type {
     if cmpt {
-        W != (N + 63) >> 6 or N == 0 or @sizeof(T) == 0 or @sizeof(T) > layout.SMALL_LIMIT or
-            @sizeof(T) % 8 != 0 or
-            N > layout.SPAN_BYTES / @sizeof(T)
+        W != (N + 63) >> 6 or N == 0 or info(T).size == 0 or info(T).size > layout.SMALL_LIMIT or
+            info(T).size % 8 != 0 or
+            N > layout.SPAN_BYTES / info(T).size
     } {
-        @compile_error("FixedHeap needs word-sized slots fitting in one GC span")
+        compile_error("FixedHeap needs word-sized slots fitting in one GC span")
     }
     struct {
         data  [N]T
@@ -617,10 +617,10 @@ FixedSpan :: fn(T type, cmpt N u64, cmpt W u64) type {
         live  u64
 
         init :: fn(self &Self) {
-            self.gc_pool_open(&self.data[0], @sizeof(T), N, &self.span.allocated, is_atomic(T))
+            self.gc_pool_open(&self.data[0], info(T).size, N, &self.span.allocated, is_atomic(T))
         }
         gc_pool_open :: fn(self &Self, data &T, stride, count u64, allocated &&u64, atomic bool) {
-            mem.mem_set(self as &u8, 0, @sizeof(Self))
+            mem.mem_set(self as &u8, 0, info(Self).size)
             s := &self.span
             s.base = data as &u8
             s.stride = stride
@@ -636,14 +636,14 @@ FixedSpan :: fn(T type, cmpt N u64, cmpt W u64) type {
         gc_pool_create :: fn(self &Self) &T {
             s := &self.span
             if s.cursor >= s.limit and not s.find_run() { ret null() }
-            raw := s.take(@sizeof(T), @sizeof(T), s.large_atomic)
-            mem.mem_set(raw, 0, @sizeof(T))
+            raw := s.take(info(T).size, info(T).size, s.large_atomic)
+            mem.mem_set(raw, 0, info(T).size)
             self.live += 1
             raw as &T
         }
         visit :: fn(self &Self, tracer &Heap, word u64) {
             base := self.span.base as u64
-            if word < base or word >= base + @sizeof(T) * N { ret }
+            if word < base or word >= base + info(T).size * N { ret }
             tracer.mark(self.span.lookup(word - base))
         }
         collect :: fn(self &Self, roots Slice(&T)) u64 {

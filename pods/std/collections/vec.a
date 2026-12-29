@@ -8,20 +8,20 @@
 --! v.destroy()
 --! ```
 
-Iter :: @import("core").Iterator
-RefIter :: @import("core").RefIterator
-mem :: @import("../mem")
+Iter :: import("core").Iterator
+RefIter :: import("core").RefIterator
+mem :: import("../mem")
 
 --- Returns the maximum element count addressable without overflowing `u64` byte size.
 vec_cap_limit :: fn(T type) u64 {
-    stride := @sizeof(T)
+    stride := info(T).size
     if stride == 0 { ret ~(0 as u64) }
     ~(0 as u64) / stride
 }
 
 --- Returns the allocation size in bytes for `cap` elements of `T`, with a minimum of `1`.
 vec_alloc_bytes :: fn(T type, cap u64) u64 {
-    bytes := cap * @sizeof(T)
+    bytes := cap * info(T).size
     if bytes == 0 { 1 } else { bytes }
 }
 
@@ -29,7 +29,7 @@ vec_alloc_bytes :: fn(T type, cap u64) u64 {
 ---
 --- Traps if the requested length overflows `limit`.
 vec_next_cap :: fn(len, cap, limit, additional u64) u64 {
-    if len > limit or additional > limit - len { @trap() }
+    if len > limit or additional > limit - len { trap() }
     needed := len + additional
     if needed <= cap { ret cap }
     doubled := if cap <= limit / 2 { cap * 2 } else { needed }
@@ -63,7 +63,7 @@ Vec :: fn(T type) type {
             if count <= self.len { ret }
             extra := count - self.len
             self.reserve(extra)
-            mem.mem_set((self.ptr + self.len) as &u8, 0, extra * @sizeof(T))
+            mem.mem_set((self.ptr + self.len) as &u8, 0, extra * info(T).size)
             self.len = count
         }
 
@@ -79,9 +79,9 @@ Vec :: fn(T type) type {
         --- Traps on capacity overflow or allocation failure.
         with_cap :: fn(initial_cap u64) Self {
             cap := if initial_cap < 4 { 4 } else { initial_cap }
-            if cap > Self.cap_limit() { @trap() }
+            if cap > Self.cap_limit() { trap() }
             p := mem.malloc(Self.allocation_bytes(cap)) as &T
-            if p == 0 as &T { @trap() }
+            if p == 0 as &T { trap() }
             .{ ptr: p, len: 0, cap: cap }
         }
 
@@ -105,7 +105,7 @@ Vec :: fn(T type) type {
                 } else {
                     mem.realloc(self.ptr as &u8, bytes)
                 }
-                if new_ptr == 0 as &u8 { @trap() }
+                if new_ptr == 0 as &u8 { trap() }
                 self.ptr = new_ptr as &T
                 self.cap = new_cap
             }
@@ -147,7 +147,7 @@ Vec :: fn(T type) type {
         extend :: fn(self &Self, src &T, count u64) {
             if count == 0 { ret }
             self.reserve(count)
-            mem.mem_copy((self.ptr + self.len) as &u8, src as &u8, count * @sizeof(T))
+            mem.mem_copy((self.ptr + self.len) as &u8, src as &u8, count * info(T).size)
             self.len = self.len + count
         }
 

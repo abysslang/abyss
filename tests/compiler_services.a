@@ -1,0 +1,65 @@
+api :: import("./modules/imports/services")
+read :: api.read
+module :: read("./modules/imports/priority")
+where :: api.locate
+inspect :: api.describe
+
+Row :: struct {
+    tiny u8
+    wide i64
+    last bool
+
+    enabled :: fn(self &Self) bool { self.last }
+}
+
+Empty :: struct {}
+
+probe :: fn(calls &u32) Row {
+    *calls += 1
+    .{ tiny: 1, wide: 2, last: true }
+}
+
+walk :: fn(value T: type) {
+    for cmpt .(name, ty) in T {
+        part: ty = value[name]
+        same: T[name] = part
+        printf("{} {} {}\n", .(name, info(ty).name, same))
+    }
+}
+
+shadow :: fn() {
+    import :: fn(n i32) i32 { n + 1 }
+    info :: fn(n i32) i32 { n + 2 }
+    if import(3) != 4 or info(3) != 5 { trap() }
+    if compiler.info(u32).size != 4 { trap() }
+}
+
+main :: fn() {
+    shadow()
+    if module.value != 29 or compiler.import("./modules/imports/priority").value != 29 { trap() }
+    site := where()
+    if not site.file.ends_with("compiler_services.a") or site.line != 40 or site.column != 13 {
+        trap()
+    }
+    calls := 0 as u32
+    copy: inspect(probe(&calls)).type = .{ tiny: 2, wide: 55, last: true }
+    if info(probe(&calls)).size != info(Row).size or calls != 0 { trap() }
+    if cmpt info(Row).size != 24 { trap() }
+    method :: "enabled"
+    if not has_method(Row, method) or not copy.enabled() { trap() }
+    walk(copy)
+    walk(.(42 as i32, false))
+    for cmpt .(_, _) in Empty { skipped }
+    for cmpt .(_, ty) in Row {
+        for cmpt i in 2 {
+            if info(ty).size <= i and i == 0 { trap() }
+        }
+    }
+    d := info(Row)
+    if d.size != info(Row).size or d.field("wide").unwrap().type_info.size != 8 { trap() }
+    if d.field("missing").is_some() or not d.is_atomic() { trap() }
+    if not info(f32).is_numeric() or info(f32).is_integer() { trap() }
+    for i, f in count(), d.iter() {
+        if not f.name.eq(d.fields[i].name) { trap() }
+    }
+}

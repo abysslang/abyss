@@ -10,11 +10,11 @@
 --! val := t.join().unwrap()
 --! ```
 
-target :: @import("core").target
-native_output :: @import("core").target_values.native_output
-mem :: @import("std/mem")
-sys :: @import("std/sys")
-native :: @import("std/sys/thread_native")
+target :: import("core").target
+native_output :: import("core").target_values.native_output
+mem :: import("std/mem")
+sys :: import("std/sys")
+native :: import("std/sys/thread_native")
 NativeHandle :: native.Handle
 NativeLock :: native.Lock
 
@@ -135,7 +135,7 @@ Thread :: fn(R type) type {
 --- Writes `message` to stderr and traps with the caller's source location.
 fail :: fn(message Str) {
     sys.write_stderr(message)
-    sys.fall_at(@source_location())
+    sys.fall_at(source_location())
 }
 
 --- Returns `true` if `info` contains no pointers, strings, or C types.
@@ -144,7 +144,7 @@ value_capture :: fn(info &TypeInfo()) bool {
         .ptr, .string, .c_type { false }
         .array { value_capture(info.element) }
         .struct_, .nominal, .tuple {
-            for field in Slice(&FieldInfo()).new(info.fields, info.field_count) {
+            for field in info.iter() {
                 if not value_capture(field.type_info) { ret false }
             }
             true
@@ -198,7 +198,7 @@ Job :: fn(F type, C type, R type, cmpt mode u8) type {
 --- Allocates a `Job` record and launches a native thread for it.
 start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(Thread(R)) {
     JobType :: Job(F, C, R, mode)
-    job := mem.malloc(@sizeof(JobType)) as &JobType
+    job := mem.malloc(info(JobType).size) as &JobType
     if job == (0 as &JobType) { ret Result(Thread(R)).err(allocation_error()) }
     job.entry = JobType.run
     job.work = work
@@ -223,26 +223,26 @@ start_job :: fn(F type, C type, R type, cmpt mode u8, work F, capture C) Result(
 
 --- Spawns a joinable thread executing `work` with a pointer-free return type `R`.
 spawn :: fn(work &fn() R: type) Result(Thread(R)) {
-    cmpt check_capture(@type_info(Unit), @type_info(R), false)
+    cmpt check_capture(info(Unit), info(R), false)
     unit: Unit
     start_job(&fn() R, Unit, R, NO_CAPTURE, work, unit)
 }
 
 --- Spawns a joinable thread passing pointer-free `capture` and returning pointer-free `R`.
 spawn_with :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
-    cmpt check_capture(@type_info(C), @type_info(R), false)
+    cmpt check_capture(info(C), info(R), false)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
 --- Spawns a joinable thread allowing borrowed/pointer-bearing `capture` and returning pointer-free `R`.
 spawn_shared :: fn(work &fn(C: type) R: type, capture C) Result(Thread(R)) {
-    cmpt check_capture(@type_info(C), @type_info(R), true)
+    cmpt check_capture(info(C), info(R), true)
     start_job(&fn(C) R, C, R, WITH_CAPTURE, work, capture)
 }
 
 --- Spawns a joinable void thread passing pointer-free `capture`.
 spawn_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
-    cmpt check_capture(@type_info(C), @type_info(Unit), false)
+    cmpt check_capture(info(C), info(Unit), false)
     start_job(&fn(C), C, Unit, TASK, work, capture)
 }
 
@@ -253,7 +253,7 @@ spawn_shared_task :: fn(work &fn(C: type), capture C) Result(Thread(Unit)) {
 
 --- Spawns a detached void thread passing pointer-free `capture`.
 spawn_detached :: fn(work &fn(C: type), capture C) Result(Unit) {
-    cmpt check_capture(@type_info(C), @type_info(Unit), false)
+    cmpt check_capture(info(C), info(Unit), false)
     started := start_job(&fn(C), C, Unit, DETACHED, work, capture)
     if started.is_error() { ret Result(Unit).err(started.unwrap_error()) }
     Result(Unit).ok(.{})
@@ -310,7 +310,7 @@ Mutex :: fn(T type) type {
 
         --- Locks the mutex, runs `work` with a pointer to the guarded value, unlocks, and returns the result.
         with_lock :: fn(self &Self, work &fn(&T) R: type) R {
-            cmpt check_capture(@type_info(Unit), @type_info(R), false)
+            cmpt check_capture(info(Unit), info(R), false)
             result := work(self.lock())
             self.unlock()
             result

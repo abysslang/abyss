@@ -1,22 +1,22 @@
-SlotId :: @import("compiler/nexus/id").SlotId
-SymbolId :: @import("compiler/nexus/id").SymbolId
-profile :: @import("pods/keel/profile")
-specialize :: @import("./specialize")
+SlotId :: import("compiler/nexus/id").SlotId
+SymbolId :: import("compiler/nexus/id").SymbolId
+profile :: import("pods/keel/profile")
+specialize :: import("./specialize")
 Phase :: profile.Phase
 
-Engine :: @import("compiler/engine").Engine
-Nexus :: @import("compiler/nexus/nexus").Nexus
-hir :: @import("compiler/hir")
-eval_const :: @import("compiler/air/eval").eval_const
-id_none :: @import("compiler/nexus/id").id_none
-type_defs :: @import("compiler/types")
-common :: @import("./common")
-control :: @import("./control")
-decl :: @import("./decl")
-expr :: @import("./expr")
-functions :: @import("./fn")
-resolve_ty_id :: @import("./specialize").resolve_ty_id
-vars :: @import("./var")
+Engine :: import("compiler/engine").Engine
+Nexus :: import("compiler/nexus/nexus").Nexus
+hir :: import("compiler/hir")
+eval_const :: import("compiler/air/eval").eval_const
+id_none :: import("compiler/nexus/id").id_none
+type_defs :: import("compiler/types")
+common :: import("./common")
+control :: import("./control")
+decl :: import("./decl")
+expr :: import("./expr")
+functions :: import("./fn")
+resolve_ty_id :: import("./specialize").resolve_ty_id
+vars :: import("./var")
 
 synth_node :: fn(eng &Engine, id u32) {
     db := &eng.nexus
@@ -275,33 +275,65 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
 unroll :: fn(eng &Engine, count, owner u32) bool {
     db := &eng.nexus
     tbl := &db.hir
-    match db.types.kind(db.get_node_type(count)) {
-        .int, .uint, .untyped_int {}
-        else { db.type_error(count, "for cmpt expects an integer count"), ret true }
-    }
-    if not db.is_const(count) {
-        db.type_error(count, "for cmpt requires a compile-time count")
-        ret true
-    }
-    n := eval_const(db, count)
     variable := tbl.lhs(owner)
+    pair := tbl.kind(variable) == hir.hir_kind.tuple_pattern
+    fields := Vec(u32).empty()
+    defer fields.destroy()
+    first := variable
+    n := 0 as u64
+    if pair {
+        target := db.get_const_type(count)
+        kind := db.types.kind(target)
+        if db.get_node_type(count) != type_defs.ty_id_type() or
+            (
+                kind != type_defs.TyKind.struct_ and kind != type_defs.TyKind.nominal and
+                    kind != type_defs.TyKind.unit
+            ) {
+            db.type_error(count, "field iteration requires a struct or tuple type")
+            ret true
+        }
+        first = db.get_list(tbl.rhs(variable)).get(0)
+        fields = db.reflection_fields(target, db.get_hir_file(owner))
+        n = fields.len / 2
+        eng.get_str_type()
+    } else {
+        match db.types.kind(db.get_node_type(count)) {
+            .int, .uint, .untyped_int {}
+            else { db.type_error(count, "for cmpt expects an integer count"), ret true }
+        }
+        if not db.is_const(count) {
+            db.type_error(count, "for cmpt requires a compile-time count")
+            ret true
+        }
+        n = eval_const(db, count)
+    }
     end := tbl.extra(owner) + 1
-    if n > 65536 or n * ((end - variable) as u64) > db.unroll_budget {
+    if n > 65536 or n * ((end - first) as u64) > db.unroll_budget {
         db.type_error(count, "for cmpt expansion exceeds the compiler limit")
         ret true
     }
-    db.unroll_budget -= n * ((end - variable) as u64)
+    db.unroll_budget -= n * ((end - first) as u64)
     slot := db.ensure_slot(owner)
     db.bind_type(slot, type_defs.ty_id_unit())
-    frames := db.comptime_arena.alloc(n * @sizeof(&hir.TypedBody)) as &&hir.TypedBody
+    frames := db.comptime_arena.alloc(n * info(&hir.TypedBody).size) as &&hir.TypedBody
     parent := tbl.body
     for i in n {
         if db.type_failed { break }
-        frame := db.new_body(variable, variable, end, parent)
+        frame := db.new_body(first, first, end, parent)
         frames[i] = frame
         db.use_body(frame)
-        db.bind_type(db.ensure_slot(variable), db.types.alloc_uint(64))
-        db.set_const_val(variable, i)
+        if pair {
+            ty := db.get_list(tbl.rhs(variable)).get(1)
+            name := db.interner.get(fields.get(2 * i))
+            db.bind_type(db.ensure_slot(first), db.str_type)
+            db.set_const_val(first, import("compiler/air/layout").reflection_string(db, name))
+            db.bind_type(db.ensure_slot(ty), type_defs.ty_id_type())
+            db.set_const_type(ty, fields.get(2 * i + 1))
+            db.set_is_const(ty, true)
+        } else {
+            db.bind_type(db.ensure_slot(variable), db.types.alloc_uint(64))
+            db.set_const_val(variable, i)
+        }
         mark := db.unify.dirty_mark()
         type_check(eng, count + 1, end)
         if not db.type_failed { finalize_range(eng, count, end - 1, mark) }
@@ -508,7 +540,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
         restore_creator_params(eng, struct_ty)
     }
     dirty_mark := db.unify.dirty_mark()
-    signatures :: @import("./signatures")
+    signatures :: import("./signatures")
     signatures.bind_parameters(db, func_id, template, mono_func_ty)
     if body_id != hir.hir_none() {
         length := signatures.length_parameter(db, func_id)

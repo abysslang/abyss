@@ -1,7 +1,7 @@
-Arena :: @import("std/allocator").Arena
-String :: @import("std/string").String
-sys :: @import("std/sys")
-Formatter :: @import("./formatter").Formatter
+Arena :: import("std/allocator").Arena
+String :: import("std/string").String
+sys :: import("std/sys")
+Formatter :: import("./formatter").Formatter
 
 decimal_value :: fn(text Str) f64 {
     whole := 0.0 as f64
@@ -214,19 +214,19 @@ indent :: fn(out &S: type, depth u32) {
 }
 
 render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
-    if not debug and @has_method(T, "display") and
-        (@type_info(T).kind == TypeKind.struct_ or @type_info(T).kind == TypeKind.enum_) {
+    if not debug and has_method(T, "display") and
+        (info(T).kind == TypeKind.struct_ or info(T).kind == TypeKind.enum_) {
         f: Formatter(S, depth != 0) = .{ out: out }
-        value.display(@typeof(f), &f)
+        value.display(typeof(f), &f)
     } else {
-        match @type_info(T).kind {
+        match info(T).kind {
             .int, .untyped_int {
-                if @type_info(T).bits == 128 { write_signed128(out, value as i128) } else {
+                if info(T).bits == 128 { write_signed128(out, value as i128) } else {
                     write_signed64(out, value as i64)
                 }
             }
             .uint {
-                if @type_info(T).bits == 128 { write_unsigned128(out, value as u128) } else {
+                if info(T).bits == 128 { write_unsigned128(out, value as u128) } else {
                     write_unsigned64(out, value as u64)
                 }
             }
@@ -236,23 +236,23 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
                 if debug or depth != 0 { write_quoted(out, value) } else { out.push_str(value) }
             }
             .ptr {
-                if not debug and cmpt (@type_info(T).element.id == @type_info(TypeInfo()).id) {
+                if not debug and cmpt (info(T).element.id == info(TypeInfo()).id) {
                     write_type_info(out, value)
-                } else if not debug and cmpt (@type_info(T).element.id == @type_info(u8).id) {
+                } else if not debug and cmpt (info(T).element.id == info(u8).id) {
                     if value == null() { out.push_str("null") } else { out.push_str(Str.of(value)) }
                 } else {
-                    out.push_str(@type_name(T))
+                    out.push_str(info(T).name)
                     out.push_char('(')
                     write_unsigned64(out, value as u64)
                     out.push_char(')')
                 }
             }
             .enum_ {
-                out.push_str(@type_name(T))
-                for cmpt i in cmpt @type_info(T).field_count {
-                    if value as u64 == cmpt @type_info(T).fields[i].value {
+                out.push_str(info(T).name)
+                for cmpt i in cmpt info(T).field_count {
+                    if value as u64 == cmpt info(T).fields[i].value {
                         out.push_char('.')
-                        out.push_str(cmpt @type_info(T).fields[i].name)
+                        out.push_str(cmpt info(T).fields[i].name)
                         ret
                     }
                 }
@@ -261,11 +261,11 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
                 out.push_char(')')
             }
             .union_ {
-                for cmpt i in cmpt @type_info(T).member_count {
-                    if @tag(value) == i as u32 {
+                for cmpt i in cmpt info(T).member_count {
+                    if tag(value) == i as u32 {
                         render(
                             out
-                            value as @type_from_id(cmpt @type_info(T).members[i].id)
+                            value as compiler.type_from_id(cmpt info(T).members[i].id)
                             depth
                             debug
                         )
@@ -274,16 +274,16 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
             }
             .array {
                 out.push_char('[')
-                if @array_length(T) != 0 {
+                if info(T).length != 0 {
                     out.push_char('\n')
-                    if @array_length(T) <= 16 {
-                        for cmpt i in @array_length(T) {
+                    if info(T).length <= 16 {
+                        for cmpt i in info(T).length {
                             indent(out, depth + 1)
                             render(out, value[i], depth + 1, debug)
                             out.push_str(",\n")
                         }
                     } else {
-                        for i in @array_length(T) {
+                        for i in info(T).length {
                             indent(out, depth + 1)
                             render(out, value[i], depth + 1, debug)
                             out.push_str(",\n")
@@ -294,19 +294,19 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
                 out.push_char(']')
             }
             .struct_, .tuple {
-                if not debug and cmpt (@type_info(T).id == @type_info(TypeInfo()).id) {
+                if not debug and cmpt (info(T).id == info(TypeInfo()).id) {
                     write_type_info(out, &value)
                 } else {
-                    tuple :: @type_info(T).kind == TypeKind.tuple
-                    if not tuple and cmpt (not @type_name(T).starts_with("struct {")) {
-                        out.push_str(@type_name(T))
+                    tuple :: info(T).kind == TypeKind.tuple
+                    if not tuple and cmpt (not info(T).name.starts_with("struct {")) {
+                        out.push_str(info(T).name)
                         out.push_char(' ')
                     }
                     out.push_char(if tuple { '(' } else { '{' })
-                    count :: cmpt @type_info(T).field_count
+                    count :: cmpt info(T).field_count
                     if count != 0 { out.push_char('\n') }
                     for cmpt i in count {
-                        name :: cmpt @type_info(T).fields[i].name
+                        name :: cmpt info(T).fields[i].name
                         indent(out, depth + 1)
                         if not tuple {
                             out.push_str(name)
@@ -321,16 +321,16 @@ render :: fn(out &S: type, value T: type, cmpt depth u32, cmpt debug bool) {
             }
             .func {
                 out.push_char('<')
-                out.push_str(@type_name(T))
+                out.push_str(info(T).name)
                 out.push_char('>')
             }
             .unit { out.push_str("()") }
-            else { out.push_str(@type_name(T)) }
+            else { out.push_str(info(T).name) }
         }
     }
 }
 
 conversion_error :: fn(message Str) {
     sys.write_console(message)
-    sys.fall_at(@source_location())
+    sys.fall_at(source_location())
 }

@@ -14,7 +14,7 @@ printf '%s\n' 'This file is outside the requested pods.' > "$remote/compiler/unr
 blob=$(git -C "$remote" hash-object compiler/unrelated.a)
 printf '%s\n' 'value :: fn() i32 { 21 }' > "$remote/pods/second/second.a"
 printf '%s\n' '{"name":"second","entry":"second.a"}' > "$remote/pods/second/pod.json"
-printf '%s\n' 'second :: @import("second")' 'value :: fn() i32 { second.value() }' > "$remote/pods/first/first.a"
+printf '%s\n' 'second :: import("second")' 'value :: fn() i32 { second.value() }' > "$remote/pods/first/first.a"
 printf '%s\n' '{"name":"first","entry":"first.a","dependencies":{"second":{"path":"../second"}}}' > "$remote/pods/first/pod.json"
 git -C "$remote" add .
 git -C "$remote" -c user.name=Sonar -c user.email=sonar@example.invalid commit -qm fixture
@@ -46,8 +46,8 @@ cat > pod.json <<EOF
 EOF
 printf '%s\n' 'int native_value(void) { return SONAR_NATIVE; }' > 'native code.c'
 cat > main.a <<'EOF'
-first :: @import("first")
-second :: @import("second")
+first :: import("first")
+second :: import("second")
 native_value :: extern fn() i32
 main :: fn() i32 {
     print(first.value() + second.value() + native_value())
@@ -148,8 +148,8 @@ mkdir -p "$work/runner/tests"
 cd "$work/runner"
 printf '{"name":"runner","dependencies":{"first":{"path":"%s/offline/pods/first"}}}\n' "$work" > pod.json
 cat > main.a <<'EOF'
-first :: @import("first")
-Env :: @import("std").env.Env
+first :: import("first")
+Env :: import("std").env.Env
 main :: fn() i32 {
     print(first.value())
     print(Env.args_len())
@@ -160,7 +160,7 @@ main :: fn() i32 {
 }
 EOF
 cat > tests/suite.a <<'EOF'
-first :: @import("first")
+first :: import("first")
 main :: fn() i32 { if first.value() == 21 { 0 } else { 1 } }
 EOF
 

@@ -3,9 +3,9 @@
 --! Supports `Str`, `bool`, signed/unsigned integers (decimal, `0x`, `0o`, `0b`, `_` separators),
 --! and floating-point numbers on non-WASI/freestanding targets.
 
-ascii :: @import("std/ascii")
-mem :: @import("std/mem")
-target :: @import("core").target
+ascii :: import("std/ascii")
+mem :: import("std/mem")
+target :: import("core").target
 
 --- Error returned when reading or parsing input fails.
 InputError :: enum u8 {
@@ -54,11 +54,11 @@ trim :: fn(value Str) Str {
 --- n := parse(i32, "42")
 --- ```
 parse :: fn(T type, value Str) T | InputError {
-    match @type_info(T).kind {
+    match info(T).kind {
         .string { value }
         .bool { parse_bool(trim(value)) }
         .int, .uint {
-            if @type_info(T).bits > 64 { parse_integer(T, u128, trim(value)) }
+            if info(T).bits > 64 { parse_integer(T, u128, trim(value)) }
             else { parse_integer(T, u64, trim(value)) }
         }
         .float {
@@ -66,7 +66,7 @@ parse :: fn(T type, value Str) T | InputError {
                 InputError.unsupported
             } else { parse_float(T, trim(value)) }
         }
-        else { @compile_error("io.parse expects Str, bool, an integer, or a float") }
+        else { compile_error("io.parse expects Str, bool, an integer, or a float") }
     }
 }
 
@@ -81,8 +81,8 @@ parse_bool :: fn(value Str) bool | InputError {
 ---
 --- Supports optional leading sign, `0x`/`0o`/`0b` prefixes, and `'_'` digit separators.
 parse_integer :: fn(T, U type, value Str) T | InputError {
-    bits :: @type_info(T).bits
-    signed :: @type_info(T).kind == TypeKind.int
+    bits :: info(T).bits
+    signed :: info(T).kind == TypeKind.int
     if value.len == 0 { ret InputError.invalid }
     negative := value.ptr[0] == '-'
     if negative and not signed { ret InputError.invalid }
@@ -95,7 +95,7 @@ parse_integer :: fn(T, U type, value Str) T | InputError {
         if prefix == 'b' { base = 2 }
         if base != 10 { index += 2 }
     }
-    limit := ~(0 as U) >> ((@type_info(U).bits - bits) as U)
+    limit := ~(0 as U) >> ((info(U).bits - bits) as U)
     if signed { limit = (limit >> 1) + (negative as U) }
     cutoff := limit / base
     last := limit % base
@@ -169,12 +169,12 @@ parse_float :: fn(T type, value Str) T | InputError {
     heap := value.len >= 128
     bytes := if heap { mem.malloc(value.len + 1) } else { &local[0] }
     if bytes == null() { ret InputError.out_of_memory }
-    @memcpy(bytes, value.ptr, value.len)
+    memcpy(bytes, value.ptr, value.len)
     bytes[value.len] = 0
     end: &u8 = null()
     first := bytes as &unit
     last := &end as &unit
-    number := if @type_info(T).bits == 32 { strtof(first, last) } else { strtod(first, last) }
+    number := if info(T).bits == 32 { strtof(first, last) } else { strtod(first, last) }
     complete := end == bytes + value.len
     if heap { mem.free(bytes) }
     if not complete { ret InputError.invalid }

@@ -1,17 +1,17 @@
-lower :: @import("./lower")
-interp :: @import("pods/keel/target/interp")
-host :: @import("pods/keel/host")
-storage :: @import("./layout")
-Nexus :: @import("compiler/nexus/nexus").Nexus
-target :: @import("core").target
-profile :: @import("pods/keel/profile")
-opt :: @import("pods/keel/opt/pipeline")
-Ty :: @import("pods/keel/ops").Ty
-types :: @import("compiler/types")
+lower :: import("./lower")
+interp :: import("pods/keel/target/interp")
+host :: import("pods/keel/host")
+storage :: import("./layout")
+Nexus :: import("compiler/nexus/nexus").Nexus
+target :: import("core").target
+profile :: import("pods/keel/profile")
+opt :: import("pods/keel/opt/pipeline")
+Ty :: import("pods/keel/ops").Ty
+types :: import("compiler/types")
 Phase :: profile.Phase
-hir :: @import("compiler/hir")
+hir :: import("compiler/hir")
 id_none :: hir.hir_none
-decode_char_lit :: @import("compiler/lexer").decode_char_lit
+decode_char_lit :: import("compiler/lexer").decode_char_lit
 
 eval_const :: fn(db &Nexus, id u32) u64 {
     timing := profile.enter(Phase.comptime_evaluate)
@@ -67,9 +67,9 @@ constant :: fn(db &Nexus, id u32) u64 {
     fold_hir(db, id, 12) or ret run(db, id)
 }
 
-opcodes :: @import("pods/keel/ops")
+opcodes :: import("pods/keel/ops")
 Op :: opcodes.Op
-fold :: @import("pods/keel/opt/fold")
+fold :: import("pods/keel/opt/fold")
 k :: hir.hir_kind
 
 fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
@@ -136,19 +136,19 @@ integer :: fn(db &Nexus, ty u32) bool {
 Session :: struct {
     module lower.Module
     host host.Host
-    output @import("pods/keel/host/platform").Output
+    output import("pods/keel/host/platform").Output
     machine interp.Machine
     lowered, global_count, metadata_count u64
 
     create :: fn(db &Nexus) &Self {
         arena := &db.comptime_arena
-        state := arena.alloc(@sizeof(Self)) as &Self
+        state := arena.alloc(info(Self).size) as &Self
         state.module = lower.Module.new(db, arena, target.target_arch)
         state.module.level = opt.Level.o0
         state.module.comptime = true
         state.module.interpreted = true
         state.host = host.Host.new()
-        state.output = @import("pods/keel/host/platform").Output.new(arena)
+        state.output = import("pods/keel/host/platform").Output.new(arena)
         state.host.output = &state.output
         state.machine = state.host.machine(&state.module.air)
         state.machine.recover = true
@@ -171,7 +171,7 @@ Session :: struct {
         } else {
             self.output.stderr.as_str()
         }
-        line := @import("compiler/diagnostics").line_end(output, 0)
+        line := import("compiler/diagnostics").line_end(output, 0)
         message := if line != 0 { output.sub(0, line) } else { self.machine.failure }
         db.type_error(node, message)
     }
@@ -265,7 +265,7 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
             db.type_error(node, "compile-time result exceeds 64 bits")
             ret 0
         }
-        @memcpy(&result as &u8, address, size)
+        memcpy(&result as &u8, address, size)
         ret result
     }
     kind := db.types.kind(ty)
@@ -278,7 +278,7 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
         index: u64 = 0
         while index < count {
             value := pack(module, item, node, address + index * item_size)
-            @memcpy(dest + index * stride, &value as &u8, stride)
+            memcpy(dest + index * stride, &value as &u8, stride)
             index = index + 1
         }
         ret dest as u64
@@ -292,11 +292,11 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
             if plan.niche_width == 16 {
                 lo: u64 = 0
                 hi: u64 = 0
-                @memcpy(&lo as &u8, niche_addr, 8)
-                @memcpy(&hi as &u8, niche_addr + 8, 8)
+                memcpy(&lo as &u8, niche_addr, 8)
+                memcpy(&hi as &u8, niche_addr + 8, 8)
                 if lo != 0 or hi != 0 { raw = 1 }
             } else {
-                @memcpy(&raw as &u8, niche_addr, plan.niche_width as u64)
+                memcpy(&raw as &u8, niche_addr, plan.niche_width as u64)
             }
             if raw >= plan.niche_start and raw - plan.niche_start < plan.zst_count as u64 {
                 slot := (raw - plan.niche_start) as u32
@@ -305,7 +305,7 @@ pack :: fn(module &lower.Module, ty, node u32, address &u8) u64 {
                 tag = plan.payload_idx
             }
         } else {
-            @memcpy(&tag as &u8, address, plan.tag_bytes as u64)
+            memcpy(&tag as &u8, address, plan.tag_bytes as u64)
         }
         member := db.types.union_members(ty).get(tag as u64)
         result := module.arena.alloc(16) as &u64

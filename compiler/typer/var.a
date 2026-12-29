@@ -1,16 +1,16 @@
-SlotId :: @import("compiler/nexus/id").SlotId
-SymbolId :: @import("compiler/nexus/id").SymbolId
-Engine :: @import("compiler/engine").Engine
-fmt :: @import("std").fmt.fmt
-hir :: @import("compiler/hir")
-visibility :: @import("compiler/visibility")
-eval_const :: @import("compiler/air/eval").eval_const
-Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/id").id_none
-synth_node :: @import("compiler/typer/tyck").synth_node
-types :: @import("compiler/types")
-type_common :: @import("./common")
-writable_place :: @import("./expr").writable_place
+SlotId :: import("compiler/nexus/id").SlotId
+SymbolId :: import("compiler/nexus/id").SymbolId
+Engine :: import("compiler/engine").Engine
+fmt :: import("std").fmt.fmt
+hir :: import("compiler/hir")
+visibility :: import("compiler/visibility")
+eval_const :: import("compiler/air/eval").eval_const
+Nexus :: import("compiler/nexus/nexus").Nexus
+id_none :: import("compiler/nexus/id").id_none
+synth_node :: import("compiler/typer/tyck").synth_node
+types :: import("compiler/types")
+type_common :: import("./common")
+writable_place :: import("./expr").writable_place
 
 synth_ident :: fn(eng &Engine, id u32) {
     db := &eng.nexus
@@ -128,64 +128,20 @@ synth_type_node :: fn(eng &Engine, id u32) u32 {
     k := hir.hir_kind
     curr := tbl.kind(id)
 
-    if curr == k.ident {
-        synth_ident(eng, id)
-        ret db.get_const_type(id)
-    }
-    if curr == k.member {
-        synth_node(eng, id)
-        ret db.get_const_type(id)
-    }
-    if curr == k.k_cmpt {
-        synth_node(eng, id)
-        ret db.get_const_type(id)
-    }
-    if curr == k.k_if {
-        synth_node(eng, id)
-        ret db.get_const_type(id)
-    }
-    if curr == k.block {
-        synth_node(eng, id)
-        ret db.get_const_type(id)
-    }
-    if curr == k.unary_addr_of {
-        child := tbl.lhs(id)
-        child_ty := synth_type_node(eng, child)
-        if child_ty != types.ty_id_none() {
-            ptr_ty := db.types.alloc_ptr(child_ty)
-            db.set_const_type(id, ptr_ty)
-            slot := db.unify.get_slot(id)
-            if slot == SlotId.none {
-                slot = db.unify.new_slot(id)
+    if curr == k.unary_addr_of or curr == k.binary_bit_or {
+        left := synth_type_node(eng, tbl.lhs(id))
+        if left != types.ty_id_none() {
+            ty := if curr == k.unary_addr_of { db.types.alloc_ptr(left) } else {
+                right := synth_type_node(eng, tbl.rhs(id))
+                if right == types.ty_id_none() { ret right }
+                db.types.make_union_2(left, right)
             }
-            db.unify.bind_type(&db.types, slot, types.ty_id_type())
-            ret ptr_ty
+            db.set_const_type(id, ty)
+            db.bind_type(db.ensure_slot(id), types.ty_id_type())
+            ret ty
         }
     }
-    if curr == k.binary_bit_or {
-        lhs := tbl.lhs(id)
-        rhs := tbl.rhs(id)
-        lhs_ty := synth_type_node(eng, lhs)
-        rhs_ty := synth_type_node(eng, rhs)
-        if (lhs_ty != types.ty_id_none()) and (rhs_ty != types.ty_id_none()) {
-            union_ty := db.types.make_union_2(lhs_ty, rhs_ty)
-            db.set_const_type(id, union_ty)
-            slot := db.unify.get_slot(id)
-            if slot == SlotId.none {
-                slot = db.unify.new_slot(id)
-            }
-            db.unify.bind_type(&db.types, slot, types.ty_id_type())
-            ret union_ty
-        }
-    }
-    if curr == k.call {
-        callee := tbl.lhs(id)
-        if tbl.kind(callee) == k.ident {
-            synth_ident(eng, callee)
-        }
-        synth_node(eng, id)
-        ret db.get_const_type(id)
-    }
+    if curr == k.call and tbl.kind(tbl.lhs(id)) == k.ident { synth_ident(eng, tbl.lhs(id)) }
     synth_node(eng, id)
     db.get_const_type(id)
 }
@@ -260,7 +216,8 @@ synth_var_or_binding :: fn(eng &Engine, id u32) {
         val_slot := unify_ptr.get_slot(value_id)
         if val_slot != SlotId.none {
             val_ty := unify_ptr.resolve_type(val_slot)
-            if types_ptr.kind(val_ty) == types.TyKind.service and tbl.kind(id) != hir.hir_kind.binding {
+            if types_ptr.kind(val_ty) == types.TyKind.service and
+                tbl.kind(id) != hir.hir_kind.binding {
                 db.type_error(value_id, "compiler services require a constant binding")
                 ret
             }

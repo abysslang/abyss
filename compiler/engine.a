@@ -1,29 +1,30 @@
-SlotId :: @import("compiler/nexus/id").SlotId
-SymbolId :: @import("compiler/nexus/id").SymbolId
-FileId :: @import("compiler/nexus/id").FileId
-profile :: @import("pods/keel/profile")
+SlotId :: import("compiler/nexus/id").SlotId
+SymbolId :: import("compiler/nexus/id").SymbolId
+FileId :: import("compiler/nexus/id").FileId
+profile :: import("pods/keel/profile")
 Phase :: profile.Phase
-Os :: @import("core").target.Os
-allocator :: @import("std").allocator
+Os :: import("core").target.Os
+allocator :: import("std").allocator
 Arena :: allocator.Arena
 HeapAlloc :: allocator.HeapAlloc
-Path :: @import("std").path.Path
-diagnostics :: @import("./diagnostics")
-current_dir :: @import("std").sys.current_dir
+Path :: import("std").path.Path
+diagnostics :: import("./diagnostics")
+current_dir :: import("std").sys.current_dir
 
-hir :: @import("./hir")
-modules :: @import("./modules")
-lex :: @import("./lexer").lex
-Nexus :: @import("./nexus/nexus").Nexus
-Span :: @import("./nexus/nexus").Span
-id_none :: @import("./nexus/id").id_none
-Parser :: @import("./parser/core").Parser
-parse_file :: @import("./parser/parser").parse_file
-TokenStream :: @import("./token").TokenStream
-check_global_var :: @import("./typer/global").check_global_var
-tyck :: @import("./typer/tyck")
-type_defs :: @import("./types")
-eval :: @import("./air/eval")
+hir :: import("./hir")
+visibility :: import("./visibility")
+modules :: import("./modules")
+lex :: import("./lexer").lex
+Nexus :: import("./nexus/nexus").Nexus
+Span :: import("./nexus/nexus").Span
+id_none :: import("./nexus/id").id_none
+Parser :: import("./parser/core").Parser
+parse_file :: import("./parser/parser").parse_file
+TokenStream :: import("./token").TokenStream
+check_global_var :: import("./typer/global").check_global_var
+tyck :: import("./typer/tyck")
+type_defs :: import("./types")
+eval :: import("./air/eval")
 
 Tokenizer :: &fn(&u8, &TokenStream, Str, &Nexus, FileId) &TokenStream
 
@@ -43,6 +44,7 @@ Engine :: struct {
     arena          &Arena
     tokens         TokenStream
     pending        Vec(SlotId)
+    info_type      u32
     load_source    modules.SourceLoader
     source_context &u8
     tokenize       Tokenizer
@@ -53,6 +55,7 @@ Engine :: struct {
             arena:          arena
             tokens:         TokenStream.new()
             pending:        Vec(SlotId).new()
+            info_type:      type_defs.ty_id_none()
             load_source:    modules.load_disk_source
             source_context: null()
             tokenize:       tokenize_source
@@ -154,8 +157,9 @@ Engine :: struct {
         db.core_prelude = self.load_internal_module(fid, site, Str.empty(), "core/prelude")
         api := self.load_internal_module(fid, site, Str.empty(), "core/compiler")
         if api.is_some() and db.core_prelude.is_some() {
+            visibility.mark_exported_file(db, visibility.CORE_ROOT, api)
             self.bind_host(db.core_prelude, "compiler", db.module_type(api))
-            contract := @type_info(@import("core").compiler.Service)
+            contract := info(import("core").compiler.Service)
             for i in contract.field_count {
                 entry := contract.fields[i]
                 self.bind_host(api, entry.name, db.types.push(.service, entry.value as u32))

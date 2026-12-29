@@ -1,21 +1,21 @@
-expressions :: @import("./expr")
-SlotId :: @import("compiler/nexus/id").SlotId
-SymbolId :: @import("compiler/nexus/id").SymbolId
-fmt :: @import("std").fmt.fmt
+expressions :: import("./expr")
+SlotId :: import("compiler/nexus/id").SlotId
+SymbolId :: import("compiler/nexus/id").SymbolId
+fmt :: import("std").fmt.fmt
 
-Engine :: @import("compiler/engine").Engine
-hir :: @import("compiler/hir")
-eval_const :: @import("compiler/air/eval").eval_const
-Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/id").id_none
-storage :: @import("compiler/air/layout")
-specialize :: @import("compiler/typer/specialize")
-tyck :: @import("compiler/typer/tyck")
-type_defs :: @import("compiler/types")
-common :: @import("./common")
-visibility :: @import("compiler/visibility")
-functions :: @import("./fn")
-synth_type_node :: @import("./var").synth_type_node
+Engine :: import("compiler/engine").Engine
+hir :: import("compiler/hir")
+eval_const :: import("compiler/air/eval").eval_const
+Nexus :: import("compiler/nexus/nexus").Nexus
+id_none :: import("compiler/nexus/id").id_none
+storage :: import("compiler/air/layout")
+specialize :: import("compiler/typer/specialize")
+tyck :: import("compiler/typer/tyck")
+type_defs :: import("compiler/types")
+common :: import("./common")
+visibility :: import("compiler/visibility")
+functions :: import("./fn")
+synth_type_node :: import("./var").synth_type_node
 
 synth_associated :: fn(eng &Engine, binding u32) {
     db := &eng.nexus
@@ -520,8 +520,9 @@ synth_member :: fn(eng &Engine, id u32) {
                 db.set_is_const(id, true)
                 ret
             }
-            if name.eq("kind") { db.set_const_val(id, storage.reflection_kind(db, target)) }
-            else if name.eq("bits") {
+            if name.eq("kind") {
+                db.set_const_val(id, storage.reflection_kind(db, target))
+            } else if name.eq("bits") {
                 bits := match types_ptr.kind(target) {
                     .int, .uint, .float { types_ptr.payload(target) as u64 }
                     else 0
@@ -534,9 +535,30 @@ synth_member :: fn(eng &Engine, id u32) {
                 db.set_const_val(id, length)
             } else if name.eq("name") {
                 db.set_const_val(id, storage.reflection_string(db, db.reflection_name(target)))
-            } else if name.eq("id") { db.set_const_val(id, target as u64) }
-            else if name.eq("field_count") or name.eq("member_count") or name.eq("param_count") or name.eq("size") {
-                db.set_is_const(id, true)
+            } else if name.eq("id") { db.set_const_val(id, target as u64) } else if name.eq(
+                "size"
+            ) { db.set_is_const(id, true) } else if name.eq("field_count") {
+                if types_ptr.kind(target) == type_defs.TyKind.enum_ {
+                    db.set_const_val(id, types_ptr.enum_variants(target).len / 2)
+                } else {
+                    fields := db.reflection_fields(target, db.get_hir_file(id))
+                    db.set_const_val(id, fields.len / 2)
+                    fields.destroy()
+                }
+            } else if name.eq("member_count") {
+                db.set_const_val(
+                    id
+                    if types_ptr.kind(target) == type_defs.TyKind.union_ {
+                        types_ptr.union_members(target).len
+                    } else { 0 }
+                )
+            } else if name.eq("param_count") {
+                db.set_const_val(
+                    id
+                    if types_ptr.kind(target) == type_defs.TyKind.func {
+                        types_ptr.func_params(target).len
+                    } else { 0 }
+                )
             }
         }
         field := types_ptr.field_type(lhs_ty, name_id)

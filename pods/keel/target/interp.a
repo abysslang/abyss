@@ -1,10 +1,10 @@
-ops :: @import("../ops")
-id :: @import("../id")
-air :: @import("../program")
-Function :: @import("../ir").Function
-abi :: @import("../abi_types")
-mem :: @import("std").mem
-sys :: @import("std").sys
+ops :: import("../ops")
+id :: import("../id")
+air :: import("../program")
+Function :: import("../ir").Function
+abi :: import("../abi_types")
+mem :: import("std").mem
+sys :: import("std").sys
 
 Ty :: ops.Ty
 Op :: ops.Op
@@ -18,23 +18,23 @@ fail :: fn(message Str) {
     sys.write_stderr("AIR interpreter: ")
     sys.write_stderr(message)
     sys.write_stderr("\n")
-    sys.fall(@source_location())
+    sys.fall(source_location())
 }
 
 bits :: fn(T type, value T) u128 {
     word: u128 = 0
-    @memcpy(&word as &u8, &value as &u8, @sizeof(T))
+    memcpy(&word as &u8, &value as &u8, info(T).size)
     word
 }
 
 decode :: fn(T type, word u128) T {
     value: T
-    @memcpy(&value as &u8, &word as &u8, @sizeof(T))
+    memcpy(&value as &u8, &word as &u8, info(T).size)
     value
 }
 
 width :: fn(ty Ty) u32 {
-    if ty == Ty.ptr { @sizeof(&u8) as u32 * 8 } else { ops.bits(ty) }
+    if ty == Ty.ptr { info(&u8).size as u32 * 8 } else { ops.bits(ty) }
 }
 
 WordPair :: struct {
@@ -43,14 +43,14 @@ WordPair :: struct {
 
 split_128 :: fn(word u128) WordPair {
     pair: WordPair
-    @memcpy(&pair as &u8, &word as &u8, 16)
+    memcpy(&pair as &u8, &word as &u8, 16)
     pair
 }
 
 join_128 :: fn(lo, hi u64) u128 {
     pair: WordPair = .{ lo: lo, hi: hi }
     word: u128 = 0
-    @memcpy(&word as &u8, &pair as &u8, 16)
+    memcpy(&word as &u8, &pair as &u8, 16)
     word
 }
 
@@ -177,7 +177,7 @@ float_op :: fn(T type, op Op, left, right T) u128 {
 
 from_float_128 :: fn(val f64, is_signed bool) u128 {
     fbits: u64 = 0
-    @memcpy(&fbits as &u8, &val as &u8, 8)
+    memcpy(&fbits as &u8, &val as &u8, 8)
     sign := (fbits >> 63) != 0
     biased := ((fbits >> 52) & 0x7ff) as i32
     if biased == 0x7ff { ret 0 as u128 }
@@ -454,7 +454,7 @@ Machine :: struct {
         }
         if decl.body == 0 or decl.count as u64 != args.len { fail("invalid call") }
         if self.depth == self.frames.len {
-            frame := mem.malloc(@sizeof(Frame)) as &Frame
+            frame := mem.malloc(info(Frame).size) as &Frame
             *frame = Frame.new()
             self.frames.push(frame)
         }
@@ -538,11 +538,11 @@ abi_shape :: fn(program &air.Program, key, field u32) Shape {
     ty := program.abi_type(key)
     match ty.kind {
         .scalar {
-            size := ops.bytes(ty.scalar, @sizeof(&u8) as u32)
+            size := ops.bytes(ty.scalar, info(&u8).size as u32)
             Shape.new(size, if size == 0 { 1 as u32 } else { size }, 0)
         }
         .pointer, .function {
-            size := @sizeof(&u8) as u32
+            size := info(&u8).size as u32
             Shape.new(size, size, 0)
         }
         .array {
@@ -588,7 +588,7 @@ tag :: fn(symbol Symbol) u64 {
 }
 
 tag_mask :: fn() u64 {
-    (1 as u64) << ((@sizeof(&u8) * 8) - 1)
+    (1 as u64) << ((info(&u8).size * 8) - 1)
 }
 
 emit_root :: fn(out &u64, cap u64, total &u64, word u64) {
@@ -634,7 +634,7 @@ Frame :: struct {
 
     prepare :: fn(self &Self, count u64) {
         self.regs.reserve(count)
-        if count != 0 { mem.mem_set(self.regs.ptr as &u8, 0, count * @sizeof(u128)) }
+        if count != 0 { mem.mem_set(self.regs.ptr as &u8, 0, count * info(u128).size) }
         self.reg_count = count
         slot_index: u64 = 0
         while slot_index < self.storage.len {
@@ -653,7 +653,7 @@ Frame :: struct {
             prev := self.storage.len
             count := index + 1 - prev
             self.storage.reserve(count)
-            mem.mem_set((self.storage.ptr + prev) as &u8, 0, count * @sizeof(Allocation))
+            mem.mem_set((self.storage.ptr + prev) as &u8, 0, count * info(Allocation).size)
             self.storage.len = index + 1
         }
         needed := size as u64 + align as u64
@@ -772,14 +772,14 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
             }
             .load {
                 word: u128 = 0
-                size := ops.bytes(body.value_type(result), @sizeof(&u8) as u32) as u64
-                @memcpy(&word as &u8, left as &u8, size)
+                size := ops.bytes(body.value_type(result), info(&u8).size as u32) as u64
+                memcpy(&word as &u8, left as &u8, size)
                 word
             }
             .store {
                 src := body.operand_at(inst, op, 1)
-                size := ops.bytes(body.value_type(src), @sizeof(&u8) as u32) as u64
-                @memcpy(left as &u8, &regs[src as u64] as &u8, size)
+                size := ops.bytes(body.value_type(src), info(&u8).size as u32) as u64
+                memcpy(left as &u8, &regs[src as u64] as &u8, size)
                 0 as u128
             }
             .copy, .copy_bytes {
@@ -787,7 +787,7 @@ execute :: fn(machine &Machine, body &Function, frame &Frame) u128 {
                 size := if op == Op.copy { body.payload(inst, 2) as u64 } else {
                     regs[body.operand_at(inst, op, 2) as u64] as u64
                 }
-                if size != 0 { @memcpy(left as &u8, source, size) }
+                if size != 0 { memcpy(left as &u8, source, size) }
                 0 as u128
             }
             .zero {

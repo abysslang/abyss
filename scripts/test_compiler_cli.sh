@@ -24,7 +24,7 @@ grep -Fq '[SOURCE] [OUTPUT]' "$work/build-help"
 grep -Fxq 'abyssc target-aware' "$work/version"
 
 cat > "$work/source with spaces.a" <<'EOF'
-Env :: @import("std").env.Env
+Env :: import("std").env.Env
 main :: fn() {
     print(Env.args_len())
     print(Str.of(Env.arg(1)))
@@ -71,17 +71,17 @@ Marker :: struct {
 }
 EOF
 cat > "$work/real/via_link.a" <<EOF
-t :: @import("$work/link/types")
+t :: import("$work/link/types")
 make :: fn(x i32) t.Marker { .{ v: x } }
 EOF
 cat > "$work/real/via_parent.a" <<EOF
-t :: @import("$work/real/sub/../types")
+t :: import("$work/real/sub/../types")
 read :: fn(m t.Marker) i32 { m.v }
 EOF
 cat > "$work/symlink_main.a" <<EOF
-t :: @import("$work/real/types")
-a :: @import("$work/real/via_link")
-b :: @import("$work/real/via_parent")
+t :: import("$work/real/types")
+a :: import("$work/real/via_link")
+b :: import("$work/real/via_parent")
 main :: fn() {
     m: t.Marker = a.make(42)
     print(b.read(m))

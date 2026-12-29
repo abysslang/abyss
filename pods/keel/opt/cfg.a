@@ -1,11 +1,11 @@
-profile :: @import("../profile")
+profile :: import("../profile")
 Phase :: profile.Phase
-ir :: @import("../ir")
-id :: @import("../id")
-ops :: @import("../ops")
-workspace :: @import("./workspace")
-mem :: @import("std").mem
-Arena :: @import("std").allocator.Arena
+ir :: import("../ir")
+id :: import("../id")
+ops :: import("../ops")
+workspace :: import("./workspace")
+mem :: import("std").mem
+Arena :: import("std").allocator.Arena
 Function :: ir.Function
 Workspace :: workspace.Workspace
 Block :: id.Block
@@ -17,7 +17,7 @@ Ty :: ops.Ty
 Op :: ops.Op
 
 table :: fn(T type, arena &Arena, count u64) &T {
-    size := count * @sizeof(T)
+    size := count * compiler.info(T).size
     ptr := arena.alloc(size)
     mem.mem_set(ptr, 0, size)
     ptr as &T
@@ -35,8 +35,8 @@ GraphInfo :: struct {
 
     fill :: fn(self &Self, body &Function, queue &Vec(Block)) {
         count := body.block_count()
-        mem.mem_set(self.starts as &u8, 0, (count + 2) * @sizeof(u32))
-        mem.mem_set(self.reachable as &u8, 0, (count + 1) * @sizeof(bool))
+        mem.mem_set(self.starts as &u8, 0, (count + 2) * compiler.info(u32).size)
+        mem.mem_set(self.reachable as &u8, 0, (count + 1) * compiler.info(bool).size)
         queue.clear()
         queue.push(Block.entry)
         self.reachable[Block.entry as u32] = true
@@ -324,7 +324,7 @@ simplify_block_params :: fn(body &Function, info &GraphInfo) bool {
 merge_blocks :: fn(body &Function, info &GraphInfo, merged &Block) bool {
     changed := false
     count := body.block_count()
-    mem.mem_set(merged as &u8, 0, (count + 1) * @sizeof(Block))
+    mem.mem_set(merged as &u8, 0, (count + 1) * compiler.info(Block).size)
     for index in Range.new(2, ((count + 1) as i32)) {
         succ := index as Block
         if not info.reachable[index] { cont }
@@ -341,7 +341,7 @@ merge_blocks :: fn(body &Function, info &GraphInfo, merged &Block) bool {
         while pos < pcount {
             param := body.parameter(succ, pos)
             arg := body.argument(edge, pos)
-            if not body.replace_uses(param, arg) { fall(@source_location()) }
+            if not body.replace_uses(param, arg) { fall(source_location()) }
             pos = pos + 1
         }
         body.splice_block(pred, jump, succ)
@@ -393,7 +393,7 @@ run_impl :: fn(body &Function, ws &Workspace) bool {
             if prune_unreachable(body, info.reachable) { pass_changed = true }
         }
         if simplify_block_params(body, &info) { pass_changed = true }
-        mem.mem_set(seen as &u8, 0, (count + 1) * @sizeof(Edge))
+        mem.mem_set(seen as &u8, 0, (count + 1) * compiler.info(Edge).size)
         if thread_jumps(body, info.reachable, seen, cur, next) {
             pass_changed = true
             info.fill(body, queue)

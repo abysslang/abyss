@@ -1,19 +1,20 @@
-target_info :: @import("core").target
-allocator :: @import("std").allocator
+target_info :: import("core").target
+allocator :: import("std").allocator
 Arena :: allocator.Arena
 HeapAlloc :: allocator.HeapAlloc
-Interner :: @import("std").interner.Interner
-Convert :: @import("std").convert.Convert
-String :: @import("std").string.String
-diagnostics :: @import("compiler/diagnostics")
+Interner :: import("std").interner.Interner
+Convert :: import("std").convert.Convert
+String :: import("std").string.String
+diagnostics :: import("compiler/diagnostics")
 
-ir :: @import("compiler/hir")
-type_defs :: @import("compiler/types")
-unification :: @import("compiler/unify")
-ids :: @import("./id")
-SideTable :: @import("./side_table").SideTable
+ir :: import("compiler/hir")
+type_defs :: import("compiler/types")
+unification :: import("compiler/unify")
+ids :: import("./id")
+SideTable :: import("./side_table").SideTable
 
-Visibility :: @import("compiler/visibility").State
+visibility :: import("compiler/visibility")
+Visibility :: visibility.State
 
 MonoKey :: struct {
     orig_sym ids.SymbolId
@@ -53,7 +54,7 @@ Instance :: struct {
 Instances :: Map(u64, &Instance, HeapAlloc)
 
 instance_key :: fn(base u32, args Slice(u32)) u64 {
-    hash := @import("std").hash.hash_words(args, 2166136261)
+    hash := import("std").hash.hash_words(args, 2166136261)
     ((base as u64) << 32) | hash as u64
 }
 
@@ -316,7 +317,7 @@ Nexus :: struct {
 
     add_list :: fn(self &Self, items Slice(u32)) u32 {
         id := self.new_list(items.len, 0)
-        if items.len != 0 { @memcpy(self.get_list(id).ptr as &u8, items.ptr as &u8, items.len * 4) }
+        if items.len != 0 { memcpy(self.get_list(id).ptr as &u8, items.ptr as &u8, items.len * 4) }
         id
     }
 
@@ -325,11 +326,11 @@ Nexus :: struct {
         id := self.new_list(items.len + 1, 0)
         dest := self.get_list(id).ptr
         *dest = first
-        if items.len != 0 { @memcpy((dest + 1) as &u8, items.ptr as &u8, items.len * 4) }
+        if items.len != 0 { memcpy((dest + 1) as &u8, items.ptr as &u8, items.len * 4) }
         id
     }
 
-    service :: fn(self &Self, call u32, op @import("core").compiler.Service) bool {
+    service :: fn(self &Self, call u32, op import("core").compiler.Service) bool {
         if self.hir.kind(call) != ir.hir_kind.call { ret false }
         ty := self.get_node_type(self.hir.lhs(call))
         self.types.kind(ty) == type_defs.TyKind.service and self.types.payload(ty) == op as u32
@@ -350,7 +351,7 @@ Nexus :: struct {
     add_signature :: fn(self &Self, params, captures Slice(u32), first u32) u32 {
         id := self.new_list(params.len, 1)
         dest := self.get_list(id).ptr
-        if params.len != 0 { @memcpy(dest as &u8, params.ptr as &u8, params.len * 4) }
+        if params.len != 0 { memcpy(dest as &u8, params.ptr as &u8, params.len * 4) }
         dest[params.len] = first
         self.add_list(captures)
         id
@@ -369,7 +370,7 @@ Nexus :: struct {
     }
 
     new_symbol :: fn(self &Self, file ids.FileId, name, token, node u32) ids.SymbolId {
-        if self.symbols.len >= ids.id_limit as u64 { @trap() }
+        if self.symbols.len >= ids.id_limit as u64 { trap() }
         id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
@@ -1054,7 +1055,7 @@ Nexus :: struct {
     }
 
     record_instance :: fn(self &Self, table &Instances, key u64, args Slice(u32), ty u32) {
-        item := self.comptime_arena.alloc(@sizeof(Instance)) as &Instance
+        item := self.comptime_arena.alloc(info(Instance).size) as &Instance
         head := table.get(key)
         *item = .{
             args:   self.get_list(self.add_list(args))
@@ -1430,35 +1431,26 @@ Nexus :: struct {
         s.as_str()
     }
 
-    reflection_fields :: fn(self &Self, ty u32) Vec(u32) {
+    reflection_fields :: fn(self &Self, ty u32, file ids.FileId) Vec(u32) {
         stored := self.types.get_struct_fields(ty)
-        result := Vec(u32).new()
-        if self.types.kind(ty) == type_defs.TyKind.nominal {
-            origin := self.types.nominal_origin(ty)
-            node := origin
-            if (origin & 2147483648) != 0 {
-                node = self.types.get_nominal_struct_node(origin)
-            }
-            if (node != ir.hir_none()) and (self.hir.kind(node) == ir.hir_kind.struct_) {
-                names := self.get_list(self.hir.lhs(node))
-                i: u64 = 0
-                while i < names.len {
-                    name := self.hir.lhs(names.ptr[i])
-                    j: u64 = 0
-                    while j < stored.len / 2 {
-                        if stored.ptr[j * 2] == name {
-                            result.push(name)
-                            result.push(stored.ptr[j * 2 + 1])
-                        }
-                        j = j + 1
-                    }
-                    i = i + 1
+        result := Vec(u32).with_cap(stored.len)
+        site := self.member_site(ty)
+        if site != ir.hir_none() and self.hir.kind(site) == ir.hir_kind.struct_ {
+            names := self.get_list(self.hir.lhs(site))
+            if names.len == stored.len / 2 {
+                for node in names {
+                    name := self.hir.lhs(node)
+                    field := self.types.field_type(ty, name)
+                    if visibility.is_field_private(self, ty, field, file) { cont }
+                    result.push(name)
+                    result.push(field)
                 }
+                ret result
             }
         }
-        if result.len != stored.len {
-            result.clear()
-            result.extend(stored.ptr, stored.len)
+        for pair in stored.chunks(2) {
+            if visibility.is_field_private(self, ty, pair.get(1), file) { cont }
+            result.extend(pair.ptr, 2)
         }
         result
     }
@@ -1476,7 +1468,7 @@ Nexus :: struct {
         parent                &ir.TypedBody
     ) &ir.TypedBody {
         count := end - first
-        data := self.comptime_arena.alloc((count as u64) * @sizeof(ir.TypedNode)) as &ir.TypedNode
+        data := self.comptime_arena.alloc((count as u64) * info(ir.TypedNode).size) as &ir.TypedNode
         index: u32 = 0
         while index < count {
             id := first + index
@@ -1501,7 +1493,7 @@ Nexus :: struct {
             }
             index = index + 1
         }
-        body := self.comptime_arena.alloc(@sizeof(ir.TypedBody)) as &ir.TypedBody
+        body := self.comptime_arena.alloc(info(ir.TypedBody).size) as &ir.TypedBody
         *body = .{
             start:    first
             count:    count

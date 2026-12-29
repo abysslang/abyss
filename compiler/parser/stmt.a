@@ -1,14 +1,14 @@
-hir :: @import("compiler/hir")
-span_merge :: @import("compiler/nexus/nexus").span_merge
-id_none :: @import("compiler/nexus/id").id_none
-Parser :: @import("compiler/parser/core").Parser
-LoopScope :: @import("./core").LoopScope
-parse_expr :: @import("compiler/parser/parser").parse_expr
-Precedence :: @import("compiler/parser/prec").Precedence
-Token :: @import("compiler/token").Token
-parse_common :: @import("./common")
-decl :: @import("./decl")
-allocator :: @import("std").allocator
+hir :: import("compiler/hir")
+span_merge :: import("compiler/nexus/nexus").span_merge
+id_none :: import("compiler/nexus/id").id_none
+Parser :: import("compiler/parser/core").Parser
+LoopScope :: import("./core").LoopScope
+parse_expr :: import("compiler/parser/parser").parse_expr
+Precedence :: import("compiler/parser/prec").Precedence
+Token :: import("compiler/token").Token
+parse_common :: import("./common")
+decl :: import("./decl")
+allocator :: import("std").allocator
 HeapAlloc :: allocator.HeapAlloc
 
 parse_arm :: fn(p &Parser) u32 {
@@ -116,10 +116,20 @@ parse_for :: fn(p &Parser) u32 {
     seen.destroy()
     if unroll and not p.failed {
         variable := vars.get(0)
-        if vars.len != 1 or p.hir.kind(variable) != k.wildcard {
-            p.error_at("for cmpt expects a single name", sp_start)
-        }
-        p.db.set_sym_is_const(p.db.get_hir_symbol(variable), true)
+        if vars.len != 1 {
+            p.error_at("for cmpt expects a single pattern", sp_start)
+        } else if p.hir.kind(variable) == k.wildcard {
+            p.db.set_sym_is_const(p.db.get_hir_symbol(variable), true)
+        } else if p.hir.kind(variable) == k.tuple_pattern and p.hir.extra(variable) == id_none() and
+            p.db.get_list(p.hir.rhs(variable)).len == 2 {
+            for part in p.db.get_list(p.hir.rhs(variable)) {
+                if p.hir.kind(part) != k.wildcard {
+                    p.error_at("expected a field name and type", sp_start)
+                    break
+                }
+                p.db.set_sym_is_const(p.db.get_hir_symbol(part), true)
+            }
+        } else { p.error_at("for cmpt expects a name or .(name, type)", sp_start) }
     }
     vars.destroy()
     iters.destroy()

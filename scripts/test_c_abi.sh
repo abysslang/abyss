@@ -46,8 +46,8 @@ for mode in r wasi freestanding; do
     if [[ "${mode}" == r ]]; then args=(r); fi
     for source in \
         'f :: extern ["stdlib.h"] "abs" &fn(i32) i32|probe :: extern fn() u64 { f(1) as u64 }' \
-        'T :: extern ["stdio.h"] "FILE" struct {}|probe :: extern fn() u64 { @sizeof(T) }' \
-        'probe :: extern fn() u64 { @c_value("limits.h", "CHAR_BIT", u64) }'; do
+        'T :: extern ["stdio.h"] "FILE" struct {}|probe :: extern fn() u64 { info(T).size }' \
+        'probe :: extern fn() u64 { compiler.c_value("limits.h", "CHAR_BIT", u64) }'; do
         source+="|main :: fn() { probe() }"
         printf '%s\n' "${source//|/$'\n'}" > "${WORK_DIR}/unsupported.a"
         if "${COMPILER}" "${args[@]}" "${WORK_DIR}/unsupported.a" "${WORK_DIR}/unsupported.c" > "${WORK_DIR}/unsupported.log" 2>&1 ||

@@ -29,9 +29,9 @@ main :: fn() i32 {
     if (0 - (1 as u64)) <= 1 { ret 93 }
     if ((-13 as i32) / 4) != -3 or ((-13 as i32) % 4) != -1 { ret 94 }
     buffer: [4]u8 = .[1, 2, 3, 4]
-    @memcpy(&buffer[1], &buffer[0], 3)
+    memcpy(&buffer[1], &buffer[0], 3)
     if buffer[1] != 1 or buffer[3] != 3 { ret 95 }
-    @memcpy(&buffer[0], &buffer[1], 3)
+    memcpy(&buffer[0], &buffer[1], 3)
     if buffer[0] != 1 or buffer[2] != 3 { ret 96 }
     base := if counter == 5 { combine(1, 1, 1, 1, 1, 1) } else { 0 }
     base * 2

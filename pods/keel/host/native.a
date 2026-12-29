@@ -1,8 +1,8 @@
-target :: @import("core").target
-mem :: @import("std").mem
-sys :: @import("std").sys
+target :: import("core").target
+mem :: import("std").mem
+sys :: import("std").sys
 
-loader :: @import("./loader")
+loader :: import("./loader")
 
 FfiKind :: enum u32 {
     unit
@@ -101,16 +101,16 @@ ffi_error :: fn(message, name Str) {
 
 ffi_scope :: fn(slot &&u8) &FfiScope {
     if *slot == null() {
-        *slot = mem.malloc(@sizeof(FfiScope))
+        *slot = mem.malloc(info(FfiScope).size)
         if *slot == null() { ffi_error("foreign call allocation failed", Str.empty()) }
-        mem.mem_set(*slot, 0, @sizeof(FfiScope))
+        mem.mem_set(*slot, 0, info(FfiScope).size)
     }
     *slot as &FfiScope
 }
 
 ffi_alloc :: fn(slot &&u8, size u64) &u8 {
     scope := ffi_scope(slot)
-    header := @sizeof(FfiAllocation)
+    header := info(FfiAllocation).size
     item := mem.malloc(header + size) as &FfiAllocation
     if item == null() { ffi_error("foreign call allocation failed", Str.empty()) }
     item.next = scope.allocations
@@ -133,13 +133,13 @@ ffi_load :: fn(handle, name &u8) &u8 {
     address
 }
 
-ffi_pointer :: @import("pods/keel/target/bindings").function
+ffi_pointer :: import("pods/keel/target/bindings").function
 
 ffi_init :: fn() &FfiLibrary {
     if ffi_library != null() { ret ffi_library }
     handle := loader.load_libffi()
     if handle == null() { ffi_error("VM foreign calls require libffi", Str.empty()) }
-    library := mem.malloc(@sizeof(FfiLibrary)) as &FfiLibrary
+    library := mem.malloc(info(FfiLibrary).size) as &FfiLibrary
     if library == null() { ffi_error("foreign call allocation failed", Str.empty()) }
     library.prepare = ffi_pointer(FfiPrepare, ffi_load(handle, c"ffi_prep_cif"))
     library.call = ffi_pointer(FfiCall, ffi_load(handle, c"ffi_call"))
@@ -190,9 +190,9 @@ ffi_type :: fn(slot &&u8, library &FfiLibrary, cursor &&u32) &FfiType {
     if kind == FfiKind.record {
         count := (*cursor)[1]
         *cursor = *cursor + 2
-        layout := ffi_alloc(slot, @sizeof(FfiType)) as &FfiType
+        layout := ffi_alloc(slot, info(FfiType).size) as &FfiType
         layout.kind = FFI_STRUCT
-        layout.elements = ffi_alloc(slot, ((count as u64) + 1) * @sizeof(&FfiType)) as &&FfiType
+        layout.elements = ffi_alloc(slot, ((count as u64) + 1) * info(&FfiType).size) as &&FfiType
         for index in Range.new(0, count as i32) {
             layout.elements[index] = ffi_type(slot, library, cursor)
         }
@@ -220,7 +220,7 @@ ffi_signature :: fn(slot &&u8, key &u32) &FfiSignature {
         if cached.key == key { ret cached }
         cached = cached.next
     }
-    sig := ffi_alloc(slot, @sizeof(FfiSignature)) as &FfiSignature
+    sig := ffi_alloc(slot, info(FfiSignature).size) as &FfiSignature
     count := *key
     if count > MAX_PARAMS { ffi_error("too many VM foreign call parameters", Str.empty()) }
     cursor := key + 1
@@ -228,8 +228,8 @@ ffi_signature :: fn(slot &&u8, key &u32) &FfiSignature {
     sig.arity = count
     sig.result = cursor
     sig.result_type = ffi_type(slot, library, &cursor)
-    sig.params = ffi_alloc(slot, (count as u64) * @sizeof(&u32)) as &&u32
-    sig.param_types = ffi_alloc(slot, (count as u64) * @sizeof(&FfiType)) as &&FfiType
+    sig.params = ffi_alloc(slot, (count as u64) * info(&u32).size) as &&u32
+    sig.param_types = ffi_alloc(slot, (count as u64) * info(&FfiType).size) as &&FfiType
     for index in Range.new(0, count as i32) {
         sig.params[index] = cursor
         sig.param_types[index] = ffi_type(slot, library, &cursor)
@@ -389,7 +389,7 @@ ffi_callback :: fn(slot &&u8, invoke Callback, chunk &u8, entry u32, key &u32) u
         }
         cached = cached.next
     }
-    closure := ffi_alloc(slot, @sizeof(FfiClosure)) as &FfiClosure
+    closure := ffi_alloc(slot, info(FfiClosure).size) as &FfiClosure
     closure.signature = sig
     closure.scope = slot
     closure.chunk = chunk
@@ -443,7 +443,7 @@ ffi_call :: fn(
             if ffi_record_has_callbacks(&cursor) {
                 ty := sig.param_types[index]
                 copy := ffi_alloc(slot, ty.size)
-                @memcpy(copy, args[index] as &u8, ty.size)
+                memcpy(copy, args[index] as &u8, ty.size)
                 ffi_fix_record(slot, invoke, chunk, descriptor, ty, copy)
                 values[index] = copy
             } else {

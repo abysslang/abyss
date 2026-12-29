@@ -1,24 +1,23 @@
-SymbolId :: @import("compiler/nexus/id").SymbolId
-FileId :: @import("compiler/nexus/id").FileId
-allocator :: @import("std").allocator
+SymbolId :: import("compiler/nexus/id").SymbolId
+FileId :: import("compiler/nexus/id").FileId
+allocator :: import("std").allocator
 HeapAlloc :: allocator.HeapAlloc
 Arena :: allocator.Arena
-Ascii :: @import("std").ascii.Ascii
-String :: @import("std").string.String
-Interner :: @import("std").interner.Interner
-nexus :: @import("../../compiler/nexus/nexus")
-hir :: @import("../../compiler/hir")
-types :: @import("../../compiler/types")
-visibility :: @import("../../compiler/visibility")
-source :: @import("./source")
-presentation :: @import("./presentation")
-json :: @import("../json")
+Ascii :: import("std").ascii.Ascii
+String :: import("std").string.String
+Interner :: import("std").interner.Interner
+nexus :: import("../../compiler/nexus/nexus")
+hir :: import("../../compiler/hir")
+types :: import("../../compiler/types")
+visibility :: import("../../compiler/visibility")
+source :: import("./source")
+presentation :: import("./presentation")
+json :: import("../json")
 
 Cursor :: struct {
     first, last u64
     prefix      Str
     member      bool
-    builtin     bool
 
     at :: fn(text Str, offset u64) Self {
         first := offset
@@ -27,13 +26,11 @@ Cursor :: struct {
         while last < text.len and Ascii.is_alphanumeric(text.ptr[last]) { last += 1 }
         dot := first
         while dot > 0 and Ascii.is_whitespace(text.ptr[dot - 1]) { dot -= 1 }
-        builtin := first > 0 and text.ptr[first - 1] == '@'
         .{
             first: first
             last: last
             prefix: text.sub(first, offset - first)
-            member: not builtin and dot > 0 and text.ptr[dot - 1] == '.'
-            builtin: builtin
+            member: dot > 0 and text.ptr[dot - 1] == '.'
         }
     }
 
@@ -143,7 +140,7 @@ file_symbols :: fn(items &Items, db &nexus.Nexus, file FileId) {
     if file.is_none() { ret }
     for index in Range.new(0, db.sym_count() as i32) {
         id := index as SymbolId
-        if db.sym_tok_start(id) != hir.hir_none() and db.sym_file(id) == file {
+        if db.sym_file(id) == file and (db.sym_tok_start(id) != hir.hir_none() or (file == db.core_prelude and db.module_receiver(db.get_sym_hir(id)).is_some())) {
             symbol(items, db, id)
         }
     }
@@ -178,29 +175,6 @@ receiver :: fn(db &nexus.Nexus, file FileId, probe u32) u32 {
         }
     }
     hir.hir_none()
-}
-
-builtins :: fn(items &Items) {
-    items.local("import", 3, "(path Str)")
-    items.local("sizeof", 3, "(Type) u64")
-    items.local("typeof", 3, "(value) type")
-    items.local("type_info", 3, "(Type) &TypeInfo")
-    items.local("type_name", 3, "(Type) Str")
-    items.local("type_from_id", 3, "(id u64) type")
-    items.local("field_type", 3, "(Type, field Str) type")
-    items.local("element_type", 3, "(Type) type")
-    items.local("array_length", 3, "(Type) u64")
-    items.local("has_method", 3, "(Type, method Str) bool")
-    items.local("is", 3, "(value, Type) bool")
-    items.local("tag", 3, "(value) u32")
-    items.local("int", 3, "(bits u16) type")
-    items.local("uint", 3, "(bits u16) type")
-    items.local("float", 3, "(bits u16) type")
-    items.local("memcpy", 3, "(dst &u8, src &u8, len u64)")
-    items.local("trap", 3, "()")
-    items.local("source_location", 3, "() SourceLocation")
-    items.local("compile_error", 3, "(message Str)")
-    items.local("c_value", 3, "(header Str, symbol Str, Type)")
 }
 
 module_symbols :: fn(items &Items, db &nexus.Nexus, caller_fid, module FileId) {
@@ -250,6 +224,7 @@ members :: fn(items &Items, db &nexus.Nexus, caller_fid FileId, node u32) {
     if node == hir.hir_none() { ret }
     module := db.module_receiver(node)
     if module.is_some() { module_symbols(items, db, caller_fid, module), ret }
+    if db.service(node, .describe) { items.local("type", 5, "type") }
     value_type := db.get_node_type(node)
     is_type := value_type == types.ty_id_type()
     ty := if is_type { db.get_const_type(node) } else { db.types.unwrap_ptr(value_type) }

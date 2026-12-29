@@ -11,11 +11,11 @@
 --! items.destroy()
 --! ```
 
-Iter :: @import("core").Iterator
-RefIter :: @import("core").RefIterator
-allocator :: @import("../allocator")
-mem :: @import("../mem")
-vec :: @import("./vec")
+Iter :: import("core").Iterator
+RefIter :: import("core").RefIterator
+allocator :: import("../allocator")
+mem :: import("../mem")
+vec :: import("./vec")
 
 --- Contiguous growable array of `T` allocating from an allocator of type `A`.
 List :: fn(T type, A type) type {
@@ -46,9 +46,9 @@ List :: fn(T type, A type) type {
         --- Traps on capacity overflow or allocation failure.
         with_cap :: fn(alloc &A, initial_cap u64) Self {
             cap := if initial_cap < 4 { 4 } else { initial_cap }
-            if cap > Self.cap_limit() { @trap() }
+            if cap > Self.cap_limit() { trap() }
             p := allocator.alloc_typed(T, A, alloc, Self.allocation_bytes(cap)) as &T
-            if p == 0 as &T { @trap() }
+            if p == 0 as &T { trap() }
             .{ alloc: alloc, ptr: p, len: 0, cap: cap }
         }
 
@@ -72,7 +72,7 @@ List :: fn(T type, A type) type {
                 old_bytes := if self.cap == 0 { 0 as u64 } else { Self.allocation_bytes(self.cap) }
                 old_ptr := if self.cap == 0 { 0 as &u8 } else { self.ptr as &u8 }
                 new_ptr := allocator.realloc_typed(T, A, self.alloc, old_ptr, old_bytes, bytes)
-                if new_ptr == 0 as &u8 { @trap() }
+                if new_ptr == 0 as &u8 { trap() }
                 self.ptr = new_ptr as &T
                 self.cap = new_cap
             }
@@ -99,8 +99,8 @@ List :: fn(T type, A type) type {
         pop :: fn(self &Self) T {
             self.len = self.len - 1
             val := self.get(self.len)
-            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
-                mem.mem_set((self.ptr + self.len) as &u8, 0, @sizeof(T))
+            if cmpt { not info(T).is_atomic() and has_method(A, "retire") } {
+                mem.mem_set((self.ptr + self.len) as &u8, 0, info(T).size)
             }
             val
         }
@@ -119,9 +119,9 @@ List :: fn(T type, A type) type {
         dedup :: fn(self &Self) {
             old_len := self.len
             self.len = self.as_slice().dedup().len
-            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
+            if cmpt { not info(T).is_atomic() and has_method(A, "retire") } {
                 if self.len < old_len {
-                    mem.mem_set((self.ptr + self.len) as &u8, 0, (old_len - self.len) * @sizeof(T))
+                    mem.mem_set((self.ptr + self.len) as &u8, 0, (old_len - self.len) * info(T).size)
                 }
             }
         }
@@ -130,7 +130,7 @@ List :: fn(T type, A type) type {
         extend :: fn(self &Self, src &T, count u64) {
             if count == 0 { ret }
             self.reserve(count)
-            mem.mem_copy((self.ptr + self.len) as &u8, src as &u8, count * @sizeof(T))
+            mem.mem_copy((self.ptr + self.len) as &u8, src as &u8, count * info(T).size)
             self.len = self.len + count
         }
 
@@ -143,10 +143,10 @@ List :: fn(T type, A type) type {
         reset :: fn(self &Self, mark u64) {
             if mark <= self.len {
                 if cmpt {
-                    not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire")
+                    not info(T).is_atomic() and has_method(A, "retire")
                 } {
                     if mark < self.len {
-                        mem.mem_set((self.ptr + mark) as &u8, 0, (self.len - mark) * @sizeof(T))
+                        mem.mem_set((self.ptr + mark) as &u8, 0, (self.len - mark) * info(T).size)
                     }
                 }
                 self.len = mark
@@ -157,9 +157,9 @@ List :: fn(T type, A type) type {
         ---
         --- Zeroes cleared slots when `T` is non-atomic and `A` supports `retire`.
         clear :: fn(self &Self) {
-            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
+            if cmpt { not info(T).is_atomic() and has_method(A, "retire") } {
                 if self.len > 0 {
-                    mem.mem_set(self.ptr as &u8, 0, self.len * @sizeof(T))
+                    mem.mem_set(self.ptr as &u8, 0, self.len * info(T).size)
                 }
             }
             self.len = 0
@@ -175,8 +175,8 @@ List :: fn(T type, A type) type {
             last_idx := self.len - 1
             removed := *(self.ptr + idx)
             if idx != last_idx { *(self.ptr + idx) = *(self.ptr + last_idx) }
-            if cmpt { not allocator.info_is_atomic(@type_info(T)) and @has_method(A, "retire") } {
-                mem.mem_set((self.ptr + last_idx) as &u8, 0, @sizeof(T))
+            if cmpt { not info(T).is_atomic() and has_method(A, "retire") } {
+                mem.mem_set((self.ptr + last_idx) as &u8, 0, info(T).size)
             }
             self.len = last_idx
             removed

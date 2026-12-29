@@ -14,18 +14,18 @@ assert.ok(imports.length > 0);
 assert.ok(imports.every(entry => entry.module === "wasi_snapshot_preview1"));
 assert.ok(WebAssembly.Module.exports(wasm).some(entry => entry.name === "_start"));
 
-const source = `platform :: @import("core").target
+const source = `platform :: import("core").target
 Arch :: platform.Arch
 Os :: platform.Os
 target :: platform.target
-std :: @import("std")
+std :: import("std")
 Env :: std.env.Env
 fs :: std.fs
 
 main :: fn() {
-    if not fs.Dir.create(c"scratch") { fall(@source_location()) }
-    if not fs.File.write_string("scratch/value", "first") { fall(@source_location()) }
-    if not fs.File.append_string("scratch/value", "-second") { fall(@source_location()) }
+    if not fs.Dir.create(c"scratch") { fall(source_location()) }
+    if not fs.File.write_string("scratch/value", "first") { fall(source_location()) }
+    if not fs.File.append_string("scratch/value", "-second") { fall(source_location()) }
     arena := Arena.new(4096)
     print(fs.File.read_to_string(&arena, "/scratch/value").unwrap())
     entries := fs.Dir.open(c"scratch").unwrap()
@@ -73,9 +73,9 @@ async function run(args, entry = source, module = wasm, expectedStatus = 0) {
 
 const interpreted = await run(["r", "main.a", "vm-argument"]);
 assert.deepEqual(interpreted.stdout, ["first-second", "value", "vm-argument", "environment", "true", "1.250000"]);
-const failed = await run(["r", "main.a"], `fall :: @import("std").sys.fall
+const failed = await run(["r", "main.a"], `fall :: import("std").sys.fall
 main :: fn() {
-    fall(@source_location())
+    fall(source_location())
 }
 `, wasm, 1);
 assert.deepEqual(failed.stdout, []);
@@ -84,7 +84,7 @@ const compiled = await run(["b", "main.a", "out.c"]);
 const emitted = new TextDecoder().decode(compiled.root.dir.contents.get("out.c").data);
 assert.match(emitted, /import_module\("wasi_snapshot_preview1"\), import_name\("fd_write"\)/);
 assert.match(emitted, /void _start\(void\)/);
-const memorySource = `std :: @import("std")
+const memorySource = `std :: import("std")
 Env :: std.env.Env
 free :: std.mem.free
 malloc :: std.mem.malloc

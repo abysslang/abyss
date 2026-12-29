@@ -1,18 +1,18 @@
-UnifyFailure :: @import("compiler/unify").UnifyFailure
-SlotId :: @import("compiler/nexus/id").SlotId
+UnifyFailure :: import("compiler/unify").UnifyFailure
+SlotId :: import("compiler/nexus/id").SlotId
 
-Engine :: @import("compiler/engine").Engine
-hir :: @import("compiler/hir")
-decode_char_lit :: @import("compiler/lexer").decode_char_lit
-eval_const :: @import("compiler/air/eval").eval_const
-Nexus :: @import("compiler/nexus/nexus").Nexus
-id_none :: @import("compiler/nexus/id").id_none
-storage :: @import("compiler/air/layout")
-resolve_ty_id :: @import("compiler/typer/specialize").resolve_ty_id
-tyck :: @import("compiler/typer/tyck")
-type_defs :: @import("compiler/types")
-type_common :: @import("./common")
-synth_type_node :: @import("./var").synth_type_node
+Engine :: import("compiler/engine").Engine
+hir :: import("compiler/hir")
+decode_char_lit :: import("compiler/lexer").decode_char_lit
+eval_const :: import("compiler/air/eval").eval_const
+Nexus :: import("compiler/nexus/nexus").Nexus
+id_none :: import("compiler/nexus/id").id_none
+storage :: import("compiler/air/layout")
+resolve_ty_id :: import("compiler/typer/specialize").resolve_ty_id
+tyck :: import("compiler/typer/tyck")
+type_defs :: import("compiler/types")
+type_common :: import("./common")
+synth_type_node :: import("./var").synth_type_node
 
 synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
     db := &eng.nexus
@@ -39,7 +39,7 @@ synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
             eng.get_str_type()
         }
         .lit_cstr { db.types.alloc_ptr(db.types.alloc_uint(8)) }
-        else { @trap(), ret }
+        else { trap(), ret }
     }
     if ty == type_defs.ty_id_none() { ret }
     db.bind_type(slot, ty)
@@ -48,14 +48,14 @@ synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
 
 is_plain_import_lit :: fn(db &Nexus, id u32) bool {
     next := id + 1
-    if next >= db.hir.len() { ret false }
-    if not db.service(next, .load) { ret false }
+    if next >= db.hir.len() or not db.service(next, .load) { ret false }
     args := db.get_list(db.hir.rhs(next))
-    if args.len != 1 or args.ptr[0] != id { ret false }
-    raw := db.interner.get(db.hir.lhs(id))
-    for ch in raw {
-        if ch == '\\' { ret false }
-    }
+    args.len == 1 and args.get(0) == id and plain_text(db.interner.get(db.hir.lhs(id)))
+}
+
+plain_text :: fn(raw Str) bool {
+    if raw.ptr[0] == '`' { ret true }
+    for ch in raw { if ch == '\\' { ret false } }
     true
 }
 
@@ -713,17 +713,7 @@ constant_string :: fn(eng &Engine, id u32, message Str) Str {
     db := &eng.nexus
     if db.hir.kind(id) == hir.hir_kind.lit_str {
         raw := db.interner.get(db.hir.lhs(id))
-        if raw.ptr[0] == '`' {
-            ret raw.trim_quotes()
-        }
-        escaped := false
-        for ch in raw {
-            if ch == '\\' {
-                escaped = true
-                break
-            }
-        }
-        if not escaped { ret raw.trim_quotes() }
+        if plain_text(raw) { ret raw.trim_quotes() }
     }
     ty := eng.get_str_type()
     kind := db.hir.kind(id)
@@ -858,14 +848,14 @@ synth_index :: fn(eng &Engine, id u32) {
             db.type_error(lhs, "field selection requires a struct or tuple type")
             ret
         }
-        field := @import("./reflection").lookup_field(eng, id, target, idx).1
+        field := import("./reflection").lookup_field(eng, id, target, idx).1
         db.bind_type(db.ensure_slot(id), type_defs.ty_id_type())
         db.set_const_type(id, field)
         db.set_is_const(id, true)
         ret
     }
     if (k == type_defs.TyKind.struct_ or k == type_defs.TyKind.nominal) and idx_ty == db.str_type {
-        .(name, field) := @import("./reflection").lookup_field(eng, id, lhs_ty, idx)
+        .(name, field) := import("./reflection").lookup_field(eng, id, lhs_ty, idx)
         if not db.type_failed {
             tbl.set_extra(id, name)
             db.bind_type(db.ensure_slot(id), field)

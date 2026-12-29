@@ -62,7 +62,7 @@ def incremental(server, root):
     module = root / "inc_dep.a"
     module.write_text("compute :: fn() i32 { 2 }\n")
     text = (
-        'dep :: @import("./inc_dep")\r\n'
+        'dep :: import("./inc_dep")\r\n'
         'main :: fn() i32 { label := "😀", dep.compute() }\r\n'
     )
     app.write_text(text, newline="")
@@ -146,7 +146,7 @@ def import_overlay(server, root):
     nested = root / "overlay_dep" / "overlay_dep.a"
     nested.parent.mkdir()
     nested.write_text("answer :: 42\n")
-    text = 'dep :: @import("./overlay_dep")\nmain :: fn() i32 { dep.answer }\n'
+    text = 'dep :: import("./overlay_dep")\nmain :: fn() i32 { dep.answer }\n'
     uri = app.as_uri()
     direct_uri = direct.as_uri()
     column = text.splitlines()[1].index("answer")
@@ -232,7 +232,7 @@ def completions(server, compiler, root):
     fmt = workspace / "fmt"
     fmt.mkdir()
     (fmt / "fmt.a").write_text("format :: fn() i32 { 0 }\n", encoding="utf-8")
-    base = """lib :: @import("./first")
+    base = """lib :: import("./first")
 Mode :: enum { hot, cold }
 Data :: struct {
     count i32
@@ -305,10 +305,10 @@ run :: fn(parameter i32) i32 {
     assert sum("additionalTextEdits" not in item for item in prints) == 1, prints
     assert {item["detail"] for item in prints if "additionalTextEdits" in item} == {"first", "second"}, prints
     choices = [
-        (next(item for item in prints if item["detail"] == "second"), 'print :: @import("second").print\n', "print()"),
-        (next(item for item in items["package"] if item["label"] == "fmt" and item["detail"] == "fmt"), 'fmt :: @import("fmt")\n', "fmt.format()"),
-        (next(item for item in items["missing_module"] if item["label"] == "format" and item["detail"] == "fmt"), 'fmt :: @import("fmt")\n', "fmt.format()"),
-        (next(item for item in items["stdlib"] if item["label"] == "std"), 'std :: @import("std")\n', "0"),
+        (next(item for item in prints if item["detail"] == "second"), 'print :: import("second").print\n', "print()"),
+        (next(item for item in items["package"] if item["label"] == "fmt" and item["detail"] == "fmt"), 'fmt :: import("fmt")\n', "fmt.format()"),
+        (next(item for item in items["missing_module"] if item["label"] == "format" and item["detail"] == "fmt"), 'fmt :: import("fmt")\n', "fmt.format()"),
+        (next(item for item in items["stdlib"] if item["label"] == "std"), 'std :: import("std")\n', "0"),
     ]
     for item, expected, expr in choices:
         assert item["additionalTextEdits"] == [
@@ -406,7 +406,7 @@ def pods_and_visibility(server, root):
         encoding="utf-8",
     )
     (dep_dir / "box.a").write_text(
-        'internal :: @import("./internal")\n'
+        'internal :: import("./internal")\n'
         "Box :: struct {\n"
         "    visible i32\n"
         "    secret internal.Secret\n"
@@ -416,7 +416,7 @@ def pods_and_visibility(server, root):
         encoding="utf-8",
     )
     (dep_dir / "lib.a").write_text(
-        'Box :: @import("./box").Box\n'
+        'Box :: import("./box").Box\n'
         "public_fn :: fn() i32 { 1 }\n",
         encoding="utf-8",
     )
@@ -444,8 +444,8 @@ def pods_and_visibility(server, root):
     app_uri = app_file.as_uri()
     secret_file = dep_dir / "internal.a"
     base = (
-        'mylib :: @import("mylib")\n'
-        'vpod :: @import("vpod")\n'
+        'mylib :: import("mylib")\n'
+        'vpod :: import("vpod")\n'
         "main :: fn() i32 {\n"
         "    box := mylib.Box.make(1)\n"
         "    FRAGMENT\n"
@@ -524,16 +524,16 @@ def pods_and_visibility(server, root):
             assert not item["detail"].startswith("core/"), (name, item)
 
 
-def builtin_completions(server, root):
-    app = root / "builtins.a"
+def compiler_completions(server, root):
+    app = root / "services.a"
     uri = app.as_uri()
     base = "main :: fn() i32 {\n    FRAGMENT\n}\n"
     cases = [
-        ("@|", "all_builtins"),
-        ("@si|", "sizeof_prefix"),
-        ("@type_|", "type_prefix"),
-        ('"@si|"', "in_string"),
-        ("0 -- @si|", "in_comment"),
+        ("|", "prelude"),
+        ("compiler.|", "services"),
+        ("info(u32).|", "properties"),
+        ('"inf|"', "in_string"),
+        ("0 -- inf|", "in_comment"),
     ]
     requests = [
         message("initialize", {"rootUri": root.as_uri()}, 0),
@@ -549,12 +549,12 @@ def builtin_completions(server, root):
     requests.extend([message("shutdown", request=1), message("exit")])
     events, _ = run(server, root, requests)
     init = next(event for event in events if event.get("id") == 0)["result"]
-    assert "@" in init["capabilities"]["completionProvider"]["triggerCharacters"], init
+    assert "@" not in init["capabilities"]["completionProvider"]["triggerCharacters"], init
     replies = {event["id"]: event["result"] for event in events if isinstance(event.get("id"), str)}
     labels = {name: {item["label"] for item in value["items"]} for name, value in replies.items()}
-    assert {"import", "sizeof", "typeof", "type_info", "type_name", "memcpy", "trap", "source_location"} <= labels["all_builtins"], labels["all_builtins"]
-    assert labels["sizeof_prefix"] == {"sizeof"}, labels["sizeof_prefix"]
-    assert labels["type_prefix"] == {"type_info", "type_name", "type_from_id"}, labels["type_prefix"]
+    assert {"import", "info", "typeof", "memcpy", "trap", "source_location"} <= labels["prelude"], labels
+    assert {"info", "int", "element_type", "import"} <= labels["services"], labels
+    assert {"name", "size", "kind", "bits"} <= labels["properties"], labels
     assert not labels["in_string"] and not labels["in_comment"], replies
 
 
@@ -562,7 +562,7 @@ def hover_doc_comments(server, root):
     app = root / "docs_hover.a"
     uri = app.as_uri()
     text = (
-        'ascii :: @import("std").ascii\n'
+        'ascii :: import("std").ascii\n'
         "--- Adds two integers together.\n"
         "---\n"
         "--- Returns `a + b`.\n"
@@ -608,7 +608,7 @@ def main(server, compiler):
         uri, dep_uri = app.as_uri(), helper.as_uri()
         helper.write_text("value :: fn() i32 { 1 }\n", encoding="utf-8")
         program = (
-            'lib :: @import("./helper ü")\r\n'
+            'lib :: import("./helper ü")\r\n'
             'main :: fn() i32 { label := "😀", lib.value() }\r\n'
         )
         app.write_text(program, encoding="utf-8", newline="")
@@ -674,7 +674,7 @@ def main(server, compiler):
         completions(server, compiler, root)
         incremental(server, root)
         import_overlay(server, root)
-        builtin_completions(server, root)
+        compiler_completions(server, root)
         pods_and_visibility(server, root)
         hover_doc_comments(server, root)
 

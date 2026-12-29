@@ -147,7 +147,7 @@ main :: fn() {
     x.next = x
     x.value = 42
     _ := h.collect()
-    if x.value != 42 { @trap() }
+    if x.value != 42 { trap() }
     h.destroy()
 }
 """)
@@ -203,7 +203,7 @@ def package(work):
     ):
         modified = src.replace("replacement.left = root", change + "\n    replacement.left = root")
         if issue == "dangling":
-            modified = modified.replace("if walk(replacement) != 45 { @trap() }",
+            modified = modified.replace("if walk(replacement) != 45 { trap() }",
                                         "more := .[replacement]\n    _ := pool.collect(as_slice(&more))")
         image = native(work, modified)
         d = report(work, seal, "bundle", "prove", image, "--heap", reject=True)
@@ -221,7 +221,7 @@ Second :: struct {
 left :: fn(n u64) u64 { First.value(n) }
 right :: fn(n u64) u64 { Second.value(n) }
 main :: fn() {
-    if left(1)+right(2)!=6 { @trap() }
+    if left(1)+right(2)!=6 { trap() }
 }
 """, "-O0")
     spec = work / "value.spec.seal"
@@ -239,7 +239,7 @@ main :: fn() {
 def nested_helpers(work):
     chain = [f"level{i} :: fn(n u64) u64 {{ level{i + 1}(n)+1 }}" for i in range(9)]
     chain.append("level9 :: fn(n u64) u64 { n }")
-    chain.append("main :: fn() { if level0(5)!=14 { @trap() } }")
+    chain.append("main :: fn() { if level0(5)!=14 { trap() } }")
     image = native(work, "\n".join(chain), "-O0")
     spec = work / "nested.spec.seal"
 
@@ -259,7 +259,7 @@ def nested_helpers(work):
     cycle(n-1)+1
 }
 start :: fn(n u64) u64 { cycle(n) }
-main :: fn() { if start(1)!=1 { @trap() } }
+main :: fn() { if start(1)!=1 { trap() } }
 """, "-O0")
     spec.write_text("fn start(n:u64) -> u64 inline(cycle) ensures result == n")
     d = report(work, seal, "binary", recursive, spec, reject=True)
@@ -269,19 +269,19 @@ main :: fn() { if start(1)!=1 { @trap() } }
 
 def allocations(work):
     def probe(body, expected, profile="--dynamic"):
-        image = native(work, 'mem :: @import("std").mem\nmain :: fn() {\n' + body + '\n}')
+        image = native(work, 'mem :: import("std").mem\nmain :: fn() {\n' + body + '\n}')
         d = report(work, seal, "bundle", "prove", image, profile, reject=True)
         assert d["obligation"] == expected, (body, d["obligation"], d["hint"])
         assert d["code"] == "S610" and d["call_stack"] and d["pc"]
-    image = native(work, """mem :: @import("std").mem
+    image = native(work, """mem :: import("std").mem
 main :: fn() {
     p := mem.malloc(8)
     p[7] = 41
     q := mem.realloc(p, 32)
-    if q[7] != 41 { @trap() }
+    if q[7] != 41 { trap() }
     q[0] = 42
     r := mem.realloc(q, 1)
-    if r[0] != 42 { @trap() }
+    if r[0] != 42 { trap() }
     mem.free(r)
 }
 """)
@@ -293,12 +293,12 @@ main :: fn() {
     for other in ("--gc", "--memory"):
         report(work, seal, "bundle", "check", image, other, reject=True)
     probe("p := mem.malloc(8)\np[0] = 4", "leak")
-    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\nif q[8] != 0 { @trap() }\nmem.free(q)", "initialization")
+    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\nif q[8] != 0 { trap() }\nmem.free(q)", "initialization")
     probe("p := mem.malloc(8)\nq := mem.realloc(p,1)\nq[1] = 1\nmem.free(q)", "bounds")
     probe("p := mem.malloc(8)\nmem.free(p+1)", "release")
     probe("p := mem.malloc(8)\nmem.free(p)\nmem.free(p)", "release")
     probe("p := mem.malloc(8)\np[8] = 1\nmem.free(p)", "bounds")
-    probe("p := mem.malloc(8)\nif p[7] == 1 { @trap() }\nmem.free(p)", "initialization")
+    probe("p := mem.malloc(8)\nif p[7] == 1 { trap() }\nmem.free(p)", "initialization")
     probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\np[0] = 1\nmem.free(q)", "lifetime")
     arena = "a := Arena.new(64)\np := a.alloc(4)\np[0]=1\n"
     probe(arena + "p[4]=1\na.destroy()", "arena_bounds")
@@ -325,17 +325,17 @@ def pins(work):
     *(x as &u64)=(y+31) as u64
     roots[0] = x as u64
     y[31] = 77
-    if not h.pin(x+3) or not h.pin(x) { @trap() }
+    if not h.pin(x+3) or not h.pin(x) { trap() }
     roots[0] = 0
-    if h.collect()!=0 or y[31]!=77 { @trap() }
-    if not h.unpin(x+5) { @trap() }
+    if h.collect()!=0 or y[31]!=77 { trap() }
+    if not h.unpin(x+5) { trap() }
     h.retire(x)
     z := h.realloc(x,512,1024)
-    if *(z as &u64) != (y+31) as u64 { @trap() }
+    if *(z as &u64) != (y+31) as u64 { trap() }
     x = h.realloc(x,512,256)
-    if h.collect()!=1 or y[31]!=77 { @trap() }
-    if not h.unpin(x) or h.unpin(x) { @trap() }
-    if h.collect()!=2 { @trap() }
+    if h.collect()!=1 or y[31]!=77 { trap() }
+    if not h.unpin(x) or h.unpin(x) { trap() }
+    if h.collect()!=2 { trap() }
 }
 """
     for level in ("-O0", "-O2"):
@@ -346,7 +346,7 @@ def pins(work):
             assert d["pinned_roots"] == 2*d["paths"]
             assert d["collections"] == 3*d["paths"] and d["reclaimed"] == 3*d["paths"]
     for change in ("h.pin(x)", "x[0]=1"):
-        image = native(work, body.replace("if h.collect()!=2 { @trap() }", "h.collect()\n    " + change))
+        image = native(work, body.replace("if h.collect()!=2 { trap() }", "h.collect()\n    " + change))
         d = report(work, seal, "bundle", "prove", image, "--gc", reject=True)
         assert d["obligation"] == ("pin" if change.startswith("h.") else "generation")
     print("PASS  Pin counts retain transitive edges until the last release and reject stale reuse")
@@ -362,9 +362,9 @@ def spans(work):
     *(x as &u64)=(y+9000) as u64
     roots[0]=(x+3) as u64
     y[9000]=19
-    if h.collect()!=0 or y[9000]!=19 { @trap() }
+    if h.collect()!=0 or y[9000]!=19 { trap() }
     roots[0]=0
-    if h.collect()!=2 { @trap() }
+    if h.collect()!=2 { trap() }
 }
 """)
     run(work, image)

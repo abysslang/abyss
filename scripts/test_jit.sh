@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 mkdir -p "$work"
 
 cat > "$work/run.a" <<'ABYSS'
-Env :: @import("std").env.Env
+Env :: import("std").env.Env
 Cmp :: &fn(&u8, &u8) i32
 AbiHook :: &fn(i32, &u8)
 qsort :: extern fn(base &i32, count, stride u64, compare Cmp)
@@ -82,14 +82,14 @@ reject 'cannot be combined' r --interp --jit "$work/run.a"
 reject 'requires a program for the host target' r --jit --target windows "$work/run.a"
 
 cat > "$work/embed.a" <<'ABYSS'
-keel :: @import("pods/keel")
-jit :: @import("pods/keel/target/jit")
-host :: @import("pods/keel/host")
-abi :: @import("pods/keel/abi_types")
-fs :: @import("std").fs
-io :: @import("std").io
-Arena :: @import("std").allocator.Arena
-fall :: @import("std").sys.fall
+keel :: import("pods/keel")
+jit :: import("pods/keel/target/jit")
+host :: import("pods/keel/host")
+abi :: import("pods/keel/abi_types")
+fs :: import("std").fs
+io :: import("std").io
+Arena :: import("std").allocator.Arena
+fall :: import("std").sys.fall
 Ty :: keel.Ty
 Val :: keel.Val
 Operation :: &fn(i32) i32
@@ -141,22 +141,22 @@ main :: fn() {
     bindings := jit.Bindings.new()
     image := jit.compile(&arena, &air)
     missing := jit.load(&image, &bindings)
-    if missing.code.is_some() or not missing.symbol.eq("twice") { fall(@source_location()) }
+    if missing.code.is_some() or not missing.symbol.eq("twice") { fall(source_location()) }
     impl: Operation = twice
     bindings.register("twice", jit.address_of(Operation, impl))
     loaded := jit.load(&image, &bindings).code
-    if loaded.is_none() { fall(@source_location()) }
+    if loaded.is_none() { fall(source_location()) }
     code := loaded.unwrap()
     address := code.lookup(&image, "compute")
-    if address == 0 or code.lookup(&image, "twice") != 0 { fall(@source_location()) }
+    if address == 0 or code.lookup(&image, "twice") != 0 { fall(source_location()) }
     call := jit.function(Operation, address as &u8)
-    if call(21) != 42 or call(-8) != -16 { fall(@source_location()) }
+    if call(21) != 42 or call(-8) != -16 { fall(source_location()) }
     second := jit.load(&image, &bindings).code
-    if second.is_none() { fall(@source_location()) }
+    if second.is_none() { fall(source_location()) }
     other := second.unwrap()
     first_increment := jit.function(Operation, code.lookup(&image, "increment") as &u8)
     second_increment := jit.function(Operation, other.lookup(&image, "increment") as &u8)
-    if first_increment(7) != 7 or second_increment(2) != 2 or first_increment(1) != 8 { fall(@source_location()) }
+    if first_increment(7) != 7 or second_increment(2) != 2 or first_increment(1) != 8 { fall(source_location()) }
     print(address)
     print(code.data as u64)
     maps := fs.File.open_read("/proc/self/maps").unwrap()
@@ -168,7 +168,7 @@ main :: fn() {
     }
     maps.close()
     code.destroy()
-    if second_increment(1) != 3 { fall(@source_location()) }
+    if second_increment(1) != 3 { fall(source_location()) }
     other.destroy()
     image.destroy()
 
@@ -177,7 +177,7 @@ main :: fn() {
     machine := runtime.machine(&air)
     callback := runtime.callback_address(&machine, exported)
     invoke := jit.function(Operation, callback as &u8)
-    if invoke(14) != 28 { fall(@source_location()) }
+    if invoke(14) != 28 { fall(source_location()) }
     machine.destroy()
     runtime.destroy()
     bindings.destroy()

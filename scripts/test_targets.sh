@@ -9,11 +9,11 @@ WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/target_test.XXXXXX")
 mkdir -p "${WORK_DIR}/platform" "${WORK_DIR}/sdk/pods/core"
 
 cat > "${WORK_DIR}/main.a" <<'ABYSS'
-marker :: @import("./platform").marker
-Arch :: @import("core").target.Arch
-Os :: @import("core").target.Os
-Target :: @import("core").target.Target
-target :: @import("core").target.target
+marker :: import("./platform").marker
+Arch :: import("core").target.Arch
+Os :: import("core").target.Os
+Target :: import("core").target.Target
+target :: import("core").target.target
 main :: fn() {
     profile: Target = target
     print(marker())
@@ -67,7 +67,7 @@ fi
 "${COMPILER}" b --target wasi -O0 "${WORK_DIR}/host_comptime.a" "${WORK_DIR}/host_wasi.c"
 
 cat > "${WORK_DIR}/args.a" <<'ABYSS'
-Env :: @import("std").env.Env
+Env :: import("std").env.Env
 
 main :: fn() i32 {
     if Env.args_len() != 3 or Env.arg(-1) != (0 as &u8) or Env.arg(3) != (0 as &u8) { ret 1 }
@@ -90,12 +90,12 @@ if [[ "${ABYSS_TEST_JIT}" == true ]]; then
 fi
 
 cat > "${WORK_DIR}/library.a" <<'ABYSS'
-Env :: @import("std").env.Env
+Env :: import("std").env.Env
 
 library_arg_count :: extern fn() i32 { Env.args_len() }
 
 copy :: extern fn(dest, from_ptr &u8, size u64) {
-    @memcpy(dest, from_ptr, size)
+    memcpy(dest, from_ptr, size)
 }
 ABYSS
 "${COMPILER}" b --library "${WORK_DIR}/library.a" "${WORK_DIR}/library.c"
@@ -115,7 +115,7 @@ assert library.library_arg_count() == 0
 assert not hasattr(library, "abyss_process_arg_count")
 PYTHON
 
-printf 'main :: fn() { @import("core") }\n' > "${WORK_DIR}/reject.a"
+printf 'main :: fn() { import("core") }\n' > "${WORK_DIR}/reject.a"
 printf 'Forbidden :: extern struct { value i32 }\n' > "${WORK_DIR}/sdk/pods/core/core.a"
 if ABYSS_DEV="${WORK_DIR}/sdk" "${COMPILER}" b "${WORK_DIR}/reject.a" "${WORK_DIR}/reject.c" >"${WORK_DIR}/reject.log" 2>&1; then
     echo 'FAIL target checks: unused extern in core was accepted'
@@ -133,10 +133,10 @@ module_probe :: extern fn() i32 {
 ABYSS
 cat > "${WORK_DIR}/imports/main.a" <<ABYSS
 main :: fn() {
-    first := @import("probe")
-    second: @typeof(first) = @import("alias")
-    third: @typeof(first) = @import("./deps/probe/./probe.a")
-    fourth: @typeof(first) = @import("${WORK_DIR}/imports/deps/probe/probe.a")
+    first := import("probe")
+    second: typeof(first) = import("alias")
+    third: typeof(first) = import("./deps/probe/./probe.a")
+    fourth: typeof(first) = import("${WORK_DIR}/imports/deps/probe/probe.a")
     print(first.module_probe())
     print(second.module_probe())
     print(third.module_probe())
@@ -160,14 +160,14 @@ ABYSS
 )
 cat > "${WORK_DIR}/imports/relative.a" <<'ABYSS'
 main :: fn() {
-    print(@import("probe").module_probe())
-    print(@import("./probe").module_probe())
+    print(import("probe").module_probe())
+    print(import("./probe").module_probe())
 }
 ABYSS
 cat > "${WORK_DIR}/imports/explicit.a" <<'ABYSS'
 main :: fn() {
-    print(@import("./deps/probe").module_probe())
-    print(@import("./deps/probe.a").module_probe())
+    print(import("./deps/probe").module_probe())
+    print(import("./deps/probe.a").module_probe())
 }
 ABYSS
 (

@@ -148,8 +148,8 @@ def package(work):
     leaf = dep / "math.a"
     code = "bump :: extern fn(x u64) u64 { x + 1 }\n"
     leaf.write_text(code)
-    (app / "main.a").write_text("""mem :: @import("std").mem
-math :: @import("arithmetic")
+    (app / "main.a").write_text("""mem :: import("std").mem
+math :: import("arithmetic")
 clear :: extern fn(d &u8, n u64) { mem.mem_zero(d,n) }
 duplicate :: extern fn(d, s &u8, n u64) { mem.mem_copy(d,s,n) }
 wrap :: extern fn(x u64) u64 { math.bump(x) }

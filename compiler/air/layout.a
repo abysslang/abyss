@@ -1,13 +1,12 @@
-mem :: @import("std").mem
-keel :: @import("pods/keel")
-types :: @import("compiler/types")
-visibility :: @import("compiler/visibility")
-Nexus :: @import("compiler/nexus/nexus").Nexus
+mem :: import("std").mem
+keel :: import("pods/keel")
+types :: import("compiler/types")
+Nexus :: import("compiler/nexus/nexus").Nexus
 Ty :: keel.Ty
 Kind :: types.TyKind
-Arch :: @import("core").target.Arch
-topo :: @import("compiler/topo_sort")
-ul :: @import("./union_layout")
+Arch :: import("core").target.Arch
+topo :: import("compiler/topo_sort")
+ul :: import("./union_layout")
 
 Niche :: ul.Niche
 UnionKind :: ul.UnionKind
@@ -348,7 +347,7 @@ error :: fn(db &Nexus, node u32, message Str) {
     printf("\n[air error] {}\n       --> ", .(message))
     db.print_loc(node)
     print("")
-    fall(@source_location())
+    fall(source_location())
 }
 
 aggregate :: fn(db &Nexus, ty u32) bool {
@@ -394,14 +393,14 @@ constant_stride :: fn(db &Nexus, ty, node u32) u64 {
     if aggregate(db, ty) { ret 8 }
     if db.types.kind(ty) == Kind.untyped_int { ret 8 }
     result := scalar(db, ty, node)
-    size := @import("pods/keel/ops").bytes(result, @sizeof(&u8) as u32) as u64
+    size := import("pods/keel/ops").bytes(result, info(&u8).size as u32) as u64
     if size > 8 { ret 8 }
     size
 }
 
 read_constant :: fn(address &u8, size u64) u64 {
     value: u64 = 0
-    @memcpy(&value as &u8, address, size)
+    memcpy(&value as &u8, address, size)
     value
 }
 
@@ -500,7 +499,7 @@ field :: fn(db &Nexus, ty, name, node u32, dynamic bool) Field {
     .{ offset: 0, ty: types.ty_id_none(), index: 0 }
 }
 
-hir_none :: @import("compiler/hir").hir_none
+hir_none :: import("compiler/hir").hir_none
 
 reflection_alloc :: fn(db &Nexus, ty u32) &u8 {
     size := (db.types.get_struct_fields_len(ty) as u64) * 8
@@ -548,11 +547,11 @@ reflection_kind :: fn(db &Nexus, ty u32) u64 {
     reflected_kind
 }
 
-Descriptors :: Map(u64, u64, @import("std").allocator.HeapAlloc)
+Descriptors :: Map(u64, u64, import("std").allocator.HeapAlloc)
 
 Reflection :: struct {
     db          &Nexus
-    file        @import("compiler/nexus/id").FileId
+    file        import("compiler/nexus/id").FileId
     info, field u32
     cache       &Descriptors
 
@@ -582,14 +581,17 @@ Reflection :: struct {
                 )
             }
             .struct_, .nominal {
-                fields := db.reflection_fields(ty)
-                self.fields(ptr, ty, fields.as_slice(), types.ty_id_none())
+                fields := db.reflection_fields(ty, self.file)
+                if fields.len / 2 < db.types.get_struct_fields_len(ty) as u64 {
+                    reflection_set(db, ptr, self.info, "has_private_fields", 1)
+                }
+                self.fields(ptr, fields.as_slice(), types.ty_id_none())
                 fields.destroy()
             }
             .enum_ {
                 backing := db.types.enum_backing(ty)
                 reflection_set(db, ptr, self.info, "element", self.build(backing))
-                self.fields(ptr, ty, db.types.enum_variants(ty), backing)
+                self.fields(ptr, db.types.enum_variants(ty), backing)
             }
             .union_ { self.children(ptr, db.types.union_members(ty), "members", "member_count") }
             .func {
@@ -602,15 +604,14 @@ Reflection :: struct {
         ptr as u64
     }
 
-    fields :: fn(self &Self, ptr &u8, ty u32, fields Slice(u32), backing u32) {
+    fields :: fn(self &Self, ptr &u8, fields Slice(u32), backing u32) {
         db := self.db
         if fields.len == 0 { ret }
-        items := db.comptime_arena.alloc(fields.len / 2 * @sizeof(&u8)) as &&u8
+        items := db.comptime_arena.alloc(fields.len / 2 * info(&u8).size) as &&u8
         count := 0 as u64
         variant := backing != types.ty_id_none()
         for pair in fields.chunks(2) {
             value := pair.get(1)
-            if not variant and visibility.is_field_private(db, ty, value, self.file) { cont }
             item := reflection_alloc(db, self.field)
             name := db.interner.get(pair.get(0))
             reflection_set(db, item, self.field, "name", reflection_string(db, name))
@@ -622,7 +623,6 @@ Reflection :: struct {
             items[count] = item
             count += 1
         }
-        if count < fields.len / 2 { reflection_set(db, ptr, self.info, "has_private_fields", 1) }
         if count == 0 { ret }
         reflection_set(db, ptr, self.info, "fields", items as u64)
         reflection_set(db, ptr, self.info, "field_count", count)
@@ -630,7 +630,7 @@ Reflection :: struct {
 
     children :: fn(self &Self, ptr &u8, children Slice(u32), name, count_name Str) {
         if children.len == 0 { ret }
-        items := self.db.comptime_arena.alloc(children.len * @sizeof(&u8)) as &&u8
+        items := self.db.comptime_arena.alloc(children.len * info(&u8).size) as &&u8
         for i, ty in count(), children { items[i] = self.build(ty) as &u8 }
         reflection_set(self.db, ptr, self.info, name, items as u64)
         reflection_set(self.db, ptr, self.info, count_name, children.len)

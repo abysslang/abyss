@@ -52,7 +52,7 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
         env -u ABYSS_DEV timeout -k 5s 30s ./abyssc r --jit main.a > shadow.out
         diff -u "${ROOT_DIR}/tests/23_embedded_core.out" shadow.out
     fi
-    printf 'main :: fn() { @import("std").missing.Missing() }\n' > missing.a
+    printf 'main :: fn() { import("std").missing.Missing() }\n' > missing.a
     printf 'Missing :: fn() u32 { 99 }\n' > std/missing.a
     if timeout 30s ./abyssc missing.a missing.c > missing.log 2>&1; then
         echo 'FAIL standalone: missing embedded module loaded from disk'

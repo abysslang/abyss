@@ -3,7 +3,7 @@
 --! Small allocations (`<= SMALL_LIMIT`) share 32 KiB page-aligned spans divided into fixed-stride
 --! slots across `CLASS_COUNT` size classes; larger allocations occupy dedicated single-object spans.
 
-mem :: @import("../mem")
+mem :: import("../mem")
 
 --- Finalizer callback invoked with an object's base address when it is collected.
 Finalizer :: &fn(&u8)
@@ -97,11 +97,11 @@ Span :: extern struct {
     new :: fn(stride u64) &Self {
         capacity := if stride > SMALL_LIMIT { 1 as u64 } else { SPAN_BYTES / stride }
         words := (capacity + 63) >> 6
-        header := @sizeof(Self) + words * 16 + capacity * @sizeof(u32)
+        header := info(Self).size + words * 16 + capacity * info(u32).size
         if stride > ~(0 as u64) - header - PAGE_MASK { ret null() }
         raw := mem.malloc(header + PAGE_MASK + capacity * stride)
         if raw == null() { ret null() }
-        mem.mem_set(raw, 0, @sizeof(Self) + words * 16)
+        mem.mem_set(raw, 0, info(Self).size + words * 16)
         span := raw as &Self
         span.base = ((raw as u64 + header + PAGE_MASK) & ~PAGE_MASK) as &u8
         span.stride = stride
@@ -110,7 +110,7 @@ Span :: extern struct {
         }
         span.capacity = capacity
         span.limit = capacity
-        span.allocated = (raw + @sizeof(Self)) as &u64
+        span.allocated = (raw + info(Self).size) as &u64
         span.marked = span.allocated + words
         span.slots = (span.marked + words) as &u32
         span
@@ -135,9 +135,9 @@ Span :: extern struct {
     --- Traps if metadata allocation fails.
     extras :: fn(self &Self, index u64) &Special {
         if self.special == null() {
-            bytes := self.capacity * @sizeof(Special)
+            bytes := self.capacity * info(Special).size
             raw := mem.malloc(bytes)
-            if raw == null() { @trap() }
+            if raw == null() { trap() }
             self.special = raw as &Special
             for i in self.capacity { self.special[i] = .{ pins: 0, finalizer: .none() } }
         }

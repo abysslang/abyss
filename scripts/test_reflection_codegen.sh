@@ -6,9 +6,9 @@ COMPILER="${1:-${ROOT_DIR}/abyssc}"
 source "$(dirname "${BASH_SOURCE[0]}")/test_backends.sh"
 WORK_DIR=$(mktemp -d "${ROOT_DIR}/tmp/reflection_codegen.XXXXXX")
 cat > "${WORK_DIR}/format.a" <<'ABYSS'
-format :: @import("std").fmt
-Arena :: @import("std").allocator.Arena
-print :: @import("std").io.print
+format :: import("std").fmt
+Arena :: import("std").allocator.Arena
+print :: import("std").io.print
 main :: fn() {
     arena := Arena.new(64)
     values: [3]u16 = .[7, 8, 9]
@@ -64,7 +64,7 @@ for path in core.rglob('*.a'):
     if 'tests' in path.relative_to(core).parts:
         continue
     text = re.sub(r'--.*', '', path.read_text())
-    assert not re.search(r'@import\("(?:\.\./)?std(?:/|")', text), f'{path} depends on std'
+    assert not re.search(r'import\("(?:\.\./)?std(?:/|")', text), f'{path} depends on std'
     assert not re.search(r'\bextern\b', text), f'{path} declares a foreign symbol'
 PY
 gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O0 -Werror=implicit-function-declaration -Werror=incompatible-pointer-types "${WORK_DIR}/out.c" -o "${WORK_DIR}/program"
@@ -77,7 +77,7 @@ if [[ "${ABYSS_TEST_JIT}" == true ]]; then
 fi
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Comptime]\033[0m\n" "format_and_reflection_metadata"
 cat > "${WORK_DIR}/wide.a" <<'ABYSS'
-print :: @import("std").io.print
+print :: import("std").io.print
 main :: fn() {
     maximum := ~(0 as u128)
     minimum := ((1 as u128) << 127) as i128
@@ -102,16 +102,16 @@ if [[ "${ABYSS_TEST_OBJECT:-false}" == true ]]; then
 fi
 printf "  \033[1;32m✔ PASS\033[0m  %-36s \033[0;90m[Precision]\033[0m\n" "wide_128bit_integer_preservation"
 cat > "${WORK_DIR}/balance.a" <<'ABYSS'
-print :: @import("std").io.print
-printf :: @import("std").io.printf
-fall :: @import("std").sys.fall
+print :: import("std").io.print
+printf :: import("std").io.printf
+fall :: import("std").sys.fall
 allocation_balance :: extern fn() u64
 main :: fn() {
     i: u32 = 0
     while i < 1000 {
         print(i)
         printf("v={}\n", .(i))
-        if allocation_balance() != 0 { fall(@source_location()) }
+        if allocation_balance() != 0 { fall(source_location()) }
         i = i + 1
     }
 }

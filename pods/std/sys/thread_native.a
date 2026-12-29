@@ -1,7 +1,7 @@
 --! POSIX `pthread` and `nanosleep` native threading and mutex backend.
 
-mem :: @import("std/mem")
-job_entry :: @import("./thread_entry")
+mem :: import("std/mem")
+job_entry :: import("./thread_entry")
 
 --- Opaque C `void` type.
 Void :: job_entry.Void
@@ -57,7 +57,7 @@ start :: fn(handle &Handle, job &u8, detached bool) i32 {
     attr: Attributes
     code := attr_init(&attr)
     if code != 0 { ret code }
-    code = attr_detach(&attr, @c_value("pthread.h", "PTHREAD_CREATE_DETACHED", i32))
+    code = attr_detach(&attr, compiler.c_value("pthread.h", "PTHREAD_CREATE_DETACHED", i32))
     if code == 0 { code = create(handle, &attr, entry, job as &Void) }
     attr_destroy(&attr)
     code
@@ -75,12 +75,12 @@ sleep :: fn(milliseconds u64) i32 {
     seconds := milliseconds / 1000
     delay: Timespec = .{ tv_sec: seconds as i64, tv_nsec: ((milliseconds % 1000) * 1000000) as i64 }
     if delay.tv_sec < 0 or (delay.tv_sec as u64) != seconds {
-        ret @c_value("errno.h", "EOVERFLOW", i32)
+        ret compiler.c_value("errno.h", "EOVERFLOW", i32)
     }
     remaining: Timespec
     while nanosleep(&delay, &remaining) != 0 {
-        code := @c_value("errno.h", "errno", i32)
-        if code != @c_value("errno.h", "EINTR", i32) { ret code }
+        code := compiler.c_value("errno.h", "errno", i32)
+        if code != compiler.c_value("errno.h", "EINTR", i32) { ret code }
         delay = remaining
     }
     0
@@ -88,8 +88,8 @@ sleep :: fn(milliseconds u64) i32 {
 
 --- Allocates and initializes a heap-backed mutex, storing it in `*out` on success.
 mutex_new :: fn(out &&Lock) i32 {
-    lock := mem.malloc(@sizeof(Lock)) as &Lock
-    if lock == (0 as &Lock) { ret @c_value("errno.h", "ENOMEM", i32) }
+    lock := mem.malloc(info(Lock).size) as &Lock
+    if lock == (0 as &Lock) { ret compiler.c_value("errno.h", "ENOMEM", i32) }
     code := mutex_init(lock, 0 as &LockAttributes)
     if code != 0 { mem.free(lock as &u8) } else { *out = lock }
     code

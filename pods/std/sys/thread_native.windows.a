@@ -1,8 +1,8 @@
 --! Windows Win32 threading (`_beginthreadex`) and `SRWLOCK` mutex backend.
 
-mem :: @import("std/mem")
-sys :: @import("./sys")
-job_entry :: @import("./thread_entry")
+mem :: import("std/mem")
+sys :: import("./sys")
+job_entry :: import("./thread_entry")
 
 --- Opaque C `void` type.
 Void :: job_entry.Void
@@ -37,14 +37,14 @@ entry :: fn(job &Void) u32 {
 --- Spawns a new thread executing `job`, closing the handle immediately when `detached` is `true`.
 start :: fn(handle &Handle, job &u8, detached bool) i32 {
     started := create(0 as &Void, 0, entry, job as &Void, 0, 0 as &u32) as Handle
-    if started == (0 as Handle) { ret @c_value("errno.h", "errno", i32) }
+    if started == (0 as Handle) { ret compiler.c_value("errno.h", "errno", i32) }
     if detached { sys.close_native(started as &u8) } else { *handle = started }
     0
 }
 
 --- Waits indefinitely for `handle` to exit and closes the thread handle.
 join :: fn(handle Handle) i32 {
-    if wait(handle, @c_value("stdint.h", "UINT32_MAX", u32)) != 0 { ret last_error() as i32 }
+    if wait(handle, compiler.c_value("stdint.h", "UINT32_MAX", u32)) != 0 { ret last_error() as i32 }
     if not sys.close_native(handle as &u8) { ret last_error() as i32 }
     0
 }
@@ -54,7 +54,7 @@ yield :: fn() { sleep_native(0) }
 
 --- Sleeps for `milliseconds`, splitting durations longer than `UINT32_MAX - 1` into chunks.
 sleep :: fn(milliseconds u64) i32 {
-    max_delay := (@c_value("stdint.h", "UINT32_MAX", u32) as u64) - 1
+    max_delay := (compiler.c_value("stdint.h", "UINT32_MAX", u32) as u64) - 1
     while milliseconds > max_delay {
         sleep_native(max_delay as u32)
         milliseconds = milliseconds - max_delay
@@ -65,8 +65,8 @@ sleep :: fn(milliseconds u64) i32 {
 
 --- Allocates and initializes a heap-backed `SRWLOCK`, storing it in `*out` on success.
 mutex_new :: fn(out &&Lock) i32 {
-    lock := mem.malloc(@sizeof(Lock)) as &Lock
-    if lock == (0 as &Lock) { ret @c_value("errno.h", "ENOMEM", i32) }
+    lock := mem.malloc(info(Lock).size) as &Lock
+    if lock == (0 as &Lock) { ret compiler.c_value("errno.h", "ENOMEM", i32) }
     mutex_init(lock)
     *out = lock
     0
@@ -89,7 +89,7 @@ mutex_unlock :: fn(lock &Lock) i32 {
 
 --- Returns `EBUSY` if `lock` is held; otherwise releases and frees it.
 mutex_destroy :: fn(lock &Lock) i32 {
-    if not mutex_try_lock(lock) { ret @c_value("errno.h", "EBUSY", i32) }
+    if not mutex_try_lock(lock) { ret compiler.c_value("errno.h", "EBUSY", i32) }
     mutex_release(lock)
     mem.free(lock as &u8)
     0

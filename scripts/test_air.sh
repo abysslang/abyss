@@ -23,8 +23,8 @@ Pair :: struct { a u32, b u64 }
 
 read :: fn(pair Pair) u64 {
     sum := 0 as u64
-    for cmpt i in @type_info(Pair).field_count {
-        sum += pair[cmpt @type_info(Pair).fields[i].name] as u64
+    for cmpt i in info(Pair).field_count {
+        sum += pair[cmpt info(Pair).fields[i].name] as u64
     }
     sum
 }
@@ -152,14 +152,14 @@ grep -Fq '= call ' "$work/quotient_pair.air"
 mkdir -p "$work/keel"
 cp -R "$PWD/pods/keel/." "$work/keel/"
 cat > "$work/edges.a" <<'ABYSS'
-keel :: @import("./keel")
-c99 :: @import("./keel/target/c99")
-interp :: @import("./keel/target/interp")
-mem2reg :: @import("./keel/opt/mem2reg")
-fall :: @import("std").sys.fall
-abi :: @import("./keel/abi_types")
-Arena :: @import("std").allocator.Arena
-Os :: @import("core").target.Os
+keel :: import("./keel")
+c99 :: import("./keel/target/c99")
+interp :: import("./keel/target/interp")
+mem2reg :: import("./keel/opt/mem2reg")
+fall :: import("std").sys.fall
+abi :: import("./keel/abi_types")
+Arena :: import("std").allocator.Arena
+Os :: import("core").target.Os
 Ty :: keel.Ty
 Val :: keel.Val
 Symbol :: keel.Symbol
@@ -175,7 +175,7 @@ check_binding :: fn() {
     input: u128 = 17
     offset: u128 = 25
     machine := interp.Machine.with_foreign(&air, &offset as &u8, foreign_add)
-    if machine.run(symbol, Slice(u128).new(&input, 1)) != 42 { fall(@source_location()) }
+    if machine.run(symbol, Slice(u128).new(&input, 1)) != 42 { fall(source_location()) }
     machine.destroy()
     air.destroy()
 }
@@ -194,7 +194,7 @@ preserve :: fn() i32 {
 }
 
 main :: fn() {
-    if preserve() != 0 { fall(@source_location()) }
+    if preserve() != 0 { fall(source_location()) }
     check_binding()
     air := keel.Program.new()
     body := keel.Function.new()
@@ -224,7 +224,7 @@ main :: fn() {
     air.define(symbol, body)
     air.entry = symbol
     machine := interp.Machine.new(&air)
-    if machine.run_program(Slice(u128).empty()) != 1 { fall(@source_location()) }
+    if machine.run_program(Slice(u128).empty()) != 1 { fall(source_location()) }
     machine.destroy()
     air.entry = Symbol.none
     air.declarations.ptr_at(0).exported = true
@@ -236,7 +236,7 @@ main :: fn() {
     air.abi_types.push(signature)
     air.declarations.ptr_at(0).abi_signature = 2
     arena := Arena.new(4096)
-    @import("std").io.write_str(c99.emit(&arena, &air, Os.linux, false))
+    import("std").io.write_str(c99.emit(&arena, &air, Os.linux, false))
     air.destroy()
     arena.destroy()
 }

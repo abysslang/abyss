@@ -11,10 +11,10 @@
 --! arena.destroy()
 --! ```
 
-FieldInfo :: @import("core").reflection.FieldInfo
-TypeInfo :: @import("core").reflection.TypeInfo
-TypeKind :: @import("core").reflection.TypeKind
-mem :: @import("std/mem")
+FieldInfo :: import("core").reflection.FieldInfo
+TypeInfo :: import("core").reflection.TypeInfo
+TypeKind :: import("core").reflection.TypeKind
+mem :: import("std/mem")
 --- Re-exported C heap `free` from `std/mem`.
 free :: mem.free
 --- Re-exported C heap `malloc` from `std/mem`.
@@ -34,43 +34,21 @@ arena_fits :: fn(offset, cap, size u64) bool {
     size <= max_aligned and offset <= cap and align_up(size) <= cap - offset
 }
 
---- Returns `true` if `info` describes a pointer-free (atomic) type safe to skip during GC tracing.
-info_is_atomic :: fn(info &TypeInfo()) bool {
-    match info.kind {
-        .int, .uint, .float, .bool, .enum_, .unit, .untyped_int, .untyped_float, .never, .type_, .func {
-            true
-        }
-        .ptr, .string, .c_type { false }
-        .array {
-            if info.length == 0 { true } else { info_is_atomic(info.element) }
-        }
-        .struct_, .nominal, .tuple {
-            if info.has_private_fields { ret false }
-            for field in Slice(&FieldInfo()).new(info.fields, info.field_count) {
-                if not info_is_atomic(field.type_info) { ret false }
-            }
-            true
-        }
-        .union_ {
-            for member in Slice(&TypeInfo()).new(info.members, info.member_count) {
-                if not info_is_atomic(member) { ret false }
-            }
-            true
-        }
-        else { false }
-    }
+--- Returns `true` if `descriptor` describes a pointer-free (atomic) type safe to skip during GC tracing.
+info_is_atomic :: fn(descriptor &TypeInfo()) bool {
+    descriptor.is_atomic()
 }
 
 --- Compile-time check returning `true` if `T` contains no pointers, strings, or opaque C types.
 is_atomic :: fn(T type) bool {
-    cmpt { info_is_atomic(@type_info(T)) }
+    cmpt { info(T).is_atomic() }
 }
 
 --- Compile-time check returning `true` if allocator type `A` has zero fields.
 is_stateless :: fn(A type) bool {
     cmpt {
-        info := @type_info(A)
-        info.field_count == 0 and not info.has_private_fields
+        descriptor := info(A)
+        descriptor.field_count == 0 and not descriptor.has_private_fields
     }
 }
 
@@ -78,18 +56,18 @@ is_stateless :: fn(A type) bool {
 ---
 --- Fails at compile time if `A` does not implement `alloc`.
 alloc_mem :: fn(A type, alloc &A, size u64) &u8 {
-    if @has_method(A, "alloc") {
+    if has_method(A, "alloc") {
         alloc.alloc(size)
     } else {
-        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
     }
 }
 
 --- Allocates `size` pointer-free bytes via `alloc.alloc_atomic`, falling back to `alloc.alloc`.
 alloc_atomic_mem :: fn(A type, alloc &A, size u64) &u8 {
-    if not @has_method(A, "alloc") {
-        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
-    } else if @has_method(A, "alloc_atomic") {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "alloc_atomic") {
         alloc.alloc_atomic(size)
     } else {
         alloc.alloc(size)
@@ -119,9 +97,9 @@ realloc_atomic_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_s
 
 --- Reallocates non-atomic memory via `alloc.realloc`, or falls back to allocate-and-copy.
 realloc_non_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    if not @has_method(A, "alloc") {
-        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
-    } else if @has_method(A, "realloc") {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "realloc") {
         alloc.realloc(old_ptr, old_size, new_size)
     } else {
         realloc_fallback(A, alloc, old_ptr, old_size, new_size)
@@ -130,13 +108,13 @@ realloc_non_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_si
 
 --- Reallocates atomic memory using `realloc_atomic`, `alloc_atomic` fallback, `realloc`, or `alloc` fallback.
 realloc_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    if not @has_method(A, "alloc") {
-        @compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
-    } else if @has_method(A, "realloc_atomic") {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "realloc_atomic") {
         alloc.realloc_atomic(old_ptr, old_size, new_size)
-    } else if @has_method(A, "alloc_atomic") {
+    } else if has_method(A, "alloc_atomic") {
         realloc_atomic_fallback(A, alloc, old_ptr, old_size, new_size)
-    } else if @has_method(A, "realloc") {
+    } else if has_method(A, "realloc") {
         alloc.realloc(old_ptr, old_size, new_size)
     } else {
         realloc_fallback(A, alloc, old_ptr, old_size, new_size)
@@ -145,16 +123,16 @@ realloc_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u
 
 --- Releases a non-null `ptr` using `alloc.free` or `alloc.retire` if implemented; otherwise does nothing.
 free_mem :: fn(A type, alloc &A, ptr &u8) {
-    if @has_method(A, "free") {
+    if has_method(A, "free") {
         if ptr != (0 as &u8) { alloc.free(ptr) }
-    } else if @has_method(A, "retire") {
+    } else if has_method(A, "retire") {
         if ptr != (0 as &u8) { alloc.retire(ptr) }
     }
 }
 
 --- Allocates `size` bytes selecting `alloc_atomic_mem` when `T` is atomic, otherwise `alloc_mem`.
 alloc_typed :: fn(T type, A type, alloc &A, size u64) &u8 {
-    if cmpt { info_is_atomic(@type_info(T)) } {
+    if cmpt { info(T).is_atomic() } {
         alloc_atomic_mem(A, alloc, size)
     } else {
         alloc_mem(A, alloc, size)
@@ -163,7 +141,7 @@ alloc_typed :: fn(T type, A type, alloc &A, size u64) &u8 {
 
 --- Reallocates `old_ptr` selecting the atomic path when `T` is atomic, otherwise the non-atomic path.
 realloc_typed :: fn(T type, A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    if cmpt { info_is_atomic(@type_info(T)) } {
+    if cmpt { info(T).is_atomic() } {
         realloc_atomic_mem(A, alloc, old_ptr, old_size, new_size)
     } else {
         realloc_non_atomic_mem(A, alloc, old_ptr, old_size, new_size)
@@ -213,7 +191,7 @@ ArenaChunk :: extern struct {
     cap u64
     --- Returns the size in bytes of the `ArenaChunk` header struct.
     size :: fn() u64 {
-        @sizeof(Self)
+        info(Self).size
     }
 
     --- Allocates a chunk header and buffer of `cap` bytes linked to `next_chunk`.

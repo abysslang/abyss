@@ -1,4 +1,4 @@
---! Compile-time type reflection descriptors returned by `@type_info`.
+--! Compile-time type reflection descriptors returned by `info`.
 
 --- Discriminant identifying the category of an Abyss type.
 TypeKind :: enum u8 {
@@ -52,35 +52,79 @@ TypeKind :: enum u8 {
 TypeInfo :: fn() type {
     struct {
         --- Unique numeric identifier for the type.
-        id           u32
+        id   u32
+        size u64
         --- Human-readable type name.
-        name         Str
+        name Str
         --- Structural kind of the type.
-        kind         TypeKind
+        kind TypeKind
         --- Bit width for numeric/primitive types.
-        bits         u32
+        bits u32
         --- Element count for fixed-size arrays.
-        length       u64
+        length u64
         --- Pointer to field descriptor pointers (for structs/enums).
-        fields       &&FieldInfo()
+        fields &&FieldInfo()
         --- Number of entries in `fields`.
-        field_count  u64
+        field_count u64
         --- Pointee or element type descriptor (for pointers/arrays).
-        element      &TypeInfo()
+        element &TypeInfo()
         --- Pointer to member type descriptor pointers (for unions/tuples).
-        members      &&TypeInfo()
+        members &&TypeInfo()
         --- Number of entries in `members`.
         member_count u64
         --- Pointer to parameter type descriptor pointers (for functions).
-        params       &&TypeInfo()
+        params &&TypeInfo()
         --- Number of entries in `params`.
-        param_count  u64
+        param_count u64
         --- Return type descriptor (for functions).
-        result       &TypeInfo()
+        result &TypeInfo()
         --- `true` if the type represents an extern declaration.
-        is_extern    bool
+        is_extern bool
         --- `true` if one or more fields were omitted because they are private to another root.
         has_private_fields bool
+
+        iter :: fn(self &Self) Iterator(&FieldInfo()) {
+            Iterator(&FieldInfo()).new(self.fields, self.field_count)
+        }
+
+        field :: fn(self &Self, name Str) Maybe(&FieldInfo()) {
+            for item in self.iter() {
+                if item.name.eq(name) { ret .some(item) }
+            }
+            .none()
+        }
+
+        is_integer :: fn(self &Self) bool {
+            self.kind == TypeKind.int or self.kind == TypeKind.uint or
+                self.kind == TypeKind.untyped_int
+        }
+
+        is_numeric :: fn(self &Self) bool {
+            self.is_integer() or self.kind == TypeKind.float or self.kind == TypeKind.untyped_float
+        }
+
+        is_atomic :: fn(self &Self) bool {
+            match self.kind {
+                .int, .uint, .float, .bool, .enum_, .unit, .untyped_int, .untyped_float, .never, .type_, .func {
+                    true
+                }
+                .array { self.length == 0 or self.element.is_atomic() }
+                .struct_, .nominal, .tuple {
+                    if self.has_private_fields { ret false }
+                    for item in self.iter() {
+                        if not item.type_info.is_atomic() { ret false }
+                    }
+                    true
+                }
+                .union_ {
+                    for i in self.member_count {
+                        if not self.members[i].is_atomic() { ret false }
+                    }
+                    true
+                }
+                else false
+            }
+        }
     }
 }
 
@@ -88,10 +132,10 @@ TypeInfo :: fn() type {
 FieldInfo :: fn() type {
     struct {
         --- Field or variant name.
-        name      Str
+        name Str
         --- Type descriptor for the field payload.
         type_info &TypeInfo()
         --- Discriminant or constant value (for enums).
-        value     u64
+        value u64
     }
 }

@@ -1,13 +1,12 @@
-Engine :: @import("compiler/engine").Engine
-hir :: @import("compiler/hir")
-eval_const :: @import("compiler/air/eval").eval_const
-Nexus :: @import("compiler/nexus/nexus").Nexus
-type_defs :: @import("compiler/types")
-tyck :: @import("./tyck")
-visibility :: @import("compiler/visibility")
-synth_type_node :: @import("./var").synth_type_node
+Engine :: import("compiler/engine").Engine
+hir :: import("compiler/hir")
+eval_const :: import("compiler/air/eval").eval_const
+Nexus :: import("compiler/nexus/nexus").Nexus
+type_defs :: import("compiler/types")
+visibility :: import("compiler/visibility")
+synth_type_node :: import("./var").synth_type_node
 
-expressions :: @import("./expr")
+expressions :: import("./expr")
 
 lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
     db := &eng.nexus
@@ -26,7 +25,7 @@ lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
         match db.types.kind(key_ty) {
             .int, .uint, .untyped_int {
                 index := eval_const(db, key)
-                fields := db.reflection_fields(target)
+                fields := db.reflection_fields(target, db.get_hir_file(site))
                 if index < fields.len / 2 { name = fields.get(index * 2) }
                 fields.destroy()
             }
@@ -45,12 +44,12 @@ lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
 
 reflection_target :: fn(eng &Engine, node u32) u32 {
     db := &eng.nexus
-    if db.unify.get_slot(node).is_none() { tyck.synth_node(eng, node) }
     ty := db.get_node_type(node)
     if ty == type_defs.ty_id_type() {
         ty = synth_type_node(eng, node)
     }
-    if db.types.has_infer(ty) {
+    if ty == type_defs.ty_id_none() or db.types.has_infer(ty) or
+        db.types.kind(ty) == type_defs.TyKind.service {
         db.type_error(node, "reflection requires a fully resolved type")
         ret type_defs.ty_id_error()
     }
