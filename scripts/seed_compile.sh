@@ -29,20 +29,21 @@ build_bridge() {
     COMPILER="${bridge_dir}/abyssc"
 }
 
-printf '%s\n' 'main :: fn() { for cmpt i in 1 { _ := i } }' > "$WORK_DIR/probe.a"
-if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
-    build_bridge 8008326f177f684a2768f608366051ea7425945d typed-loops
-fi
-printf '%s\n' 'main :: fn() { _ := info(u8).size }' > "$WORK_DIR/probe.a"
-if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
+probe() {
+    printf '%s\n' "$@" > "$WORK_DIR/probe.a"
+    (cd "$WORK_DIR" && env -u ABYSS_DEV "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c") > "$WORK_DIR/probe.log" 2>&1
+}
+
+if ! probe 'main :: fn() { _ := info(u8).size }'; then
+    if ! probe 'main :: fn() { for cmpt i in 1 { _ := i } }'; then
+        build_bridge 8008326f177f684a2768f608366051ea7425945d typed-loops
+    fi
     build_bridge bc32ddd922d1a039134edfb8a45a7a8cc4ebb650 compiler-services
-fi
-printf '%s\n' 'main :: fn() { for cmpt .(_, _) in struct {} {} }' > "$WORK_DIR/probe.a"
-if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
+    build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
+elif ! probe 'main :: fn() { for cmpt .(_, _) in struct {} {} }'; then
     build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
 fi
-printf '%s\n' 'true :: 1 == 1' 'main :: fn() { _ := true }' > "$WORK_DIR/probe.a"
-if ! "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c" > "$WORK_DIR/probe.log" 2>&1; then
+if ! probe 'true :: 1 == 1' 'main :: fn() { _ := true }'; then
     bridge_dir="${WORK_DIR}/bool-prelude"
     mkdir -p "${bridge_dir}"
     tar -C "${ROOT_DIR}" --exclude=.abyss --exclude=.vendor --exclude=node_modules -cf - compiler pods | tar -xf - -C "${bridge_dir}"
