@@ -1,0 +1,423 @@
+elf :: import("./elf")
+v :: import("./values")
+V :: v.Value
+word :: elf.word
+bottom :: v.capacity - 8
+spill :: .[ 11 as u8, 10, 9, 8, 2, 1, 0, 15, 14, 13, 12, 3, 5 ]
+Capture :: struct {
+    enabled, ready, installed, retry bool
+    base, table, count u64
+    image Str
+    reader, scanner, token u32
+    spills, register_hits, stack_hits, global_hits, padding, symbolic, numeric, saved u64
+    buffer V
+    limit, start, range_index, cursor, left, reads, writes u64
+    expected AList(V)
+    captures, retries, register_words, stack_words, global_words, hits, retained u64
+
+    ambiguous :: fn(self &Self) u64 {
+        self.padding + self.symbolic + self.numeric + self.saved
+    }
+    layout :: fn(self &Self, M type, m &M) bool {
+        file := m.file
+        h := file.ptr
+        sh := elf.span(file, word(h + 40, 8), 64 * word(h + 60, 2))
+        .(symbols, names) := elf.symbols(file, sh)
+        size: u64 = 0
+        anchor: u64 = 0
+        for i in symbols.len / 24 {
+            s := symbols.ptr + i * 24
+            if s[4] != 1 { cont }
+            k := word(s, 4)
+            addr := word(s + 8, 8)
+            len := word(s + 16, 8)
+            if k == 0 and len != 0 {
+                if self.base != 0 or addr == 0 or addr > 0xffffffff or len > 65536 { ret false }
+                self.base = addr
+                size = len
+            } else if elf.span(names, k, 22).eq("abyss_gc_global_table\0") {
+                if self.table != 0 or len < 32 or len % 16 != 0 or len > 1008 { ret false }
+                self.table = addr
+                self.count = len / 16 - 1
+            } else if elf.span(names, k, 22).eq("abyss_gc_stack_bottom\0") {
+                if anchor != 0 or len != 8 { ret false }
+                anchor = addr
+            }
+        }
+        if self.base == 0 or self.count == 0 or anchor < self.base or anchor > self.base + size or
+            self.table != anchor + 8 or
+            self.table + (self.count + 1) * 16 != self.base + size {
+            ret false
+        }
+        self.image = elf.writable(file, self.base, size)
+        if self.image.len != size { ret false }
+        for i in sh.len / 64 {
+            section := sh.ptr + 64 * i
+            kind := word(section + 4, 4)
+            if kind != 4 and kind != 9 { cont }
+            stride := if kind == 4 { 24 as u64 } else 16
+            data := elf.section_bytes(file, section)
+            if data.len != word(section + 32, 8) or data.len % stride != 0 { ret false }
+            for j in data.len / stride {
+                target := word(data.ptr + j * stride, 8)
+                if target < self.base + size and target + 8 > self.base { ret false }
+            }
+        }
+        entries := self.image.ptr + (self.table - self.base)
+        for i in self.count + 1 {
+            off := word(entries + 16 * i, 8)
+            len := word(entries + 16 * i + 8, 8)
+            if i == self.count { if off != 0 or len != 0 { ret false }, break }
+            if off >= anchor - self.base or len == 0 or len > anchor - self.base - off { ret false }
+            p := m.global(self.base + off)
+            if p.tag != .data or p.owner as u64 != i or m.globals.get(i).len != len { ret false }
+        }
+        for i in symbols.len / 24 {
+            s := symbols.ptr + i * 24
+            if (s[4] & 15) != 1 or word(s, 4) == 0 { cont }
+            addr := word(s + 8, 8)
+            if addr < self.base or addr >= anchor { cont }
+            found := false
+            for g in m.globals {
+                if g.addr == addr and g.len == word(s + 16, 8) { found = true }
+            }
+            if not found { ret false }
+        }
+        if m.global(anchor).tag != .data or m.global(self.table).tag != .data { ret false }
+        self.expected = .new(m.a)
+        m.initialized = m.a.alloc(v.capacity) as &bool
+        m.globals.get(self.count).len == 8 and
+            m.globals.get(self.count + 1).len == (self.count + 1) * 16
+    }
+    start_path :: fn(self &Self, M type, m &M) bool {
+        if self.table == 0 and not self.layout(M, m) {
+            ret m.fail(
+                "root_layout"
+                "Match every linked global to the native root table and its mapped bytes."
+            )
+        }
+        self.installed = false
+        for i in v.capacity {
+            m.initialized[i] = false
+            m.stack[i] = v.unit_byte(v.opaque(), 0)
+            m.stack[i].v.tag = .empty
+        }
+        for g in m.globals {
+            for j in g.len {
+                g.ptr[j] = v.unit_byte(v.num(self.image.ptr[g.addr - self.base + j] as u64), 0)
+            }
+        }
+        for r in import("./lift").volatile {
+            m.regs[r] = .{ tag: .clobber, n: r as u64, owner: 0, lease: 0 }
+        }
+        m.regs[7] = v.num(1)
+        m.regs[6] = .{ tag: .host, n: 0, owner: 0, lease: 0 }
+        true
+    }
+    snapshot :: fn(self &Self, M type, m &M, p &v.Byte, len u64) bool {
+        for i in (len + 7) / 8 {
+            n := len - i * 8
+            if n > 8 { n = 8 }
+            bytes := p + i * 8
+            x := v.load(bytes, n)
+            if x.tag != .page {
+                for j in n {
+                    if bytes[j].v.tag == .page {
+                        ret m.fail(
+                            "root_alignment"
+                            "Keep managed pointers intact within a scanned word."
+                        )
+                    }
+                }
+            }
+            if n != 8 and x.tag != .scalar {
+                ret m.fail("root_tail", "Resolve the partial global word.")
+            }
+            self.expected.push(x)
+        }
+        self.expected.len <= 4096 or
+            m.fail("roots", "Bound the combined native root snapshot to 4096 words.")
+    }
+    enter :: fn(self &Self, M type, m &M, name Str) bool {
+        f := m.frame()
+        if self.reader != 0 {
+            if self.scanner != 0 or not name.eq("abyss_gc_scan_range") or
+                self.range_index > self.count or
+                not m.regs[12].is(v.num(self.reads)) or
+                not m.regs[7].is(self.buffer) or
+                not m.regs[6].is(v.num(self.limit)) {
+                ret m.fail(
+                    "root_range"
+                    "Scan the complete stack followed by each native global once."
+                )
+            }
+            p := m.regs[8]
+            if self.range_index == 0 {
+                if self.spills != 13 or p.tag != .stack or p.n != self.start or
+                    p.owner != self.reader or
+                    f.top + 8 != self.start {
+                    ret m.fail("root_stack", "Start scanning exactly at the register spill area.")
+                }
+                self.left = bottom - self.start
+            } else {
+                g := m.globals.get(self.range_index - 1)
+                if p.tag != .data or p.n != g.addr {
+                    ret m.fail("root_global", "Scan the next global at its linked address.")
+                }
+                self.left = g.len
+                m.regs[8] = m.global(p.n)
+            }
+            if not m.regs[9].is(v.num(self.left)) {
+                ret m.fail(
+                    "root_extent"
+                    "The linked scan length differs from the independent snapshot."
+                )
+            }
+            self.cursor = p.n
+            self.scanner = f.id
+            ret true
+        }
+        if name.eq("abyss_gc_set_stack_bottom") {
+            p := m.regs[7]
+            if self.installed or m.frames.len != 2 or p.tag != .stack or p.n != bottom or
+                p.owner != m.frames.get(0).id {
+                ret m.fail("root_bottom", "Use the hosted main frame as stack bottom.")
+            }
+            self.installed = true
+        }
+        if name.eq("abyss_gc_scan_range") {
+            ret m.fail("root_range", "Only the root reader can enter the scan helper.")
+        }
+        if not name.eq("abyss_gc_read_roots") { ret true }
+        out := m.regs[7]
+        size := m.regs[6]
+        b := m.store.block(out)
+        if not self.installed or self.ready or m.gc.tracing != 0 or out.tag != .raw or
+            b == null() or
+            b.split != 0 or
+            b.arena or
+            out.n != 0 or
+            size.tag != .scalar or
+            size.n > b.size / 8 or
+            f.top < 104 or
+            f.top >= bottom or
+            f.top % 8 != 0 {
+            ret m.fail(
+                "root_buffer"
+                "Capture into an independent live root vector between collections."
+            )
+        }
+        self.spills = 0
+        self.reader = f.id
+        self.token = f.id
+        self.buffer = out
+        self.limit = size.n
+        self.start = f.top - 104
+        self.expected.len = 0
+        self.range_index = 0
+        self.reads = 0
+        self.writes = 0
+        for r in spill { self.expected.push(m.regs[r]) }
+        if not self.snapshot(M, m, m.stack + f.top, bottom - f.top) { ret false }
+        for i in self.count {
+            g := m.globals.get(i)
+            if not self.snapshot(M, m, g.ptr, g.len) { ret false }
+        }
+        m.tape.event(0x524f4f54, self.start)
+        m.tape.wide(self.expected.len)
+        true
+    }
+    outside :: fn(self &Self, x V) bool {
+        if x.tag == .ambient { ret x.owner == self.token }
+        x.tag == .data and x.n >= self.base and x.n < self.base + self.image.len
+    }
+    push :: fn(self &Self, r u8) bool {
+        if self.spills >= 13 or spill[12 - self.spills] != r { ret false }
+        self.spills += 1
+        true
+    }
+    load :: fn(self &Self, M type, m &M, p V, n u64, x V) V {
+        if self.left == 0 or self.reads >= self.expected.len or
+            (if self.range_index == 0 { p.tag != .stack } else { p.tag != .data }) or
+            (
+                if self.left >= 8 { n != 8 or p.n != self.cursor } else {
+                    n != 1 or p.n != self.cursor + self.left - 1
+                }
+            ) {
+            m.fail("root_read", "Read each source word once and the tail in reverse byte order.")
+            ret v.opaque()
+        }
+        self.left -= n
+        if n == 1 and self.left != 0 { ret x }
+        self.cursor += n
+        i := self.reads
+        self.reads += 1
+        ref := self.expected.get(i)
+        if n == 8 and
+            (
+                ref.tag != x.tag or
+                    (
+                        ref.tag != .empty and
+                            (ref.n != x.n or ref.owner != x.owner or ref.lease != x.lease)
+                    )
+            ) {
+            m.fail(
+                "root_word"
+                "Spilled registers and captured words must match the pre-call snapshot."
+            )
+            ret v.opaque()
+        }
+        if n == 8 {
+            if x.tag == .data and (x.n < self.base or x.n >= self.base + self.image.len) {
+                m.fail("root_address", "Resolve the static pointer within the linked image.")
+                ret v.opaque()
+            }
+            if x.tag == .stack and x.n > v.capacity {
+                m.fail("root_address", "Keep stack root addresses within the modeled stack.")
+                ret v.opaque()
+            }
+            if x.tag == .unknown or x.tag == .partial or x.tag == .distance {
+                m.fail(
+                    "root_provenance"
+                    "Resolve this word before capture. Only identified host state can be opaque."
+                )
+                ret v.opaque()
+            }
+            if x.tag == .host or x.tag == .clobber or x.tag == .saved or x.tag == .empty or
+                (x.tag == .scalar and x.n > 65535) {
+                if x.tag == .empty { self.padding += 1 } else if x.tag == .saved {
+                    self.saved += 1
+                } else if x.tag != .scalar and x.tag != .host { self.symbolic += 1 } else if x.n >=
+                    self.base + self.image.len and
+                    x.n < (1 as u64 << 63) { self.numeric += 1 }
+                if x.tag != .empty { m.record(x) }
+                x = .{ tag: .ambient, n: i, owner: self.reader, lease: 0 }
+                self.expected.ptr[i] = x
+            }
+        }
+        m.record(self.expected.get(i))
+        x
+    }
+    store :: fn(self &Self, M type, m &M, p V, n u64, x V) bool {
+        i := self.writes
+        if self.reads != i + 1 or i >= self.limit or n != 8 or not p.is(self.buffer.plus(i * 8)) or
+            not x.is(self.expected.get(i)) {
+            ret m.fail(
+                "root_store"
+                "Write exactly the captured words in order up to buffer capacity."
+            )
+        }
+        self.writes += 1
+        true
+    }
+    leave :: fn(self &Self, M type, m &M) bool {
+        id := m.frame().id
+        if id == self.scanner {
+            if self.left != 0 or not m.regs[12].is(v.num(self.reads)) {
+                ret m.fail("root_count", "Consume every byte of this root range.")
+            }
+            self.range_index += 1
+            self.scanner = 0
+        } else if id == self.reader {
+            if self.range_index != self.count + 1 or self.reads != self.expected.len or
+                self.writes != (if self.reads < self.limit { self.reads } else self.limit) or
+                not m.regs[0].is(v.num(self.reads)) {
+                ret m.fail(
+                    "root_count"
+                    "Return the entire root count even when the buffer is too small."
+                )
+            }
+            self.reader = 0
+            self.ready = self.reads <= self.limit
+            self.retry = not self.ready
+            if self.retry { self.retries += 1 }
+        }
+        true
+    }
+    consume :: fn(self &Self, M type, m &M, roots, len V) bool {
+        if self.retry { ret m.fail("roots", "Repeat the entire capture after growing the buffer.") }
+        if not self.ready {
+            for s in m.gc.slots {
+                if s.live {
+                    ret m.fail("roots", "Every populated trace needs a fresh native root capture.")
+                }
+            }
+            ret len.is(v.num(0)) or m.fail("roots", "Unexpected roots for an empty heap.")
+        }
+        if not roots.is(self.buffer) or not len.is(v.num(self.expected.len)) {
+            ret m.fail(
+                "roots"
+                "Pass the complete root vector to the collector without substitution."
+            )
+        }
+        for i in self.expected.len {
+            if not m.read(roots.plus(8 * i), 8).is(self.expected.get(i)) {
+                ret m.fail("root_word", "The captured root vector changed before tracing.")
+            }
+        }
+        b := m.store.block(roots)
+        if b == null() { ret m.fail("root_buffer", "Keep root storage live through capture.") }
+        b.managed = true
+        self.ready = false
+        self.captures += 1
+        self.register_words += 13
+        self.stack_words += (bottom - self.start) / 8 - 13
+        self.global_words += self.expected.len - (bottom - self.start) / 8
+        true
+    }
+
+    owners :: fn(self &Self, M type, m &M, owned &bool, todo &AList(V), bytes &v.Byte, size u64) {
+        for j in size / 8 {
+            p := v.load(bytes + 8 * j, 8)
+            if p.tag != .raw or p.n != 0 { cont }
+            b := m.store.block(p)
+            if b == null() or b.arena or not b.managed or owned[p.owner] { cont }
+            owned[p.owner] = true
+            todo.push(p)
+            m.tape.event(0x4f574e52, p.owner as u64)
+        }
+    }
+    finish :: fn(self &Self, M type, m &M) bool {
+        if self.ready or self.retry or self.reader != 0 or not self.installed or
+            m.gc.slots.len == 0 {
+            ret m.fail(
+                "coverage"
+                "Initialize hosted capture, allocate a managed object and consume every completed snapshot."
+            )
+        }
+        if m.store.live == 0 { ret true }
+        h := m.gc.handle
+        if h.tag != .data or h.owner as u64 >= self.count {
+            ret m.fail("leak", "Destroy local heaps before returning.")
+        }
+        g := m.globals.get(h.owner as u64)
+        if h.n != g.addr {
+            ret m.fail("leak", "Identify the complete global collector at process return.")
+        }
+        owned := m.a.alloc(m.store.blocks.len + 1) as &bool
+        for i in m.store.blocks.len + 1 { owned[i] = false }
+        todo := AList(V).new(m.a)
+        self.owners(M, m, owned, &todo, g.ptr, g.len)
+        while not todo.is_empty() {
+            b := m.store.block(todo.pop())
+            self.owners(
+                M
+                m
+                owned
+                &todo
+                b.bytes
+                if b.split == 0 { b.size } else { b.split - 4095 }
+            )
+            self.retained += 1
+        }
+        for i, b in count(), m.store.blocks {
+            if b.live and not owned[i + 1] {
+                ret m.fail(
+                    "leak"
+                    "Release storage outside the global collector before process return."
+                )
+            }
+        }
+        m.issue.len == 0
+    }
+}

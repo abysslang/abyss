@@ -28,6 +28,7 @@ Machine :: struct {
     bodies AList(&Body)
     code AMap((u64, u64), ir.Inst)
     stack &Byte
+    initialized &bool
     globals AList(Data)
     frames AList(Frame)
     regs [16]V
@@ -35,6 +36,7 @@ Machine :: struct {
     backward bool
     choices AList(bool)
     decision, pc, steps, paths, accesses, peak, traffic u64
+    batched u64
     epoch u32
     issue, hint Str
     address V
@@ -42,6 +44,7 @@ Machine :: struct {
     storing bool
     store import("./dynamic").Store
     gc import("./tracing").Trace
+    capture import("./roots").Capture
     heap import("./regions").Monitor
     bounds import("./bounds").Ledger
     new :: fn(a &Arena, file Str, tape &Tape) &Self {
@@ -99,6 +102,9 @@ Machine :: struct {
         if top > v.capacity or self.frames.len >= 128 {
             ret self.fail("stack_depth", "Check recursion and the stack budget.")
         }
+        if self.capture.enabled and self.frames.len != 0 {
+            for j in 8 { self.stack[top + j as u64] = v.unit_byte(v.num(resume), j as u8) }
+        }
         self.epoch += 1
         f: Frame
         f.body = body
@@ -128,6 +134,7 @@ Machine :: struct {
         for i in 16 { self.regs[i] = v.opaque() }
         for r in lift.preserved { self.regs[r] = .{ tag: .saved, n: r as u64, lease: 0, owner: 0 } }
         for data in self.globals { for j in data.len { data.ptr[j] = v.unit_byte(v.opaque(), 0) } }
+        if self.capture.enabled and not self.capture.start_path(Self, self) { ret false }
         self.enter(root, v.capacity, 0)
     }
     leave :: fn(self &Self) bool {
@@ -139,10 +146,12 @@ Machine :: struct {
             )
         }
         for i, r in count(), lift.preserved {
+            if self.capture.scanner == f.id and r == 12 { cont }
             if not self.regs[r].is(f.saved[i]) {
                 ret self.fail("abi_saved", "Restore all SysV callee-saved registers.")
             }
         }
+        if self.capture.enabled and not self.capture.leave(Self, self) { ret false }
         if self.store.enabled and
             (not self.store.arenas.leave(Self, self) or not self.gc.leave(Self, self)) { ret false }
         if self.heap.enabled and not self.heap.leave(Self, self) { ret false }
@@ -162,6 +171,9 @@ Machine :: struct {
     }
     call :: fn(self &Self, target, resume u64) bool {
         f := self.frame()
+        if self.capture.reader != 0 and (self.capture.scanner != 0 or f.id != self.capture.reader) {
+            ret self.fail("root_call", "Keep root scanning free of nested calls.")
+        }
         if f.bottom < 8 or self.backward or (f.bottom & 15) != 8 {
             ret self.fail("abi_call", "Provide an aligned stack and a clear direction flag.")
         }
@@ -173,6 +185,22 @@ Machine :: struct {
             }
             callee := elf.lookup(self.file, "", true, target) or
                 {
+                    if self.capture.reader != 0 {
+                        ret self.fail("root_call", "No external calls during root capture.")
+                    }
+                    if self.capture.enabled {
+                        if v.capacity - self.peak < f.bottom - 8 {
+                            for i in range(v.capacity - self.peak, f.bottom - 8) {
+                                self.stack[i].v.tag = .empty
+                            }
+                        }
+                        for i in 8 {
+                            self.stack[f.bottom - 8 + i as u64] = v.unit_byte(
+                                v.num(resume)
+                                i as u8
+                            )
+                        }
+                    }
                     if self.store.enabled { ret self.store.imported(Self, self, target, resume) }
                     self.fail(
                         "call_target"
@@ -187,6 +215,9 @@ Machine :: struct {
         if not seen { f.body.calls.push(target) }
         if not self.enter(next, f.bottom - 8, resume) { ret false }
         if self.store.enabled {
+            if self.capture.enabled and not self.capture.enter(Self, self, next.f.name) {
+                ret false
+            }
             ret self.store.arenas.enter(Self, self, next.f.name) and
                 self.gc.enter(Self, self, next.f.name)
         }
@@ -208,7 +239,11 @@ Machine :: struct {
             }
             self.traffic += f.bottom - next
             if self.over_budget() { ret self.fail("budget", "Reduce stack traffic.") }
-            for j in range(next, f.bottom) { self.stack[j].v.tag = .empty }
+            for j in range(next, f.bottom) {
+                if self.capture.enabled { self.initialized[j] = false } else {
+                    self.stack[j].v.tag = .empty
+                }
+            }
         }
         f.bottom = next
         self.regs[4].n = next
@@ -218,6 +253,11 @@ Machine :: struct {
     global :: fn(self &Self, addr u64) V {
         for j, g in count(), self.globals {
             if g.addr == addr { ret .{ tag: .data, n: addr, lease: 0, owner: j as u32 } }
+        }
+        if self.capture.enabled and self.capture.image.len != 0 and
+            self.globals.len >= self.capture.count + 2 {
+            self.fail("root_layout", "Include every writable object in the native image.")
+            ret v.opaque()
         }
         n := elf.data_size(self.file, addr)
         if n == 0 or self.globals.len >= 64 or addr + n > 0xffffffff {
@@ -246,8 +286,13 @@ Machine :: struct {
             self.record(p)
             self.tape.wide(n)
         }
-        if n > v.capacity or self.over_budget() {
+        if n > (if self.store.enabled and p.dynamic() { 4194304 as u64 } else v.capacity) or
+            self.over_budget() {
             self.fail("budget", "Reduce the memory footprint or provide a symbolic range proof.")
+            ret null()
+        }
+        if write and self.capture.enabled and p.tag == .data and p.n >= self.capture.table {
+            self.fail("root_layout", "Keep the global root table immutable.")
             ret null()
         }
         if p.dynamic() { ret self.store.access(Self, self, p, n, write) }
@@ -255,6 +300,12 @@ Machine :: struct {
         len: u64 = 0
         base: &Byte = null()
         if p.tag == .stack {
+            if self.capture.scanner != 0 and not write and p.owner == self.capture.reader and
+                p.n >= self.capture.start and
+                p.n < v.capacity and
+                self.bounds.within(p.n + n, v.capacity - 8) {
+                ret self.stack + p.n
+            }
             for j, f in count(), self.frames {
                 if f.id == p.owner {
                     if self.store.enabled and not write and j > 0 and p.n >= f.top + 8 {
@@ -289,6 +340,17 @@ Machine :: struct {
             )
             ret null()
         }
+        if self.capture.enabled and not write and p.tag == .stack and self.capture.scanner == 0 {
+            for j in n {
+                if not self.initialized[p.n + j] {
+                    self.fail(
+                        "initialization"
+                        "Initialize the stack operand in its current frame."
+                    )
+                    ret null()
+                }
+            }
+        }
         if self.heap.enabled and not self.heap.permit(Self, self, p, n, write) { ret null() }
         base + (p.n - start)
     }
@@ -296,17 +358,29 @@ Machine :: struct {
         bytes := self.access(p, n, false)
         if bytes == null() { ret v.opaque() }
         x := v.load(bytes, n)
+        if self.capture.scanner != 0 { ret self.capture.load(Self, self, p, n, x) }
         if x.tag == .empty {
             self.fail("initialization", "Initialize the entire operand before loading it.")
         }
         if not self.store.enabled { self.record(x) }
         x
     }
+    initialize :: fn(self &Self, p V, n u64) {
+        if self.capture.enabled and p.tag == .stack {
+            for j in n { self.initialized[p.n + j] = true }
+        }
+    }
     write :: fn(self &Self, p V, n u64, x V) bool {
+        if self.capture.scanner != 0 {
+            if not self.capture.store(Self, self, p, n, x) { ret false }
+        } else if self.capture.reader != 0 and (p.tag != .stack or p.owner != self.capture.reader) {
+            ret self.fail("root_write", "Preserve the captured memory while spilling registers.")
+        }
         bytes := self.access(p, n, true)
         if bytes == null() { ret false }
         if not self.store.enabled { self.record(x) }
         for j in n { bytes[j] = v.unit_byte(x, j as u8) }
+        self.initialize(p, n)
         true
     }
     put :: fn(self &Self, d u8, w u32, x V) {

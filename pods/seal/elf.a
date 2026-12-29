@@ -49,19 +49,8 @@ scan :: fn(
     ph := span(file, word(h + 32, 8), segments * 56)
     sh := span(file, word(h + 40, 8), sections * 64)
     if ph.len == 0 or sh.len == 0 { ret .none() }
-    table := Str.empty()
-    strings := Str.empty()
-    for i in sections {
-        section := sh.ptr + i * 64
-        if word(section + 4, 4) != 2 { cont }
-        link := word(section + 40, 4)
-        if table.len != 0 or link >= sections or word(section + 56, 8) != 24 { ret .none() }
-        strtab := sh.ptr + link * 64
-        if word(strtab + 4, 4) != 3 { ret .none() }
-        table = span(file, word(section + 24, 8), word(section + 32, 8))
-        strings = span(file, word(strtab + 24, 8), word(strtab + 32, 8))
-        if table.len == 0 or table.len % 24 != 0 or strings.len == 0 { ret .none() }
-    }
+    .(table, strings) := symbols(file, sh)
+    if table.len == 0 { ret .none() }
     label := name
     address: u64 = 0
     size: u64 = 0
@@ -212,4 +201,39 @@ data_size :: fn(file Str, address u64) u64 {
         found = true
     }
     if found { n } else 0
+}
+
+symbols :: fn(file, sh Str) (Str, Str) {
+    table := Str.empty()
+    strings := Str.empty()
+    for i in sh.len / 64 {
+        section := sh.ptr + i * 64
+        if word(section + 4, 4) != 2 { cont }
+        link := word(section + 40, 4)
+        if table.len != 0 or link >= sh.len / 64 or word(section + 56, 8) != 24 { ret .("", "") }
+        strtab := sh.ptr + link * 64
+        if word(strtab + 4, 4) != 3 { ret .("", "") }
+        table = span(file, word(section + 24, 8), word(section + 32, 8))
+        strings = span(file, word(strtab + 24, 8), word(strtab + 32, 8))
+        if table.len == 0 or table.len % 24 != 0 or strings.len == 0 { ret .("", "") }
+    }
+    .(table, strings)
+}
+
+writable :: fn(file Str, addr, size u64) Str {
+    h := file.ptr
+    ph := span(file, word(h + 32, 8), 56 * word(h + 56, 2))
+    image := Str.empty()
+    for j in ph.len / 56 {
+        seg := ph.ptr + j * 56
+        if word(seg, 4) != 1 { cont }
+        base := word(seg + 16, 8)
+        len := word(seg + 32, 8)
+        if addr < base or addr - base >= len { cont }
+        if image.len != 0 or word(seg + 4, 4) != 6 or size > len - (addr - base) { ret "" }
+        payload := span(file, word(seg + 8, 8), len)
+        if payload.len == 0 { ret "" }
+        image = payload.sub(addr - base, size)
+    }
+    image
 }

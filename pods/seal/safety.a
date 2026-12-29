@@ -9,7 +9,7 @@ digest :: closure.digest
 Machine :: import("./stack").Machine
 model :: "seal/closed/1 sysv-amd64 frame-static explicit-transfer"
 
-dynamic_model :: "seal/closed/2 sysv-amd64 dynamic-identity-v1 span-v2 arena-v1"
+dynamic_model :: "seal/closed/3 sysv-amd64 dynamic-identity-v1 span-v2 arena-v1 capture-v1"
 
 modules :: fn(plan &closure.Plan, roots &AList(&closure.Node)) Str {
     path := "seal/uses"
@@ -61,12 +61,22 @@ report :: fn(m &Machine, entry, elf, cache, cert Str, plan &closure.Plan) Str {
     field(
         &out
         "property"
-        if m.store.require_gc {
+        if m.capture.enabled {
+            if m.store.require_gc {
+                "dynamic_memory_and_conservative_reachability"
+            } else "managed_process_memory"
+        } else if m.store.require_gc {
             "dynamic_memory_and_explicit_reachability"
         } else if m.store.enabled { "dynamic_memory_safety" } else "frame_and_static_memory_safety"
     )
     if m.store.enabled {
-        field(&out, "profile", if m.store.require_gc { "gc" } else "dynamic")
+        field(
+            &out
+            "profile"
+            if m.capture.enabled {
+                if m.store.require_gc { "conservative" } else "process"
+            } else if m.store.require_gc { "gc" } else "dynamic"
+        )
         out.push_str(`,"runtime":["malloc","free","realloc"],"requires_successful_allocation":true`)
         out.push_str(`,"contracts":[`)
         for i, node in count(), plan.order {
@@ -82,6 +92,46 @@ report :: fn(m &Machine, entry, elf, cache, cert Str, plan &closure.Plan) Str {
             )
         }
         out.push_char(']')
+        if m.capture.enabled {
+            c := &m.capture
+            out.push_str(
+                fmt(
+                    a
+                    `,"captures":{},"retries":{},"register_words":{},"stack_words":{},"global_words":{},"conservative_hits":{},"ambiguous_words":{},"process_retained":{}`
+                    .(
+                        c.captures
+                        c.retries
+                        c.register_words
+                        c.stack_words
+                        c.global_words
+                        c.hits
+                        c.ambiguous()
+                        c.retained
+                    )
+                ).as_str()
+            )
+            out.push_str(
+                fmt(
+                    a
+                    `,"register_hits":{},"stack_hits":{},"global_hits":{},"padding_words":{},"opaque_words":{},"numeric_candidates":{},"saved_words":{}`
+                    .(
+                        c.register_hits
+                        c.stack_hits
+                        c.global_hits
+                        c.padding
+                        c.symbolic
+                        c.numeric
+                        c.saved
+                    )
+                ).as_str()
+            )
+            out.push_str(
+                if c.ambiguous() == 0 {
+                    `,"requires_root_exclusions":false`
+                } else { `,"requires_root_exclusions":true` }
+            )
+        }
+        out.push_str(fmt(a, `,"batched_bytes":{}`, .(m.batched)).as_str())
         ar := &m.store.arenas
         out.push_str(
             fmt(
@@ -120,6 +170,15 @@ report :: fn(m &Machine, entry, elf, cache, cert Str, plan &closure.Plan) Str {
         out.push_str(
             `,"successful-libc-allocations","disjoint-heap-above-64KiB-below-stack","stable-protocol-boundaries"`
         )
+    }
+    if m.capture.enabled {
+        out.push_str(
+            `,"hosted-argc-one-argv-outside-heap","fixed-keel-data-image","heap-above-static-image","process-reclaims-global-heap"`
+        )
+        c := &m.capture
+        if c.ambiguous() != 0 {
+            out.push_str(`,"indeterminate-and-ambiguous-words-outside-managed-spans"`)
+        }
     }
     out.push_char(']')
     if m.heap.enabled {
@@ -197,8 +256,11 @@ main :: fn(
     m := Machine.new(a, file, &tape)
     m.heap.enabled = heap
     m.store.enabled = dynamic.len != 0
-    m.store.require_gc = dynamic.eq("gc")
-    if plan.error.len != 0 { m.fail("contract", plan.error) } else if file.len == 0 {
+    m.store.require_gc = dynamic.eq("gc") or dynamic.eq("conservative")
+    m.capture.enabled = dynamic.eq("process") or dynamic.eq("conservative")
+    if m.capture.enabled and not entry.eq("main") {
+        m.fail("entry", "Start native root capture at hosted main.")
+    } else if plan.error.len != 0 { m.fail("contract", plan.error) } else if file.len == 0 {
         m.fail("elf", "Provide a linked ELF executable.")
     } else if tape.failed {
         m.fail(

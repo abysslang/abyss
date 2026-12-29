@@ -8,7 +8,7 @@ Block :: struct {
     size, high, split        u64
     stride, capacity, bitmap u64
     leases                   &u32
-    live, arena              bool
+    live, arena, managed     bool
 }
 Store :: struct {
     enabled, require_gc bool
@@ -82,12 +82,14 @@ Store :: struct {
         b.split = x.n
         .{ tag: .page, n: x.n, owner: x.owner, lease: x.lease }
     }
-    difference :: fn(self &Self, x, y V) V {
+    difference :: fn(self &Self, x, y V, outside bool) V {
         if x.dynamic() and y.dynamic() and x.tag == y.tag and x.owner == y.owner {
             ret v.num(x.n - y.n)
         }
         if not self.valid(y) { ret v.opaque() }
-        if (self.valid(x) and x.owner != y.owner) or (x.tag == .scalar and x.n <= 65535) or
+        if (self.valid(x) and (x.owner != y.owner or x.tag != y.tag)) or
+            (y.tag == .page and outside) or
+            (x.tag == .scalar and x.n <= 65535) or
             (x.tag == .stack and x.n <= v.capacity) {
             ret .{ tag: .distance, n: self.block(y).size - y.n, owner: 0, lease: 0 }
         }
@@ -148,7 +150,11 @@ Store :: struct {
             self.frees += 1
             m.tape.put(first.owner)
         } else { m.tape.put(0) }
-        for r in lift.volatile { m.regs[r] = v.opaque() }
+        for r in lift.volatile {
+            m.regs[r] = if m.capture.enabled {
+                V.{ tag: .clobber, n: r as u64, owner: m.steps as u32, lease: 0 }
+            } else v.opaque()
+        }
         m.flags.clear()
         if not freeing {
             if size.tag != .scalar or size.n == 0 or size.n > 4194304 or
@@ -179,6 +185,8 @@ Store :: struct {
                     leases:   null()
                     live:     true
                     arena:    false
+                    managed:  m.capture.enabled and
+                        (m.gc.allocating != 0 or m.gc.tracing != 0 or m.gc.pinning != 0)
                 }
             )
             self.total += n
@@ -194,7 +202,7 @@ Store :: struct {
         true
     }
     finish :: fn(self &Self, M type, m &M) bool {
-        if self.live != 0 {
+        if self.live != 0 and not m.capture.enabled {
             ret m.fail("leak", "Release all dynamic storage before returning from this entry.")
         }
         for b in self.blocks {
@@ -202,6 +210,7 @@ Store :: struct {
                 ret m.fail("bounds", "Cannot discharge the block extent.")
             }
         }
+        self.live = 0
         self.blocks.len = 0
         self.arenas.regions.len = 0
         true

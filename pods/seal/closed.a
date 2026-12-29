@@ -21,9 +21,12 @@ address :: fn(m &Machine, i Inst) V {
     x.plus(i.imm)
 }
 transfer :: fn(m &Machine, copy bool) bool {
+    if m.capture.reader != 0 {
+        ret m.fail("root_write", "Preserve the root inventory during bulk transfers.")
+    }
     size := m.regs[1]
     n := size.n
-    if size.tag != .scalar or n > v.capacity {
+    if size.tag != .scalar or n > (if m.store.enabled { 4194304 as u64 } else v.capacity) {
         ret m.fail("extent", "Bound the byte count for the repeated transfer.")
     }
     if n == 0 { ret true }
@@ -47,8 +50,74 @@ transfer :: fn(m &Machine, copy bool) bool {
         b := v.unit_byte(m.regs[0].low(8), 0)
         for j in n { dst[j] = b }
     }
+    m.initialize(m.regs[7].plus(offset), n)
     m.regs[1] = v.num(0)
     m.regs[7] = m.regs[7].plus(delta)
+    true
+}
+counter_access :: fn(m &Machine, op &Inst, index u8, slot V, write bool) bool {
+    if op == null() or op.width != 64 or op.from != 64 or op.a == index or op.index == index {
+        ret false
+    }
+    if write {
+        if op.op != .store or op.b != index { ret false }
+    } else if op.op != .load or op.dst != index { ret false }
+    address(m, *op).is(slot)
+}
+fill_loop :: fn(m &Machine, base u64, i Inst) bool {
+    if i.from != 8 or i.scale != 0 or i.index == ir.none or i.index == i.a or i.index == i.b or
+        m.capture.reader != 0 or
+        not m.regs[i.a].dynamic() { ret false }
+    inc := m.code.get(.(base, i.next))
+    slot := v.opaque()
+    if inc != null() and inc.op == .load {
+        slot = address(m, *inc)
+        if slot.tag != .stack or not counter_access(m, inc, i.index, slot, false) { ret false }
+        inc = m.code.get(.(base, inc.next))
+    }
+    if inc == null() or inc.op != .alu or inc.mode != 0 or inc.width != 64 or inc.dst != i.index or
+        inc.a != i.index or
+        inc.b != ir.none or
+        inc.imm != 1 { ret false }
+    back := m.code.get(.(base, inc.next))
+    if slot.tag == .stack {
+        if not counter_access(m, back, i.index, slot, true) { ret false }
+        back = m.code.get(.(base, back.next))
+    }
+    if back == null() or back.op != .jump { ret false }
+    cmp := m.code.get(.(base, back.target))
+    if slot.tag == .stack {
+        if not counter_access(m, cmp, i.index, slot, false) { ret false }
+        cmp = m.code.get(.(base, cmp.next))
+    }
+    if cmp == null() or cmp.op != .compare or cmp.a != i.index or cmp.width != 64 { ret false }
+    branch := m.code.get(.(base, cmp.next))
+    if branch == null() or branch.op != .branch or branch.pred != 2 { ret false }
+    if slot.tag == .stack {
+        reload := m.code.get(.(base, branch.target))
+        if not counter_access(m, reload, i.index, slot, false) or reload.next != i.pc { ret false }
+    } else if branch.target != i.pc { ret false }
+    start := m.regs[i.index]
+    end := operand(m, cmp.b, cmp.imm, 64)
+    if start.tag != .scalar or end.tag != .scalar or end.n <= start.n or end.n - start.n < 64 {
+        ret false
+    }
+    if slot.tag == .stack and not m.read(slot, 8).is(start) { ret false }
+    n := end.n - start.n
+    p := address(m, i)
+    bytes := m.access(p, n, true)
+    if bytes == null() { ret true }
+    x := operand(m, i.b, i.target, 8)
+    b := v.unit_byte(x, 0)
+    for j in n { bytes[j] = b }
+    m.tape.event(0x46494c4c, m.pc)
+    m.tape.wide(n)
+    m.record(p)
+    m.record(x)
+    m.batched += n
+    if slot.tag == .stack and not m.write(slot, 8, end) { ret true }
+    m.regs[i.index] = end
+    m.pc = base + back.target
     true
 }
 memory :: fn(m &Machine, i Inst) bool {
@@ -91,7 +160,11 @@ arithmetic :: fn(m &Machine, i Inst) bool {
             } else if w == 64 and i.mode == 5 and (x.dynamic() or y.dynamic()) and
                 y.tag != .scalar {
                 m.store.compare(&m.flags, x, y, w)
-                z = m.store.difference(x, y)
+                z = m.store.difference(
+                    x
+                    y
+                    m.gc.tracing != 0 and m.capture.enabled and m.capture.outside(x)
+                )
             } else { z = m.flags.alu(i.mode, x, y, w) }
             if i.signed { m.flags = prev }
             if i.from == 0 { for j in range(2, 8) { if j != 4 and j != 5 { m.flags.bits[j] = 2 } } }
@@ -146,6 +219,9 @@ step :: fn(m &Machine, base u64, i Inst) bool {
         .move_bytes, .repeat { if not transfer(m, i.op == .move_bytes) { ret false } }
         .relative { m.put(i.dst, 64, m.global(next + i.imm)) }
         .push {
+            if m.capture.reader != 0 and not m.capture.push(i.a) {
+                ret m.fail("root_register", "Spill the native root register set in ABI order.")
+            }
             if not m.resize(f.bottom - 8) or not m.write(m.regs[4], 8, m.regs[i.a]) { ret false }
         }
         .pop, .restore {
@@ -160,7 +236,10 @@ step :: fn(m &Machine, base u64, i Inst) bool {
             m.put(i.dst, 64, x)
         }
         .adjust { m.flags.clear(), if not m.resize(f.bottom + i.imm) { ret false } }
-        .address, .store, .load, .memop { if not memory(m, i) { ret false } }
+        .address, .store, .load, .memop {
+            if i.op == .store and m.store.enabled and fill_loop(m, base, i) { ret m.issue.len == 0 }
+            if not memory(m, i) { ret false }
+        }
         .nop {}
         else { if not arithmetic(m, i) { ret false } }
     }
