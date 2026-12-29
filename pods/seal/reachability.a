@@ -28,7 +28,12 @@ Graph :: struct {
             vars.push(k.mk_var(fmt(a, "slot{}", .(i)).as_str(), k.bool_ty()))
             facts.push(.invalid)
         }
-        premises := ASet(h.Term).new(a)
+        width := self.edges.len
+        if width > *budget { ret false }
+        *budget -= width
+        tree := AList(h.Term).new(a)
+        derived := AList(h.Thm).new(a)
+        for i in width { tree.push(.invalid), derived.push(.invalid) }
         truth := k.REFL(r.yes)
         top := k.concl(truth)
         closed := r.discharge(top, truth)
@@ -41,35 +46,46 @@ Graph :: struct {
             actual := if self.marked(dst) { top } else r.no
             if src == self.size {
                 if k.concl(truth) != actual { ret false }
-                premises.insert(goal)
-                facts.ptr[dst] = k.ASSUME(goal)
-                cont
+                tree.push(goal)
+            } else {
+                source := if self.marked(src) { top } else r.no
+                if not k.is_thm(closed) or k.hyp(closed).len != 0 or
+                    k.concl(closed) != r.imply(source, actual) { ret false }
+                tree.push(r.imply(vars.get(src), goal))
             }
-            parent := vars.get(src)
-            step := r.imply(parent, goal)
-            premises.insert(step)
-            source := if self.marked(src) { top } else r.no
-            if not k.is_thm(closed) or k.hyp(closed).len != 0 or
-                k.concl(closed) != r.imply(source, actual) { ret false }
+            derived.push(.invalid)
+        }
+        if width > 0 {
+            i := width
+            while i > 1 {
+                i -= 1
+                tree.ptr[i] = k.mk_comb(k.mk_comb(r.both, tree.get(i * 2)), tree.get(i * 2 + 1))
+            }
+            derived.ptr[1] = k.ASSUME(tree.get(1))
+            for j in range(1 as u64, width) {
+                sub := .[ .(tree.get(j * 2), r.a), .(tree.get(j * 2 + 1), r.b) ]
+                derived.ptr[j * 2] = r.cut(derived.get(j), k.INST(as_slice(&sub), r.first))
+                derived.ptr[j * 2 + 1] = r.cut(derived.get(j), k.INST(as_slice(&sub), r.second))
+            }
+        }
+        for i, .(src, dst) in count(), self.edges {
             if facts.get(dst) != .invalid { cont }
+            step := derived.get(width + i)
+            if src == self.size { facts.ptr[dst] = step, cont }
             prev := facts.get(src)
             if not k.is_thm(prev) { ret false }
-            joint := k.EQ_MP(sh.sym(k, k.ASSUME(step)), prev)
-            sub := .[ .(parent, r.a), .(goal, r.b) ]
+            joint := k.EQ_MP(sh.sym(k, step), prev)
+            sub := .[ .(vars.get(src), r.a), .(vars.get(dst), r.b) ]
             facts.ptr[dst] = r.cut(joint, k.INST(as_slice(&sub), r.second))
         }
         for i in self.size {
             if not self.marked(i) { cont }
             th := facts.get(i)
             goal := vars.get(i)
-            if not k.is_thm(th) or k.concl(th) != goal { ret false }
-            for premise in k.hyp(th) {
-                if *budget == 0 or not premises.contains(premise) { ret false }
-                *budget -= 1
-                th = r.discharge(premise, th)
-                goal = r.imply(premise, goal)
-            }
-            if not k.is_thm(th) or k.hyp(th).len != 0 or k.concl(th) != goal { ret false }
+            if not k.is_thm(th) or k.concl(th) != goal or width == 0 { ret false }
+            claim := r.discharge(tree.get(1), th)
+            if not k.is_thm(claim) or k.hyp(claim).len != 0 or
+                k.concl(claim) != r.imply(tree.get(1), goal) { ret false }
         }
         true
     }
