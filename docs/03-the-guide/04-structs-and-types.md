@@ -94,7 +94,7 @@ main :: fn() {
 
 Annotations, assignments, arguments, returns, comparisons, aggregate elements and control-flow results can supply the expected type. A generic parameter can supply it once another argument or the result determines that parameter. In a union, qualify a name if more than one member provides it. Write `mode := Mode.hot` when the destination gives no type. A standalone `mode := .hot` is ambiguous. With a known `mode`, both `.hot == mode` and `mode == .hot` work. A call such as `.test()` needs a receiver type even when a global function named `test` exists.
 
-In `[2]&Mode.[&a, &b]`, the qualifier is the whole array type `[2]&Mode`. This is equivalent to `([2]&Mode).[&a, &b]`. You can still build a value inside a type expression, as in `[1]@typeof(Person.{ name: "John" }).[.{ name: "Ana" }]`.
+In `[2]&Mode.[&a, &b]`, the qualifier is the whole array type `[2]&Mode`. This is equivalent to `([2]&Mode).[&a, &b]`. You can still build a value inside a type expression, as in `[1]typeof(Person.{ name: "John" }).[.{ name: "Ana" }]`.
 
 ### Struct Fields
 
@@ -284,7 +284,7 @@ A tagged union is written as the set of types it may hold, joined with `|`. The 
 Number :: i32 | bool
 
 describe :: fn(value i32 | bool) Str {
-    if @is(value, i32) { "int" } else { "bool" }
+    if is(value, i32) { "int" } else { "bool" }
 }
 
 main :: fn() {
@@ -322,20 +322,20 @@ Percent :: struct {
 
 Because `NonNull(T)` and `NonZero(T)` declare `__niche__ :: .(0, 1)`, unions like `NonNull(T) | Err(unit)` and `Maybe(NonZero(u32))` have zero tag overhead without hardcoding them in the compiler.
 
-Introspect a union value with three builtins:
+Use `is` and `tag` to inspect a union, then `as` to read its payload.
 
-| Builtin | Returns | Use |
+| Expression | Returns | Use |
 | :--- | :--- | :--- |
-| `@is(value, T)` | `bool` | Does this value currently hold `T`? |
-| `@tag(value)` | `u32` | Numeric discriminant (the member index). |
+| `is(value, T)` | `bool` | Does this value currently hold `T`? |
+| `tag(value)` | `u32` | Numeric discriminant (the member index). |
 | `value as T` | `T` | Read the payload as `T` after a successful check. |
 
 ```abyss
 main :: fn() {
     value: i32 | bool = true
-    print(@is(value, i32))
-    print(@is(value, bool))
-    print(@tag(value))
+    print(is(value, i32))
+    print(is(value, bool))
+    print(tag(value))
     print(value as bool)
 }
 ```
@@ -358,17 +358,17 @@ main :: fn() {
 
 ## 6. Type Introspection
 
-Two builtins report types without running anything:
+Type queries leave their arguments unevaluated.
 
 ```abyss
 main :: fn() {
-    value := 42
-    print(@type_name(@typeof(value)))   -- "i32"
-    print(@sizeof(u64))                 -- 8
+    value: i32 = 42
+    print(info(value).name)
+    print(info(u64).size)
 }
 ```
 
-`@typeof(expr)` is the static type of `expr`, and `@type_name(T)` is its canonical name as a compile-time `Str`. Both are zero-cost. The full reflection surface — `@type_info`, `@field_type`, `@element_type`, and the `TypeInfo` record — is covered in [Comptime & Metaprogramming](07-comptime-and-metaprogramming.md).
+`typeof(expr)` is the static type of `expr`, and `info(T).name` is its canonical name as a compile-time `Str`. Both are zero-cost. The full reflection surface — `info`, `T[name]`, `compiler.element_type`, and the `TypeInfo` record — is covered in [Comptime & Metaprogramming](07-comptime-and-metaprogramming.md).
 
 ## Idiomatic Summary
 
@@ -379,8 +379,8 @@ main :: fn() {
 | **Tuple types & literals** | `(i32, Str)`, `struct(i32, Str)`, `.(1, "a")` | Mixing positional fields into `.{...}` |
 | **Tuple destructuring** | `.(a, .(b, _)) := pair` | `(a, (b, _)) := pair` |
 | **Enclosing type** | `Self` | Repeating the struct name |
-| **Optional variants** | Tagged unions with `@is`/`match` | Untagged `void *` payloads |
-| **Type name** | `@type_name(T)` | Hand-written name strings |
+| **Optional variants** | Tagged unions with `is`/`match` | Untagged `void *` payloads |
+| **Type name** | `info(T).name` | Hand-written name strings |
 
 ---
 

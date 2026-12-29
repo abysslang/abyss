@@ -3,7 +3,7 @@
 Abyss manages memory in two layers: the scoped `Arena` for phase-oriented allocation, and the raw `std/mem` primitives it is built on. Both are explicit, so you always know when memory is reserved and when it is released.
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 Point :: struct {
     x i32
@@ -13,7 +13,7 @@ Point :: struct {
 main :: fn() {
     arena := Arena.new(32768)
 
-    point := arena.alloc(@sizeof(Point)) as &Point
+    point := arena.alloc(info(Point).size) as &Point
     point.x = 100
     point.y = 200
     print(point.x + point.y)
@@ -29,7 +29,7 @@ main :: fn() {
 `Arena` hands out memory by advancing an offset inside a chain of chunks. A bump allocation is a pointer add; freeing the whole arena walks the chunk list once. Everything allocated from one arena is contiguous, which keeps caches warm.
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -53,12 +53,12 @@ Fields are `current &ArenaChunk` and `default_chunk_size u64`. A chunk carries `
 `alloc` returns uninitialized bytes. Cast to `&T` for typed storage, and initialize before reading — the arena does not zero memory for you:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
     count := 100
-    buffer := arena.alloc(count * @sizeof(i64)) as &i64
+    buffer := arena.alloc(count * info(i64).size) as &i64
 
     i: u64 = 0
     while i < count {
@@ -75,7 +75,7 @@ There is no `alloc_type` or `alloc_slice`; multiply the element size and cast. `
 ### Scoped Lifecycle
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 handle_request :: fn() {
     scratch := Arena.new(65536)
@@ -91,7 +91,7 @@ main :: fn() {
 One `destroy` releases everything the request allocated, regardless of how many allocations were made. For a long-lived loop, `reset()` reclaims the space each iteration without returning it to the OS:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 main :: fn() {
     frame_arena := Arena.new(1 << 20)
@@ -111,7 +111,7 @@ main :: fn() {
 `std/mem` is the thin layer over the platform heap. The collections and `Arena` use it internally; call it directly only when you need a specific allocation lifetime.
 
 ```abyss
-mem :: @import("std").mem
+mem :: import("std").mem
 
 main :: fn() {
     buffer := mem.malloc(1024)
@@ -185,7 +185,7 @@ p := h.create(u64)
 roots[0] = p as u64
 *p = 42
 h.collect()
-if *p != 42 { @trap() }
+if *p != 42 { trap() }
 ```
 
 `h.collect_from(words)` supplies roots for one cycle. It leaves the heap's normal collection policy unchanged. With either API the same heap still traces pinned objects and protects an object being resized. This mode bypasses ambient register, stack and global capture. Use `GC.new()` for ordinary conservative discovery.
@@ -197,7 +197,7 @@ Small heaps look up addresses by span range and switch to page indexing above ei
 Use `std.gc.FixedHeap(T, N)` for a stationary, single-span pool with a bounded worklist. Each object occupies a positive multiple of eight bytes up to 8192 bytes and all `N` objects together fit in 32 KiB. Metadata and the worklist require additional space. The pool reuses the collector's slot allocation, interior lookup, marking and bitmap rotation.
 
 ```abyss
-std :: @import("std")
+std :: import("std")
 Node :: struct { next &Node, value u64 }
 
 main :: fn() {
@@ -206,7 +206,7 @@ main :: fn() {
     root := pool.create()
     root.next = pool.create()
     roots := .[ root ]
-    if pool.collect(as_slice(&roots)) != 0 { @trap() }
+    if pool.collect(as_slice(&roots)) != 0 { trap() }
 }
 ```
 
@@ -225,7 +225,7 @@ Use an arena by default when allocations share a lifetime. Keep ownership explic
 - Keep heap allocations behind a struct that frees them in its own `destroy`.
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 Report :: struct {
     rows Vec(Str)

@@ -175,7 +175,7 @@ Integers and floats are fixed width:
 | `[]T` / `Slice(T)` | pointer plus length | Non-owning slice. |
 | `A | B` | tagged | Tagged union. |
 
-Integer and float literals start untyped and adopt a concrete type from context. An unconstrained integer literal defaults to the first of `i32`, `i64` and `u64` that fits its magnitude. Floats default to `f64`. `@type_name(@typeof(42))` reports the untyped kind `UtInt`, while `x: i32 = 42` fixes the type at `i32`.
+Integer and float literals start untyped and adopt a concrete type from context. An unconstrained integer literal defaults to the first of `i32`, `i64` and `u64` that fits its magnitude. Floats default to `f64`. `info(typeof(42)).name` reports the untyped kind `UtInt`, while `x: i32 = 42` fixes the type at `i32`.
 
 `u128` and `i128` occupy 16 bytes in AIR and native builds.
 
@@ -325,8 +325,8 @@ See [Core Primitives](../04-reference/01-core.md) for the full `Str` API.
 `c"..."` produces a null-terminated `&u8` for C APIs:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
-to_cstr :: @import("std").string.to_cstr
+Arena :: import("std").allocator.Arena
+to_cstr :: import("std").string.to_cstr
 
 main :: fn() {
     c_message := c"for the C runtime"

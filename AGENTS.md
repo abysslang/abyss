@@ -11,8 +11,8 @@ This guide applies across the repository. Read the [development rules](.agents/r
 ## Code and design
 
 - Write idiomatic Abyss with clear names and types. Leave comments and docstrings out of code unless explicitly requested.
-- Keep compiler passes focused. Put general-purpose operations in `core`, reusable library APIs in `std`, and platform bindings behind `std/sys`. Prefer Abyss `extern` declarations for platform calls over handwritten C shims. See [C interop](docs/02-quickstart/c-interop.md).
-- Reuse a module binding at call sites when several names come from the same `@import`. Use compile-time features when they simplify the API or remove runtime work.
+- Keep compiler passes focused. Put general-purpose operations in `core`, reusable library APIs in `std`, and platform bindings behind `std/sys`. Prefer Abyss `extern` declarations for platform calls over handwritten C shims. See [C interop](docs/03-the-guide/09-c-interop.md).
+- Reuse a module binding at call sites when several names come from the same `import`. Use compile-time features when they simplify the API or remove runtime work.
 - When changing language behavior, a standard library API, or an architectural invariant, update the relevant tests, documentation, and `abyss-lang` skill. Migrate affected compiler and library call sites in the same change.
 
 ## Verification

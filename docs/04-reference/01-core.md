@@ -1,6 +1,6 @@
 # Core Primitives
 
-The `core` pod is the foundation of the standard library: allocation-free string views, optional and result containers, slices, ranges, iterators, and the records used by reflection. Every symbol here is injected by `core/prelude` and `std/prelude`, so **no `@import` is needed**.
+The `core` pod is the foundation of the standard library: allocation-free string views, optional and result containers, slices, ranges, iterators, and the records used by reflection. Every symbol here is injected by `core/prelude` and `std/prelude`, so **no `import` is needed**.
 
 ```abyss
 main :: fn() {
@@ -32,12 +32,13 @@ main :: fn() {
 | `range(first, end)` | Half-open range of inferred integer type. |
 | `count()`, `count_as(T)` | Zero-based counters. |
 | `Iterator(T)`, `RefIterator(T)` | Structural iteration protocols. |
-| `SourceLocation` | Record for `@source_location()`. |
+| `SourceLocation` | Record for `source_location()`. |
+| `compiler` | [Compiler services](07-compiler-services.md) with short aliases in the prelude. |
 | `TypeInfo`, `FieldInfo`, `TypeKind` | Reflection records. |
 | `Vec`, `List`, `Map`, `Set`, `Worklist` | Standard collections. |
 | `Arena`, `GC` | Default arena and conservative mark-sweep GC heap types. |
 | `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString` | Allocator-parameterized collections and `Arena`/`GC` string aliases. |
-| `fall` | Abort with an explicit location, as in `fall(@source_location())`. |
+| `fall` | Abort with an explicit location, as in `fall(source_location())`. |
 | `print`, `printf` | Formatted output. |
 
 Importing a module does not re-export these names; they are already visible, and a module you import is not required to declare them.
@@ -180,7 +181,7 @@ parse_port :: fn(port_str Str) u16 | Err(Str) {
 
 main :: fn() {
     result := parse_port("")
-    if @is(result, Err(Str)) {
+    if is(result, Err(Str)) {
         print((result as Err(Str)).get())
     }
 }
@@ -192,7 +193,7 @@ main :: fn() {
 | `Err(T).new` | `fn(value T) Self` | Wrap an explicit error payload `T`. |
 | `Err(T).get` | `fn(self &Self) T` | Return the wrapped error payload. |
 
-Because `Err(unit)` is zero-sized, unions such as `bool | Err(unit)` (`1` byte) and `NonNull(T) | Err(unit)` (`@sizeof(&T)`) automatically receive niche optimization. Read the payload with `match` or `@is` followed by `as`.
+Because `Err(unit)` is zero-sized, unions such as `bool | Err(unit)` (`1` byte) and `NonNull(T) | Err(unit)` (`info(&T).size`) automatically receive niche optimization. Read the payload with `match` or `is` followed by `as`.
 
 ## 5. `Slice(T)`
 
@@ -284,7 +285,7 @@ Both types share the same members:
 
 ## 8. Reflection Records
 
-`@type_info(T)` returns `&TypeInfo()`; `FieldInfo` describes one field or variant:
+`info(T)` returns `&TypeInfo()`; `FieldInfo` describes one field or variant:
 
 ```abyss
 TypeKind :: enum u8 {
@@ -296,6 +297,7 @@ TypeKind :: enum u8 {
 TypeInfo :: fn() type {
     struct {
         id           u32
+        size         u64
         name         Str
         kind         TypeKind
         bits         u32
@@ -322,6 +324,16 @@ FieldInfo :: fn() type {
 }
 ```
 
+`size` measures bytes, including padding. `info(T).type` is a static type projection. The methods on `TypeInfo()` are ordinary core code.
+
+| Method | Result |
+| --- | --- |
+| `iter()` | An `Iterator(&FieldInfo())` over visible fields or enum variants. |
+| `field(name)` | A `Maybe(&FieldInfo())` containing the named field if present. |
+| `is_integer()` | Whether the kind is a signed, unsigned or untyped integer. |
+| `is_numeric()` | Whether the kind is an integer or float. |
+| `is_atomic()` | Whether the allocator can treat the value as containing no managed references. Hidden fields force a conservative result. |
+
 Use `id` to compare types, `name` for display, `bits`/`length` for widths, and `value` for enum variant values. See [Comptime & Metaprogramming](../03-the-guide/07-comptime-and-metaprogramming.md) for how to drive code generation from these records.
 
 ## 9. `SourceLocation` and Target Info
@@ -334,7 +346,7 @@ SourceLocation :: struct {
 }
 ```
 
-`@source_location()` produces one at compile time. `core/target` reports the build target:
+`source_location()` produces one at compile time. `core/target` reports the build target:
 
 | Symbol | Value |
 | :--- | :--- |
@@ -344,7 +356,7 @@ SourceLocation :: struct {
 | `target` | Compile-time `Target` constant. |
 
 ```abyss
-target :: @import("core").target
+target :: import("core").target
 
 main :: fn() {
     if target.target.os == target.Os.linux {

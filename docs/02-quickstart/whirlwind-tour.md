@@ -208,7 +208,7 @@ main :: fn() {
 `&T` is a pointer, `&value` takes an address, and `.` dereferences pointers automatically, however deep the chain:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 Node :: struct {
     value i32
@@ -218,9 +218,9 @@ Node :: struct {
 main :: fn() {
     arena := Arena.new(4096)
 
-    first := arena.alloc(@sizeof(Node)) as &Node
+    first := arena.alloc(info(Node).size) as &Node
     first.value = 1
-    second := arena.alloc(@sizeof(Node)) as &Node
+    second := arena.alloc(info(Node).size) as &Node
     second.value = 2
     first.next = second
 
@@ -263,8 +263,8 @@ Use `for cmpt` when each iteration needs its own constant index. Here the two fi
 ```abyss
 main :: fn() {
     p := .{ x: 3, label: "home" }
-    for cmpt i in @type_info(@typeof(p)).field_count {
-        print(p[cmpt @type_info(@typeof(p)).fields[i].name])
+    for cmpt i in info(typeof(p)).field_count {
+        print(p[cmpt info(typeof(p)).fields[i].name])
     }
 }
 ```
@@ -281,21 +281,21 @@ precision :: fn(wide bool) type {
 main :: fn() {
     coordinate: precision(true) = 142.857
     print(coordinate)
-    print(@type_name(precision(false)))
+    print(info(precision(false)).name)
 }
 ```
 
 ## 9. Modules
 
-`@import` is an expression that produces a namespace value. Bind it once and reach everything through it:
+`import` is an expression that produces a namespace value. Bind it once and reach everything through it:
 
 ```abyss
-std :: @import("std")
-Arena :: @import("std").allocator.Arena
+std :: import("std")
+Arena :: import("std").allocator.Arena
 
 main :: fn() {
     print(std.ascii.is_digit('7'))
-    print(@type_name(Arena))
+    print(info(Arena).name)
 }
 ```
 

@@ -37,8 +37,8 @@ Str :: struct {
    - Use `Fmt` for short fragments composed from runtime parts, such as `format.Fmt.new(arena).wrap("(", expression, ")").as_str()`.
 
    ```abyss
-   format :: @import("std").fmt
-   Arena :: @import("std").allocator.Arena
+   format :: import("std").fmt
+   Arena :: import("std").allocator.Arena
 
    declaration :: fn(arena &Arena, name Str, value u32) Str {
        out := format.fmt(arena, "static u32 {}", .(name))
@@ -54,8 +54,8 @@ Str :: struct {
 Always use the high-level `File` struct with `Str` paths:
 
 ```abyss
-File :: @import("std").fs.File
-Arena :: @import("std").allocator.Arena
+File :: import("std").fs.File
+Arena :: import("std").allocator.Arena
 
 read_and_process :: fn(path Str) {
     arena := Arena.new(65536)
@@ -81,8 +81,8 @@ read_and_process :: fn(path Str) {
 Abyss favors scoped arena allocation over pervasive individual heap allocations:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
-Vec :: @import("std").Vec
+Arena :: import("std").allocator.Arena
+Vec :: import("std").Vec
 
 process_batch :: fn(items &Vec(Str)) {
     -- 1. Create a local scratch arena
@@ -104,7 +104,7 @@ process_batch :: fn(items &Vec(Str)) {
 `Vec(T)` is a dynamically resizable array:
 
 ```abyss
-Vec :: @import("std").Vec
+Vec :: import("std").Vec
 
 list := Vec(u32).new()
 list.push(10)
@@ -267,9 +267,9 @@ result := compute_heavy(
     configuration_flags
 )
 
-maps :: @import("std/collections/map")
+maps :: import("std/collections/map")
 Map :: maps.Map
-allocator :: @import("std").allocator
+allocator :: import("std").allocator
 ```
 Omit commas across newlines to produce clean, vertical, modern Abyss code.
 
@@ -297,14 +297,14 @@ Reserve explicit type annotations exclusively for boundary definitions: function
 
 ```abyss
 show :: fn(value T: type) {
-    for cmpt i in @type_info(T).field_count {
-        name :: cmpt @type_info(T).fields[i].name
+    for cmpt .(name, ty) in T {
+        item: ty = value[name]
         print(name)
-        print(value[name])
+        print(item)
     }
 }
 ```
 
-Use a normal loop over an array of values with the same type. Use typed unrolling for heterogeneous fields or when the index selects compile-time behavior. Each iteration has its own typed locals and functions. Use `record["name"]` for a known field and `@field_type(T, "name")` to inspect its type.
+Use a normal loop over an array of values with the same type. Use typed unrolling for heterogeneous fields or when the index selects compile-time behavior. Each iteration has its own typed locals and functions. Use `record["name"]` for a known field and `T["name"]` to inspect its type.
 
-A function returning `type` can construct a generic type. A function with generic or `cmpt` parameters can use `_` as its result when the specialized body ends in a value. Use `@compile_error("message")` in an unsupported compile-time branch.
+A function returning `type` can construct a generic type. A function with generic or `cmpt` parameters can use `_` as its result when the specialized body ends in a value. Use `compile_error("message")` in an unsupported compile-time branch.

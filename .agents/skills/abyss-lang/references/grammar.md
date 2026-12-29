@@ -24,25 +24,26 @@ After an `if` or `while` condition, or the source list of a `for`, parse one bod
 - Logical: `and`, `or`, `not`
 - Access: `.` (member access with automatic deep pointer dereferencing), `:` (type annotation), `::` (comptime / namespace)
 - Sequencing: `,` (separates multiple expressions/statements on a single line, e.g. `{ a := 1, a + 2 }`; completely optional whenever breaking to a new line)
-- Builtins:
-  - `@source_location()`: Returns a compile-time `SourceLocation` containing the source path and 1-based line and byte column. Pass the value to `fall` to report a runtime failure.
-  - `@sizeof(T)`: Evaluates memory size of type `T` in bytes as `u64`. Sizes of types imported from C headers are resolved by the hosted native toolchain.
-  - `@c_value("header.h", "NAME", T)`: Reads an integer value declared by a target C header. The header and C identifier are string literals; `T` is a fixed-width integer type.
-  - `@typeof(x)`: Evaluates the static type of expression `x`.
-  - `@is(val, Type)`: Tests if tagged union `val` currently holds variant `Type` (returns `bool`).
-  - `@tag(val)`: Returns the numeric discriminant tag of tagged union `val` (`u32`).
-  - `@type_name(T)`: Returns the canonical name of type `T` as a compile-time `Str` literal.
-  - `@type_info(T)`: Returns `&TypeInfo()` at compile time or runtime. At runtime, call the builtin directly to get metadata owned by the program; a pointer produced by an explicit `cmpt` expression cannot escape into runtime code. `print(@type_info(T))`, `fmt`, and `String.of` show the type name and shape. References to other types are displayed by name, so recursive types format without following cycles.
-  - `@type_from_id(id)`: Reconstructs a `type` from a compile-time integer type ID.
-  - `@element_type(ArrayOrPtr)`: Extracts the underlying element type from an array `[N]T` or pointer `&T`.
-  - `@field_type(StructOrTuple, name_or_index)`: Selects a struct or tuple field by a compile-time `Str` name or integer index.
+- The core compiler module provides ordinary call bindings. Use constant aliases to preserve the call site.
+  - `source_location()`: Returns a compile-time `SourceLocation` containing the source path and 1-based line and byte column. Pass the value to `fall` to report a runtime failure.
+  - `info(T).size`: Evaluates memory size of type `T` in bytes as `u64`. Sizes of types imported from C headers are resolved by the hosted native toolchain.
+  - `compiler.c_value("header.h", "NAME", T)`: Reads an integer value declared by a target C header. The header and C identifier are string literals; `T` is a fixed-width integer type.
+  - `typeof(x)`: Evaluates the static type of expression `x`.
+  - `is(val, Type)`: Tests if tagged union `val` currently holds variant `Type` (returns `bool`).
+  - `tag(val)`: Returns the numeric discriminant tag of tagged union `val` (`u32`).
+  - `info(x).type` yields the reflected type for a value or type. `info(T).length` gives the fixed array length and zero for other types.
+  - `info(T).name`: Returns the canonical name of type `T` as a compile-time `Str` literal.
+  - `info(T)`: Returns `&TypeInfo()` at compile time or runtime. At runtime, call `info` directly to get metadata owned by the program; a pointer produced by an explicit `cmpt` expression cannot escape into runtime code. `print(info(T))`, `fmt`, and `String.of` show the type name and shape. References to other types are displayed by name, so recursive types format without following cycles.
+  - `compiler.type_from_id(id)`: Reconstructs a `type` from a compile-time integer type ID.
+  - `compiler.element_type(ArrayOrPtr)`: Extracts the underlying element type from an array `[N]T` or pointer `&T`.
+  - `StructOrTuple[name_or_index]`: Selects a struct or tuple field by a compile-time `Str` name or integer index.
 - Comptime keyword: `cmpt` (forces compile-time constant evaluation for expressions, variables, or function parameters)
 
 ---
 
 ## 2. Modules
 
-`@import(path)` is a builtin expression that takes a compile-time `Str`. It
+`import(path)` is a prelude call that takes a compile-time `Str`. It
 returns a nominal namespace struct value. Every top-level declaration can be
 accessed with normal member syntax. Prelude names are available for unqualified
 lookup but are not exported automatically.
@@ -53,7 +54,7 @@ extensionless path first tries `name.a`, then `name/name.a`; each candidate also
 supports platform-specific source variants. An explicit `.a` selects a file.
 
 A resolved file has one module identity per compilation. Pass a namespace as a
-runtime value or use its type through `@typeof(@import(path))`. Circular module
+runtime value or use its type through `typeof(import(path))`. Circular module
 references are allowed, but circular value initialization is rejected.
 
 ## 3. Types
@@ -78,7 +79,7 @@ For hosted native code, use `extern ["header.h"] "symbol" &fn(...) T` to use the
 - **Tuples**: `(T1, T2)` is structural and `struct(T1, T2)` declares a nominal tuple (works in bindings and type functions). Use `.(v1, v2)` or `.()` for values and `.0`, `.1` for projection. Local patterns use `.(a, .(_, c)) := value`. `(T,)` is a single element type; `(T)` is grouping; `struct(T)` needs no trailing comma.
 - **Structs**: `struct { field1 T1, field2 T2 }` (NO colons in field definitions; grouped fields `x, y i32` supported; initialized with `.{ name: val }`)
 - **Enums**: `enum [ReprType] { A, B, C }`
-- **Tagged Unions (Sum Types)**: `T1 | T2` (checked via `@is(val, T)`, downcast via `val as T`, tag via `@tag(val)`)
+- **Tagged Unions (Sum Types)**: `T1 | T2` (checked via `is(val, T)`, downcast via `val as T`, tag via `tag(val)`)
 - **Type Functions (Generics)**: `fn(T type) type { struct { ... } }` or `fn(T type) type { struct(T, ...) }` (instantiated via `TypeFn(T)`)
 
 ---
@@ -129,7 +130,7 @@ A literal suffix applies to the whole array type. For example, `[2]&Mode.[&a, &b
 
 Ordinary parentheses group expressions or construct tuple types. Tuple literals and tuple patterns always require the dot, including nested tuples. Use `.(a, b) = .(b, a)` to swap values. A tuple-valued expression such as `pair`, `(pair)` or `get_pair()` can supply the source directly. Assignment evaluates target addresses left to right, evaluates the source once and writes in order.
 
-`for cmpt i in count { body }` requires a single name and a compile-time integer bound. The index is a constant `u64` within each specialized body. A record subscript may be a constant `Str` naming a field. In a generic result position, `_` requests inference from the specialized tail expression.
+`for cmpt .(name, ty) in T { body }` binds each visible field of a struct or tuple type as a constant name and type. Either name may be `_`. `for cmpt i in count { body }` requires a single name and a compile-time integer bound. The index is a constant `u64` within each specialized body. A record subscript may be a constant `Str` naming a field. In a generic result position, `_` requests inference from the specialized tail expression.
 
 `for pattern in source` binds each item. `match pattern in subject` checks a composite binder separately in every explicit arm, after payload narrowing. Composite names stay out of `else`. A single identifier still binds the entire subject there.
 

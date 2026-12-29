@@ -64,11 +64,14 @@ Arena allocation, loops, and reflection all work at compile time, which is what 
 
 `for cmpt i in count` checks the body once per index. The index is an immutable `u64` that starts at zero and stops before `count`. The count must be a compile-time integer. Use `cmpt` around a function call if it needs the interpreter.
 
+When the source is a struct or tuple type, bind a pair instead. Each visible field supplies an immutable `Str` name and a `type` in declaration order. Use `_` to discard either binding. A tuple uses names such as `_0` and `_1`.
+
 ```abyss
 total :: fn(x T: type) u64 {
     sum := 0 as u64
-    for cmpt i in @type_info(T).field_count {
-        sum += x[cmpt @type_info(T).fields[i].name] as u64
+    for cmpt .(name, ty) in T {
+        part: ty = x[name]
+        sum += part as u64
     }
     sum
 }
@@ -81,11 +84,11 @@ main :: fn() {
 
 Each iteration can use different field types and call different functions. Operations on `x` still run when `total` runs. The emitted code has no counter or back edge for this loop. With a zero count, the parser still checks syntax and the typer skips the body.
 
-Use a single name. The construct has no `else`, `break` or `cont` target of its own. An ordinary loop inside it can still use loop control. A `ret` exits the surrounding function. Expansion is limited to 65,536 iterations and a shared budget of 1,048,576 typed nodes per compilation. Prefer ordinary `for` when each element needs the same operations.
+The construct has no `else`, `break` or `cont` target of its own. An ordinary loop inside it can still use loop control. A `ret` exits the surrounding function. Expansion is limited to 65,536 iterations and a shared budget of 1,048,576 typed nodes per compilation. Prefer ordinary `for` when each element needs the same operations.
 
 ## 3. Field selection and result types
 
-`record["name"]` selects a field just like `record.name`. A computed key must be a constant `Str`. Visibility and assignment rules still apply. The previous `#` source injection syntax has been removed. Use functions returning `type` for type construction and generic functions for behavior. There is no operation to turn a string into a declaration.
+`record["name"]` selects a field just like `record.name`. The same key on a type, `Record["name"]`, selects the field type. `Record[0]` selects the type of the first visible field. A computed key must be a constant `Str`. Visibility and assignment rules still apply. The previous `#` source injection syntax has been removed. Use functions returning `type` for type construction and generic functions for behavior. There is no operation to turn a string into a declaration.
 
 A helper with generic or `cmpt` parameters can use `_` as its result type when a specialized tail expression determines the type. The typer binds the arguments and discards inactive branches before inferring the result.
 
@@ -104,12 +107,13 @@ Prefer an explicit return type for recursive functions and stable public interfa
 
 ## 4. Reflection
 
-`@type_info(T)` returns a `&TypeInfo()` describing a type, available at compile time and at runtime:
+`info(T)` returns a `&TypeInfo()` describing a type, available at compile time and at runtime:
 
 ```abyss
 TypeInfo :: fn() type {
     struct {
         id           u32
+        size         u64
         name         Str
         kind         TypeKind
         bits         u32
@@ -137,9 +141,9 @@ Record :: struct {
 }
 
 main :: fn() {
-    print(cmpt { info := @type_info(Record), info.name })
-    print(cmpt { info := @type_info(Record), info.field_count })
-    print(cmpt { info := @type_info(Record), info.fields[0].name })
+    print(info(Record).name)
+    print(info(Record).field_count)
+    print(cmpt info(Record).fields[0].name)
 }
 ```
 
@@ -150,7 +154,9 @@ Treat the descriptor graph as read-only. Requests for the same type from the sam
 - `element` and `length` describe arrays and pointers; `members` and `member_count` list tagged-union alternatives.
 - `params`, `param_count`, `result`, and `is_extern` describe function types.
 
-Companion builtins extract single pieces without walking the record:
+`info` accepts a type or an expression. In `info(make_record()).type` the call to `make_record` is type-checked and never executed. A constant alias such as `record :: info(Record)` also exposes `record.type`. A runtime descriptor only stores data. Its `id` is meaningful within the current compilation.
+
+Use direct projections for a single property. They can avoid emitting the record graph.
 
 ```abyss
 User :: struct {
@@ -159,29 +165,46 @@ User :: struct {
 }
 
 main :: fn() {
-    print(@type_name(&[2]i32))
-    print(@type_name(@field_type(User, "id")))
-    print(@type_name(@element_type([4]u16)))
-    print(@sizeof(User))
+    print(info(&[2]i32).name)
+    print(info(User["id"]).name)
+    print(info(compiler.element_type([4]u16)).name)
+    print(info(User).size)
 }
 ```
 
-| Builtin | Result |
+| Expression | Result |
 | :--- | :--- |
-| `@type_name(T)` | Canonical name of `T` as `Str`. |
-| `@typeof(expr)` | The static type of `expr`. |
-| `@sizeof(T)` | Size of `T` in bytes (`u64`). |
-| `@field_type(S, name)` | Field type of a struct or tuple by compile-time `Str` or integer index. |
-| `@element_type(X)` | Element type of `[N]T` or `&T`. |
-| `@type_from_id(n)` | The type with compile-time id `n`. |
+| `info(T).name` | Canonical name of `T` as `Str`. |
+| `typeof(expr)` | The static type of `expr`. |
+| `info(T).size` | Size of `T` in bytes (`u64`). |
+| `S[name]` | Field type of a struct or tuple by compile-time `Str` or integer index. |
+| `compiler.element_type(X)` | Element type of `[N]T` or `&T`. |
+| `compiler.type_from_id(n)` | The type with compile-time id `n`. |
+
+### Working with a descriptor
+
+The methods live in [core/reflection](../../pods/core/reflection.a). Use `iter()` for a uniform sequence of field descriptors and `field(name)` to look one up by a runtime string. The latter returns `Maybe(&FieldInfo())`. Numeric predicates inspect the kind. The atomicity check walks nested fields conservatively, including the case where private fields are hidden.
+
+```abyss
+Point :: struct { x i32, y i32 }
+
+main :: fn() {
+    d := info(Point)
+    for field in d.iter() {
+        printf("{} {}\n", .(field.name, field.type_info.name))
+    }
+    print(d.field("x").unwrap().type_info.is_integer())
+    print(d.is_atomic())
+}
+```
 
 ### Formatting by Reflection
 
-Use `print(value)` for ordinary formatting. A suitable `display` method wins, and structural formatting visits fields with typed projections. The `{:?}` format specifier requests structural output even when a type has a display method. Only explicit runtime uses of `@type_info` need reflection data in the executable.
+Use `print(value)` for ordinary formatting. A suitable `display` method wins, and structural formatting visits fields with typed projections. The `{:?}` format specifier requests structural output even when a type has a display method. Only explicit runtime uses of `info` need reflection data in the executable.
 
 ## 5. Compile-time failures and source locations
 
-`@compile_error("message")` rejects a reachable specialization at compile time. It takes one string literal. For a runtime failure, pass `@source_location()` to `fall` at the site you want reported.
+`compile_error("message")` rejects a reachable specialization at compile time. It accepts a compile-time `Str`. For a runtime failure, pass `source_location()` to `fall` at the site you want reported.
 
 ```abyss
 check :: fn(ok bool, where SourceLocation) {
@@ -189,11 +212,11 @@ check :: fn(ok bool, where SourceLocation) {
 }
 
 main :: fn() {
-    check(true, @source_location())
+    check(true, source_location())
 }
 ```
 
-The location contains `file`, `line` and `column`. Lines and byte columns start at one. A helper that calls `@source_location()` itself reports its own location.
+The location contains `file`, `line` and `column`. Lines and byte columns start at one. A helper that calls `source_location()` itself reports its own location.
 
 ---
 

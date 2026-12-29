@@ -1,61 +1,83 @@
-# Language Intrinsics
+# Compiler Services and Syntax
 
-This chapter lists the language intrinsics and distinguishes compiler syntax from names supplied by the core prelude.
+The prelude binds `compiler` to the [core compiler module](../../pods/core/compiler.a). Short names such as `info` and `import` are constant aliases. All use ordinary call syntax. You can rename them, re-export them or shadow them locally. Use a constant binding for a service handle. It has no runtime function address.
 
 ```abyss
+read :: compiler.import
+std :: read("std")
+inspect :: compiler.info
+
 main :: fn() {
-    data: [2]i32 = .[1, 2]
-    value: i32 | bool = true
-    print(@sizeof(i32))
-    print(@type_name(@element_type(@typeof(data))))
-    print(@is(value, i32))
-    print(@tag(value))
+    count: inspect(u32).type = 7
+    print(inspect(count).name)
+    print(compiler.info(count).size)
 }
 ```
 
+A direct alias preserves the source location of its call. A function that calls a service uses the location inside the function. See [Modules and Imports](../03-the-guide/08-modules-and-imports.md).
+
+### Migrating existing code
+
+The lexer rejects the former at-sign call prefix. Most calls keep their names. Update type queries and the less common constructors as follows.
+
+| Previous operation | Current expression |
+| --- | --- |
+| Load a module | `std :: import("std")` |
+| Query a type or value | `info(x)`, `info(x).type` |
+| Read size, name or fixed array length | `info(T).size`, `info(T).name`, `info(T).length` |
+| Select a field type | `T[name]` or `T[index]` |
+| Construct a scalar type | `compiler.int(n)`, `compiler.uint(n)`, `compiler.float(n)` |
+| Recover an element or a reflected type | `compiler.element_type(T)`, `compiler.type_from_id(id)` |
+| Read a C header constant | `compiler.c_value("header.h", "NAME", u32)` |
+
+If a local binding already uses a short name, qualify the call with `compiler`. For example, `compiler.info(u32).size` still works when a local function is called `info`.
+
 ---
 
-## 1. Builtins
+## 1. Compiler services and type queries
 
-| Builtin | Arguments | Result | Notes |
+| Expression | Arguments | Result | Notes |
 | :--- | :--- | :--- | :--- |
-| `@import(path)` | compile-time `Str` | module value | Load a `.a` file and return its namespace. |
-| `@source_location()` | none | `SourceLocation` | Compile-time `file`, `line`, `column` (1-based). |
-| `@sizeof(T)` | one type | `u64` | Size in bytes. Header types need native output. |
-| `@typeof(expr)` | one expression | `type` | Static type of `expr`. |
-| `@int(bits)`, `@uint(bits)` | compile-time integer | `type` | Signed or unsigned integer type, with width 8, 16, 32, 64, or 128. |
-| `@float(bits)` | compile-time integer | `type` | Floating-point type with width 32 or 64. |
-| `@type_name(T)` | one type | `Str` | Canonical name of `T`. |
-| `@type_info(T)` | one type | `&TypeInfo()` | Reflection record for `T`. |
-| `@type_from_id(n)` | compile-time integer | `type` | Type with id `n`. |
-| `@field_type(S, name)` | struct or tuple, name or index | `type` | Field type by name or tuple index. |
-| `@element_type(X)` | array or pointer type | `type` | Element type of `[N]T` or `&T`. |
-| `@array_length(T)` | one type | `u64` | Fixed array length, or zero for other types. |
-| `@has_method(T, "name")` | type, name literal | `bool` | Whether the type declares an instance method with that name. |
-| `@compile_error("message")` | string literal | none | Report a compile error at this expression. |
-| `@is(value, T)` | value, type | `bool` | Does the tagged union hold `T`? |
-| `@tag(value)` | tagged union value | `u32` | Discriminant index. |
-| `@memcpy(dest, src, bytes)` | two `&u8`, `u64` | none | Bit copy between equal-size storage. |
-| `@c_value("h.h", "NAME", T)` | header, name, integer type | `T` | Read a C header value (hosted native). |
-| `@trap()` | none | none | Emit an unconditional trap (`__builtin_trap()` natively). |
+| `import(path)` | compile-time `Str` | module value | Load a `.a` file and return its namespace. |
+| `source_location()` | none | `SourceLocation` | Compile-time `file`, `line`, `column` (1-based). |
+| `info(T).size` | type or value | `u64` | Size in bytes. Header types need native output. |
+| `typeof(expr)` | one expression | `type` | Static type of `expr`. |
+| `compiler.int(bits)`, `compiler.uint(bits)` | compile-time integer | `type` | Signed or unsigned integer type, with width 8, 16, 32, 64, or 128. |
+| `compiler.float(bits)` | compile-time integer | `type` | Floating-point type with width 32 or 64. |
+| `info(T).name` | type or value | `Str` | Canonical name of `T`. |
+| `info(T)` | type or value | `&TypeInfo()` | Read-only reflection descriptor. |
+| `info(x).type` | type or value | `type` | Reflected type of a static query. |
+| `compiler.type_from_id(n)` | compile-time integer | `type` | Type with id `n`. |
+| `S[name]` | struct or tuple, name or index | `type` | Field type by name or zero-based visible field index. |
+| `compiler.element_type(X)` | array or pointer type | `type` | Element type of `[N]T` or `&T`. |
+| `info(T).length` | one type | `u64` | Fixed array length, or zero for other types. |
+| `has_method(T, "name")` | type, compile-time `Str` | `bool` | Whether the type declares an instance method with that name. |
+| `compile_error(message)` | compile-time `Str` | none | Report a compile error at this expression. |
+| `is(value, T)` | value, type | `bool` | Does the tagged union hold `T`? |
+| `tag(value)` | tagged union value | `u32` | Discriminant index. |
+| `memcpy(dest, src, bytes)` | two `&u8`, `u64` | none | Copy the specified byte count. |
+| `compiler.c_value("h.h", "NAME", T)` | header, name, integer type | `T` | Read a C header value (hosted native). |
+| `trap()` | none | none | Emit an unconditional trap. |
 
-The numeric type constructors take one compile-time width. Use an integer literal or a value of an integer type at most 64 bits wide. The result is the same canonical type as its corresponding prelude name: for example, `@uint(32)` and `u32` are interchangeable.
+The numeric type constructors take one compile-time width. Use an integer literal or a value of an integer type at most 64 bits wide. The result is the same canonical type as its corresponding prelude name: for example, `compiler.uint(32)` and `u32` are interchangeable.
 
-Arity is checked. `@sizeof`, `@typeof`, `@type_name`, `@type_info`, `@type_from_id`, `@element_type`, `@tag`, and `@import` take exactly one argument; `@field_type` and `@is` take two; `@memcpy` and `@c_value` take three; `@source_location` and `@trap` take none. Wrong counts are compile errors, and the reflection builtins report `invalid number of reflection builtin arguments` (or `@type_from_id expects exactly 1 argument`).
+The checker validates argument counts and compile-time constraints at the call. Type queries leave their argument unevaluated. For a type `T`, `info(T).type` is `T` and `typeof(T)` is `type`. A runtime descriptor stores an integer identity for inspection. Use `compiler.type_from_id` only with a compile-time identity in the same compilation.
+
+Use `for cmpt .(name, ty) in T` for typed field access. Use `for field in info(T).iter()` to inspect descriptors at runtime. See [Typed iteration](../03-the-guide/07-comptime-and-metaprogramming.md#2-typed-iteration).
 
 ```abyss
 main :: fn() {
     flag: i32 | bool = true
-    print(@type_name(@typeof(flag)))   -- name of the union type
+    print(info(typeof(flag)).name)   -- name of the union type
 
     destination: [4]u8
     source: [4]u8 = .[1, 2, 3, 4]
-    @memcpy(&destination[0], &source[0], 4)
+    memcpy(&destination[0], &source[0], 4)
     print(destination[3])
 }
 ```
 
-## 2. Keywords and Built-in Names
+## 2. Keywords and Prelude Names
 
 | Keyword | Role |
 | :--- | :--- |

@@ -187,11 +187,11 @@ main :: fn() {
 }
 ```
 
-Type names flow through the whole language. `@typeof(expr)` yields a `type`, and `@type_from_id(n)` reconstructs a type from a compile-time integer id:
+Type names flow through the whole language. `typeof(expr)` yields a `type`, and `compiler.type_from_id(n)` reconstructs a type from a compile-time integer id:
 
 ```abyss
 main :: fn() {
-    Item :: @type_from_id(cmpt { info := @type_info(u32), info.id })
+    Item :: compiler.type_from_id(info(u32).id)
     x: Item = 99
     print(x)
 }
@@ -251,7 +251,7 @@ The consequences are the usual zero-cost guarantees:
 
 - The emitted C contains only the instantiations your program actually uses.
 - Generic calls compile to direct, specialized code with no dynamic dispatch.
-- `@sizeof(Vec(u32))` is resolved at compile time.
+- `info(Vec(u32)).size` is resolved at compile time.
 
 A generic struct that refers to itself only through a pointer is fine; a value cycle, such as a struct containing itself by value, is an error (`recursive value type has infinite size`). A type function whose expansion never bottoms out is also rejected (`generic type specialization exceeded recursion limit`) instead of hanging the compiler.
 

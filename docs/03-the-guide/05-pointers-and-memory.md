@@ -3,7 +3,7 @@
 Abyss gives you raw addresses, fixed arrays, slices, and a scoped arena allocator. You choose the lifetime of each allocation. The standard library also offers an [optional managed heap](../04-reference/05-allocators-and-mem.md#4-optional-collection-with-stdgc).
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 Node :: struct {
     value i32
@@ -13,10 +13,10 @@ Node :: struct {
 main :: fn() {
     arena := Arena.new(4096)
 
-    first := arena.alloc(@sizeof(Node)) as &Node
+    first := arena.alloc(info(Node).size) as &Node
     first.value = 100
 
-    second := arena.alloc(@sizeof(Node)) as &Node
+    second := arena.alloc(info(Node).size) as &Node
     second.value = 200
     first.next = second
 
@@ -186,7 +186,7 @@ main :: fn() {
 
 ## 4. Slices
 
-A slice `[]T` is a pointer-plus-length view: a non-owning window over memory that someone else owns. The builtin `Slice(T)` is the same type:
+A slice `[]T` is a pointer-plus-length view: a non-owning window over memory that someone else owns. The core type `Slice(T)` is the same type:
 
 ```abyss
 main :: fn() {
@@ -212,10 +212,10 @@ Writing through a slice writes to the underlying array. A slice never copies and
 The `Arena` in `std/allocator` hands out memory by bumping a pointer inside a chain of chunks. Allocation and deallocation are both near-constant time, and everything you allocate from one arena lives next to everything else, which keeps the cache warm.
 
 ```abyss
-Arena :: @import("std").allocator.Arena
+Arena :: import("std").allocator.Arena
 
 sum_ints :: fn(arena &Arena, count u64) i64 {
-    buffer := arena.alloc(count * @sizeof(i64)) as &i64
+    buffer := arena.alloc(count * info(i64).size) as &i64
     i: u64 = 0
     while i < count {
         buffer[i] = (i as i64) + 1

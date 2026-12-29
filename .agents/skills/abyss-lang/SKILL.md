@@ -22,13 +22,14 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Convert `&u8` to `Str` with `Str.of(cstr)`. Convert `Str` to null-terminated C string with `to_cstr(&arena, str)`.
 
 2. **Import modules as namespace values:**
-   - Write `std :: @import("std")` for a namespace or `Arena :: @import("std").allocator.Arena` to bind a member.
-   - Sealed roots (`core`, `std`, and every `--map prefix=path` entry) are **default-private**: outside a root, only bare `@import("core")`, `@import("std")`, or `@import("prefix")` is allowed — sub-path imports like `@import("std").allocator`, `../`, or symlink traversals into another root are hard compile errors. The compiler stays blind to `pod.json` and Sonar.
-   - Top-level `name :: @import("...")` bindings are lazy and only loaded/parsed when referenced.
-   - Public functions/methods cannot leak private nominal/enum types of the same root (checked recursively across pointers, arrays, tuples, unions, function types, and generic arguments). Struct fields whose type recursively contains a private type of the same root are automatically private outside the root (blocking member access, `@field_type`, literal construction, and destructuring, and omitted from external `@type_info`).
+   - The prelude binds `compiler` and aliases such as `import`, `info` and `source_location`. Use normal calls and constant aliases. The at-sign prefix is invalid. The lexical call node supplies the file and span even through a re-export. An ordinary wrapper uses the call in its own body.
+   - Write `std :: import("std")` for a namespace or `Arena :: import("std").allocator.Arena` to bind a member.
+   - Sealed roots (`core`, `std`, and every `--map prefix=path` entry) are **default-private**: outside a root, only bare `import("core")`, `import("std")`, or `import("prefix")` is allowed — sub-path imports like `import("std/allocator")`, `../`, or symlink traversals into another root are hard compile errors. The compiler stays blind to `pod.json` and Sonar.
+   - In imported modules, top-level `name :: import("...")` bindings are lazy and only loaded/parsed when referenced.
+   - Public functions/methods cannot leak private nominal/enum types of the same root (checked recursively across pointers, arrays, tuples, unions, function types, and generic arguments). Struct fields whose type recursively contains a private type of the same root are automatically private outside the root (blocking member access, `T[name]`, literal construction, and destructuring, and omitted from external `info`).
    - Paths are compile-time `Str` expressions. Use `./` or `../` relative to the current file and slash-separated workspace paths for other imports.
    - Resolution tries `name.a` first and then `name/name.a`. Pass an explicit `.a` path to select a file directly.
-   - Imports work in any expression. Module values are nominal structs with static members, so `@typeof(@import("path"))` is usable as a parameter or return type.
+   - Imports work in any expression. Module values are nominal structs with static members, so `typeof(import("path"))` is usable as a parameter or return type.
    - The compiler caches modules by canonical resolved path (resolving symlinks and `..`). Aliases share state, and module cycles are valid when their declarations can be resolved independently.
    - `abyssls` owns the in-memory source and token caches and retains frontend snapshots for open documents. Source overlays and file watcher events invalidate affected snapshots. The compiler frontend accepts a source loader and a tokenizer so tools can supply their own inputs.
 
@@ -44,21 +45,21 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 5. **Memory & Allocations:**
    - Use `Vec(T)` for standalone manual `malloc`/`realloc`/`free` vectors with no allocator dependency, and call `.destroy()` when its lifecycle ends.
-   - Use `List(T, A)`, `Map(K, V, A)`, `Set(T, A)` (built on `Map(T, unit, A)` with zero `values` allocation), `String(A)`, and `Fmt(A)` with `Arena`, `HeapAlloc` (`allocator.heap()`), `FixedBufferAlloc(N)`, `GC` (alias for `std/gc.Heap`), or custom duck-typed allocators (`@has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
+   - Use `List(T, A)`, `Map(K, V, A)`, `Set(T, A)` (built on `Map(T, unit, A)` with zero `values` allocation), `String(A)`, and `Fmt(A)` with `Arena`, `HeapAlloc` (`allocator.heap()`), `FixedBufferAlloc(N)`, `GC` (alias for `std/gc.Heap`), or custom duck-typed allocators (`has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
    - Use the convenience aliases `AList(T)` / `GList(T)`, `AMap(K, V)` / `GMap(K, V)`, `ASet(T)` / `GSet(T)`, `AString` / `GString`, or helper functions (`list_in`, `map_in`, `set_in`, `string_in`, `fmt`, `fmt_into`).
    - Call `.destroy()` on manual/heap objects (`Vec`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends, or schedule cleanup right after creation with block-scoped `defer expr` (LIFO on normal exit, `ret`, `break`, and `cont`). `defer` has type `unit`, cannot appear at file scope, and forbids `ret`/`break`/`cont` exiting its body.
 
 6. **Leverage `core` and `std` Prelude Primitives:**
-   - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `@import`**:
+   - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `import`**:
      - From `core/prelude`: `Maybe`, `Err`, `err`, `or_step`, `NonNull`, `NonZero`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
      - From `std/prelude`: `Arena`, `GC`, `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `String`, `AString`, `GString`, `Vec`, `Worklist`, `fall`, `print`, `printf`.
-   - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `@int(bits)`, `@uint(bits)`, or `@float(bits)`; they return those same canonical types.
+   - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `compiler.int(bits)`, `compiler.uint(bits)`, or `compiler.float(bits)`; they return those same canonical types.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
      - `write(value)` in `std.io` formats and prints `value` **without** a trailing newline. Use `write` for inline output, concatenations, or progress indicators.
      - `printf(pattern, args)` in `std.io` formats according to `pattern` without an automatic trailing newline.
    - **Display and debug**: `print`, `write`, `{}`, `String(A).of` and `Fmt(A).value` select `display :: fn(self &Self, F type, f &F)` on structs and enums at compile time. Use `f.str(s)`, `f.char(c)`, `f.text(s)` (quoted when nested), `f.value(item)` or `f.write(pattern, args)` to append to the borrowed output. Leave the trailing newline to the caller. Lists, slices, vectors, worklists, maps and sets show their contents. Without a display method, formatting falls back to reflection. Use `{:?}` to bypass display recursively and inspect fields and pointer addresses, including `&u8`.
-   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String(Arena)` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Operations return `T | io.InputError`; check with `@is` or `match` before casting with `as`. `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
+   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String(Arena)` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Operations return `T | io.InputError`; check with `is` or `match` before casting with `as`. `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
    - **Build text with `std/fmt`**: Use `fmt(alloc, pattern, args)` for a new `String(A)` and `fmt_into(&buffer, pattern, args)` to append to an existing one. Both specialize the template at compile time. Pass arguments as tuples: `.(name, value)`, or `.()` for an empty argument list. For single fragments, call `String(A)` methods directly; use `Fmt(A)` to chain small writes into a new fragment.
    - **Run native threads with `std/thread`**: Pass pointer-free captures by value with `spawn_with`. Use `spawn_shared` for explicit borrows, `Mutex(T)` to synchronize mutable state, and `join()` to collect a typed result.
    - **Measure elapsed time with `std/time`**: Capture `Instant.now()` and call `.elapsed().as_nanos()` or `.as_millis()`. Use `Instant.try_now()` if the host may lack a monotonic clock.
@@ -79,7 +80,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - Use `for i in n` (or `for _ in x`) on any integer expression `n` to iterate half-open from `0` up to `n - 1` in `n`'s integer type (defaulting small literal counts to `i32`, yielding 0 iterations when `n <= 0`), and `range(first, end)` for explicit bounds. Use `for index, value in count(), items` for zero-based `u64` indices, or `count_as(T)` for another integer type. Counters wrap and keep yielding; a finite partner or `break` ends the loop.
    - Use `for .(key, value) in entries`, `for Row.{ name } in rows` or `for .[first, _] in pairs`. Nested patterns and `_` discards are valid. Each top-level pattern consumes one source.
    - `for` adapts sources through the prelude's `iter` or `iter_ref`. Use `for value in array` for values, `for ptr in &array` for element pointers, and `for i in n` (or `iter(&n)`) for integer counts `0..n-1`. For explicit adapters use `iter(&value)`, `iter_ref(&value)`, or `as_slice(&value)`; these borrow arrays or delegate to a nominal type's method. Use `array_len(array)` for its fixed length. Borrowed views must not outlive their storage.
-   - `@has_method(T, "name")` queries instance methods at compile time. `@array_length(T)` returns the fixed length or zero for other types. A helper with generic or `cmpt` parameters can use `_` for a return type inferred from the specialized tail expression. Prefer an explicit result for recursion.
+   - `has_method(T, "name")` queries instance methods at compile time. `info(T).length` returns the fixed length or zero for other types. A helper with generic or `cmpt` parameters can use `_` for a return type inferred from the specialized tail expression. Prefer an explicit result for recursion.
    - Embrace Data-Oriented Programming (DOP) principles: keep data structures contiguous and flat, separate data from transformation, and prioritize speed, beauty, and conciseness.
 
 8. **Comments, Characters, and Single-Line Sequencing:**
@@ -119,17 +120,20 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 12. **Typed metaprogramming**
     - `cmpt` evaluates expressions during compilation. Simple values fold from HIR and more complex expressions run through Keel on the host. Strings always remain data. The old `#` syntax is invalid.
     - `for cmpt i in count` specializes a single body for each immutable `u64` index from zero up to the exclusive compile-time integer count. A zero count skips type checking the body. Prefer ordinary `for` for uniform work and large inputs. There is no separate `else`, `cont` or `break` target. The current caps are 65,536 iterations and a shared expansion budget of 1,048,576 typed nodes.
-    - Use a constant `Str` in brackets for typed field access. Use the same constant name with `@field_type(T, name)` to select its type. A runtime key is invalid. The same visibility and mutation rules apply as for a named field.
+    - For a struct or tuple use `for cmpt .(name, ty) in T`. Both bindings are constants, respectively a `Str` and a `type`. Use `_` to discard one. Only visible fields appear, in declaration order. The empty case skips the body.
+    - Use a constant `Str` in brackets for typed field access. Use the same constant name with `T[name]` to select its type. A runtime key is invalid. The same visibility and mutation rules apply as for a named field.
       ```abyss
       show :: fn(x T: type) {
-          for cmpt i in @type_info(T).field_count {
-              print(x[cmpt @type_info(T).fields[i].name])
+          for cmpt .(name, ty) in T {
+              item: ty = x[name]
+              print(item)
           }
       }
       ```
-    - Treat `@type_info(T)` metadata as read-only. Requests in one file can share the same graph. Compare type IDs within one compilation and avoid persisting them across builds.
+    - `info(expr).type` is the reflected type. `info(T).type` gives T itself and `typeof(T)` gives the metatype. Reflection does not evaluate the argument. Use `info(T).size`, `.name`, `.length` and `.kind` for direct projections. Use `compiler.element_type(T)` for pointers and arrays. A runtime descriptor supports `.field(name)`, `.iter()`, `.is_integer()`, `.is_numeric()` and `.is_atomic()`. A runtime descriptor has no `.type` member.
+    - Treat `info(T)` metadata as read-only. Requests in one file can share the same graph. Compare type IDs within one compilation and avoid persisting them across builds.
     - `Vec(T).zeroed(n)` and `v.grow_zeroed(n)` initialize storage with zero bytes. Only use them for types that permit that representation. `std.convert.decimal_value` expects a validated decimal token. Use `std.io.parse` when reading user input.
-    - `fall(@source_location())` reports the current file, one-based line and byte column and exits with status 1. Forward a `SourceLocation` explicitly to preserve the caller's location. Use `@compile_error("message")` for a reachable compile-time failure.
+    - `fall(source_location())` reports the current file, one-based line and byte column and exits with status 1. Forward a `SourceLocation` explicitly to preserve the caller's location. Use `compile_error("message")` for a reachable compile-time failure.
     - `std.fs.Embed.file` reads raw bytes. Evaluate `Embed.tree` or `Embed.sources` with `cmpt` and use `Embed.lookup(archive, name)` to retrieve packed files.
 
 ---
@@ -247,9 +251,9 @@ match union_val {
 
 ### Memory Management, Collections & GC
 ```abyss
-alloc :: @import("std").allocator
-str :: @import("std").string
-gc :: @import("std").gc
+alloc :: import("std").allocator
+str :: import("std").string
+gc :: import("std").gc
 
 arena := alloc.Arena.new(65536)
 buf: alloc.FixedBufferAlloc(256) = alloc.FixedBufferAlloc(256).new()
@@ -390,19 +394,19 @@ Sonar is the official package manager, registry client, and polyglot build orche
 Abyss features an integrated unit testing and assertion framework built around compile-time reflection, ANSI color diagnostics, and non-fatal context tracking.
 
 ### Core Modules & Primitives
-- **Import:** `testing :: @import("test")`
-- **Fatal Assertions:** Standalone functions that halt test execution immediately on failure (`assert_eq(T, actual, expected, hint)`, `assert_str_eq(actual, expected, hint)`, `assert_null(T, ptr, hint)`, etc.) with colored diffs and type names via `@type_name(T)`.
+- **Import:** `testing :: import("test")`
+- **Fatal Assertions:** Standalone functions that halt test execution immediately on failure (`assert_eq(T, actual, expected, hint)`, `assert_str_eq(actual, expected, hint)`, `assert_null(T, ptr, hint)`, etc.) with colored diffs and type names via `info(T).name`.
 - **`Test` Context:** Non-fatal assertions attached to `t &Test` (`t.assert_eq`, `t.assert_str_eq`, `t.assert_true`, etc.) that collect all assertion failures within a test case without premature exit.
 - **`Suite` Runner:** Registers and executes test cases (`suite.add("name", test_func)`), tracks passed/failed counts, prints formatted status lines (`✓`/`✗`), and exits with appropriate process exit code via `suite.run_and_exit()`.
 
 ### Example Test Suite (`tests/test_example.a`)
 ```abyss
-Arena :: @import("std").allocator.Arena
-Suite :: @import("test").Suite
-Test :: @import("test").Test
-assert_eq :: @import("test").assert_eq
-assert_str_eq :: @import("test").assert_str_eq
-assert_true :: @import("test").assert_true
+Arena :: import("std").allocator.Arena
+Suite :: import("test").Suite
+Test :: import("test").Test
+assert_eq :: import("test").assert_eq
+assert_str_eq :: import("test").assert_str_eq
+assert_true :: import("test").assert_true
 
 test_math_operations :: fn(t &Test) {
     t.assert_eq(i32, 2 + 2, 4, "addition must be correct")
@@ -410,11 +414,8 @@ test_math_operations :: fn(t &Test) {
 }
 
 test_type_reflection :: fn(t &Test) {
-    t.assert_str_eq(@type_name(i32), "i32", "")
-    type_name := cmpt {
-        info := @type_info(Point)
-        info.name
-    }
+    t.assert_str_eq(info(i32).name, "i32", "")
+    type_name := info(Point).name
     t.assert_str_eq(type_name, "Point", "")
 }
 
@@ -458,12 +459,12 @@ The SIMD pod (`pods/simd`) implements fixed-width vectors and lane operations in
 
 ### Example SIMD Usage
 ```abyss
-f32x4 :: @import("simd").f32x4
-f64x2 :: @import("simd").f64x2
-i32x4 :: @import("simd").i32x4
-Simd :: @import("simd").Simd
-sin_fast :: @import("simd").sin_fast
-rsqrt_fast :: @import("simd").rsqrt_fast
+f32x4 :: import("simd").f32x4
+f64x2 :: import("simd").f64x2
+i32x4 :: import("simd").i32x4
+Simd :: import("simd").Simd
+sin_fast :: import("simd").sin_fast
+rsqrt_fast :: import("simd").rsqrt_fast
 
 run_simd :: fn() {
     a := f32x4.splat(1.5)
@@ -577,7 +578,7 @@ apply :: fn(cb Callback, val i32) bool {
 - Keel's interpreter accepts an optional host callback. Keel supplies bindings in `pods/keel/host`, where the native bridge loads libffi at runtime without using libffi headers.
 - On Linux x86-64, `abyssc r --jit` executes AIR as machine code, with `-O0` by default. Use `--interp` to select interpretation explicitly. Both honor `-O0` through `-O3`; compile-time execution still uses the interpreter.
 - Test shared fixtures through C99, the interpreter, ELF, and JIT on Linux x86-64. `./abyss test` checks JIT output at `-O0` and `-O2`; `./abyss test-all` covers every preset. Use `./abyss test jit` for loader and ABI regressions. Bootstrap compares C and ELF output from the JIT against the fixed points.
-- Use `@memcpy` to copy the bits of an ABI pointer or scalar between equal-size storage types when a numeric cast would change its value.
+- Use `memcpy` to copy the bits of an ABI pointer or scalar between equal-size storage types when a numeric cast would change its value.
 
 ### 7.6 Strict FFI Constraints & Type Diagnostics
 
@@ -600,13 +601,13 @@ Division :: extern ["stdlib.h"] "div_t" struct {
 }
 
 divide :: extern ["stdlib.h"] "div" &fn(i32, i32) Division
-end_of_file :: fn() i32 { @c_value("stdio.h", "EOF", i32) }
+end_of_file :: fn() i32 { compiler.c_value("stdio.h", "EOF", i32) }
 ```
 
 - Use a quoted relative header path inside brackets. Functions may omit the C name when it matches the binding. Header imports have no body.
 - Native type declarations need a C typedef name or a tag such as `"struct timespec"`. An empty body keeps the type opaque. Declared fields use their actual C names, and the target C compiler supplies the complete layout. Reflection identifies the view as `TypeKind.c_type`.
-- `@c_value("header.h", "NAME", T)` reads a target header's macro, enum constant, or declared value as a fixed-width integer. Use a native function when naming a value for reuse. Header values and native type layouts require hosted native output and cannot be evaluated by `cmpt`.
-- Use `Void :: @typeof({})` and `&Void` for a C `void *`. Prefer header declarations over hand-maintained signatures or sizes when writing a new native binding.
+- `compiler.c_value("header.h", "NAME", T)` reads a target header's macro, enum constant, or declared value as a fixed-width integer. Use a native function when naming a value for reuse. Header values and native type layouts require hosted native output and cannot be evaluated by `cmpt`.
+- Use `Void :: typeof({})` and `&Void` for a C `void *`. Prefer header declarations over hand-maintained signatures or sizes when writing a new native binding.
 
 ---
 

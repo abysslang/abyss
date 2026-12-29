@@ -62,8 +62,8 @@ Aliases are also usable as ordinary Abyss function values, so one signature serv
 `"..."` is an Abyss `Str` (a pointer and a length). C APIs expect a null-terminated `&u8`, so use the `c"..."` literal or allocate a terminator:
 
 ```abyss
-Arena :: @import("std").allocator.Arena
-to_cstr :: @import("std").string.to_cstr
+Arena :: import("std").allocator.Arena
+to_cstr :: import("std").string.to_cstr
 
 puts :: extern fn(message &u8) i32
 
@@ -158,7 +158,7 @@ Omit the symbol string when the C name matches the binding, or spell it out when
 A named native type uses the header's identifier. An empty body keeps the type opaque, which is how you hold a `FILE *` without exposing its internals:
 
 ```abyss
-Void :: @typeof({})
+Void :: typeof({})
 File :: extern ["stdio.h"] "FILE" struct {}
 tmpfile :: extern ["stdio.h"] fn() &File
 ```
@@ -174,16 +174,16 @@ Division :: extern ["stdlib.h"] "div_t" struct {
 divide :: extern ["stdlib.h"] "div" &fn(i32, i32) Division
 ```
 
-`@type_info(Division).kind` is `TypeKind.c_type`. Use `&Void` for a C `void *` — for example when comparing the result of `tmpfile()` against `0 as &Void`.
+`info(Division).kind` is `TypeKind.c_type`. Use `&Void` for a C `void *` — for example when comparing the result of `tmpfile()` against `0 as &Void`.
 
 ### Header Values
 
-`@c_value("header.h", "NAME", T)` reads a macro, enum constant, or declared value as a fixed-width integer:
+`compiler.c_value("header.h", "NAME", T)` reads a macro, enum constant, or declared value as a fixed-width integer:
 
 ```abyss
 main :: fn() {
-    print(@c_value("limits.h", "CHAR_BIT", i32))
-    print(@c_value("stdio.h", "EOF", i32))
+    print(compiler.c_value("limits.h", "CHAR_BIT", i32))
+    print(compiler.c_value("stdio.h", "EOF", i32))
 }
 ```
 
@@ -198,7 +198,7 @@ The boundary is checked hard so mistakes surface at compile time:
 - **Fixed-width types only.** `int`, `char`, `long`, `double`, and friends are rejected with a suggestion: `unknown type 'int'; did you mean 'i32'?`.
 - **Symbol rules.** `extern ""` and symbols with spaces are rejected, a duplicate export symbol is an error, and `extern "main"` is reserved for the program entry point.
 - **Header rules.** Header paths must be relative to a search root, header imports cannot have a body, and header declarations must be top-level with a native name.
-- **Hosted native only.** `@c_value` and `@sizeof` of a header type cannot be evaluated by `cmpt`, because their values come from the target C toolchain: `C headers require a hosted native target`.
+- **Hosted native only.** `compiler.c_value` and `info(T).size` of a header type cannot be evaluated by `cmpt`, because their values come from the target C toolchain: `C headers require a hosted native target`.
 
 ## 7. Running and Building
 
@@ -214,20 +214,20 @@ gcc -std=gnu99 -D_POSIX_C_SOURCE=200809L -O3 out.c -lm -o my_program
 
 ### Bytes and Pointers
 
-When a value must be reinterpreted as ABI storage of the same size, copy the bits with `@memcpy` instead of casting, which would reinterpret the value:
+When a value must be reinterpreted as ABI storage of the same size, copy the bits with `memcpy` instead of casting, which would reinterpret the value:
 
 ```abyss
-Void :: @typeof({})
+Void :: typeof({})
 Work :: &fn(&u8)
 
 run :: fn(job &Void) {
     work: Work
-    @memcpy(&work as &u8, job as &u8, @sizeof(Work))
+    memcpy(&work as &u8, job as &u8, info(Work).size)
     work(job as &u8)
 }
 ```
 
-`@memcpy` copies `@sizeof(Work)` bytes between equal-size storage, so a `&fn(&u8)` recovered from an opaque `&Void` keeps its exact bit pattern. Use it wherever a numeric cast would change the value.
+`memcpy` copies `info(Work).size` bytes between equal-size storage, so a `&fn(&u8)` recovered from an opaque `&Void` keeps its exact bit pattern. Use it wherever a numeric cast would change the value.
 
 ### VM
 

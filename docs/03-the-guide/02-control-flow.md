@@ -526,11 +526,11 @@ Use `for cmpt i in count { ... }` for a compile-time integer count and a constan
 
 ## 8. Source Locations and Fatal Errors
 
-`@source_location()` is a compile-time `SourceLocation` with the current file, line, and one-based byte column:
+`source_location()` is a compile-time `SourceLocation` with the current file, line, and one-based byte column:
 
 ```abyss
 main :: fn() {
-    location := @source_location()
+    location := source_location()
     print(location.file.ends_with(".a"))
     print(location.line)
     print(location.column)
@@ -541,7 +541,7 @@ Pass the location to the prelude function `fall` to report a runtime failure.
 
 ```abyss
 check_depth :: fn(depth i32) {
-    if depth < 0 { fall(@source_location()) }
+    if depth < 0 { fall(source_location()) }
 }
 
 main :: fn() {

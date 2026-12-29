@@ -31,11 +31,19 @@ Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for interpretat
 1. **Lex and parse.** Each resolved file is tokenized and parsed into HIR nodes. Modules are parsed on demand, so a program only pays for what it imports.
    The hand-written recursive-descent + Pratt parser is strictly single-pass and linear (`O(n)`) with zero backtracking and no module-level global state. It is hard-locked to a maximum lookahead of 2 tokens via `peek_next` (no `peek_at` and zero 3-token lookahead anywhere in the parser). Roughly 97% of decisions are resolved from the current token alone (`LL(1)`); only two sites inspect the next token: `begins_declaration` (for keyword-less `name:` / `name::` declarations) and `.` in type position (distinguishing `Mod.Type` from `.{`, `.(`, and `.[` literals). Declarations, destructuring, and `match x in value` use cover-grammar left-factoring on the Pratt operand result, and line breaks act as implicit statement separators. Because struct literals start with `.{`, `if`, `while`, and `for` conditions need no Go/Rust-style `no_struct_literal` restriction flag. Control-flow headers (`if`, `while`, `for`) require braced `{ ... }` bodies so there is zero horizontal whitespace sensitivity on `.`; `else` branches remain optionally unbraced (`else expr`, `else if cond { ... }`, or `else { ... }`).
    Structs, tuples and arrays share a layout for literal and pattern nodes. Each stores optional field names, an ordered list of children and an optional type qualifier. Tuple positions and array indices come from the order of the children. Only structs store field names in the syntax tree. Destructuring declarations, assignments, loop variables and match bindings use the same pattern checker and AIR projections.
-2. **Resolve modules and symbols.** `@import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
+2. **Resolve modules and symbols.** `import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
 3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. A leading dot leaves the receiver open until the expected type is known. The checker propagates expected types into arguments, results and aggregate elements. It retries unresolved receivers at the end of each checked range. Each generic specialization resolves its own receivers. Match bindings are typed before their arm bodies during the same traversal. Errors point at the offending source location.
 4. **Execute or emit.** One lowering builds AIR basic blocks and SSA values. Keel interprets those blocks, emits C99, or encodes machine code for an object file or in-process execution.
 
 The runtime entry point is emitted by the compiler, not written by hand: hosted native builds route through `std/sys/process`, standalone WASI builds through `std/sys/start`, and both are ordinary Abyss source in `pods/std`.
+
+### Compiler services
+
+[Core](../../pods/core/compiler.a) owns the service enum, arities, numeric widths and public aliases. At startup the engine reads this contract through reflection. It installs typed symbols in the compiler module and exposes that namespace to the [prelude](../../pods/core/prelude.a). This is an in-process interface. A compilation owns its state and needs no daemon or external ABI.
+
+The parser builds the same call node for every callee. Name resolution, aliasing and shadowing happen before the checker looks at the callee type. A service type carries the operation identifier. [The service adapter](../../compiler/typer/services.a) receives the original call node, so a relative path, source position or diagnostic has a lexical file and span. Services have no runtime function address. Operations such as copying bytes, reading a union tag and trapping lower directly to AIR.
+
+The checker and AIR lowering share one descriptor cache in Nexus. Type-level field selection and typed loops use the same visible fields as reflection. A typed field loop binds a constant name and type in each specialization. Runtime traversal uses [core methods](../../pods/core/reflection.a) on a descriptor. These methods can evolve independently of the parser and the service adapter.
 
 ## 2. Data-Oriented Compiler Core
 
@@ -53,7 +61,7 @@ The Abyss compiler stores the program differently:
 
 The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus uses flat `SideTable(Key, Value)` arrays for indexed metadata such as constant types and symbol references. HIR operands and type records that hold different kinds of data still use packed `u32` words. Nexus skips completed specializations when it resumes pending work.
 
-The parser records the enclosing function for each `ret`. A `for cmpt` body shares its HIR across iterations. Each index gets a typed frame with its own constant values, types and local functions. Lowering emits the frames in order. Specialization never feeds strings back into the parser.
+The parser records the enclosing function for each `ret`. A `for cmpt` body shares its HIR across iterations. Each index or field gets a typed frame with its own constant values, types and local functions. Lowering emits the frames in order. Specialization never feeds strings back into the parser.
 
 Nexus holds diagnostics as file IDs, byte ranges, and message data. The lexer resumes after invalid tokens; the parser skips a malformed declaration and keeps its name as an error node. The typer marks failed declarations with an error type so references to them do not repeat the original error. It still checks independent declarations.
 
@@ -67,7 +75,9 @@ The CLI prints the collected diagnostics to standard error using a minimal hairl
 
 During type checking, simple scalar expressions fold directly from HIR. Other compile-time expressions lower to unoptimized AIR, share the functions already lowered in that compilation, and execute with host layout and foreign calls. Native emission uses the selected target layout. Supported `extern` declarations call into the host through the runtime binding layer; C header expressions require native emission.
 
-Each AIR module shares reflection descriptors by source file and type. Creating a descriptor registers it before visiting child types, so a pointer back to the same type terminates the walk. The file key keeps field visibility local to the caller. Treat the descriptors as read-only, including during compile-time execution.
+Nexus shares reflection descriptors by source file and type. Creating a descriptor registers it before visiting child types, so a pointer back to the same type terminates the walk. The file key keeps field visibility local to the caller. Treat the descriptors as read-only, including during compile-time execution. Host storage uses host pointers. Lowering a descriptor array uses the target pointer stride, which is four bytes for wasm32.
+
+When starting with an older seed, `scripts/seed_compile.sh` probes the required language features. It builds intermediate compilers from the recorded Git revisions when necessary. Use a checkout with that history or a seed supporting both compiler services and typed field loops.
 
 The interpreter host and foreign call adapters live in `pods/keel/host`. Abyss keeps source semantics, reflection, type layout and ABI decisions in `compiler/air`.
 

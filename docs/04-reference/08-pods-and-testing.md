@@ -91,7 +91,7 @@ For a [closed executable](09-seal.md#check-a-closed-executable), require exit ze
 For a function contract, start with a pod using the contracts profile. On Linux x86-64 put the following in a pod's `main.a`.
 
 ```abyss
-mem :: @import("std").mem
+mem :: import("std").mem
 
 clear :: extern fn(d &u8, n u64) { mem.mem_zero(d, n) }
 
@@ -126,7 +126,7 @@ Only `check` with exit code zero, `ok` and `replayed` confirms replay. `status` 
 
 ## 3. The `test` Pod
 
-`@import("test")` provides assertions, a per-test context, and a suite runner.
+`import("test")` provides assertions, a per-test context, and a suite runner.
 
 ### Fatal Assertions
 
@@ -169,9 +169,9 @@ Each case receives a `&Test` from the suite. A `TestFunc` is `fn(t &Test)`.
 | `run_and_exit` | `fn(self &Self)` | Run and fall if any case failed. |
 
 ```abyss
-Arena :: @import("std").allocator.Arena
-Suite :: @import("test").Suite
-Test :: @import("test").Test
+Arena :: import("std").allocator.Arena
+Suite :: import("test").Suite
+Test :: import("test").Test
 
 test_math :: fn(t &Test) {
     t.assert_eq(i32, 2 + 2, 4, "addition")
@@ -199,10 +199,10 @@ main :: fn() {
 Declare options once to parse into a struct and generate help. Each field name is checked at compile time against the type selected by its declaration.
 
 ```abyss
-cli :: @import("cli")
-Arena :: @import("std").allocator.Arena
-io :: @import("std").io
-sys :: @import("std").sys
+cli :: import("cli")
+Arena :: import("std").allocator.Arena
+io :: import("std").io
+sys :: import("std").sys
 
 Settings :: struct { verbose bool, count u64 }
 Parser :: cli.Parser(Settings)
@@ -242,12 +242,12 @@ main :: fn() i32 {
 
 ## 4. The `json` Pod
 
-`@import("json")` is a zero-dependency JSON parser.
+`import("json")` is a zero-dependency JSON parser.
 
 ```abyss
-Arena :: @import("std").allocator.Arena
-parse_json :: @import("json").parse_json
-JsonKind :: @import("json").JsonKind
+Arena :: import("std").allocator.Arena
+parse_json :: import("json").parse_json
+JsonKind :: import("json").JsonKind
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -277,10 +277,10 @@ main :: fn() {
 
 ## 5. The `simd` Pod
 
-`@import("simd")` provides fixed-width vectors and lane operations. `Simd(T, N)` is a generic vector with `N` compile-time lanes. To use native vector instructions, emit C with `abyssc b` and link with `-lm`:
+`import("simd")` provides fixed-width vectors and lane operations. `Simd(T, N)` is a generic vector with `N` compile-time lanes. To use native vector instructions, emit C with `abyssc b` and link with `-lm`:
 
 ```abyss
-simd :: @import("simd")
+simd :: import("simd")
 
 main :: fn() {
     a := simd.f32x4.splat(1.5)
@@ -310,4 +310,4 @@ main :: fn() {
 
 ---
 
-[Previous: Language Intrinsics](07-language-intrinsics.md) | [Next: Proving with Seal →](09-seal.md)
+[Previous: Compiler Services and Syntax](07-compiler-services.md) | [Next: Proving with Seal →](09-seal.md)

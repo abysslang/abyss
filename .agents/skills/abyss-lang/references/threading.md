@@ -1,9 +1,9 @@
 # Native Threads
 
-Import `std/thread` directly or use `@import("std").thread`. Worker callbacks are ordinary typed functions. Pass their environment as a value so the compiler can check its type.
+Import `std/thread` directly or use `import("std").thread`. Worker callbacks are ordinary typed functions. Pass their environment as a value so the compiler can check its type.
 
 ```abyss
-thread :: @import("std").thread
+thread :: import("std").thread
 
 Bounds :: struct {
     low i32

@@ -31,7 +31,7 @@ Understand the design goals and how source becomes a running program.
 - [05 - Pointers, Arrays & Memory](03-the-guide/05-pointers-and-memory.md) — Pointers, automatic dereference, arrays, slices, arenas, and owning containers.
 - [06 - Generics & Types](03-the-guide/06-generics-and-types.md) — Type parameters, type functions, deferred inference, monomorphization, and type values.
 - [07 - Comptime & Metaprogramming](03-the-guide/07-comptime-and-metaprogramming.md) — `cmpt`, typed unrolling, field selection, reflection, and compile-time failures.
-- [08 - Modules & Imports](03-the-guide/08-modules-and-imports.md) — `@import`, module values, path resolution, caching, re-exports, and import cycles.
+- [08 - Modules & Imports](03-the-guide/08-modules-and-imports.md) — `import`, module values, path resolution, caching, re-exports, and import cycles.
 - [09 - C Interoperability](03-the-guide/09-c-interop.md) — Foreign declarations, exports, C layouts, header bindings, and C strings.
 
 ### Part IV: Standard Library Reference
@@ -42,7 +42,7 @@ Understand the design goals and how source becomes a running program.
 - [04 - Filesystem & Paths](04-reference/04-fs-and-path.md) — `File`, `FileStream`, `Dir`, and `Path`.
 - [05 - Allocators & Memory](04-reference/05-allocators-and-mem.md) — `Arena`, raw heap primitives, and allocation strategy.
 - [06 - System & Threading](04-reference/06-sys-and-threading.md) — Process control, environment, native threads, `Mutex`, and `sleep`.
-- [07 - Language Intrinsics](04-reference/07-language-intrinsics.md) — Every `@builtin`, operator, keyword, and literal form.
+- [07 - Compiler Services and Syntax](04-reference/07-compiler-services.md) — The compiler module, reflection, operators, keywords and literal forms.
 - [08 - Pods & Testing](04-reference/08-pods-and-testing.md) — The `test`, `json`, and `simd` pods, manifests, and `sonar`.
 - [09 - Proving with Seal](04-reference/09-seal.md) — Typed equality, reusable proof functions, assumption discharge and symbolic verification of linked arithmetic, guarded memory updates and scalar fill loops.
 
