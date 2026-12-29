@@ -71,6 +71,16 @@ async function run(args, entry = source, module = wasm, expectedStatus = 0) {
     return { stdout, stderr, root };
 }
 
+const reflection = await run(["r", "main.a"], `main :: fn() {
+    d := info(compiler.Service)
+    for i in d.field_count {
+        field := d.fields[i]
+        if field.name.len == 0 or field.value != i { trap() }
+    }
+    print(info(&u8).size)
+}
+`);
+assert.deepEqual(reflection.stdout, ["4"]);
 const interpreted = await run(["r", "main.a", "vm-argument"]);
 assert.deepEqual(interpreted.stdout, ["first-second", "value", "vm-argument", "environment", "true", "1.250000"]);
 const failed = await run(["r", "main.a"], `fall :: import("std").sys.fall
