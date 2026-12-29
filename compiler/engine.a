@@ -125,6 +125,18 @@ Engine :: struct {
         module
     }
 
+    bind_host :: fn(self &Self, file FileId, name Str, ty u32) {
+        db := &self.nexus
+        key := db.interner.intern(name)
+        sym := db.alloc_symbol(file, key, id_none())
+        node := db.hir.push(.ident, key, id_none(), 0)
+        db.set_sym_hir(sym, node)
+        db.set_hir_symbol(node, sym)
+        db.set_sym_is_const(sym, true)
+        db.bind_type(db.ensure_slot(node), ty)
+        db.set_is_const(node, true)
+    }
+
     add_file :: fn(self &Self, path, source Str) FileId {
         self.add_file_with_runtime(path, source, true)
     }
@@ -140,6 +152,15 @@ Engine :: struct {
         self.parse_module(fid)
         site: Span = .{ start: 0, end: 0 }
         db.core_prelude = self.load_internal_module(fid, site, Str.empty(), "core/prelude")
+        api := self.load_internal_module(fid, site, Str.empty(), "core/compiler")
+        if api.is_some() and db.core_prelude.is_some() {
+            self.bind_host(db.core_prelude, "compiler", db.module_type(api))
+            contract := @type_info(@import("core").compiler.Service)
+            for i in contract.field_count {
+                entry := contract.fields[i]
+                self.bind_host(api, entry.name, db.types.push(.service, entry.value as u32))
+            }
+        }
         db.std_prelude = self.load_internal_module(fid, site, Str.empty(), "std/prelude")
         if db.native_output and c_runtime {
             wasi := db.target_os == Os.wasi

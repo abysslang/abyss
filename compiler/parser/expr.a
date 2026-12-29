@@ -171,35 +171,6 @@ parse_binary :: fn(
     parse_common.set_span(parser, node, span_merge(start, end))
 }
 
-parse_builtin :: fn(p &Parser, captures &Vec(u32)) u32 {
-    t := Token
-    k := hir.hir_kind
-    sp_start := p.span()
-    p.bump()
-
-    probe := p.db.scope_probe
-    at_probe := probe != null() and p.file_id == FileId.first and p.span().start == probe.offset
-
-    if p.peek() != t.ident {
-        p.error("expected identifier after '@'")
-    }
-    name_id := p.db.interner.intern(p.text())
-    p.bump()
-
-    if not p.consume(t.o_paren) {
-        p.error("expected '(' after builtin name")
-    }
-    args_list := @import("./decl").parse_arguments(p, captures, sp_start)
-    sp_end := p.previous_span()
-    node := p.hir.push(k.builtin_call, name_id, args_list, hir.hir_none())
-    parse_common.set_span(p, node, span_merge(sp_start, sp_end))
-    if at_probe {
-        probe.node = node
-        probe.scope = p.db.add_list(p.env.words())
-    }
-    node
-}
-
 parse_array_type :: fn(p &Parser, captures &Vec(u32)) u32 {
     t := Token
     k := hir.hir_kind

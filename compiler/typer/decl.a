@@ -511,6 +511,34 @@ synth_member :: fn(eng &Engine, id u32) {
             ret
         }
     } else if not is_type and kind != type_defs.TyKind.enum_ {
+        if db.service(lhs_id, .describe) {
+            target := db.get_const_type(lhs_id)
+            name := db.interner.get(name_id)
+            if name.eq("type") {
+                db.bind_type(slot, type_defs.ty_id_type())
+                db.set_const_type(id, target)
+                db.set_is_const(id, true)
+                ret
+            }
+            if name.eq("kind") { db.set_const_val(id, storage.reflection_kind(db, target)) }
+            else if name.eq("bits") {
+                bits := match types_ptr.kind(target) {
+                    .int, .uint, .float { types_ptr.payload(target) as u64 }
+                    else 0
+                }
+                db.set_const_val(id, bits)
+            } else if name.eq("length") {
+                length := if types_ptr.kind(target) == type_defs.TyKind.array {
+                    types_ptr.get_array_len(target) as u64
+                } else { 0 }
+                db.set_const_val(id, length)
+            } else if name.eq("name") {
+                db.set_const_val(id, storage.reflection_string(db, db.reflection_name(target)))
+            } else if name.eq("id") { db.set_const_val(id, target as u64) }
+            else if name.eq("field_count") or name.eq("member_count") or name.eq("param_count") or name.eq("size") {
+                db.set_is_const(id, true)
+            }
+        }
         field := types_ptr.field_type(lhs_ty, name_id)
         if field != type_defs.ty_id_none() {
             if not visibility.check_field_access(
@@ -527,27 +555,6 @@ synth_member :: fn(eng &Engine, id u32) {
                 db.union(slot, types_ptr.infer_slot(field))
             } else {
                 db.bind_type(slot, field)
-            }
-            if tbl.kind(lhs_id) == hir.hir_kind.builtin_call and
-                db.interner.get(tbl.lhs(lhs_id)).eq("type_info") {
-                target := db.get_const_type(lhs_id)
-                if target != type_defs.ty_id_none() {
-                    member_name := db.interner.get(name_id)
-                    if member_name.eq("kind") {
-                        db.set_const_val(id, storage.reflection_kind(db, target))
-                    } else if member_name.eq("bits") {
-                        tk := types_ptr.kind(target)
-                        bits := if tk == type_defs.TyKind.int or tk == type_defs.TyKind.uint or
-                            tk == type_defs.TyKind.float {
-                            types_ptr.payload(target) as u64
-                        } else { 0 }
-                        db.set_const_val(id, bits)
-                    } else if member_name.eq("field_count") or member_name.eq("member_count") or
-                        member_name.eq("length") or
-                        member_name.eq("param_count") {
-                        db.set_is_const(id, true)
-                    }
-                }
             }
             ret
         }

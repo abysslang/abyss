@@ -1,0 +1,147 @@
+Service :: @import("core").compiler.Service
+Engine :: @import("compiler/engine").Engine
+ids :: @import("compiler/nexus/id")
+hir :: @import("compiler/hir")
+types :: @import("compiler/types")
+storage :: @import("compiler/air/layout")
+profile :: @import("pods/keel/profile")
+parse :: @import("compiler/parser/common")
+eval_const :: @import("compiler/air/eval").eval_const
+specialize :: @import("./specialize")
+expr :: @import("./expr")
+reflect :: @import("./reflection")
+common :: @import("./common")
+tyck :: @import("./tyck")
+synth_type_node :: @import("./var").synth_type_node
+
+apply :: fn(eng &Engine, id u32, op Service) {
+    db := &eng.nexus
+    tbl := &db.hir
+    args := db.get_list(tbl.rhs(id))
+    if args.len != op.arity() {
+        db.type_error(id, @import("std").fmt.fmt(&db.comptime_arena, "expected {} arguments, but got {}", .(op.arity(), args.len)).as_str())
+        ret
+    }
+    slot := db.ensure_slot(id)
+    arg := if args.len == 0 { ids.id_none() } else { args.get(0) }
+    if arg != ids.id_none() and db.unify.get_slot(arg).is_none() { tyck.synth_node(eng, arg) }
+    if db.type_failed { ret }
+    match op {
+        .load {
+            path := expr.constant_string(eng, arg, "import path must be a compile-time Str")
+            if db.type_failed { ret }
+            file := db.get_hir_file(id)
+            module := eng.load_module(file, db.get_hir_span(arg), db.get_file_path(file), path)
+            if module.is_none() { ret }
+            db.bind_type(slot, db.module_type(module))
+            db.set_is_const(id, true)
+        }
+        .position {
+            ty := db.get_const_type(db.get_sym_hir(eng.core_symbol("SourceLocation")))
+            pos := db.get_pos(id)
+            data := storage.reflection_alloc(db, ty)
+            file := storage.reflection_string(db, db.get_file_path(db.get_hir_file(id)))
+            storage.reflection_set(db, data, ty, "file", file)
+            storage.reflection_set(db, data, ty, "line", pos.line as u64)
+            storage.reflection_set(db, data, ty, "column", pos.col as u64)
+            db.bind_type(slot, ty)
+            db.set_const_val(id, data as u64)
+        }
+        .reject {
+            message := expr.constant_string(eng, arg, "diagnostic requires a compile-time Str")
+            site := if db.result_site == ids.id_none() { id } else { db.result_site }
+            if not db.type_failed { db.type_error(site, message) }
+        }
+        .describe, .method {
+            timing := profile.enter(profile.Phase.type_reflection)
+            defer profile.leave(timing)
+            target := reflect.reflection_target(eng, arg)
+            if db.type_failed { ret }
+            if op == Service.method {
+                name := expr.constant_string(eng, args.get(1), "method name must be a compile-time Str")
+                key := db.interner.intern(name)
+                found := false
+                for binding in db.type_members(db.types.unwrap_ptr(target)) {
+                    func := tbl.extra(binding)
+                    if tbl.lhs(tbl.lhs(binding)) == key and tbl.kind(func) == hir.hir_kind.function and db.func_has_self(func) {
+                        found = true
+                        break
+                    }
+                }
+                db.bind_type(slot, types.ty_id_bool())
+                db.set_const_val(id, found as u64)
+                ret
+            }
+            eng.get_str_type()
+            ty := specialize.specialize_nominal_from_creator(eng, eng.core_symbol("TypeInfo"), Slice(u32).empty())
+            if ty == types.ty_id_none() { db.type_error(id, "cannot resolve TypeInfo"), ret }
+            db.bind_type(slot, db.types.alloc_ptr(ty))
+            db.set_const_type(id, target)
+            db.set_is_const(id, true)
+        }
+        .signed, .unsigned, .floating, .resolve, .type_of {
+            ty := db.get_node_type(arg)
+            if op != Service.type_of {
+                kind := db.types.kind(ty)
+                if not db.is_const(arg) or (kind != types.TyKind.untyped_int and
+                    ((kind != types.TyKind.int and kind != types.TyKind.uint) or db.types.payload(ty) > 64)) {
+                    db.type_error(arg, "expected a compile-time integer of at most 64 bits")
+                    ret
+                }
+                n := eval_const(db, arg)
+                if db.type_failed { ret }
+                if op == Service.resolve {
+                    if n >= db.types.len() as u64 or db.types.has_infer(n as u32) or db.types.kind(n as u32) == types.TyKind.service {
+                        db.type_error(arg, "invalid reflected type id")
+                        ret
+                    }
+                    ty = n as u32
+                } else {
+                    if not op.accepts(n) {
+                        db.type_error(arg, if op == Service.floating { "float width must be 32 or 64" } else { "integer width must be 8, 16, 32, 64, or 128" })
+                        ret
+                    }
+                    ty = match op {
+                        .signed { db.types.alloc_int(n as u16) }
+                        .unsigned { db.types.alloc_uint(n as u16) }
+                        else db.types.alloc_float(n as u16)
+                    }
+                }
+            }
+            if ty == types.ty_id_none() { db.type_error(arg, "cannot determine type"), ret }
+            db.bind_type(slot, types.ty_id_type())
+            db.set_const_type(id, ty)
+            db.set_is_const(id, true)
+        }
+        .header {
+            header := expr.c_literal(db, arg)
+            symbol := expr.c_literal(db, args.get(1))
+            if not parse.is_c_header_path(header) { db.type_error(arg, "expected a relative C header path") }
+            if not parse.is_c_identifier(symbol) { db.type_error(args.get(1), "expected a C identifier for the external symbol") }
+            ty := synth_type_node(eng, args.get(2))
+            kind := db.types.kind(ty)
+            if kind != types.TyKind.int and kind != types.TyKind.uint {
+                db.type_error(args.get(2), "expected a fixed-width integer type")
+            }
+            db.bind_type(slot, ty)
+        }
+        .halt { db.bind_type(slot, types.ty_id_never()) }
+        .copy {
+            bytes := db.types.alloc_ptr(db.types.alloc_uint(8))
+            common.check_value(eng, arg, bytes)
+            common.check_value(eng, args.get(1), bytes)
+            common.check_value(eng, args.get(2), db.types.alloc_uint(64))
+            db.bind_type(slot, types.ty_id_unit())
+        }
+        .active {
+            target := synth_type_node(eng, args.get(1))
+            if target == types.ty_id_none() or db.get_node_type(args.get(1)) != types.ty_id_type() {
+                db.type_error(args.get(1), "expected a type")
+                ret
+            }
+            db.bind_type(slot, types.ty_id_bool())
+            db.set_const_type(id, target)
+        }
+        .discriminant { db.bind_type(slot, db.types.alloc_uint(32)) }
+    }
+}

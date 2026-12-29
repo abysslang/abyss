@@ -1437,11 +1437,14 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
         chosen := resolve_call(db, node, node)
         ret ctx.out.address(ctx.module.function_address(chosen, node))
     }
-    if db.has_const_val(node) and not storage.aggregate(db, ty) {
+    if db.has_const_val(node) and (ty == db.str_type or not storage.aggregate(db, ty)) {
         ret constant_value(ctx, node, ty, db.get_const_val(node), Val.none)
     }
     if table.kind(node) == k.member {
         lhs := table.lhs(node)
+        if db.service(lhs, .describe) and db.interner.get(table.lhs(table.rhs(node))).eq("size") {
+            ret ctx.out.cast(storage.scalar(db, ty, node), ctx.size(db.get_const_type(lhs), node))
+        }
         lhs_type := db.get_node_type(lhs)
         if lhs_type != types.ty_id_type() and db.module_receiver(lhs).is_none() {
             address = place(ctx, node)
@@ -1473,26 +1476,17 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     Val.none
 }
 
-builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
+Service :: @import("core").compiler.Service
+
+emit_service :: fn(ctx &Context, node, ty u32, dest Val, op Service) Val {
     db := ctx.db
     table := &db.hir
-    name := db.interner.get(table.lhs(node))
-    if name.eq("has_method") or name.eq("array_length") {
-        ret ctx.out.constant(storage.scalar(db, ty, node), db.get_const_val(node))
-    }
-    if name.eq("import") {
-        ret if dest != Val.none { dest } else { ctx.slot(ty, node) }
-    }
-    if name.eq("trap") { ctx.out.trap(), ret Val.none }
-    if name.eq("sizeof") {
-        ret ctx.out.cast(storage.scalar(db, ty, node), ctx.size(db.get_const_type(node), node))
-    }
-    if name.eq("type_name") or name.eq("source_location") {
-        ret expr_into(ctx, table.extra(node), dest)
-    }
-    if name.eq("type_info") { ret reflection_address(ctx, node) }
+    if op == Service.load { ret if dest != Val.none { dest } else { ctx.slot(ty, node) } }
+    if op == Service.halt { ctx.out.trap(), ret Val.none }
+    if op == Service.describe { ret reflection_address(ctx, node) }
+    if db.has_const_val(node) { ret constant_value(ctx, node, ty, db.get_const_val(node), dest) }
     args := items(db, table.rhs(node))
-    if name.eq("c_value") {
+    if op == Service.header {
         if ctx.module.interpreted {
             db.type_error(node, "C headers require a hosted native target")
         }
@@ -1501,21 +1495,21 @@ builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
         key := ctx.module.air.text(db.interner.get(table.lhs(args.get(1))).trim_quotes())
         ret ctx.out.header_value(storage.scalar(db, ty, node), header, key)
     }
-    if name.eq("memcpy") {
+    if op == Service.copy {
         dest_ptr := expr(ctx, args.get(0))
         source := expr(ctx, args.get(1))
         count := expr(ctx, args.get(2))
         if ctx.open() { ctx.out.copy_bytes(dest_ptr, source, count) }
         ret Val.none
     }
-    if name.eq("is") or name.eq("tag") {
+    if op == Service.active or op == Service.discriminant {
         target := db.get_const_type(node)
         arg := args.get(0)
         source := db.get_node_type(arg)
         union := db.types.kind(source) == Kind.union_
         value := expr(ctx, arg)
         if not ctx.open() { ret Val.none }
-        if name.eq("tag") {
+        if op == Service.discriminant {
             tag := if union { load_union_tag(ctx, value, source, node) } else {
                 ctx.out.constant(Ty.u32_, 0)
             }
@@ -1532,7 +1526,7 @@ builtin :: fn(ctx &Context, node, ty u32, dest Val) Val {
             db.types.union_member_index(source, target)
         )
     }
-    storage.error(db, node, "builtin has no AIR lowering")
+    storage.error(db, node, "compiler service has no runtime value")
     Val.none
 }
 
@@ -1804,7 +1798,13 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             if db.types.func_has_type_param(ty) { ret Val.none }
             ret ctx.out.address(ctx.module.function_address(db.get_hir_symbol(node), node))
         }
-        .call { ret call(ctx, node, dest) }
+        .call {
+            callee := db.get_node_type(left)
+            if db.types.kind(callee) == Kind.service {
+                ret emit_service(ctx, node, ty, dest, db.types.payload(callee) as Service)
+            }
+            ret call(ctx, node, dest)
+        }
         .unroll {
             for frame in *db.unrolled.get(db.unify.get_slot(node)) {
                 previous := db.use_body(frame)
@@ -1985,7 +1985,6 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             storage.error(db, node, "comptime expression has no evaluated value")
             ret Val.none
         }
-        .builtin_call { ret builtin(ctx, node, ty, dest) }
         else { storage.error(db, node, hir.hir_kind_name(kind)), ret Val.none }
     }
     Val.none
@@ -2030,6 +2029,13 @@ lower_metadata_impl :: fn(ctx &Context, data Metadata) {
         address := ctx.offset(dest, offset)
         position = (offset + shape.size) as u64
         raw := bits[index]
+        if db.interner.get(name).eq("size") {
+            target := storage.reflection_read(db, data.source, data.ty, "id") as u32
+            if not ctx.module.native_layout(target) or not ctx.module.interpreted {
+                ctx.write(ty, data.node, address, ctx.size(target, data.node))
+            }
+            cont
+        }
         if raw == 0 { cont }
         value := if table.kind(ty) == Kind.ptr {
             count_name := if name == ctx.module.sym_fields_name {
@@ -2118,9 +2124,6 @@ mark_addressed :: fn(ctx &Context, node u32) {
             for item in items(db, left) { mark_addressed(ctx, item) }
         }
         .struct_init, .tuple_init, .array_init {
-            for item in items(db, right) { mark_addressed(ctx, item) }
-        }
-        .builtin_call {
             for item in items(db, right) { mark_addressed(ctx, item) }
         }
         .k_if {

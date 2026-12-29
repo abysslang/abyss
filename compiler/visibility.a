@@ -336,8 +336,15 @@ type_root :: fn(db &Nexus, ty u32) u32 {
 
 import_lit_path :: fn(db &Nexus, node u32) Str {
     if node == hir.hir_none() { ret Str.empty() }
-    if db.hir.kind(node) != hir.hir_kind.builtin_call { ret Str.empty() }
-    if not db.interner.get(db.hir.lhs(node)).eq("import") { ret Str.empty() }
+    if db.hir.kind(node) != hir.hir_kind.call { ret Str.empty() }
+    callee := db.hir.lhs(node)
+    if not db.service(node, .load) {
+        if db.hir.kind(callee) != hir.hir_kind.ident { ret Str.empty() }
+        sym := db.find_symbol(db.get_hir_file(node), db.hir.lhs(callee))
+        ty := db.get_node_type(db.get_sym_hir(sym))
+        if db.types.kind(ty) != type_defs.TyKind.service or
+            db.types.payload(ty) != @import("core").compiler.Service.load as u32 { ret Str.empty() }
+    }
     args := db.get_list(db.hir.rhs(node))
     if args.len != 1 { ret Str.empty() }
     arg := args.ptr[0]
@@ -483,7 +490,7 @@ is_type_exported :: fn(db &Nexus, root u32, ty u32) bool {
 
 is_leaf_public :: fn(kind type_defs.TyKind) bool {
     match kind {
-        .unknown, .infer, .untyped_int, .untyped_float, .int, .uint, .float, .bool, .type_, .unit, .never, .error, .const_arg {
+        .unknown, .infer, .untyped_int, .untyped_float, .int, .uint, .float, .bool, .type_, .unit, .never, .error, .const_arg, .service {
             true
         }
         else { false }
