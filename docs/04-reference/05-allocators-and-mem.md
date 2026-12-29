@@ -173,6 +173,18 @@ Small objects up to 8 KiB share spans of equal-sized slots. Larger objects get d
 
 `GC.new()` starts with a 1 MiB collection threshold. Use `GC.with_threshold(bytes)` to choose another minimum or `heap.set_threshold(bytes)` to adjust it later. The default next threshold is the greater of this minimum and twice the surviving payload bytes. `heap.stats().live_bytes` includes allocations since the last collection and excludes slot padding, reserved spans and allocator metadata. Lower thresholds can reduce memory consumption at the cost of more frequent scans. Call `heap.collect()` to collect explicitly, including while automatic collection is disabled.
 
+### Dynamic heaps with native roots
+
+```abyss
+gc := cmpt GC.new()
+
+main :: fn() {
+    test := gc.box(100)
+}
+```
+
+The argument determines the boxed type. This example fits below the default threshold. Use the Seal `process` profile for its allocation and `conservative` to require a populated native collection in a larger program. [Ledger](../../pods/seal/examples/ledger/) exercises automatic collection with a managed map, list and set. Review [the native assumptions](09-seal.md#native-conservative-capture) before relying on a check.
+
 ### Dynamic heaps with explicit roots
 
 `GC.with_roots(threshold, words)` borrows a stable `Slice(u64)` as the entire root set for manual and threshold-triggered collection. Keep its storage alive at a fixed address until `destroy`. Publish every live reference before an allocation that might collect. Update the slot when a list grows or a buffer moves. An interior address keeps its containing object alive. Dropping the last root allows reclamation even when a local variable still holds the old pointer.
