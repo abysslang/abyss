@@ -537,6 +537,8 @@ cmd_seal :: fn(a &Arena, opts &Options) i32 {
     if opts.json { cmd.add("--json") }
     profile := manifest.seal
     for .(chosen, name) in .[
+        .(opts.process, "process")
+        .(opts.conservative, "conservative")
         .(opts.gc, "gc")
         .(opts.dynamic, "dynamic")
         .(opts.heap, "heap")
@@ -547,7 +549,7 @@ cmd_seal :: fn(a &Arena, opts &Options) i32 {
         profile = name
     }
     if profile.len == 0 and opts.entry.len == 0 {
-        for name in .[ "gc", "dynamic", "heap", "memory" ] {
+        for name in .[ "conservative", "process", "gc", "dynamic", "heap", "memory" ] {
             if File.exists(Path.join(a, "seal", fmt(a, "{}.lock", .(name)).as_str())) {
                 if profile.len != 0 { fail("multiple memory locks, select a profile in pod.json") }
                 profile = name
@@ -583,7 +585,7 @@ Options :: struct {
     json bool
     memory bool
     heap bool
-    gc, dynamic bool
+    gc, dynamic, conservative, process bool
     entry Str
 }
 
@@ -670,6 +672,22 @@ main :: fn() {
         ).in_command(SEAL)
     )
     options.push(
+        cli.flag(
+            Options
+            "conservative"
+            "--conservative"
+            "Require a populated collection with checked native root capture"
+        ).in_command(SEAL)
+    )
+    options.push(
+        cli.flag(
+            Options
+            "process"
+            "--process"
+            "Check a managed program through hosted process return"
+        ).in_command(SEAL)
+    )
+    options.push(
         cli.flag(Options, "json", "--json", "Emit machine-readable proof status").in_command(SEAL)
     )
     options.push(
@@ -726,19 +744,21 @@ main :: fn() {
     )
     empty := cli.Token.defaulted("")
     config: Options = .{
-        name:    empty
-        version: empty
-        source:  empty
-        output:  empty
-        test:    empty
-        backend: Backend.c99
-        level:   Maybe(Str).none()
-        json:    false
-        memory:  false
-        heap:    false
-        gc:      false
-        dynamic: false
-        entry:   ""
+        name:         empty
+        version:      empty
+        source:       empty
+        output:       empty
+        test:         empty
+        backend:      Backend.c99
+        level:        Maybe(Str).none()
+        json:         false
+        memory:       false
+        heap:         false
+        gc:           false
+        dynamic:      false
+        conservative: false
+        process:      false
+        entry:        ""
     }
     argv := cli.process_args()
     result := parser.parse(argv, HELP, &config)
