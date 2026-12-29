@@ -29,21 +29,31 @@ build_bridge() {
     COMPILER="${bridge_dir}/abyssc"
 }
 
-probe() {
+probe_in() {
+    local dev="$1"
+    shift
     printf '%s\n' "$@" > "$WORK_DIR/probe.a"
-    (cd "$WORK_DIR" && env -u ABYSS_DEV "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c") > "$WORK_DIR/probe.log" 2>&1
+    (cd "$WORK_DIR" && ABYSS_DEV="$dev" "$COMPILER" "$WORK_DIR/probe.a" "$WORK_DIR/probe.c") > "$WORK_DIR/probe.log" 2>&1
 }
 
-if ! probe 'main :: fn() { _ := info(u8).size }'; then
-    if ! probe 'main :: fn() { for cmpt i in 1 { _ := i } }'; then
-        build_bridge 8008326f177f684a2768f608366051ea7425945d typed-loops
+archive_pods() {
+    local revision="$1"
+    local dest="$WORK_DIR/era-$2"
+    mkdir -p "$dest"
+    git -C "${ROOT_DIR}" archive "${revision}" pods | tar -x -C "$dest"
+    printf '%s\n' "$dest"
+}
+
+if ! probe_in "${ROOT_DIR}" 'true :: 1 == 1' 'main :: fn() { _ := true }'; then
+    era2="$(archive_pods 91c35ab865546fb862605152ee0878b28610f097 era2)"
+    if ! probe_in "${era2}" 'main :: fn() { for cmpt .(_, _) in struct {} {} }'; then
+        era1="$(archive_pods bc32ddd922d1a039134edfb8a45a7a8cc4ebb650 era1)"
+        if ! probe_in "${era1}" 'main :: fn() { for cmpt i in 1 { _ := i } }'; then
+            build_bridge 8008326f177f684a2768f608366051ea7425945d typed-loops
+        fi
+        build_bridge bc32ddd922d1a039134edfb8a45a7a8cc4ebb650 compiler-services
+        build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
     fi
-    build_bridge bc32ddd922d1a039134edfb8a45a7a8cc4ebb650 compiler-services
-    build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
-elif ! probe 'main :: fn() { for cmpt .(_, _) in struct {} {} }'; then
-    build_bridge 91c35ab865546fb862605152ee0878b28610f097 field-loops
-fi
-if ! probe 'true :: 1 == 1' 'main :: fn() { _ := true }'; then
     bridge_dir="${WORK_DIR}/bool-prelude"
     mkdir -p "${bridge_dir}"
     tar -C "${ROOT_DIR}" --exclude=.abyss --exclude=.vendor --exclude=node_modules -cf - compiler pods | tar -xf - -C "${bridge_dir}"
