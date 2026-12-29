@@ -434,8 +434,132 @@ def canopy(work):
     print("PASS  Canopy replays the same std contracts, collections and arena reuse at -O0 and -O2")
 
 
+def managed_process(work):
+    tiny = """gc := cmpt GC.new()
+
+main :: fn() {
+    test := gc.box(100)
+}
+"""
+    image = native(work, tiny)
+    run(work, image)
+    for mode in ("prove", "check"):
+        d = report(work, seal, "bundle", mode, image, "--process")
+        assert d["end_to_end"] == (mode == "check") and d["profile"] == "process"
+        assert d["allocations"] == 1 and d["process_retained"] == d["blocks"] == 2
+        assert d["captures"] == d["collections"] == 0 and not d["heap_checked"]
+        assert not d["requires_root_exclusions"]
+    (work / "pod.json").write_text(json.dumps({"name": "tiny", "version": "0.1.0", "entry": "main.a"}))
+    assert report(work, sonar, "seal", "prove", "--process")["profile"] == "process"
+    assert report(work, sonar, "seal", "check")["profile"] == "process"
+    assert report(work, sonar, "seal", "prove", "--conservative", reject=True)["obligation"] == "coverage"
+    for profile, reason in (("--conservative", "coverage"), ("--dynamic", "leak")):
+        d = report(work, seal, "bundle", "prove", image, profile, reject=True)
+        assert d["obligation"] == reason, d
+    image = native(work, tiny.replace("test := ", 'leak := import("std").mem.malloc(8)\n    leak[0] = 3\n    test := '))
+    assert report(work, seal, "bundle", "prove", image, "--process", reject=True)["obligation"] == "leak"
+    image = native(work, tiny.replace("gc.box(100)", "gc.box(100)\n    gc.collect_from(Slice(u64).empty())"))
+    assert report(work, seal, "bundle", "prove", image, "--conservative", reject=True)["obligation"] == "roots"
+    for level in ("-O0", "-O2"):
+        image = native(work, """gc := cmpt GC.new()
+main :: fn() {
+    p := gc.alloc_atomic(256)
+    import("std").mem.mem_set(p, 1, 257)
+}
+""", level)
+        err = report(work, seal, "bundle", "prove", image, "--process", reject=True)
+        assert err["obligation"] == "slot_bounds" and err["symbol"] == "mem_set"
+    print("PASS  Managed process return distinguishes allocation from a populated native collection")
+
+
+def native_roots(work):
+    image = native(work, """gc := cmpt GC.new()
+
+main :: fn() {
+    defer gc.destroy()
+    cache: [560]&u8
+    for i in 560 {
+        ptr := gc.alloc_atomic(24)
+        ptr[17] = i as u8
+        cache[i] = ptr + 17
+    }
+    gc.collect()
+    for i in 560 {
+        if *cache[i] != i as u8 { trap() }
+    }
+}
+""")
+    run(work, image)
+    for mode in ("prove", "check"):
+        d = report(work, seal, "bundle", mode, image, "--conservative")
+        assert d["end_to_end"] == d["heap_checked"] == (mode == "check")
+        assert d["allocations"] == d["survivors"] == 560 and d["reclaimed"] == 0
+        assert d["captures"] == d["collections"] == d["retries"] == 1
+        assert d["stack_hits"] >= 560 and d["register_words"] == 13
+        assert d["blocks"] == d["released"] and d["process_retained"] == 0
+        assert d["requires_root_exclusions"] and d["ambiguous_words"] > 0
+    data = image.read_bytes()
+    for before, after, reason in (
+        ("41575051524150415141524153", "41575151524150415141524153", "root_register"),
+        ("4983c0084983e908", "4983c0104983e908", "root_read"),
+        ("4a8904e749ffc4", "4a890ce749ffc4", "root_store"),
+        ("4c89e04883c438", "4c89e84883c438", "root_count"),
+    ):
+        marker = bytes.fromhex(before)
+        assert data.count(marker) == 1
+        image.write_bytes(data.replace(marker, bytes.fromhex(after)))
+        error = report(work, seal, "bundle", "prove", image, "--conservative", reject=True)
+        assert error["obligation"] == reason and error["pc"], (reason, error)
+    import struct
+    tables = [struct.pack("<8Q", 0, size, size, 4, size + 8, 8, 0, 0) for size in range(8, 4096, 8)]
+    table, = [pattern for pattern in tables if pattern in data]
+    image.write_bytes(data.replace(table, table[:8] + bytes(8) + table[16:]))
+    error = report(work, seal, "bundle", "prove", image, "--conservative", reject=True)
+    assert error["obligation"] == "root_layout"
+    image.write_bytes(data)
+    cert = work / d["certificate"]
+    blob = cert.read_bytes()
+    cert.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+    report(work, seal, "bundle", "check", image, "--conservative", reject=True)
+    print("PASS  Native register spills, interior stack roots, buffer retry and collector evidence")
+
+
+def ledger(work):
+    import shutil
+    shutil.copytree(grove.parent / "ledger", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".abyss", "*.lock"))
+    source = (work / "main.a").read_text()
+    expected = set((work / "seal/uses").read_text().split())
+    assert all(x not in source for x in ("with_roots", "collect", "pin(", "set_threshold", "extern"))
+    for level in ("-O2", "-O0", "-O3"):
+        image = work / ".abyss/seal-cache/ledger"
+        if level != "-O2":
+            image = native(work, source, level)
+        for mode in ("prove", "check"):
+            if level == "-O2":
+                d = report(work, sonar, "seal", mode)
+            else:
+                d = report(work, seal, "bundle", mode, image, "--conservative", "--library", "std", root / "pods/std/seal")
+            assert d["ok"] and d["profile"] == "conservative"
+            assert d["end_to_end"] == d["heap_checked"] == d["replayed"] == (mode == "check")
+            assert d["captures"] == d["collections"] == d["automatic_collections"] == 3
+            assert d["register_words"] == 39 and d["stack_hits"] and d["global_hits"]
+            assert d["conservative_hits"] == d["stack_hits"] + d["register_hits"] + d["global_hits"]
+            assert d["allocations"] >= 1024 and d["reclaimed"] >= 500 and d["pinned_roots"] == 0
+            assert d["survivors"] > 1000 and d["graph_edges"] > 1000
+            assert d["blocks"] == d["released"] + d["process_retained"]
+            assert d["batched_bytes"] > 2_000_000 and d["hol_bounds"] > 0
+            assert d["ambiguous_words"] == sum(d[k] for k in ("numeric_candidates", "padding_words", "opaque_words", "saved_words"))
+            assert "indeterminate-and-ambiguous-words-outside-managed-spans" in d["assumptions"]
+            assert {c["symbol"] for c in d["contracts"] if c["status"] == "proved" and c["provider"] == "std"} == expected
+            assert {"abyss_gc_read_roots", "abyss_gc_scan_range", "gc_trace"} <= {f["symbol"] for f in d["functions"]}
+        run(work, image)
+        assert (work / "seal/conservative.lock").is_file()
+    print("PASS  Ledger checks automatic native GC, global history and managed collections at -O0, -O2 and -O3")
+
+
 with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, dynamic, package, scopes, nested_helpers, allocations, pins, spans, canopy):
+    for case in (machine, graphs, families, defaults, dynamic, package, scopes, nested_helpers, allocations, pins, spans, canopy,
+                 managed_process, native_roots, ledger):
         work = Path(tmp) / case.__name__
         work.mkdir()
         case(work)

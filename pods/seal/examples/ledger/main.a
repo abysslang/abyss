@@ -1,0 +1,54 @@
+gc := cmpt GC.new()
+
+Entry :: struct {
+    previous &Entry
+    amount   u64
+}
+
+latest: &Entry = 0 as &Entry
+
+settle :: fn(accounts u64) u64 {
+    balances := gc.map_with_cap(u64, &Entry, 512)
+    pending := gc.list_with_cap(u64, accounts)
+    seen := gc.set_with_cap(u64, 512)
+    for i in accounts * 2 {
+        id := (i * 73) % accounts
+        amount := i % accounts + 1
+        if seen.insert(id) {
+            pending.push(id)
+        } else {
+            amount += (*balances.get(id)).amount
+        }
+        balances.insert(id, gc.box(Entry.{ previous: null(), amount }))
+    }
+    pages := gc.alloc_atomic(accounts * 4096)
+    while not pending.is_empty() {
+        id := pending.pop()
+        entry := *balances.get(id)
+        entry.previous = latest
+        latest = entry
+        record := (pages + id * 4096) as &u64
+        record[0] = id
+        record[1] = entry.amount
+    }
+    total: u64 = 0
+    for id in accounts {
+        record := (pages + id * 4096) as &u64
+        if record[0] != id { trap() }
+        total += record[1]
+    }
+    total
+}
+
+main :: fn() {
+    a := settle(256)
+    b := settle(256)
+    if a + b != 131584 { trap() }
+    total: u64 = 0
+    p := latest
+    while p != null() {
+        total += p.amount
+        p = p.previous
+    }
+    if total != a + b { trap() }
+}
