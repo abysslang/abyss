@@ -329,8 +329,8 @@ Command | Purpose
 Sonar is the official package manager, registry client, and polyglot build orchestrator for Abyss. Packages in Abyss are known as **Pods**, defined by a `pod.json` manifest. The core compiler remains decoupled and agnostic of pod manifests.
 
 ### Official Installers
-- **Linux / macOS:** `curl -fsSL https://raw.githubusercontent.com/jhosein58/abyss/main/scripts/install.sh | bash`
-- **Windows (PowerShell):** `irm https://raw.githubusercontent.com/jhosein58/abyss/main/scripts/install.ps1 | iex`
+- **Linux / macOS:** `curl -fsSL https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.sh | bash`
+- **Windows (PowerShell):** `irm https://raw.githubusercontent.com/abysslang/abyss/main/scripts/install.ps1 | iex`
 
 ### CLI Subcommands
 - `sonar new <name>`: Create a `<name>/` directory with a starter `pod.json` and `main.a`.
@@ -354,7 +354,7 @@ Sonar is the official package manager, registry client, and polyglot build orche
   "dependencies": {
     "json": {
       "version": "^0.1.0",
-      "git": "https://github.com/jhosein58/abyss.git",
+      "git": "https://github.com/abysslang/abyss.git",
       "subdir": "pods/json"
     },
     "math": {

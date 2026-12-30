@@ -44,7 +44,7 @@ A dependency may be remote or local:
   "dependencies": {
     "json": {
       "version": "^0.1.0",
-      "git": "https://github.com/jhosein58/abyss.git",
+      "git": "https://github.com/abysslang/abyss.git",
       "subdir": "pods/json"
     },
     "math": {
