@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,8 @@ compiler, seal, sonar = (Path(arg).resolve() for arg in sys.argv[1:])
 env = dict(os.environ, ABYSS_DEV=str(root), ABYSS_COMPILER=str(compiler), ABYSS_SEAL=str(seal))
 
 
-def run(work, *args, reject=False):
-    p = subprocess.run(args, cwd=work, env=env, capture_output=True, timeout=120)
+def run(work, *args, reject=False, dev=root):
+    p = subprocess.run(args, cwd=work, env=dict(env, ABYSS_DEV=str(dev)), capture_output=True, timeout=120)
     assert p.returncode == int(reject), (args, p.returncode, p.stdout[-700:], p.stderr[-700:])
     return p.stdout
 
@@ -27,10 +28,10 @@ def report(work, *args, reject=False):
     return d
 
 
-def native(work, source, level="-O2"):
+def native(work, source, level="-O2", dev=root):
     src = work / "main.a"
     src.write_text(source)
-    run(work, compiler, "b", level, "--hosted", "--emit-obj", src, "test.o")
+    run(work, compiler, "b", level, "--hosted", "--emit-obj", src, "test.o", dev=dev)
     run(work, "bash", root / "scripts/link_object.sh", "test.o", "-o", "test")
     return work / "test"
 
@@ -200,6 +201,14 @@ main :: fn() {
         defer v.destroy()
         if v.try_push(100) and v.pop()!=100 { trap() }
     }"""))
+    disjoint = """q := mem.malloc(16)
+    if q == null() { mem.free(p), ret }
+    if (q + 15) as u64 - p as u64 < 32 { trap() }
+    mem.free(q)
+    mem.free(p)"""
+    verify(work, native(work, base.replace("BODY", disjoint)))
+    reject(disjoint.replace("q + 15", "p + 15"), "trap")
+    reject(disjoint.replace("q + 15", "q + 16"), "trap")
     print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
 
 
@@ -421,10 +430,45 @@ main :: fn() {
         for item in err["counterexample"]
     ), err
     reef = (grove.parent / "reef/main.a").read_text()
-    d = verify(work, native(work, reef))
-    assert d["cell_summaries"] > 0 and d["scan_windows"] > 0
+    paired = """gc := cmpt GC.new()
+
+main :: fn() {
+    items := List(&u64, GC).empty(&gc)
+    value := gc.box(27 as u64)
+    if value == null() or not items.try_push(value) { ret }
+    _ := gc.collect()
+    if *items.last() != 27 or not gc.contains(items.last() as &u8) { trap() }
+}
+"""
+    same_class = reef.replace("    if not row.try_push(14)", "    if not row.try_reserve(32) { ret false }\n    if not row.try_push(14)")
+    assert same_class != reef
+    for source in (same_class, reef, paired):
+        d = verify(work, native(work, source))
+        assert d["cell_summaries"] > 0 and d["scan_windows"] > 0
+        assert {"take", "gc_mark_once", "vec_next_cap"} <= {
+            f["symbol"] for f in d["functions"] if f["provider"] == "std" and f["status"] == "proved"
+        }
     assert not (work / "seal/specs").exists()
     print("PASS  Conservative roots, post-sweep membership, nonvacuity and nested generic GC lists")
+
+
+def missing_edge(work):
+    for pod in ("core", "std"):
+        shutil.copytree(root / "pods" / pod, work / "pods" / pod, ignore=shutil.ignore_patterns(".abyss"))
+    collector = work / "pods/std/gc.a"
+    original = collector.read_text()
+    edge = "self.mark_words(self.worklist.pop())"
+    assert original.count(edge) == 1
+    collector.write_text(original.replace(edge, "_ := self.worklist.pop()"))
+    reef = (grove.parent / "reef/main.a").read_text()
+    image = native(work, reef, dev=work)
+    image.chmod(0o600)
+    err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+    assert err["obligation"] == "trap" and err["counterexample"], err["error"]
+    assert err["failed_symbol"] == "main" and err["snapshot_words"] > 0
+    assert not err["program_executed"] and not err["memory_safety"]
+    assert not (work / "seal/seal.lock").exists()
+    print("PASS  Dropping transitive heap scanning invalidates nested list membership")
 
 
 def harbor(work):
@@ -451,6 +495,6 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, conservative, reclamation, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, conservative, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))
