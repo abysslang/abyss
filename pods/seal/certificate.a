@@ -1,6 +1,6 @@
 digest :: import("./sha256").digest
 magic :: "SEALVC05"
-model :: "seal/symbolic/7 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v2 hol-local-v1"
+model :: "seal/symbolic/8 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v3 hol-local-v1"
 limit :: 67108864 as u64
 header :: 104 as u64
 
@@ -11,6 +11,9 @@ Tape :: struct {
     words AList(u32)
     pos u64
     events, decoded, updates, lemmas u64
+    locations AMap((u64, u64), u32)
+    static_ir ASet((u64, u64))
+    vectors AMap([64]u32, u32)
     rules AList(u64)
     seen ASet(u64)
     init :: fn(a &Arena, reading bool, data Str, elf, spec Str) Self {
@@ -26,16 +29,19 @@ Tape :: struct {
         .{
             a
             reading
-            failed:  bad
-            data:    if reading { data } else out.as_str()
-            words:   .new(a)
-            pos:     0
-            events:  0
-            decoded: 0
-            updates: 0
-            lemmas:  0
-            rules:   .new(a)
-            seen:    .new(a)
+            failed:    bad
+            data:      if reading { data } else out.as_str()
+            words:     .new(a)
+            pos:       0
+            events:    0
+            decoded:   0
+            updates:   0
+            lemmas:    0
+            locations: .new(a)
+            static_ir: .new(a)
+            vectors:   .new(a)
+            rules:     .new(a)
+            seen:      .new(a)
         }
     }
     get :: fn(self &Self) u32 {
@@ -60,6 +66,16 @@ Tape :: struct {
         self.put((x >> 32) as u32)
     }
     word :: fn(self &Self, w [64]u32) {
+        lit := import("./circuit").literal(w)
+        if lit.is_some() {
+            if lit.unwrap() < 0x40000000 { self.put(0x40000000 | lit.unwrap() as u32), ret }
+            self.put(0)
+            self.wide(lit.unwrap())
+            ret
+        }
+        ref := self.vectors.get(w)
+        if ref != null() { self.put(0x80000000 | *ref), ret }
+        self.vectors.insert(w, self.pos as u32)
         i: u64 = 0
         while i < 64 {
             start := i
@@ -71,10 +87,19 @@ Tape :: struct {
     }
     text :: fn(self &Self, s Str) {
         self.put(s.len as u32)
-        for i in s.len { self.put(s.ptr[i] as u32) }
+        packed: u32 = 0
+        for i in s.len {
+            packed |= (s.ptr[i] as u32) << ((i as u32 & 3) * 8)
+            if (i & 3) == 3 { self.put(packed), packed = 0 }
+        }
+        if (s.len & 3) != 0 { self.put(packed) }
     }
     event :: fn(self &Self, tag u32, at u64) {
         self.events += 1
+        key := .(at, tag as u64)
+        prior := self.locations.get(key)
+        if prior != null() { self.put(0x80000000 | *prior), ret }
+        self.locations.insert(key, self.pos as u32)
         self.put(tag)
         self.wide(at)
     }

@@ -13,12 +13,19 @@ Facts :: struct {
         if n > g.index.capacity {
             g.index.capacity = n * 2
             g.index.scratch = g.gates.alloc.alloc(g.index.capacity * 4) as &u32
+            import("std").mem.mem_set(g.index.scratch as &u8, 255, g.index.capacity * 4)
+        } else {
+            for bit in g.index.touched { g.index.scratch[bit] = invalid }
         }
+        g.index.touched.len = 0
         known := g.index.scratch
-        import("std").mem.mem_set(known as &u8, 255, n * 4)
         known[0] = 0
         known[1] = 1
         .{ g, known, conflict: false, proof: null() }
+    }
+    set :: fn(self &Self, bit, value u32) {
+        self.g.index.touched.push(bit)
+        self.known[bit] = value
     }
     tighten :: fn(self &Self, cmp &c.Comparison) bool {
         v := self.known[cmp.bit]
@@ -33,14 +40,26 @@ Facts :: struct {
             bit := (*low)[i]
             if self.known[bit] == 1 { self.conflict = true, ret true }
             if bit >= 2 and bit < first and self.known[bit] == invalid {
-                self.known[bit] = 0
+                self.set(bit, 0)
                 changed = true
             }
         }
         changed
     }
     assume :: fn(self &Self, path u32) {
-        self.propagate(path)
+        cache := &self.g.index.implied
+        entries := cache.get(path)
+        if entries != null() {
+            for pair in *entries { self.set(pair >> 1, pair & 1) }
+        } else {
+            self.propagate(path)
+            if not self.conflict and self.g.index.touched.len >= 8 {
+                keys := self.g.index.touched.as_slice()
+                pairs := AList(u32).with_cap(self.g.gates.alloc, keys.len)
+                for k in keys { pairs.push((k << 1) | self.known[k]) }
+                cache.insert(path, pairs.as_slice())
+            }
+        }
         tape := self.g.index.tape
         comparisons := &self.g.index.comparisons
         if tape != null() and tape.reading {
@@ -53,10 +72,12 @@ Facts :: struct {
         } else {
             for _ in 3 {
                 changed := false
-                for j in comparisons.len {
-                    if self.tighten(comparisons.ptr_at(j)) {
+                for k in self.g.index.touched.len {
+                    bit := self.g.index.touched.get(k)
+                    j := self.g.index.comparators.get(bit)
+                    if j != null() and self.tighten(comparisons.ptr_at(*j)) {
                         changed = true
-                        if tape != null() { tape.put(j as u32 + 1) }
+                        if tape != null() { tape.put(*j as u32 + 1) }
                     }
                 }
                 if not changed { break }
@@ -72,7 +93,7 @@ Facts :: struct {
             if tape != null() { tape.put(0) }
             ret
         }
-        self.known[path] = 1
+        self.set(path, 1)
         while not tape.failed {
             edge := tape.get()
             if edge == 0 { break }
@@ -94,7 +115,7 @@ Facts :: struct {
             } else if self.known[gate.test] != side { tape.failed = true, ret }
             if self.known[bit] == value { tape.failed = true, ret }
             if self.known[bit] == 1 - value { self.conflict = true } else {
-                self.known[bit] = value
+                self.set(bit, value)
             }
         }
     }
@@ -105,7 +126,7 @@ Facts :: struct {
             if self.known[bit] != value { self.conflict = true }
             ret
         }
-        self.known[bit] = value
+        self.set(bit, value)
         if bit < first or depth >= 256 { ret }
         gate := self.g.gates.get((bit - first) as u64)
         if self.known[gate.yes] == 1 - value { self.learn(gate.test, 0, depth + 1, (bit << 2) | 1) }
@@ -121,7 +142,7 @@ Facts :: struct {
         yes := if test == 0 { 0 as u32 } else self.fold(gate.yes, depth + 1)
         no := if test == 1 { 0 as u32 } else self.fold(gate.no, depth + 1)
         out := self.g.mux(test, yes, no)
-        self.known[root] = out
+        self.set(root, out)
         out
     }
 }
@@ -140,7 +161,7 @@ consequence :: fn(g &Circuit, path, test u32) u32 {
     guard: u32 = 1
     facts := Facts.new(g)
     facts.assume(path)
-    import("std").mem.mem_set((facts.known + first as u64) as &u8, 255, g.gates.len * 4)
+    for bit in g.index.touched { if bit >= first { facts.known[bit] = invalid } }
     while path > 1 {
         pair := g.index.paths.get(path)
         clause := path

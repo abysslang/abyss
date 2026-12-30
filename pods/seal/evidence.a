@@ -78,6 +78,8 @@ instruction :: fn(t &Tape, base u64, code Str, i &ir.Inst, b &ir.Block, path u32
     if t == null() { ret }
     t.event(0x494e5354, base + i.pc)
     if not encoding(code, i, t) { t.failed = true, ret }
+    t.put(path)
+    if not t.static_ir.insert(.(base, i.pc)) { ret }
     t.wide(i.next)
     t.wide(i.target)
     t.wide(i.imm)
@@ -86,7 +88,6 @@ instruction :: fn(t &Tape, base u64, code Str, i &ir.Inst, b &ir.Block, path u32
     t.put(i.width)
     t.put(i.from)
     t.put(i.signed as u32)
-    t.put(path)
     if b.pc == i.pc {
         t.wide(b.end)
         t.put(b.live)
@@ -159,7 +160,12 @@ execute :: fn(ctx &m.Context, f &m.Frame, i &ir.Inst) bool {
     } else if not abi.execute(ctx, f, i) { ret false }
     if i.dst != ir.none { m.evidence(t, m.read(&f.cpu, i.dst)) }
     if i.op == .alu or i.op == .compare or i.op == .test or i.op == .memop {
-        for x in f.cpu.tests { t.put(x) }
+        flags: u32 = 0
+        for bit in f.cpu.tests {
+            flags = (flags << 2) | (if bit < 2 { bit } else if bit == c.unknown { 2 } else 3)
+        }
+        t.put(flags)
+        for bit in f.cpu.tests { if bit > 1 and bit != c.unknown { t.put(bit) } }
     }
     true
 }

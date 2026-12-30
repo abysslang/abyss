@@ -166,6 +166,7 @@ Context :: struct {
     inputs             AList(Input)
     folds              AList(Fold)
     offsets            AList(Offset)
+    locations          AMap(Word, u64)
     distances          AList((Word, &Addr, Word))
     guard, wires       u32
     count              u64
@@ -190,6 +191,7 @@ Context :: struct {
             folds:       .new(a)
             distances:   .new(a)
             offsets:     .new(a)
+            locations:   .new(a)
             guard:       1
             wires:       2
             count:       0
@@ -278,6 +280,17 @@ Context :: struct {
         }
         self.objects.get((id - 18) as u64)
     }
+    interior :: fn(self &Self, f &Frame, p &Addr) bool {
+        reg := self.region(p.id)
+        if reg.global { ret same(p.offset, zero()) }
+        if not reg.fresh or reg.local or latest(f.released, p.id) != null() or
+            latest(f.owned, p.id) == null() { ret false }
+        length := literal(reg.length) or { ret false }
+        off := self.interval(p.offset) or { ret false }
+        if off.hi >= length { ret false }
+        self.check(f.path, "address", self.g.inv(p.nil))
+        true
+    }
     exclude :: fn(self &Self, f &Frame, delta Word, p &Addr) {
         if p.id < 18 or not self.spec.automatic { ret }
         reg := self.region(p.id)
@@ -315,7 +328,7 @@ Context :: struct {
         if known(off) {
             hi := literal(p.offset) or { ret address(self.a, p.id, p.nil, off) }
             if hi >= ~n {
-                self.offsets.push(
+                self.remember(
                     .{
                         value: off
                         lo:    hi - ~n
@@ -329,11 +342,17 @@ Context :: struct {
         }
         address(self.a, p.id, p.nil, off)
     }
+    remember :: fn(self &Self, index Offset) {
+        if self.locations.get(index.value) != null() { ret }
+        self.locations.insert(index.value, self.offsets.len)
+        self.offsets.push(index)
+    }
     interval :: fn(self &Self, v Word) Maybe(Offset) {
         n := literal(v) or
             {
-                for item in self.offsets { if same(item.value, v) { ret .some(item) } }
-                ret .none()
+                i := self.locations.get(v)
+                if i == null() { ret .none() }
+                ret .some(self.offsets.get(*i))
             }
         .some(.{ value: v, lo: n, hi: n, group: 0, index: null(), constant: 0 })
     }
@@ -376,8 +395,7 @@ Context :: struct {
         }
         f: c.Flags
         v := self.g.arithmetic(a, b, sub, &f, 64)
-        if not sub and self.spec.automatic and self.offsets.len < 512 and known(v) and
-            literal(v).is_none() {
+        if not sub and self.spec.automatic and known(v) and literal(v).is_none() {
             x := literal(a)
             y := literal(b)
             if x.is_none() and y.is_none() { ret v }
@@ -394,7 +412,7 @@ Context :: struct {
                     Offset.{ value: base, lo, hi, group: 0, index: null(), constant: 0 }
                 }
             if bounds.hi + n >= n and self.interval(v).is_none() {
-                self.offsets.push(
+                self.remember(
                     .{
                         value:    v
                         lo:       bounds.lo + n

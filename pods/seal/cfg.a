@@ -48,7 +48,7 @@ Graph :: struct {
     file Str
     proven Slice(&ct.Spec)
     inline_code AList(&Code)
-    work AList(&Task)
+    work AList(Task)
     loops AList(&m.Loop)
     edges AList(Edge)
     libc bool
@@ -173,7 +173,7 @@ Graph :: struct {
             }
             f.visits += 1
         }
-        for other in self.work {
+        for other in &self.work {
             if other.code == code and other.frame.pc == f.pc and other.parent == parent and
                 other.frame.visits == f.visits and
                 phi.merge(
@@ -183,7 +183,7 @@ Graph :: struct {
                     if code.private { 65535 } else block.live
                 ) { self.joins += 1, ret }
         }
-        next := alloc(self.t.a, Task.{ code, frame: f, parent })
+        next := Task.{ code, frame: f, parent }
         n := self.work.len
         self.work.push(next)
         while n > 0 {
@@ -230,7 +230,7 @@ Graph :: struct {
                     inner := *f
                     inner.pc = 0
                     self.record(.{ pc: t.pc, target, name: "fragment", kind: "leaf" })
-                    self.queue(body, inner, job)
+                    self.queue(body, inner, alloc(t.a, *job))
                     ret
                 }
             }
@@ -263,7 +263,7 @@ Graph :: struct {
                 local := *f
                 local.pc = 0
                 self.record(.{ pc: t.pc, target, name: body.name, kind: "leaf" })
-                self.queue(body, local, job)
+                self.queue(body, local, alloc(t.a, *job))
                 ret
             }
             frame := job
@@ -288,7 +288,7 @@ Graph :: struct {
             inner.initialized = f.initialized
             inner.owned = f.owned
             self.record(.{ pc: t.pc, target, name: body.name, kind: "inline" })
-            self.queue(body, inner, job)
+            self.queue(body, inner, alloc(t.a, *job))
             ret
         }
         if self.libc {
@@ -393,7 +393,7 @@ Graph :: struct {
             self.steps += 1
             pc := f.pc
             t.pc = job.code.base + pc
-            if self.steps > 262144 {
+            if self.steps > 1048576 {
                 t.fail("cfg_budget", "Add a cut at each loop header or split the manifest.")
                 ret
             }
@@ -412,14 +412,14 @@ Graph :: struct {
                     }
                     if wire != 0 {
                         for yes in 2 {
-                            child := alloc(t.a, *job)
+                            child := *job
                             self.partitions += 1
                             child.frame.partition = self.partitions
                             child.frame.path = t.g.assume(
                                 f.path
                                 if yes == 1 { wire } else t.g.inv(wire)
                             )
-                            if child.frame.path != 0 { self.instructions(child, block, false) }
+                            if child.frame.path != 0 { self.instructions(&child, block, false) }
                         }
                         ret
                     }
@@ -546,7 +546,7 @@ Graph :: struct {
         while not t.e.failed() and self.work.len != 0 {
             job := self.work.get(self.work.len - 1)
             self.work.len -= 1
-            self.walk(job)
+            self.walk(&job)
         }
         if self.loops.len != t.spec.cuts.len {
             t.fail("invariant", "Place each invariant at a reachable instruction boundary.")

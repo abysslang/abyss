@@ -10,11 +10,12 @@ unknown :: 0xffffffff as u32
 probe :: 130 as u32
 first_cell :: 194 as u32
 byte_limit :: 16 as u32
-input_words :: 384 as u32
+input_words :: 2048 as u32
 max_cells :: (input_words - 3) * 8
 Choice :: struct {
-    out, yes, no Word
-    test         u32
+    yes, no  Word
+    test     u32
+    previous u64
 }
 Comparison :: struct {
     x, y Word
@@ -24,25 +25,35 @@ Index :: struct {
     tape        &import("./certificate").Tape
     table       AMap((u32, u32, u32), u32)
     choices     AList(Choice)
+    latest      AMap(Word, u64)
+    implied     AMap(u32, Slice(u32))
     comparisons AList(Comparison)
+    comparators AMap(u32, u64)
     products    AList((u32, Word, Word, Word))
     sums        AList((Word, Word, Word))
     paths       AMap(u32, (u32, u32))
     support     AList(u64)
+    touched     AList(u32)
     scratch     &u32
     capacity    u64
+    constants   u32
     new :: fn(a &Arena) Self {
         .{
             tape:        null()
             table:       .new(a)
             choices:     .new(a)
+            latest:      .new(a)
+            implied:     .new(a)
             comparisons: .new(a)
+            comparators: .new(a)
             sums:        .new(a)
             products:    .new(a)
             paths:       .new(a)
             support:     .new(a)
+            touched:     .new(a)
             scratch:     null()
             capacity:    0
+            constants:   0
         }
     }
 }
@@ -52,7 +63,7 @@ literal :: fn(v Word) Maybe(u64) {
     .some(n)
 }
 same :: fn(a, b Word) bool { as_slice(&a).equals(as_slice(&b)) }
-word_limit :: 524288
+word_limit :: 1572864
 first_gate :: first_cell + max_cells * 8
 limit :: 8192
 Claim :: struct {
@@ -113,6 +124,11 @@ Shape :: struct {
         self.len + 1
     }
     record :: fn(g &Circuit, test, yes, no, out u32) {
+        if test <= 1 and yes <= 1 and no <= 1 and out <= 1 {
+            tag := 1 as u32 << (test | (yes << 1) | (no << 2) | (out << 3))
+            if (g.index.constants & tag) != 0 { ret }
+            g.index.constants |= tag
+        }
         if out >= first_gate {
             gate := g.gates.get((out - first_gate) as u64)
             if gate.test == test and gate.yes == yes and gate.no == no { ret }
@@ -283,13 +299,15 @@ Circuit :: struct {
         }
         if bit == unknown { bit = self.compare(a, b) }
         if self.index != null() and bit > 1 and bit != unknown and
-            self.index.comparisons.len < 128 {
+            self.index.comparators.get(bit) == null() {
+            self.index.comparators.insert(bit, self.index.comparisons.len)
             self.index.comparisons.push(.{ x: a, y: b, bit })
         }
         bit
     }
     compare :: fn(self &Self, a, b Word) u32 {
         if self.index != null() {
+            if literal(a).is_some() { ret self.unsigned(a, b) }
             for sum in self.index.sums {
                 .(out, x, y) := sum
                 if not same(a, out) { cont }
@@ -325,18 +343,26 @@ Circuit :: struct {
         }
         true
     }
+    selected :: fn(self &Self, w Word, end u64) u64 {
+        p := self.index.latest.get(w)
+        if p == null() { ret 0 }
+        pos := *p
+        while pos > end { pos = self.index.choices.ptr_at(pos - 1).previous }
+        pos
+    }
     relation :: fn(self &Self, a, b Word, end, depth u64, equality bool) u32 {
         if same(a, b) { ret equality as u32 }
         if not equality and depth != 0 and self.submask(a, self.minus_one(b)) {
             ret self.inv(self.equal(b, constant(0)))
         }
         if depth < 5 {
-            for j in end {
-                i := end - 1 - j
+            x := self.selected(a, end)
+            y := self.selected(b, end)
+            if x != 0 or y != 0 {
+                i := (if x > y { x } else y) - 1
                 choice := self.index.choices.ptr_at(i)
-                left := same(a, choice.out)
-                right := same(b, choice.out)
-                if not left and not right { cont }
+                left := x > y
+                right := y > x
                 tape := self.index.tape
                 if tape != null() {
                     tape.event(0x52454c4e, i)
@@ -394,7 +420,9 @@ Circuit :: struct {
                 if i != 0 and bit != 0 { word = true }
             }
             if not word { ret out }
-            self.index.choices.push(.{ out, yes, no, test: cond })
+            previous := self.selected(out, self.index.choices.len)
+            self.index.choices.push(.{ yes, no, test: cond, previous })
+            self.index.latest.insert(out, self.index.choices.len)
         }
         out
     }
@@ -442,6 +470,7 @@ Circuit :: struct {
                 ret result
             }
         }
+        if literal(a).is_some() and literal(b).is_none() { .(a, b) = .(b, a) }
         result := self.product(a, b, width)
         if self.index.products.len < 32 { self.index.products.push(.(width, a, b, result)) }
         result
