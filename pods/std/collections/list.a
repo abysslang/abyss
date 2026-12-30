@@ -23,11 +23,11 @@ List :: fn(T type, A type) type {
         --- Allocator used for backing storage operations.
         alloc &A
         --- Pointer to the element buffer, or null when unallocated.
-        ptr   &T
+        ptr &T
         --- Number of initialized elements.
-        len   u64
+        len u64
         --- Allocated capacity in elements.
-        cap   u64
+        cap u64
 
         --- Formats the elements as a sequence into `f`.
         display :: fn(self &Self, F type, f &F) { f.sequence(self.ptr, self.len) }
@@ -66,16 +66,23 @@ List :: fn(T type, A type) type {
         ---
         --- Traps on capacity overflow or allocation failure.
         reserve :: fn(self &Self, additional u64) {
-            new_cap := vec.vec_next_cap(self.len, self.cap, Self.cap_limit(), additional)
+            if not self.try_reserve(additional) { trap() }
+        }
+
+        try_reserve :: fn(self &Self, additional u64) bool {
+            limit := Self.cap_limit()
+            if self.len > limit or additional > limit - self.len { ret false }
+            new_cap := vec.vec_next_cap(self.len, self.cap, limit, additional)
             if new_cap > self.cap {
                 bytes := Self.allocation_bytes(new_cap)
                 old_bytes := if self.cap == 0 { 0 as u64 } else { Self.allocation_bytes(self.cap) }
                 old_ptr := if self.cap == 0 { 0 as &u8 } else { self.ptr as &u8 }
                 new_ptr := allocator.realloc_typed(T, A, self.alloc, old_ptr, old_bytes, bytes)
-                if new_ptr == 0 as &u8 { trap() }
+                if new_ptr == null() { ret false }
                 self.ptr = new_ptr as &T
                 self.cap = new_cap
             }
+            true
         }
 
         --- Grows the buffer if `len == cap`.
@@ -85,9 +92,14 @@ List :: fn(T type, A type) type {
 
         --- Appends `val` to the end of the list.
         push :: fn(self &Self, val T) {
-            self.grow()
+            if not self.try_push(val) { trap() }
+        }
+
+        try_push :: fn(self &Self, val T) bool {
+            if self.len == self.cap and not self.try_reserve(1) { ret false }
             *(self.ptr + self.len) = val
-            self.len = self.len + 1
+            self.len += 1
+            true
         }
 
         --- Returns the element at `idx` without bounds checking.
@@ -121,7 +133,11 @@ List :: fn(T type, A type) type {
             self.len = self.as_slice().dedup().len
             if cmpt { not info(T).is_atomic() and has_method(A, "retire") } {
                 if self.len < old_len {
-                    mem.mem_set((self.ptr + self.len) as &u8, 0, (old_len - self.len) * info(T).size)
+                    mem.mem_set(
+                        (self.ptr + self.len) as &u8
+                        0
+                        (old_len - self.len) * info(T).size
+                    )
                 }
             }
         }

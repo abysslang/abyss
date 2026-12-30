@@ -91,6 +91,21 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
     set.destroy()
 }
 
+test_list_failure :: fn(t &Test) {
+    alloc := FixedBufferAlloc(16).new()
+    xs := List(i32, FixedBufferAlloc(16)).empty(&alloc)
+    t.assert_false(xs.try_reserve(~(0 as u64)), "")
+    t.assert_eq(u64, xs.cap, 0, "")
+    for i in 4 { t.assert_true(xs.try_push(i), "") }
+    old := xs.ptr
+    t.assert_false(xs.try_push(10), "")
+    t.assert_false(xs.try_reserve(List(i32, FixedBufferAlloc(16)).cap_limit()), "")
+    t.assert_true(xs.ptr == old, "")
+    t.assert_eq(u64, xs.len, 4, "")
+    t.assert_eq(u64, xs.cap, 4, "")
+    t.assert_eq(i32, xs.last(), 3, "")
+}
+
 test_all_allocators_scenario :: fn(t &Test) {
     heap_alloc := HeapAlloc.new()
     run_common_scenario(t, &heap_alloc)
@@ -276,6 +291,7 @@ test_gc_container_ergonomics :: fn(t &Test) {
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std Duck-Typed Allocator & Collection Suite")
+    suite.add("list_failure", test_list_failure)
     suite.add("all_allocators_scenario", test_all_allocators_scenario)
     suite.add("manual_collections_and_prelude_aliases", test_manual_collections_and_prelude_aliases)
     suite.add("fmt_across_allocators", test_fmt_across_allocators)
