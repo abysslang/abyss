@@ -201,7 +201,7 @@ def exercise_contracts(work, *images):
     ]:
         spec.write_text("pair u64 add64 " + clause)
         verify(images[0], spec, word_proof, code)
-    print("PASS  Seal guarded word contracts, nonempty domains and replayed failures")
+    print("PASS  Seal guarded word contracts, nonempty domains and symbolic counterexamples")
 
 
 def exercise_words(work):
@@ -1096,4 +1096,5 @@ with tempfile.TemporaryDirectory() as work:
         verify(image, spec, attempt, error)
 
 
-print("PASS  Seal binary proofs on native and C output, exhaustive byte checks and rejection cases")
+print("PASS  Seal binary proofs on native and C output and rejection cases",
+      "(with differential tests)" if differential else "(symbolic only)")

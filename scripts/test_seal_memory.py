@@ -203,6 +203,29 @@ main :: fn() {
     print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
 
 
+def retention(work):
+    graph = """mem :: import("std").mem
+Node :: struct { next &Node }
+head: &Node = 0 as &Node
+main :: fn() {
+    a := mem.malloc(info(Node).size) as &Node
+    if a == null() { ret }
+    b := mem.malloc(info(Node).size) as &Node
+    if b == null() { mem.free(a as &u8), ret }
+    a.next = b
+    b.next = a
+    head = a
+    LAST
+}
+"""
+    verify(work, native(work, graph.replace("LAST", "")))
+    for last in ("head = 0 as &Node", "a.next = a", "mem.free(a as &u8)"):
+        image = native(work, graph.replace("LAST", last))
+        d = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert d["obligation"] == "leak" and not d["memory_safety"], d
+    print("PASS  Retention requires a live path from static storage even for cyclic objects")
+
+
 def induction(work):
     code = """mem :: import("std").mem
 write :: fn(dst &u8, n u64) {
@@ -239,6 +262,34 @@ main :: fn() {
     print("PASS  Symbolic prefix induction from 32 bytes to 4 GiB, skipped stores and bounds")
 
 
+def strides(work):
+    image = native(work, """slot :: fn(base &u8, index, stride u64) &u8 { base + index * stride }
+main :: fn() {
+    items := .[ 23 as u8, 41 ]
+    if *slot(&items[0],1,1)!=41 { trap() }
+}
+""", "-O0")
+    spec = work / "slots.spec.seal"
+    source = """fn slot(p:ptr, idx:u64, stride:u64) -> ptr
+region(p,n*stride)
+requires GUARD
+ensures base(result) == p
+ensures offset(result) == idx*stride
+ensures fits(result,stride)
+"""
+    for count, guard, valid in (
+        (2048, "idx < 2048 and stride <= 8192", True),
+        (2048, "idx == 2048 and stride == 8", False),
+        (2, "idx == 1 and stride == 0x8000000000000000", False),
+        (0x8000000000000000, "idx == 0 and stride == 2", False),
+    ):
+        spec.write_text(source.replace("n*stride", f"{count}*stride").replace("GUARD", guard))
+        d = report(work, seal, "binary", image, spec, reject=not valid)
+        if not valid:
+            assert d["code"] == "S402" and d["counterexample"], d
+    print("PASS  Symbolic element bounds reject the end index and both product overflows")
+
+
 def modules(work):
     image = native(work, (grove.parent / "canopy/main.a").read_text())
     for name in (grove.parent / "canopy/seal/uses").read_text().split():
@@ -261,10 +312,33 @@ def modules(work):
     image = native(work, box, "-O0")
     for name in ("bit", "class_stride", "first_page", "last_page"):
         verify(work, image, "--entry", name)
-    verify(work, native(work, box))
+    image = native(work, box)
+    verified = verify(work, image)
+    symbols = {f["symbol"] for f in verified["functions"] if f["status"] == "proved"}
+    assert {"gc_mark_once", "take", "reset_marks"} <= symbols
+    slot = (root / "pods/std/seal/specs/take.spec.seal").read_text()
+    spec.write_text(slot)
+    assert report(work, seal, "binary", image, spec)["nodes"] == 0
+    spec.write_text(slot.replace("stride >= 16", "stride < 8 and stride >= 16"))
+    assert report(work, seal, "binary", image, spec, reject=True)["code"] == "S505"
+    reset = (root / "pods/std/seal/specs/reset_marks.spec.seal").read_text()
+    fill = (root / "pods/std/seal/specs/mem_set.spec.seal").read_text()
+    for broken, reason in [
+        (reset.replace("readonly(marked)", "readonly(allocated)"), "permission"),
+        (reset.replace("== marked", "== allocated"), "ensures"),
+        (reset.replace("fill(allocated,0", "fill(allocated,1"), "ensures"),
+        (reset.replace("modifies(span,105,1)", ""), "frame"),
+    ]:
+        spec.write_text(fill + broken)
+        d = report(work, seal, "binary", image, spec, reject=True)
+        assert d.get("obligation") == reason, d
+    other = native(work, "take :: fn(n u64) u64 { n+1 }\nmain :: fn() { if take(4)!=5 { trap() } }", "-O0")
+    assert all(f["symbol"] != "take" for f in verify(work, other)["functions"])
     image = native(work, box.replace("100)", "100)\n _ := gc.collect()"))
     d = report(work, seal, "bundle", "prove", image, *library, reject=True)
-    assert not d["memory_safety"] and d["obligation"], d
+    assert not d["memory_safety"] and d["obligation"] == "initialized", d
+    assert d["failed_symbol"] == "abyss_gc_read_roots" and d["failed_contract"] == "main", d
+    assert d["symbol_offset"] < 64
     print("PASS  Library contracts, real GC allocation and fail-closed native root capture")
 
 
@@ -279,7 +353,7 @@ def harbor(work):
         assert not d["program_executed"]
         assert not (work / "seal/specs").exists()
         deps = {f["symbol"] for f in d["functions"] if f["provider"] == "std"}
-        assert {"arena_alloc", "class_index", "mem_zero", "vec_next_cap"} <= deps, deps
+        assert {"arena_alloc", "class_index", "mem_zero", "vec_next_cap", "reset_marks", "take"} <= deps, deps
     key = work / d["certificate"]
     data = key.read_bytes()
     assert hashlib.sha256(data).hexdigest() == d["cert_digest"]
@@ -292,6 +366,6 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, induction, modules, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))
