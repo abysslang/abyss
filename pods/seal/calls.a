@@ -19,6 +19,60 @@ entry :: fn(e &ct.Expr) bool {
     for arg in e.xs { if not entry(arg) { ret false } }
     true
 }
+cell :: fn(t &Context, f &Frame, s &ct.Spec) bool {
+    if not s.reads or s.structural() or s.stores_pointer or s.formals.len == 0 or
+        s.formals.get(0).bits != 65 or
+        s.output == 65 or
+        s.output == 0 or
+        s.pre.len != 0 or
+        s.post.len != 2 { ret false }
+    result := s.post.get(0)
+    if not result.op.eq("eq") or result.xs.len != 2 or not result.arg(0).op.eq("result") or
+        not entry(result.arg(1)) { ret false }
+    for i, arg in count(), s.formals { if i != 0 and arg.bits == 65 { ret false } }
+    store := s.post.get(1)
+    if not cond.store(store) or store.arg(1).op.len != 0 or store.arg(1).num != 0 or
+        not entry(store.arg(2)) { ret false }
+    bytes := cond.size(store.op)
+    name := s.formals.get(0).name
+    if not store.arg(0).op.eq(name) or store.arg(0).xs.len != 0 { ret false }
+    declared := false
+    writes := false
+    for clause in s.setup {
+        if clause.op.eq("let") { cont }
+        if not clause.arg(0).equal(store.arg(0)) { ret false }
+        if clause.op.eq("region") and clause.arg(1).op.len == 0 and
+            clause.arg(1).num == bytes as u64 {
+            declared = true
+        } else if clause.op.eq("modifies") and clause.arg(1).equal(store.arg(1)) and
+            clause.arg(2).op.len == 0 and
+            clause.arg(2).num == bytes as u64 {
+            writes = true
+        } else { ret false }
+    }
+    ptr := abi.argument(f, 0).ptr
+    if not declared or not writes or ptr == null() or ptr.id < 18 { ret false }
+    size := c.constant(bytes as u64)
+    t.access(f, ptr, size, true)
+    if t.e.failed() { ret true }
+    before := t.load(f, ptr, bytes, false)
+    if before.ptr != null() { t.fail("call_pre", "Supply an initialized scalar cell."), ret true }
+    view := t.object(size, 0, false)
+    id := view.ptr.id
+    abi.parameter(f, 0, view, 64)
+    initial := t.initial
+    mem := f.mem
+    t.initial = t.slot(initial, id, zero(), bytes, before)
+    t.ranges.push(.{ id, start: zero(), len: size })
+    summarize(t, f, s)
+    if t.e.failed() { ret true }
+    after := t.load(f, view.ptr, bytes, false)
+    t.initial = initial
+    t.ranges.len -= 1
+    f.mem = mem
+    if not m.same(before.bits, after.bits) { abi.write(t, f, ptr, bytes, after) }
+    true
+}
 summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
     if f.active != null() {
         for arg in s.formals {
@@ -268,6 +322,14 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             off := cond.eval(t, f, item.arg(1), true).bits
             length := cond.eval(t, f, item.arg(2), true).bits
             size := m.literal(length)
+            covered := false
+            for post in s.post {
+                if cond.store(post) and post.arg(0).equal(item.arg(0)) and
+                    post.arg(1).equal(item.arg(1)) and
+                    size.is_some() and
+                    size.unwrap() == cond.size(post.op) as u64 { covered = true }
+            }
+            if covered { cont }
             at := m.address(t.a, p.id, p.nil, off)
             t.access(f, at.ptr, length, true)
             if size.is_none() or size.unwrap() > 128 {
