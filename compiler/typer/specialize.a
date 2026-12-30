@@ -472,6 +472,8 @@ specialize_nominal_method :: fn(
     has_captures := signatures.prepare(eng, func_node)
 
     m_params_list := tbl.lhs(func_node)
+    m_saved := Vec(u32).new()
+    defer m_saved.destroy()
     if m_params_list != hir.hir_none() {
         count := db.get_list(m_params_list).len
         mp_i: u64 = 0
@@ -485,6 +487,9 @@ specialize_nominal_method :: fn(
                 m_infer := types_ptr.alloc_infer(m_slot)
                 db.set_const_type(m_ident, m_infer)
                 db.set_const_type(m_arg, m_infer)
+                m_saved.push(m_arg)
+                m_saved.push(m_ident)
+                m_saved.push(m_infer)
                 p_sym := db.get_hir_symbol(m_ident)
                 if p_sym.is_some() {
                     p_real := db.resolve_sym(p_sym)
@@ -514,6 +519,20 @@ specialize_nominal_method :: fn(
     concrete_ret := type_defs.ty_id_unit()
     if m_ret_node != hir.hir_none() {
         concrete_ret = eval_type_expr(eng, m_ret_node)
+    }
+    si: u64 = 0
+    while si < m_saved.len {
+        m_arg := m_saved.get(si)
+        m_ident := m_saved.get(si + 1)
+        m_infer := m_saved.get(si + 2)
+        db.set_const_type(m_arg, m_infer)
+        db.set_const_type(m_ident, m_infer)
+        p_sym := db.get_hir_symbol(m_ident)
+        if p_sym.is_some() {
+            p_hir := db.get_sym_hir(db.resolve_sym(p_sym))
+            if p_hir != id_none() { db.set_const_type(p_hir, m_infer) }
+        }
+        si = si + 3
     }
     c_p_slice: Slice(u32) = .{ ptr: null(), len: 0 }
     if concrete_params_vec.len > 0 {

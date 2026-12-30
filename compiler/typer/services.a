@@ -8,6 +8,8 @@ profile :: import("pods/keel/profile")
 parse :: import("compiler/parser/common")
 eval_const :: import("compiler/air/eval").eval_const
 specialize :: import("./specialize")
+decl :: import("./decl")
+visibility :: import("compiler/visibility")
 expr :: import("./expr")
 reflect :: import("./reflection")
 common :: import("./common")
@@ -61,27 +63,78 @@ apply :: fn(eng &Engine, id u32, op Service) {
             site := if db.result_site == ids.id_none() { id } else { db.result_site }
             if not db.type_failed { db.type_error(site, message) }
         }
-        .describe, .method {
+        .describe, .method, .lookup {
             timing := profile.enter(profile.Phase.type_reflection)
             defer profile.leave(timing)
             target := reflect.reflection_target(eng, arg)
             if db.type_failed { ret }
-            if op == Service.method {
+            if op == Service.method or op == Service.lookup {
                 name := expr.constant_string(
                     eng
                     args.get(1)
-                    "method name must be a compile-time Str"
+                    "member name must be a compile-time Str"
                 )
+                if db.type_failed { ret }
                 key := db.interner.intern(name)
+                owner_ty := db.types.unwrap_ptr(target)
                 found := false
-                for binding in db.type_members(db.types.unwrap_ptr(target)) {
-                    func := tbl.extra(binding)
-                    if tbl.lhs(tbl.lhs(binding)) == key and
-                        tbl.kind(func) == hir.hir_kind.function and
-                        db.func_has_self(func) {
-                        found = true
-                        break
+                for binding in db.type_members(owner_ty) {
+                    if tbl.lhs(tbl.lhs(binding)) != key { cont }
+                    value := tbl.extra(binding)
+                    is_fn := tbl.kind(value) == hir.hir_kind.function
+                    if op == Service.method {
+                        if is_fn and db.func_has_self(value) { found = true, break }
+                        cont
                     }
+                    db.set_hir_symbol(id, db.get_hir_symbol(binding))
+                    origin := db.types.nominal_origin(owner_ty)
+                    creator := db.types.get_nominal_creator_sym(origin)
+                    if is_fn and creator.is_some() {
+                        ty := specialize.specialize_nominal_method(
+                            eng
+                            origin
+                            db.member_site(owner_ty)
+                            value
+                            owner_ty
+                        )
+                        db.set_const_type(id, ty)
+                        db.bind_type(slot, ty)
+                        if not db.types.has_infer(ty) and not db.types.func_has_type_param(ty) and
+                            db.types.func_return(ty) != types.ty_id_type() {
+                            if visibility.check_method_signature(
+                                db
+                                id
+                                db.get_hir_file(id)
+                                owner_ty
+                                name
+                                ty
+                            ) { db.specialize_target(id, id, ty) }
+                        }
+                    } else {
+                        frame := if creator.is_none() { null() } else {
+                            decl.associated_body(eng, owner_ty, origin, creator, binding)
+                        }
+                        decl.bind_associated(eng, id, binding, slot, true, frame)
+                        if is_fn and not visibility.same_type_root(db, db.get_hir_file(id), owner_ty) {
+                            bound_ty := db.get_node_type(id)
+                            if not db.types.has_infer(bound_ty) and
+                                not db.types.func_has_type_param(bound_ty) {
+                                visibility.check_method_signature(
+                                    db
+                                    id
+                                    db.get_hir_file(id)
+                                    owner_ty
+                                    name
+                                    bound_ty
+                                )
+                            }
+                        }
+                    }
+                    ret
+                }
+                if op == Service.lookup {
+                    db.type_error(id, "type has no member with that name")
+                    ret
                 }
                 db.bind_type(slot, types.ty_id_bool())
                 db.set_const_val(id, found as u64)
@@ -160,6 +213,55 @@ apply :: fn(eng &Engine, id u32, op Service) {
             db.bind_type(slot, ty)
         }
         .halt { db.bind_type(slot, types.ty_id_never()) }
+        .static_cell {
+            val_ty := db.get_node_type(arg)
+            if val_ty == types.ty_id_none() {
+                db.type_error(arg, "cannot determine static value type")
+                ret
+            }
+            db.bind_type(slot, db.types.alloc_ptr(val_ty))
+        }
+        .make_struct {
+            arg_ty := db.get_node_type(arg)
+            if db.types.kind(arg_ty) != types.TyKind.array {
+                db.type_error(arg, "struct_type expects a compile-time array of field descriptors")
+                ret
+            }
+            elem_ty := db.types.get_array_type(arg_ty)
+            name_key := db.interner.intern("name")
+            tid_key := db.interner.intern("type_id")
+            if db.types.field_type(elem_ty, name_key) != eng.get_str_type() or
+                db.types.field_type(elem_ty, tid_key) == types.ty_id_none() {
+                db.type_error(arg, "field descriptor must have 'name Str' and 'type_id' integer fields")
+                ret
+            }
+            raw := eval_const(db, arg)
+            if db.type_failed { ret }
+            count := db.types.get_array_len(arg_ty) as u64
+            stride := storage.constant_stride(db, elem_ty, arg)
+            fields := Vec(u32).with_cap(count * 2)
+            defer fields.destroy()
+            for i in count {
+                row: u64 = 0
+                memcpy(&row as &u8, (raw as &u8) + i * stride, stride)
+                name_bits := storage.reflection_read(db, row, elem_ty, "name")
+                ptr := storage.reflection_read(db, name_bits, db.str_type, "ptr") as &u8
+                len := storage.reflection_read(db, name_bits, db.str_type, "len")
+                field_ty := storage.reflection_read(db, row, elem_ty, "type_id") as u32
+                if field_ty >= db.types.len() or db.types.has_infer(field_ty) or
+                    db.types.kind(field_ty) == types.TyKind.service {
+                    db.type_error(arg, "invalid field type id in struct_type")
+                    ret
+                }
+                fname := db.interner.intern(Str.new(ptr, len))
+                fields.push(fname)
+                fields.push(field_ty)
+            }
+            out_ty := db.types.alloc_struct(fields.as_slice())
+            db.bind_type(slot, types.ty_id_type())
+            db.set_const_type(id, out_ty)
+            db.set_is_const(id, true)
+        }
         .copy {
             bytes := db.types.alloc_ptr(db.types.alloc_uint(8))
             common.check_value(eng, arg, bytes)

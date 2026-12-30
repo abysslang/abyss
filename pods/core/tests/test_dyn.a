@@ -1,0 +1,234 @@
+Dyn :: import("core").Dyn
+dyn :: import("core").dyn
+vtable_of :: import("core").vtable_of
+Arena :: import("std").allocator.Arena
+
+Suite :: import("test").Suite
+Test :: import("test").Test
+
+Pair :: struct {
+    a i32
+    b i32
+}
+
+Entity :: struct {
+    x f32
+    y f32
+    hp i32
+}
+
+CloseA :: struct { close &fn(&u8) i32 }
+CloseB :: struct { close &fn(&u8) i32 }
+
+Closable :: struct {
+    tag i32
+    close :: fn(self &Self) i32 { self.tag }
+}
+
+soa_fields :: fn(T type) [3]StructField {
+    fields: [3]StructField
+    for cmpt i in cmpt info(T).field_count {
+        F :: compiler.type_from_id(cmpt info(T).fields[i].type_info.id)
+        fields[i] = .{ name: cmpt info(T).fields[i].name, type_id: info(&F).id }
+    }
+    fields
+}
+
+Speaker :: struct {
+    speak &fn(&u8) i32
+}
+
+Writer :: struct {
+    write &fn(&u8, i32) i32
+}
+
+Reader :: struct {
+    read &fn(&u8) i32
+}
+
+Resetter :: struct {
+    reset &fn(&u8)
+}
+
+MathOps :: struct {
+    add2 &fn(&u8, i32, i32) i32
+    add4 &fn(&u8, i32, i32, i32, i32) i32
+    make_pair &fn(&u8, i32) Pair
+}
+
+Dog :: struct {
+    loud i32
+    speak :: fn(self &Self) i32 { self.loud * 10 }
+}
+
+Cat :: struct {
+    lives i32
+    speak :: fn(self &Self) i32 { self.lives + 1 }
+}
+
+Buffer :: struct {
+    val i32
+    write :: fn(self &Self, x i32) i32 {
+        self.val += x
+        self.val
+    }
+    read :: fn(self &Self) i32 {
+        self.val
+    }
+    reset :: fn(self &Self) {
+        self.val = 0
+    }
+}
+
+Calc :: struct {
+    base i32
+    add2 :: fn(self &Self, a, b i32) i32 { self.base + a + b }
+    add4 :: fn(self &Self, a, b, c, d i32) i32 { self.base + a + b + c + d }
+    make_pair :: fn(self &Self, k i32) Pair { .{ a: self.base, b: k } }
+}
+
+GenericBox :: fn(T type) type {
+    struct {
+        value T
+        speak :: fn(self &Self) i32 { self.value as i32 }
+    }
+}
+
+other_dog_dyn :: fn(d &Dog) Dyn(Speaker) {
+    dyn(Speaker, d)
+}
+
+static_pair :: fn(T type) &T {
+    compiler.static_ref(T.{ a: 11, b: 22 })
+}
+
+test_single_dyn :: fn(t &Test) {
+    dog := Dog.{ loud: 3 }
+    cat := Cat.{ lives: 9 }
+    animals := .[dyn(Speaker, &dog), dyn(Speaker, &cat)]
+    t.assert_eq(u64, info(Dyn(Speaker)).size, 16, "Dyn(Speaker) must be 16 bytes")
+    t.assert_eq(i32, animals[0].vtable.speak(animals[0].ptr), 30, "dog speak")
+    t.assert_eq(i32, animals[1].vtable.speak(animals[1].ptr), 10, "cat speak")
+    t.assert_eq(i32, animals[0].speak(), 30, "dog direct forwarded speak")
+    t.assert_eq(i32, animals[1].speak(), 10, "cat direct forwarded speak")
+    t.assert_eq(i32, dyn(Speaker, &dog).speak(), 30, "temporary dyn direct speak")
+
+    -- Contextual .of(&x) construction infers Dyn(Iface) from destination type.
+    ctx_arr: [2]Dyn(Speaker) = .[.of(&dog), .of(&cat)]
+    t.assert_eq(i32, ctx_arr[0].speak(), 30, "contextual .of dog")
+    t.assert_eq(i32, ctx_arr[1].speak(), 10, "contextual .of cat")
+
+    -- Mutating receiver through concrete handle is reflected via fat pointer.
+    dog.loud = 5
+    t.assert_eq(i32, animals[0].speak(), 50, "dog speak sees mutation")
+
+    -- Identity view stays zero-cost and preserves both words.
+    same := animals[0].view(Speaker)
+    t.assert_eq(u64, same.ptr as u64, animals[0].ptr as u64, "identity view ptr")
+    t.assert_eq(u64, same.vtable as u64, animals[0].vtable as u64, "identity view vtable")
+    t.assert_eq(i32, same.speak(), 50, "identity view speak")
+}
+
+test_multi_dyn_and_views :: fn(t &Test) {
+    buf := Buffer.{ val: 5 }
+    rw := dyn((Writer, Reader), &buf)
+    t.assert_eq(u64, info(Dyn((Writer, Reader))).size, 16, "Dyn((Writer, Reader)) must be 16 bytes")
+    t.assert_eq(i32, rw.write(2), 7, "multi-dyn direct write")
+    t.assert_eq(i32, rw.read(), 7, "multi-dyn direct read")
+    w := rw.view(Writer)
+    r := rw.view(Reader)
+    t.assert_eq(u64, w.vtable as u64, rw.vtable as u64, "first sub-vtable sits at offset 0")
+    t.assert_eq(u64, r.vtable as u64, (rw.vtable as u64) + info(Writer).size, "second sub-vtable follows first")
+    t.assert_eq(i32, w.write(5), 12, "write through narrowed Writer")
+    t.assert_eq(i32, r.read(), 12, "read through narrowed Reader")
+    t.assert_eq(i32, buf.val, 12, "concrete receiver updated")
+
+    -- Contextual .of on multi-interface arrays.
+    buf2 := Buffer.{ val: 100 }
+    multi_arr: [2]Dyn((Writer, Reader)) = .[.of(&buf), .of(&buf2)]
+    t.assert_eq(i32, multi_arr[0].read(), 12, "contextual multi .of[0]")
+    t.assert_eq(i32, multi_arr[1].write(5), 105, "contextual multi .of[1]")
+
+    -- Three-way interface composition still fits in two words (16 bytes).
+    rwr := dyn((Writer, Reader, Resetter), &buf)
+    t.assert_eq(u64, info(Dyn((Writer, Reader, Resetter))).size, 16, "3-way Dyn must be 16 bytes")
+    t.assert_eq(i32, rwr.write(8), 20, "3-way direct write")
+    t.assert_eq(i32, rwr.read(), 20, "3-way direct read")
+    rwr.reset()
+    t.assert_eq(i32, rwr.read(), 0, "3-way direct reset")
+    t.assert_eq(i32, buf.val, 0, "buffer reset to zero")
+
+    -- Disambiguating colliding method names via .view(Interface).
+    res := Closable.{ tag: 77 }
+    ab := dyn((CloseA, CloseB), &res)
+    t.assert_eq(i32, ab.view(CloseA).close(), 77, "disambiguated CloseA.close")
+    t.assert_eq(i32, ab.view(CloseB).close(), 77, "disambiguated CloseB.close")
+}
+
+test_static_vtable_identity_and_generics :: fn(t &Test) {
+    dog1 := Dog.{ loud: 2 }
+    dog2 := Dog.{ loud: 7 }
+    cat := Cat.{ lives: 4 }
+    d1 := dyn(Speaker, &dog1)
+    d2 := dyn(Speaker, &dog2)
+    d3 := other_dog_dyn(&dog1)
+    c1 := dyn(Speaker, &cat)
+    t.assert_eq(u64, d1.vtable as u64, d2.vtable as u64, "same type shares static vtable")
+    t.assert_eq(u64, d1.vtable as u64, d3.vtable as u64, "cross-function same static vtable")
+    t.assert_eq(u64, d1.vtable as u64, vtable_of(Speaker, Dog) as u64, "matches vtable_of")
+    t.assert_true((d1.vtable as u64) != (c1.vtable as u64), "distinct types get distinct vtables")
+
+    -- Generic concrete types implement the same interface cleanly.
+    bi := GenericBox(i32).{ value: 42 }
+    bu := GenericBox(u64).{ value: 99 }
+    items := .[dyn(Speaker, &bi), dyn(Speaker, &bu)]
+    t.assert_eq(i32, items[0].vtable.speak(items[0].ptr), 42, "generic box i32")
+    t.assert_eq(i32, items[1].vtable.speak(items[1].ptr), 99, "generic box u64")
+}
+
+test_multi_arity_and_primitives :: fn(t &Test) {
+    calc := Calc.{ base: 100 }
+    ops := dyn(MathOps, &calc)
+    t.assert_eq(i32, ops.add2(1, 2), 103, "2-arg dyn method")
+    t.assert_eq(i32, ops.add4(1, 2, 3, 4), 110, "4-arg dyn method")
+    p := ops.make_pair(55)
+    t.assert_eq(i32, p.a, 100, "aggregate return field a")
+    t.assert_eq(i32, p.b, 55, "aggregate return field b")
+
+    -- Direct compiler.member and compiler.static_ref checks.
+    dog := Dog.{ loud: 6 }
+    speak_fn := compiler.member(Dog, "speak")
+    t.assert_eq(i32, speak_fn(&dog), 60, "direct compiler.member call")
+    sp1 := static_pair(Pair)
+    sp2 := static_pair(Pair)
+    t.assert_eq(u64, sp1 as u64, sp2 as u64, "static_ref returns stable address")
+    t.assert_eq(i32, sp1.a + sp1.b, 33, "static_ref initializer ran")
+
+    -- compiler.struct_type builds real struct types at compile time (including SoA).
+    DynPoint :: compiler.struct_type(.[
+        StructField.{ name: "x", type_id: info(i32).id },
+        StructField.{ name: "y", type_id: info(i32).id },
+    ])
+    dp := DynPoint.{ x: 11, y: 22 }
+    t.assert_eq(i32, dp.x + dp.y, 33, "struct_type field access")
+
+    SoaEntity :: compiler.struct_type(cmpt soa_fields(Entity))
+    xs := .[1.0 as f32, 2.0 as f32]
+    ys := .[3.0 as f32, 4.0 as f32]
+    hps := .[100, 200]
+    soa := SoaEntity.{ x: &xs[0], y: &ys[0], hp: &hps[0] }
+    t.assert_eq(u64, info(SoaEntity).field_count, 3, "SoA field count")
+    t.assert_eq(i32, soa.hp[0], 100, "SoA hp[0]")
+    t.assert_eq(i32, soa.hp[1], 200, "SoA hp[1]")
+}
+
+main :: fn() {
+    arena := Arena.new(4096)
+    suite := Suite.new(&arena, "Core Dyn and VTable Test Suite")
+    suite.add("single_dyn", test_single_dyn)
+    suite.add("multi_dyn_and_views", test_multi_dyn_and_views)
+    suite.add("static_vtable_identity_and_generics", test_static_vtable_identity_and_generics)
+    suite.add("multi_arity_and_primitives", test_multi_arity_and_primitives)
+    suite.run_and_exit()
+    arena.destroy()
+}

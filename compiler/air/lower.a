@@ -41,6 +41,13 @@ GlobalInit :: struct {
     target Symbol
 }
 
+StaticInit :: struct {
+    source u32
+    target Symbol
+    body   &hir.TypedBody
+    ty     u32
+}
+
 Metadata :: struct {
     source          u64
     ty, count, node u32
@@ -65,6 +72,8 @@ Module :: struct {
     literals         Vec(Lit)
     pending          Vec(Pending)
     globals          Vec(GlobalInit)
+    statics          Vec(StaticInit)
+    static_cache     Map(u64, Symbol, HeapAlloc)
     metadata         Vec(Metadata)
     reflected        Map(u64, Symbol, HeapAlloc)
     layout           LayoutCache
@@ -102,6 +111,8 @@ Module :: struct {
             literals:         Vec(Lit).zeroed(lit_cap)
             pending:          Vec(Pending).new()
             globals:          Vec(GlobalInit).new()
+            statics:          Vec(StaticInit).new()
+            static_cache:     Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
             metadata:         Vec(Metadata).new()
             reflected:        Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
             layout:           LayoutCache.new(db.types.kinds.len, arch)
@@ -131,6 +142,8 @@ Module :: struct {
         self.literals.destroy()
         self.pending.destroy()
         self.globals.destroy()
+        self.statics.destroy()
+        self.static_cache.destroy()
         self.metadata.destroy()
         self.reflected.destroy()
         self.layout.destroy()
@@ -374,6 +387,7 @@ Context :: struct {
     local_kinds &Vec(u8)
     local_dirty &Vec(SymbolId)
     loop        &LoopExit
+    owner       Symbol
     return_ty   u32
     return_slot Val
     defers      Vec(u32)
@@ -400,6 +414,7 @@ Context :: struct {
             local_kinds: local_kinds
             local_dirty: local_dirty
             loop:        null()
+            owner:       Symbol.none
             return_ty:   result
             return_slot: Val.none
             defers:      Vec(u32).new()
@@ -1167,6 +1182,7 @@ place :: fn(ctx &Context, node u32) Val {
 resolve_call :: fn(db &Nexus, node, callee u32) SymbolId {
     specialized := db.call_target(node)
     if specialized.is_some() { ret specialized }
+    if node != callee and db.service(callee, .lookup) { ret resolve_call(db, callee, callee) }
     sym := db.resolve_sym(db.get_hir_symbol(callee))
     if sym.is_none() or db.global_var(sym) != none() or db.get_fn_node(sym) == none() {
         ret SymbolId.none
@@ -1418,6 +1434,10 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
 name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
+    if db.has_vtable_call(node) {
+        storage.error(db, node, "vtable method must be called directly (or use .vtable)")
+        ret Val.none
+    }
     sym := db.resolve_sym(db.get_hir_symbol(node))
     if sym.is_some() and table.kind(node) == k.member {
         base := table.lhs(node)
@@ -1489,8 +1509,27 @@ emit_service :: fn(ctx &Context, node, ty u32, dest Val, op Service) Val {
     if op == Service.load { ret if dest != Val.none { dest } else { ctx.slot(ty, node) } }
     if op == Service.halt { ctx.out.trap(), ret Val.none }
     if op == Service.describe { ret reflection_address(ctx, node) }
+    if op == Service.lookup {
+        sym := resolve_call(db, node, node)
+        if sym.is_some() and db.get_fn_node(sym) != none() {
+            ret ctx.out.address(ctx.module.function_address(sym, node))
+        }
+        ret name_value(ctx, node, ty, dest)
+    }
     if db.has_const_val(node) { ret constant_value(ctx, node, ty, db.get_const_val(node), dest) }
     args := items(db, table.rhs(node))
+    if op == Service.static_cell {
+        val := args.get(0)
+        val_ty := db.get_node_type(val)
+        key := ((ctx.owner as u64) << 32) | (node as u64)
+        found := ctx.module.static_cache.get(key)
+        if found != null() { ret ctx.out.address(*found) }
+        shape := ctx.module.shape(val_ty, node)
+        sym := ctx.module.air.global("$static", shape.size, shape.align)
+        ctx.module.static_cache.insert(key, sym)
+        ctx.module.statics.push(.{ source: val, target: sym, body: db.hir.body, ty: val_ty })
+        ret ctx.out.address(sym)
+    }
     if op == Service.header {
         if ctx.module.interpreted {
             db.type_error(node, "C headers require a hosted native target")
@@ -2207,6 +2246,7 @@ lower_body_impl :: fn(module &Module, pending Pending) {
         &module.local_kinds
         &module.local_dirty
     )
+    ctx.owner = pending.target
     decl := module.air.get(pending.target)
     signature := if decl.count == 0 { Slice(Ty).empty() } else {
         Slice(Ty).new(module.air.types.ptr_at(decl.params as u64), decl.count as u64)
@@ -2247,14 +2287,16 @@ lower_globals :: fn(module &Module, lowered &u64) {
 }
 
 lower_globals_impl :: fn(module &Module, lowered &u64) {
-    if module.globals.len == 0 and module.metadata.len == 0 { ret }
+    if module.globals.len == 0 and module.statics.len == 0 and module.metadata.len == 0 { ret }
     index: u64 = 0
     prepared: u64 = 0
-    module.air.initializer = lower_initializers(module, lowered, &index, &prepared)
+    static_index: u64 = 0
+    module.air.initializer = lower_initializers(module, lowered, &index, &prepared, &static_index)
 }
 
-lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
-    if *index == module.globals.len and *prepared == module.metadata.len { ret Symbol.none }
+lower_initializers :: fn(module &Module, lowered, index, prepared, static_index &u64) Symbol {
+    if *index == module.globals.len and *prepared == module.metadata.len and
+        *static_index == module.statics.len { ret Symbol.none }
     target := module.air.declare("$init", Slice(Ty).empty(), Ty.void_, false)
     ctx := Context.new(
         module
@@ -2267,7 +2309,7 @@ lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
     while not module.db.type_failed and
         (
             *index < module.globals.len or *prepared < module.metadata.len or
-                *lowered < module.pending.len
+                *static_index < module.statics.len or *lowered < module.pending.len
         ) {
         if *lowered < module.pending.len {
             lower_body(module, module.pending.get(*lowered))
@@ -2277,6 +2319,20 @@ lower_initializers :: fn(module &Module, lowered, index, prepared &u64) Symbol {
         if *prepared < module.metadata.len {
             lower_metadata(&ctx, module.metadata.get(*prepared))
             *prepared = *prepared + 1
+            cont
+        }
+        if *static_index < module.statics.len {
+            item := module.statics.get(*static_index)
+            prev := module.db.use_body(item.body)
+            mark_addressed(&ctx, item.source)
+            address := ctx.out.address(item.target)
+            value := expr(&ctx, item.source)
+            if not ctx.open() {
+                storage.error(module.db, item.source, "static initializer cannot terminate")
+            }
+            ctx.write(item.ty, item.source, address, value)
+            module.db.use_body(prev)
+            *static_index = *static_index + 1
             cont
         }
         init := module.globals.get(*index)
@@ -2587,6 +2643,44 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
 call :: fn(ctx &Context, node u32, dest Val) Val {
     db := ctx.db
     callee := db.hir.lhs(node)
+    if db.has_vtable_call(callee) {
+        vc := db.get_vtable_call(callee)
+        owner := db.hir.lhs(callee)
+        owner_ty := db.types.unwrap_ptr(db.get_node_type(owner))
+        base := record_base(ctx, owner)
+        if not ctx.open() { ret Val.none }
+        ptr_val := ctx.out.load(Ty.ptr, record_field(ctx, base, owner_ty, ctx.module.sym_ptr_name, callee))
+        vt_val := ctx.out.load(Ty.ptr, record_field(ctx, base, owner_ty, db.interner.intern("vtable"), callee))
+        sub_addr := if vc.slot_name == none() { vt_val } else {
+            record_field(ctx, vt_val, vc.vt_ty, vc.slot_name, callee)
+        }
+        fn_val := ctx.out.load(Ty.ptr, record_field(ctx, sub_addr, vc.sub_ty, vc.name_id, callee))
+        raw_args := items(db, db.call_args(node))
+        stack: [16]Val
+        args := scratch(&stack[0], 16, raw_args.len + 2)
+        defer { if args != &stack[0] { mem.free(args as &u8) } }
+        result := db.types.func_return(vc.fn_ty)
+        arg_count: u64 = 0
+        result_slot := if storage.aggregate(db, result) {
+            if dest != Val.none { dest } else { ctx.slot(result, node) }
+        } else { Val.none }
+        if result_slot != Val.none { args[0] = result_slot, arg_count = 1 }
+        args[arg_count] = ptr_val
+        arg_count += 1
+        for arg in raw_args {
+            ty := db.get_node_type(arg)
+            value := expr(ctx, arg)
+            if not ctx.open() { ret Val.none }
+            if ty == types.ty_id_unit() { cont }
+            args[arg_count] = value
+            arg_count += 1
+        }
+        ty := if result_slot != Val.none { Ty.void_ } else { storage.scalar(db, result, node) }
+        value := ctx.out.call_abi(fn_val, ty, Slice(Val).new(args, arg_count), ctx.module.abi_type(vc.fn_ty, node))
+        if result == types.ty_id_never() { ctx.out.trap(), ret Val.none }
+        if result_slot != Val.none { ret result_slot }
+        ret value
+    }
     sym := resolve_call(db, node, callee)
     func := db.get_fn_node(sym)
     sig := if sym.is_none() { db.get_node_type(callee) } else { func_type(db, sym, func) }

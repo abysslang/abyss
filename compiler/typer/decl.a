@@ -611,8 +611,73 @@ synth_member :: fn(eng &Engine, id u32) {
         }
         ret
     }
+    if not is_type and has_vtable_marker(db, lhs_ty) {
+        if resolve_vtable_member(db, id, lhs_ty, name_id, slot) { ret }
+        if db.type_failed { ret }
+    }
     message := fmt(&db.comptime_arena, "type '", .())
     types_ptr.format_type(&message, lhs_ty, false)
     message.append("' has no field or method named '").append(db.interner.get(name_id)).append("'")
     db.type_error(id, message.as_str())
+}
+
+has_vtable_marker :: fn(db &Nexus, ty u32) bool {
+    tbl := &db.hir
+    key := db.interner.intern("__vtable__")
+    for binding in db.type_members(ty) {
+        if tbl.lhs(tbl.lhs(binding)) == key { ret true }
+    }
+    false
+}
+
+resolve_vtable_member :: fn(db &Nexus, id, lhs_ty, name_id u32, slot SlotId) bool {
+    types_ptr := &db.types
+    ptr_ty := types_ptr.field_type(lhs_ty, db.interner.intern("ptr"))
+    vt_ptr_ty := types_ptr.field_type(lhs_ty, db.interner.intern("vtable"))
+    if ptr_ty == type_defs.ty_id_none() or vt_ptr_ty == type_defs.ty_id_none() or
+        types_ptr.kind(vt_ptr_ty) != type_defs.TyKind.ptr { ret false }
+    vt_ty := types_ptr.payload(vt_ptr_ty)
+    found_slot := hir.hir_none()
+    found_sub := type_defs.ty_id_none()
+    found_fn := type_defs.ty_id_none()
+    matches: u32 = 0
+    if types_ptr.is_tuple(vt_ty) {
+        for pair in types_ptr.get_struct_fields(vt_ty).chunks(2) {
+            sub_ty := pair.get(1)
+            sk := types_ptr.kind(sub_ty)
+            if sk != type_defs.TyKind.struct_ and sk != type_defs.TyKind.nominal { cont }
+            ft := types_ptr.field_type(sub_ty, name_id)
+            if ft != type_defs.ty_id_none() {
+                found_slot = pair.get(0)
+                found_sub = sub_ty
+                found_fn = ft
+                matches += 1
+            }
+        }
+    } else {
+        ft := types_ptr.field_type(vt_ty, name_id)
+        if ft != type_defs.ty_id_none() {
+            found_sub = vt_ty
+            found_fn = ft
+            matches = 1
+        }
+    }
+    if matches == 0 { ret false }
+    if matches > 1 {
+        msg := fmt(&db.comptime_arena, "ambiguous vtable method '{}'; call .view(Interface) first", .(db.interner.get(name_id)))
+        db.type_error(id, msg.as_str())
+        ret false
+    }
+    if types_ptr.kind(found_fn) != type_defs.TyKind.func { ret false }
+    params := types_ptr.func_params(found_fn)
+    if params.len == 0 or types_ptr.kind(params.get(0)) != type_defs.TyKind.ptr { ret false }
+    rest := if params.len > 1 {
+        Slice(u32).new(params.ptr + 1, params.len - 1)
+    } else {
+        Slice(u32).empty()
+    }
+    stripped := types_ptr.alloc_func(rest, types_ptr.func_return(found_fn), false)
+    db.bind_type(slot, stripped)
+    db.set_vtable_call(id, .{ slot_name: found_slot, name_id: name_id, sub_ty: found_sub, vt_ty: vt_ty, fn_ty: found_fn })
+    true
 }
