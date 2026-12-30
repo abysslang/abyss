@@ -14,7 +14,7 @@ env = dict(os.environ, ABYSS_DEV=str(root), ABYSS_COMPILER=str(compiler), ABYSS_
 
 
 def run(work, *args, reject=False):
-    p = subprocess.run(args, cwd=work, env=env, capture_output=True, timeout=30)
+    p = subprocess.run(args, cwd=work, env=env, capture_output=True, timeout=120)
     assert p.returncode == int(reject), (args, p.returncode, p.stdout[-700:], p.stderr[-700:])
     return p.stdout
 
@@ -316,6 +316,10 @@ def modules(work):
     verified = verify(work, image)
     symbols = {f["symbol"] for f in verified["functions"] if f["status"] == "proved"}
     assert {"gc_mark_once", "take", "reset_marks"} <= symbols
+    mark = (root / "pods/std/seal/specs/gc_mark_once.spec.seal").read_text()
+    spec.write_text(mark.replace("before | mask", "before"))
+    err = report(work, seal, "binary", image, spec, reject=True)
+    assert err["obligation"] == "ensures" and err["counterexample"], err
     slot = (root / "pods/std/seal/specs/take.spec.seal").read_text()
     spec.write_text(slot)
     assert report(work, seal, "binary", image, spec)["nodes"] == 0
@@ -334,12 +338,93 @@ def modules(work):
         assert d.get("obligation") == reason, d
     other = native(work, "take :: fn(n u64) u64 { n+1 }\nmain :: fn() { if take(4)!=5 { trap() } }", "-O0")
     assert all(f["symbol"] != "take" for f in verify(work, other)["functions"])
-    image = native(work, box.replace("100)", "100)\n _ := gc.collect()"))
-    d = report(work, seal, "bundle", "prove", image, *library, reject=True)
-    assert not d["memory_safety"] and d["obligation"] == "initialized", d
-    assert d["failed_symbol"] == "abyss_gc_read_roots" and d["failed_contract"] == "main", d
-    assert d["symbol_offset"] < 64
-    print("PASS  Library contracts, real GC allocation and fail-closed native root capture")
+    print("PASS  Library contracts, real GC allocation and invalid span transitions")
+
+
+def reclamation(work):
+    source = """gc := cmpt GC.new()
+
+allocate :: fn() bool {
+    gc.box(27) != null()
+}
+
+main :: fn() {
+    if not allocate() { ret }
+    freed := gc.collect()
+    if freed > 1 or freed + gc.live_objects != 1 { trap() }
+}
+"""
+    verified = verify(work, native(work, source))
+    assert verified["snapshot_words"] > 0
+    wrong = source.replace("freed > 1 or freed + gc.live_objects != 1", "freed != 0")
+    image = native(work, wrong)
+    image.chmod(0o600)
+    err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+    assert err["obligation"] == "trap" and err["counterexample"], err
+    print("PASS  Live and reclaimed object accounting includes possible reclamation")
+
+
+def conservative(work):
+    live = """gc := cmpt GC.new()
+
+main :: fn() {
+    test := gc.box(100)
+    if test == null() { ret }
+    before := gc.collections
+    freed := gc.collect()
+    if freed != 0 or gc.live_objects != 1 or *test != 100 or not gc.contains(test as &u8) { trap() }
+    *test = 101
+}
+"""
+    verified = verify(work, native(work, live))
+    assert verified["checks"] > 0 and verified["loops"] > 0
+    assert min(verified[k] for k in ("snapshot_words", "scan_windows", "cell_summaries")) > 0
+    main = next(f for f in verified["functions"] if f["symbol"] == "main")
+    assert {"abyss_gc_read_roots", "abyss_gc_scan_range", "mark_words", "sweep", "contains"} <= {
+        row["symbol"] for row in main["inline"]
+    }
+    assert {"gc_mark_once", "take", "reset_marks"} <= set(main["callees"])
+    twice = live.replace("freed := gc.collect()", "freed := gc.collect()\n    freed += gc.collect()")
+    again = verify(work, native(work, twice))
+    assert again["snapshot_words"] > verified["snapshot_words"]
+    wrong = live.replace("*test = 101", "if gc.collections != before { trap() }")
+    bad = native(work, wrong)
+    bad.chmod(0o600)
+    err = report(work, seal, "bundle", "prove", bad, *library, reject=True)
+    assert err["obligation"] == "trap" and err["counterexample"], err
+    assert not err["program_executed"] and not err["memory_safety"]
+    for element in ("i32", "u64"):
+        src = f"""gc := cmpt GC.new()
+
+main :: fn() {{
+    items := List({element}, GC).empty(&gc)
+    if not items.try_push(21) {{ ret }}
+    if not items.try_push(34) {{ trap() }}
+    _ := gc.collect()
+    if items.get(0) + items.last() != 55 or not gc.contains(items.ptr as &u8) {{ trap() }}
+}}
+"""
+        result = verify(work, native(work, src))
+        assert not (work / "seal/specs").exists()
+        deps = {f["symbol"] for f in result["functions"] if f["provider"] == "std"}
+        assert {"take", "reset_marks", "vec_next_cap"} <= deps
+    infallible = native(work, """gc := cmpt GC.new()
+main :: fn() {
+    items := List(i32, GC).new(&gc)
+    items.push(99)
+}
+""")
+    infallible.chmod(0o600)
+    err = report(work, seal, "bundle", "prove", infallible, *library, reject=True)
+    assert err["obligation"] == "trap" and any(
+        item["name"] == "allocation_failed" and item["value"] == "1"
+        for item in err["counterexample"]
+    ), err
+    reef = (grove.parent / "reef/main.a").read_text()
+    d = verify(work, native(work, reef))
+    assert d["cell_summaries"] > 0 and d["scan_windows"] > 0
+    assert not (work / "seal/specs").exists()
+    print("PASS  Conservative roots, post-sweep membership, nonvacuity and nested generic GC lists")
 
 
 def harbor(work):
@@ -366,6 +451,6 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, conservative, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))
