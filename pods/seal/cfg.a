@@ -20,6 +20,7 @@ Code :: struct {
     program ir.Program
     name    Str
     private bool
+    raw     bool
 }
 Task :: struct {
     code   &Code
@@ -41,7 +42,8 @@ Static :: struct {
 }
 Graph :: struct {
     globals AList(Static)
-    cycles u64
+    cycles, partitions u64
+    captures, windows, cells u64
     t &Context
     file Str
     proven Slice(&ct.Spec)
@@ -59,6 +61,10 @@ Graph :: struct {
             inline_code: .new(t.a)
             globals:     .new(t.a)
             cycles:      0
+            partitions:  0
+            captures:    0
+            windows:     0
+            cells:       0
             work:        .new(t.a)
             loops:       .new(t.a)
             edges:       .new(t.a)
@@ -78,7 +84,14 @@ Graph :: struct {
         }
         alloc(
             self.t.a
-            Code.{ base: body.address, bytes: body.code, program, name: body.name, private: false }
+            Code.{
+                base:  body.address
+                bytes: body.code
+                program
+                name:    body.name
+                private: false
+                raw:     false
+            }
         )
     }
     global :: fn(self &Self, base u64) m.Value {
@@ -97,6 +110,8 @@ Graph :: struct {
         }
         value := t.object(c.constant(size), 0, true)
         t.objects.ptr[value.ptr.id - 18].global = true
+        t.objects.ptr[value.ptr.id - 18].origin = base
+        t.objects.ptr[value.ptr.id - 18].image = elf.writable(self.file, base, size)
         self.globals.push(.{ base, size, value })
         value
     }
@@ -111,12 +126,31 @@ Graph :: struct {
             ret
         }
         block := code.program.blocks[f.pc]
-        if self.t.spec.automatic {
+        if self.t.spec.automatic and not code.raw {
             while f.cycle != null() and not f.cycle.contains(block) {
                 f.extended = f.cycle.start.extended
                 f.cycle = f.cycle.parent
             }
             if f.cycle != null() and block == f.cycle.header {
+                w := f.cycle.window
+                if w != null() {
+                    r := f.cycle.cursor
+                    if f.cpu.base[r] != null() {
+                        self.t.fail("scan_step", "Keep an integer cursor.")
+                        ret
+                    }
+                    next := self.t.add(w.index, c.constant(1), false)
+                    self.t.check(f.path, "scan_step", self.t.g.equal(f.cpu.regs[r], next))
+                    if import("./inductive").scratch(f.cycle.start.stack, f.stack) {
+                        f.stack = f.cycle.start.stack
+                    }
+                    if w.high == w.low or f.mem != f.cycle.start.mem {
+                        if w.high != w.low { f.cpu.write(r, c.constant(w.low), 64) }
+                        f.cycle = f.cycle.parent
+                        self.queue(code, f, parent)
+                        ret
+                    }
+                }
                 if import("./inductive").smaller(&f) {
                     f.extended = f.cycle.start.extended
                     f.cycle = f.cycle.parent
@@ -125,7 +159,8 @@ Graph :: struct {
                     ret
                 }
             }
-        } else if block.header and (parent != null() or self.t.spec.cuts.len == 0) {
+        } else if not code.raw and block.header and
+            (parent != null() or self.t.spec.cuts.len == 0) {
             if parent != null() or self.t.spec.unroll == 0 or
                 code.base != self.t.spec.body.address {
                 self.t.fail("invariant", "Give a decreasing invariant or a bounded unroll limit.")
@@ -206,12 +241,14 @@ Graph :: struct {
             ret
         }
         for s in self.proven {
-            if s.body.address == target and not (t.spec.automatic and s.structural()) {
-                calls.summarize(t, f, s)
-                self.record(.{ pc: t.pc, target, name: s.name, kind: "summary" })
-                self.queue(job.code, *f, job.parent)
-                ret
-            }
+            if s.body.address != target { cont }
+            if t.spec.automatic and (s.structural() or s.reads or s.members.len != 0) {
+                if not calls.cell(t, f, s) { cont }
+                self.cells += 1
+            } else { calls.summarize(t, f, s) }
+            self.record(.{ pc: t.pc, target, name: s.name, kind: "summary" })
+            self.queue(job.code, *f, job.parent)
+            ret
         }
         if f.active != null() {
             t.fail("invariant", "Prove a scalar summary before calling inside a loop.")
@@ -219,6 +256,16 @@ Graph :: struct {
         }
         body := self.inline_target(target)
         if body != null() {
+            if t.spec.automatic and import("./snapshot").local(body) and
+                elf.resolve(self.file, "", true, target, true).is_some() {
+                body.private = true
+                body.raw = true
+                local := *f
+                local.pc = 0
+                self.record(.{ pc: t.pc, target, name: body.name, kind: "leaf" })
+                self.queue(body, local, job)
+                ret
+            }
             frame := job
             depth: u64 = 0
             while frame != null() {
@@ -276,9 +323,22 @@ Graph :: struct {
             caller := job.parent.frame
             abi.clobber(&caller)
             result := abi.returned(f)
-            if result.ptr != null() and (result.ptr.id < 18 or result.ptr.id == f.borrow) {
-                t.fail("escape", "Keep callee stack pointers local.")
-                ret
+            if (
+                job.parent.code.program.blocks[caller.pc].live & ir.mask(import("./lift").result)
+            ) ==
+                0 {
+                result = m.scalar(c.input(0, 0))
+            }
+            if result.ptr != null() and result.ptr.id < 18 {
+                result = m.address(t.a, 0, 0, m.zero())
+            } else if f.borrow != 0 {
+                result = abi.translate(
+                    t
+                    result
+                    f.borrow
+                    1
+                    c.constant(abi.sp(t, &caller) as u64)
+                )
             }
             abi.output(&caller, result, 64)
             abi.restore(t, f, &caller)
@@ -286,6 +346,8 @@ Graph :: struct {
             caller.released = f.released
             caller.initialized = f.initialized
             caller.owned = f.owned
+            caller.raw = f.raw
+            caller.partition = f.partition
             caller.path = f.path
             self.queue(job.parent.code, caller, job.parent.parent)
         }
@@ -295,20 +357,74 @@ Graph :: struct {
         program := &job.code.program
         f := &job.frame
         block := program.blocks[f.pc]
-        if block.header and t.spec.automatic {
+        if block.header and t.spec.automatic and not job.code.raw {
             t.pc = job.code.base + f.pc
             import("./inductive").enter(t, f, block, program)
             self.cycles += 1
+            loop := f.cycle
+            if loop != null() and loop.header == block and loop.window != null() and
+                loop.window.low != loop.window.high {
+                self.windows += 1
+                tape := t.g.index.tape
+                if tape != null() {
+                    tape.event(0x57494e44, t.pc)
+                    tape.wide(loop.window.low)
+                    tape.wide(loop.window.high)
+                    tape.put(loop.cursor as u32)
+                    tape.word(loop.window.index)
+                }
+                edge := loop.start
+                edge.cpu.clear()
+                edge.cpu.zeros = 0
+                self.partitions += 1
+                edge.partition = self.partitions
+                edge.cpu.write(loop.cursor, c.constant(loop.window.high), 64)
+                edge.visits = f.visits
+                self.queue(job.code, edge, job.parent)
+            }
         }
+        self.instructions(job, block, true)
+    }
+    instructions :: fn(self &Self, job &Task, block &ir.Block, split bool) {
+        t := self.t
+        f := &job.frame
+        program := &job.code.program
         while not t.e.failed() and f.pc < block.end {
             self.steps += 1
             pc := f.pc
             t.pc = job.code.base + pc
-            if self.steps > 65536 {
+            if self.steps > 262144 {
                 t.fail("cfg_budget", "Add a cut at each loop header or split the manifest.")
                 ret
             }
             i := program.instructions[pc]
+            if split and t.spec.automatic and i.op == .load and i.index != ir.none and
+                f.cpu.base[i.a] != null() and
+                f.cpu.base[i.a].id >= 18 and
+                m.latest(f.raw, f.cpu.base[i.a].id) == null() {
+                idx := abi.refine(t, f, f.cpu.regs[i.index])
+                if m.known(idx) and m.literal(idx).is_none() {
+                    wire: u32 = 0
+                    for bit in idx {
+                        if bit <= 1 { cont }
+                        if wire != 0 and wire != bit { wire = 0, break }
+                        wire = bit
+                    }
+                    if wire != 0 {
+                        for yes in 2 {
+                            child := alloc(t.a, *job)
+                            self.partitions += 1
+                            child.frame.partition = self.partitions
+                            child.frame.path = t.g.assume(
+                                f.path
+                                if yes == 1 { wire } else t.g.inv(wire)
+                            )
+                            if child.frame.path != 0 { self.instructions(child, block, false) }
+                        }
+                        ret
+                    }
+                }
+            }
             if job.parent == null() and job.code.base == t.spec.body.address {
                 for cut in t.spec.cuts {
                     if cut.pc != pc { cont }
@@ -321,6 +437,16 @@ Graph :: struct {
             tape := t.g.index.tape
             evidence.instruction(tape, job.code.base, job.code.bytes, i, block, f.path)
             f.pc = i.next
+            if job.code.raw and (i.op == .load or i.op == .store) {
+                if not import("./snapshot").transfer(self, job, i) {
+                    t.fail(
+                        "snapshot"
+                        "Keep each raw transfer inside a mapped source and contiguous owned output."
+                    )
+                    ret
+                }
+                cont
+            }
             match i.op {
                 .relative {
                     v := self.global(job.code.base + i.next + i.imm)

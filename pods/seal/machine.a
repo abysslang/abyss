@@ -18,6 +18,9 @@ translate :: fn(t &Context, v Value, from, to u32, delta Word) Value {
 }
 pass :: fn(t &Context, outer, inner &Frame) {
     inner.views = outer.views
+    inner.depth = outer.depth + 8 - sp(t, outer) as u64
+    inner.raw = outer.raw
+    inner.partition = outer.partition
     for slot in abi.args {
         v := m.read(&outer.cpu, slot)
         if v.ptr == null() or v.ptr.id >= 18 { v.put(&inner.cpu, slot), cont }
@@ -28,6 +31,7 @@ pass :: fn(t &Context, outer, inner &Frame) {
             inner.borrow = view.ptr.id
             inner.views = t.slot(inner.views, inner.borrow, zero(), 0, view)
             t.objects.ptr[inner.borrow - 18].local = true
+            t.objects.ptr[inner.borrow - 18].origin = inner.depth - 8
             items := AList(&m.Slot).new(t.a)
             cur := outer.stack
             while cur != null() { items.push(cur), cur = cur.prev }
@@ -92,6 +96,9 @@ start :: fn(t &Context) Frame {
         mem:         null()
         stack:       null()
         borrow:      0
+        depth:       0
+        raw:         null()
+        partition:   0
         returned:    null()
         views:       null()
         released:    null()
@@ -186,6 +193,17 @@ write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
         }
         ret
     }
+    if t.spec.automatic and v.ptr != null() {
+        slot := m.latest(f.mem, p.id)
+        while slot != null() {
+            if slot.size == 0 { break }
+            if m.same(slot.off, p.offset) and size == slot.size and slot.value.ptr == v.ptr { ret }
+            a := m.literal(p.offset) or { break }
+            b := m.literal(slot.off) or { break }
+            if a - b < slot.size as u64 or b - a < size as u64 { break }
+            slot = m.latest(slot.prev, p.id)
+        }
+    }
     f.mem = t.slot(f.mem, p.id, p.offset, size, v)
 }
 pop :: fn(t &Context, f &Frame, r u8) {
@@ -212,16 +230,30 @@ leaf :: fn(p &ir.Program, isolated bool) bool {
     }
     true
 }
+refine :: fn(t &Context, f &Frame, v Word) Word {
+    if not t.spec.automatic or f.path <= 1 or not m.known(v) or m.literal(v).is_some() or
+        (f.cycle != null() and f.cycle.prefix != null()) { ret v }
+    facts := import("./slice").Facts.new(t.g)
+    facts.assume(f.path)
+    if not facts.conflict { for j in 64 { v[j] = facts.fold(v[j], 0) } }
+    v
+}
 memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     s := &f.cpu
     off := c.constant(i.imm)
-    if i.index != ir.none { off = t.add(off, c.shift(s.regs[i.index], 64, i.scale as i32), false) }
+    if i.index != ir.none {
+        idx := s.regs[i.index]
+        idx = refine(t, f, idx)
+        s.regs[i.index] = idx
+        off = t.add(off, c.shift(idx, 64, i.scale as i32), false)
+    }
     p := s.base[i.a]
     if p == null() {
         if i.op != .address { ret false }
         s.write(i.dst, t.add(s.regs[i.a], off, false), i.width)
         ret true
     }
+    if p.id == 0 { t.fail("escape", "Keep callee stack pointers local."), ret false }
     if (p.id != 1 and p.id < 18) or not m.known(off) { ret false }
     off = t.add(p.offset, off, false)
     at := m.address(t.a, p.id, p.nil, off)
@@ -296,7 +328,10 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         if data.ptr != null() {
             if size != 8 { ret false }
             data.put(s, i.dst)
-        } else { s.write(i.dst, c.extend(data.bits, i.from, i.signed), i.width) }
+        } else {
+            if f.raw != null() { data.bits = refine(t, f, data.bits) }
+            s.write(i.dst, c.extend(data.bits, i.from, i.signed), i.width)
+        }
     }
     true
 }
@@ -321,14 +356,14 @@ copy_bytes :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     if n > 4096 or dst == null() or src == null() or f.active != null() { ret false }
     delta := c.constant(if f.backward { n - 1 } else 0)
     start := t.add(dst.offset, delta, true)
-    y := m.literal(src.offset) or { ret false }
-    if f.backward { y -= n - 1 }
+    source := t.add(src.offset, delta, true)
     if dst.id == src.id {
         x := m.literal(start) or { ret false }
+        y := m.literal(source) or { ret false }
         if x != y and (x - y < n or y - x < n) { ret false }
     }
     for p in .[ dst, src ] {
-        off := if p == src { c.constant(y) } else start
+        off := if p == src { source } else start
         if p.id == 1 {
             pos := m.literal(off) or { ret false }
             if pos as i64 < sp(t, f) or pos as i64 > -(n as i64) { ret false }
@@ -342,15 +377,15 @@ copy_bytes :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     j: u64 = 0
     while j < n and not t.e.failed() {
         size := if n - j >= 8 { 8 as u32 } else 1
-        from := m.address(t.a, src.id, src.nil, c.constant(y + j))
+        from := m.address(t.a, src.id, src.nil, t.add(source, c.constant(j), false))
         to := m.address(t.a, dst.id, dst.nil, t.add(start, c.constant(j), false))
         if size == 8 {
             word := if src.id == 1 { f.stack } else f.mem
             while word != null() {
                 if word.id == src.id {
-                    at := m.literal(word.off) or { ret false }
-                    if at == y + j and word.size == 8 { break }
-                    if at - (y + j) < 8 or y + j - at < word.size as u64 { size = 1, break }
+                    if word.size == 8 and m.same(word.off, from.ptr.offset) { break }
+                    if word.size == 0 { break }
+                    if not t.separate(from.ptr.offset, 8, word) { size = 1, break }
                 }
                 word = word.prev
             }
@@ -359,7 +394,7 @@ copy_bytes :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         j += size as u64
     }
     step := if f.backward { 0xffffffffffffffff as u64 } else n
-    m.address(t.a, src.id, src.nil, c.constant(y + step)).put(s, i.b)
+    m.address(t.a, src.id, src.nil, t.add(source, c.constant(step), false)).put(s, i.b)
     m.address(t.a, dst.id, dst.nil, t.add(start, c.constant(step), false)).put(s, i.a)
     s.write(i.index, zero(), 64)
     true
@@ -434,7 +469,8 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         .repeat { if f.backward { ret false }, ret repeat(t, f, i) }
         .push {
             adjust(t, f, sp(t, f) - 8)
-            write(t, f, s.base[abi.stack], 8, m.read(s, i.a))
+            f.stack = t.slot(f.stack, 1, s.base[abi.stack].offset, 8, m.read(s, i.a))
+            ret true
         }
         .pop { pop(t, f, d) }
         .restore {
@@ -484,7 +520,9 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 if here.id == 1 and frame.id >= 18 and t.region(frame.id).local {
                     at := m.literal(here.offset) or { ret false }
                     if at as i64 < sp(t, f) or at as i64 >= 0 { ret false }
-                    t.access(f, frame, zero(), false)
+                    top := t.region(frame.id)
+                    if top.origin >= f.depth { ret false }
+                    t.check(f.path, "stack_address", t.fits(frame.offset, zero(), top.length))
                     order[0] = (p.id == 1) as u32
                 } else { order = t.input("pointer_order", 2) }
                 for k in 3 {
@@ -509,7 +547,9 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 for j in .[ 8, 9, 12, 13, 14, 15 ] { s.tests[j] = c.unknown }
             } else if p != null() {
                 if p.id < 18 or w != 64 or not m.same(b, zero()) { ret false }
-                if not m.same(p.offset, zero()) { t.access(f, p, zero(), false) }
+                if not m.same(p.offset, zero()) {
+                    t.check(f.path, "address", t.fits(p.offset, zero(), t.region(p.id).length))
+                }
                 s.clear()
                 s.tests[4] = p.nil
                 s.tests[5] = g.inv(p.nil)
@@ -533,11 +573,46 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             }
             if i.mode == 0 or i.mode == 5 {
                 p := s.base[i.a]
+                if w == 64 and i.mode == 5 and p != null() and i.b != ir.none and
+                    s.base[i.b] != null() {
+                    q := s.base[i.b]
+                    if p.id == q.id and p.id >= 18 and p.nil == q.nil {
+                        s.write(d, t.add(p.offset, q.offset, true), 64)
+                    } else if p.id >= 18 and q.id == 1 and t.region(p.id).local {
+                        top := t.region(p.id)
+                        if top.origin >= f.depth { ret false }
+                        t.check(f.path, "stack_address", t.fits(p.offset, zero(), top.length))
+                        delta := c.constant(f.depth - top.origin)
+                        s.write(d, t.add(delta, t.add(p.offset, q.offset, true), false), 64)
+                    } else {
+                        delta := t.input("address_delta", 64)
+                        if p.id >= 18 and q.id >= 18 and p.id != q.id and t.region(p.id).global and
+                            m.same(p.offset, zero()) {
+                            t.exclude(f, delta, q)
+                        }
+                        s.write(d, delta, 64)
+                    }
+                    s.clear()
+                    ret true
+                }
+                if w == 64 and i.mode == 5 and i.b != ir.none and s.base[i.b] != null() and
+                    m.known(a) {
+                    q := s.base[i.b]
+                    delta := t.distance(a, q)
+                    word := m.literal(a)
+                    off := t.interval(q.offset)
+                    if word.is_some() and off.is_some() and word.unwrap() <= off.unwrap().lo {
+                        t.exclude(f, delta, q)
+                    }
+                    s.write(d, delta, 64)
+                    s.clear()
+                    ret true
+                }
                 if w == 64 and i.mode == 0 and i.b != ir.none and s.base[i.b] != null() {
                     p = s.base[i.b]
                     b = a
                 }
-                if w == 64 and p != null() and p.id >= 18 and m.known(b) {
+                if w == 64 and p != null() and (p.id == 1 or p.id >= 18) and m.known(b) {
                     v := m.address(t.a, p.id, p.nil, t.add(p.offset, b, i.mode == 5))
                     v.put(s, d)
                     s.clear()

@@ -11,11 +11,7 @@ alloc :: syn.allocate
 zero :: fn() Word { c.constant(0) }
 same :: fn(a, b Word) bool { as_slice(&a).equals(as_slice(&b)) }
 known :: fn(v Word) bool { for bit in v { if bit == c.unknown { ret false } }, true }
-literal :: fn(v Word) Maybe(u64) {
-    n: u64 = 0
-    for i in 64 { if v[i] > 1 { ret .none() }, n = n | (v[i] as u64 << i as u64) }
-    .some(n)
-}
+literal :: c.literal
 Value :: struct {
     bits Word
     ptr  &Addr
@@ -44,6 +40,8 @@ Region :: struct {
     id                   u32
     length               Word
     fresh, local, global bool
+    origin               u64
+    image                Str
     residue              &Word
 }
 Range :: struct {
@@ -81,6 +79,20 @@ Loop :: struct {
     writes        AList(Fact)
     rotated, back bool
 }
+Offset :: struct {
+    value         Word
+    lo, hi, group u64
+    index         &Word
+    constant      u64
+    apart :: fn(self &Self, size u32, other &Self) bool {
+        end := if self.group != 0 and self.group == other.group { self.lo } else self.hi
+        end <= other.lo and size as u64 <= other.lo - end
+    }
+}
+Window :: struct {
+    low, high u64
+    index     Word
+}
 Cycle :: struct {
     parent        &Cycle
     header        &ir.Block
@@ -89,6 +101,7 @@ Cycle :: struct {
     varied        u32
     cursor, scale u8
     prefix        &Slot
+    window        &Window
     contains :: fn(self &Self, b &ir.Block) bool {
         for item in self.body { if item == b { ret true } }
         false
@@ -96,6 +109,9 @@ Cycle :: struct {
 }
 Frame :: struct {
     borrow                    u32
+    depth                     u64
+    raw                       &Slot
+    partition                 u64
     returned                  &Slot
     cycle, extended           &Cycle
     owned, initialized, views &Slot
@@ -149,6 +165,8 @@ Context :: struct {
     checks             AList(Check)
     inputs             AList(Input)
     folds              AList(Fold)
+    offsets            AList(Offset)
+    distances          AList((Word, &Addr, Word))
     guard, wires       u32
     count              u64
     chain, link_offset u64
@@ -170,6 +188,8 @@ Context :: struct {
             checks:      .new(a)
             inputs:      .new(a)
             folds:       .new(a)
+            distances:   .new(a)
+            offsets:     .new(a)
             guard:       1
             wires:       2
             count:       0
@@ -228,7 +248,18 @@ Context :: struct {
     }
     object :: fn(self &Self, len Word, nil u32, fresh bool) Value {
         id := 18 + self.objects.len as u32
-        self.objects.push(.{ id, length: len, fresh, local: false, global: false, residue: null() })
+        self.objects.push(
+            .{
+                id
+                length: len
+                fresh
+                local:   false
+                global:  false
+                residue: null()
+                origin:  0
+                image:   ""
+            }
+        )
         address(self.a, id, nil, zero())
     }
     region :: fn(self &Self, id u32) Region {
@@ -240,10 +271,31 @@ Context :: struct {
                 fresh:   false
                 local:   false
                 global:  false
+                origin:  0
+                image:   ""
                 residue: null()
             }
         }
         self.objects.get((id - 18) as u64)
+    }
+    exclude :: fn(self &Self, f &Frame, delta Word, p &Addr) {
+        if p.id < 18 or not self.spec.automatic { ret }
+        reg := self.region(p.id)
+        if not reg.fresh or reg.local or reg.global or latest(f.released, p.id) != null() { ret }
+        length := literal(reg.length) or { ret }
+        off := self.interval(p.offset) or { ret }
+        if off.hi >= length { ret }
+        self.check(f.path, "address", self.g.inv(p.nil))
+        f.path = self.g.assume(f.path, self.g.inv(self.g.less(delta, c.constant(length - off.hi))))
+    }
+    distance :: fn(self &Self, a Word, p &Addr) Word {
+        if p.id < 18 { ret self.input("address_delta", 64) }
+        for .(w, q, d) in self.distances {
+            if same(a, w) and p.id == q.id and p.nil == q.nil and same(p.offset, q.offset) { ret d }
+        }
+        v := self.input("address_delta", 64)
+        self.distances.push(.(a, p, v))
+        v
     }
     align :: fn(self &Self, p &Addr, mask Word) Value {
         n := literal(mask) or
@@ -259,11 +311,58 @@ Context :: struct {
             self.objects.ptr[p.id - 18].residue = reg.residue
         }
         low := self.g.logic(4, self.add(*reg.residue, p.offset, false), c.constant(~n), 64)
-        address(self.a, p.id, p.nil, self.add(p.offset, low, true))
+        off := self.add(p.offset, low, true)
+        if known(off) {
+            hi := literal(p.offset) or { ret address(self.a, p.id, p.nil, off) }
+            if hi >= ~n {
+                self.offsets.push(
+                    .{
+                        value: off
+                        lo:    hi - ~n
+                        hi
+                        group:    self.offsets.len + 1
+                        index:    null()
+                        constant: 0
+                    }
+                )
+            }
+        }
+        address(self.a, p.id, p.nil, off)
+    }
+    interval :: fn(self &Self, v Word) Maybe(Offset) {
+        n := literal(v) or
+            {
+                for item in self.offsets { if same(item.value, v) { ret .some(item) } }
+                ret .none()
+            }
+        .some(.{ value: v, lo: n, hi: n, group: 0, index: null(), constant: 0 })
+    }
+    separate :: fn(self &Self, a Word, size u32, slot &Slot) bool {
+        x := self.interval(a) or { ret false }
+        y := self.interval(slot.off) or { ret false }
+        x.apart(size, &y) or y.apart(slot.size, &x)
     }
     add :: fn(self &Self, a, b Word, sub bool) Word {
         if same(b, zero()) { ret a }
         if not sub and same(a, zero()) { ret b }
+        if sub and self.spec.automatic and self.offsets.len != 0 and literal(a).is_none() {
+            x := self.interval(a)
+            y := self.interval(b)
+            if x.is_some() and x.unwrap().index != null() and
+                same(b, c.constant(x.unwrap().constant)) {
+                ret *x.unwrap().index
+            }
+            if x.is_some() and y.is_some() and x.unwrap().group != 0 {
+                hi := x.unwrap()
+                lo := y.unwrap()
+                if hi.group == lo.group { ret c.constant(hi.lo - lo.lo) }
+                if lo.lo == lo.hi {
+                    for old in self.offsets {
+                        if old.group == hi.group and old.lo == hi.lo - lo.lo { ret old.value }
+                    }
+                }
+            }
+        }
         if sub and self.g.index != null() and literal(a).is_none() and known(a) and known(b) {
             for .(out, x, y) in self.g.index.sums {
                 if same(a, out) and same(b, y) { ret x }
@@ -276,7 +375,38 @@ Context :: struct {
             }
         }
         f: c.Flags
-        self.g.arithmetic(a, b, sub, &f, 64)
+        v := self.g.arithmetic(a, b, sub, &f, 64)
+        if not sub and self.spec.automatic and self.offsets.len < 512 and known(v) and
+            literal(v).is_none() {
+            x := literal(a)
+            y := literal(b)
+            if x.is_none() and y.is_none() { ret v }
+            base := if x.is_some() { b } else a
+            n := if x.is_some() { x.unwrap() } else y.unwrap()
+            bounds := self.interval(base) or
+                {
+                    hi: u64 = 0
+                    lo: u64 = 0
+                    for j in 64 {
+                        if base[j] != 0 { hi |= 1 as u64 << j as u64 }
+                        if base[j] == 1 { lo |= 1 as u64 << j as u64 }
+                    }
+                    Offset.{ value: base, lo, hi, group: 0, index: null(), constant: 0 }
+                }
+            if bounds.hi + n >= n and self.interval(v).is_none() {
+                self.offsets.push(
+                    .{
+                        value:    v
+                        lo:       bounds.lo + n
+                        hi:       bounds.hi + n
+                        group:    bounds.group
+                        index:    alloc(self.a, base)
+                        constant: n
+                    }
+                )
+            }
+        }
+        v
     }
     eq :: fn(self &Self, a, b Value) u32 {
         if a.ptr == null() and b.ptr == null() {
@@ -292,6 +422,13 @@ Context :: struct {
     }
     fits :: fn(self &Self, start, len, limit Word) u32 {
         g := self.g
+        if self.offsets.len != 0 and literal(start).is_none() {
+            x := self.interval(start)
+            n := literal(len)
+            end := literal(limit)
+            if x.is_some() and n.is_some() and end.is_some() and x.unwrap().hi <= end.unwrap() and
+                n.unwrap() <= end.unwrap() - x.unwrap().hi { ret 1 }
+        }
         if same(start, zero()) { ret if same(len, limit) { 1 } else g.inv(g.less(limit, len)) }
         for bit in 4 {
             if not same(len, c.constant(1 as u64 << bit as u64)) { cont }
@@ -352,6 +489,10 @@ Context :: struct {
             ret
         }
         self.check(f.path, "bounds", self.g.mux(p.nil, 0, self.fits(p.offset, size, reg.length)))
+        if store and latest(f.raw, p.id) != null() {
+            self.fail("snapshot", "Keep captured words immutable.")
+            ret
+        }
         if not store or reg.fresh { ret }
         ok: u32 = 0
         for r in self.ranges {
@@ -402,6 +543,26 @@ Context :: struct {
     }
     load :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {
         if p == null() { self.fail("bounds", "Expected a region pointer."), ret scalar(zero()) }
+        raw := latest(f.raw, p.id)
+        if raw != null() {
+            if old or size != 8 {
+                self.fail("snapshot", "Read a complete captured word.")
+                ret scalar(zero())
+            }
+            self.check(
+                f.path
+                "initialized"
+                self.fits(p.offset, c.constant(8), self.add(raw.off, c.constant(8), false))
+            )
+            while raw != null() {
+                if raw.id == p.id and same(p.offset, raw.off) {
+                    if raw.value.ptr != null() or known(raw.value.bits) { ret raw.value }
+                    break
+                }
+                raw = raw.prev
+            }
+            ret scalar(self.input("raw_word", 64))
+        }
         init := latest(f.initialized, p.id)
         if not old and init != null() {
             if init.size != 0 {
@@ -436,10 +597,6 @@ Context :: struct {
             while slot != null() {
                 if slot.id == p.id {
                     if slot.size == 0 {
-                        if hits.len != 0 {
-                            self.fail("alias", "Load a single initialized field.")
-                            ret scalar(zero())
-                        }
                         self.check(
                             f.path
                             "initialized"
@@ -447,6 +604,26 @@ Context :: struct {
                         )
                         word := zero()
                         for bit in size * 8 { word[bit] = slot.value.bits[bit % 8] }
+                        for j in hits.len {
+                            patch := hits.get(hits.len - 1 - j)
+                            if size != patch.size or size != 8 or patch.value.ptr != null() {
+                                self.fail("alias", "Use aligned scalar words over a filled region.")
+                                ret scalar(zero())
+                            }
+                            for bit in 3 {
+                                if p.offset[bit] != patch.off[bit] or p.offset[bit] > 1 {
+                                    self.fail("alias", "Keep whole words on one alignment.")
+                                    ret scalar(zero())
+                                }
+                            }
+                            offset := self.add(p.offset, patch.off, true)
+                            word = self.g.choose(
+                                self.g.equal(offset, zero())
+                                patch.value.bits
+                                word
+                                64
+                            )
+                        }
                         ret scalar(word)
                     }
                     if same(slot.off, p.offset) and size == slot.size and hits.len == 0 {
@@ -459,6 +636,26 @@ Context :: struct {
                         a.unwrap() - b.unwrap() <= (slot.size - size) as u64 {
                         offset := (a.unwrap() - b.unwrap()) as i32 * 8
                         ret scalar(c.extend(c.shift(slot.value.bits, 64, -offset), size * 8, false))
+                    }
+                    if (a.is_none() or b.is_none()) and self.spec.automatic and p.id >= 18 and
+                        self.region(p.id).fresh {
+                        if self.separate(p.offset, size, slot) { slot = slot.prev, cont }
+                        if a.is_none() and b.is_some() and size == 8 and slot.size == size and
+                            slot.value.ptr == null() {
+                            hits.push(slot)
+                            slot = slot.prev
+                            cont
+                        }
+                        left := self.add(p.offset, c.constant(size as u64), false)
+                        right := self.add(slot.off, c.constant(slot.size as u64), false)
+                        separated := self.g.mux(
+                            self.g.less(slot.off, left)
+                            self.g.inv(self.g.less(p.offset, right))
+                            1
+                        )
+                        self.check(f.path, "alias", separated)
+                        slot = slot.prev
+                        cont
                     }
                     if a.is_none() or b.is_none() or
                         (
@@ -474,6 +671,14 @@ Context :: struct {
                     }
                 }
                 slot = slot.prev
+            }
+        }
+        if p.id >= 18 and hits.len == 0 and not old {
+            image := self.region(p.id).image
+            at := literal(p.offset)
+            if at.is_some() and at.unwrap() <= image.len and
+                size as u64 <= image.len - at.unwrap() {
+                ret scalar(c.constant(import("./elf").word(image.ptr + at.unwrap(), size as u64)))
             }
         }
         if p.id == 1 or self.region(p.id).fresh {

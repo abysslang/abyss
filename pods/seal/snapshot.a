@@ -1,0 +1,131 @@
+m :: import("./model")
+c :: import("./circuit")
+ir :: import("./ir")
+abi :: import("./machine")
+cfg :: import("./cfg")
+
+local :: fn(body &cfg.Code) bool {
+    if not abi.leaf(&body.program, true) { ret false }
+    reads := false
+    writes := false
+    private := false
+    for b in body.program.order {
+        for r in import("./lift").preserved {
+            if (b.defs & ir.mask(r)) != 0 { private = true }
+        }
+        pc := b.pc
+        while pc < b.end {
+            i := body.program.instructions[pc]
+            if i.op == .load { reads = true }
+            if i.op == .store {
+                if i.from != 64 or i.index == ir.none or i.scale != 3 or i.b == ir.none {
+                    ret false
+                }
+                writes = true
+            }
+            pc = i.next
+        }
+    }
+    private and reads and writes
+}
+
+opaque :: fn() m.Value { m.scalar(c.input(0, 0)) }
+
+saved :: fn(frame &cfg.Task, value m.Value) m.Value {
+    while value.ptr != null() and value.ptr.id >= 2 and value.ptr.id < 18 {
+        if frame.parent == null() { ret opaque() }
+        frame = frame.parent
+        value = m.read(&frame.frame.cpu, (value.ptr.id - 2) as u8)
+    }
+    if value.ptr != null() and value.ptr.id == 1 { ret opaque() }
+    value
+}
+
+word :: fn(frame &cfg.Task, slot &m.Slot, id u32, at u64, size u32) m.Value {
+    while slot != null() {
+        if slot.id == id {
+            x := m.literal(slot.off) or { ret opaque() }
+            if slot.size == 0 { ret opaque() }
+            if x == at and size == slot.size { ret saved(frame, slot.value) }
+            if at - x < slot.size as u64 or x - at < size as u64 { ret opaque() }
+        }
+        slot = slot.prev
+    }
+    opaque()
+}
+
+stack :: fn(t &m.Context, job &cfg.Task, at i64, size u32) m.Value {
+    f := &job.frame
+    if at < abi.sp(t, f) or at > f.depth as i64 - size as i64 {
+        t.fail("stack_bounds", "Keep raw stack reads within the active frames.")
+        ret opaque()
+    }
+    cur := job.parent
+    while cur != null() {
+        if at < 0 { ret word(cur, cur.frame.stack, 1, at as u64, size) }
+        if at < 8 { ret opaque() }
+        child := cur
+        cur = cur.parent
+        if cur == null() { break }
+        at -= (child.frame.depth - cur.frame.depth) as i64
+        if at < 0 and child.frame.borrow != 0 {
+            pos := at - abi.sp(t, &cur.frame)
+            ret word(cur, f.mem, child.frame.borrow, pos as u64, size)
+        }
+    }
+    opaque()
+}
+
+transfer :: fn(g &cfg.Graph, job &cfg.Task, i &ir.Inst) bool {
+    t := g.t
+    f := &job.frame
+    s := &f.cpu
+    p := s.base[i.a]
+    if p == null() { ret false }
+    off := m.literal(p.offset) or { ret false }
+    off += i.imm
+    if i.index != ir.none {
+        idx := m.literal(s.regs[i.index]) or { ret false }
+        off += idx << i.scale as u64
+    }
+    size := i.from / 8
+    if i.op == .store {
+        if size != 8 or i.b == ir.none or p.id < 18 or m.latest(f.owned, p.id) == null() or
+            m.latest(f.mem, p.id) != null() or
+            m.latest(f.initialized, p.id) != null() { ret false }
+        last := m.latest(f.raw, p.id)
+        if off != 0 and (last == null() or not m.same(last.off, c.constant(off - 8))) { ret false }
+        dst := m.address(t.a, p.id, p.nil, c.constant(off))
+        t.access(f, dst.ptr, c.constant(8), false)
+        v := m.read(s, i.b)
+        if v.ptr != null() and (v.ptr.id < 18 or t.region(v.ptr.id).local) { v = opaque() }
+        f.raw = t.slot(f.raw, p.id, dst.ptr.offset, 8, v)
+        g.captures += 1
+        ret true
+    }
+    v := opaque()
+    if p.id == 1 {
+        v = stack(t, job, off as i64, size)
+    } else {
+        if p.id < 18 or not t.region(p.id).global { ret false }
+        target := t.region(p.id).origin + off
+        found := false
+        for item in g.globals {
+            if size as u64 <= item.size and target >= item.base and
+                target - item.base <= item.size - size as u64 {
+                id := item.value.ptr.id
+                if m.latest(f.initialized, id) == null() and f.effects == null() {
+                    v = word(job.parent, f.mem, id, target - item.base, size)
+                }
+                found = true
+                break
+            }
+        }
+        if not found { ret false }
+    }
+    if size == 8 and i.width == 64 { v.put(s, i.dst) } else {
+        s.write(i.dst, c.extend(v.bits, i.from, i.signed), i.width)
+    }
+    if t.g.index.tape != null() { m.evidence(t.g.index.tape, m.read(s, i.dst)) }
+    true
+}

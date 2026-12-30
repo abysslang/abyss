@@ -76,6 +76,7 @@ enter :: fn(t &m.Context, f &m.Frame, header &ir.Block, program &ir.Program) {
             cursor: ir.none
             scale:  0
             prefix: null()
+            window: null()
         }
     )
     loop.body.push(header)
@@ -89,6 +90,83 @@ enter :: fn(t &m.Context, f &m.Frame, header &ir.Block, program &ir.Program) {
         j += 1
     }
     if empty(t, *f, loop, program) { ret }
+    if f.visits < 12 {
+        pc := header.pc
+        loads: u64 = 0
+        while pc < header.end {
+            i := program.instructions[pc]
+            pc = i.next
+            if i.op != .load { cont }
+            loads += 1
+            if loads >= 2 { f.visits += 1, ret }
+            p := f.cpu.base[i.a]
+            if p != null() and p.id >= 18 and t.region(p.id).global and
+                (loop.varied & ir.mask(i.a)) != 0 and
+                m.literal(p.offset).is_some() {
+                f.visits += 1
+                ret
+            }
+        }
+    }
+    if f.raw != null() and loop.parent == null() and f.visits < 32 {
+        pc := header.pc
+        while pc < header.end {
+            cmp := program.instructions[pc]
+            pc = cmp.next
+            if cmp.op != .compare or cmp.a == ir.none or cmp.b == ir.none { cont }
+            r := cmp.a
+            mask := ir.mask(r)
+            if (header.live & loop.varied & mask) == 0 { cont }
+            low := m.literal(f.cpu.regs[r]) or { cont }
+            saved := *f
+            here := header.pc
+            while here < cmp.pc {
+                step := program.instructions[here]
+                if step.op != .load or step.index != ir.none or step.a == ir.none or
+                    saved.cpu.base[step.a] == null() or
+                    saved.cpu.base[step.a].id != 1 { break }
+                if not import("./machine").execute(t, &saved, step) { break }
+                here = step.next
+            }
+            if here != cmp.pc { cont }
+            limit := m.literal(saved.cpu.regs[cmp.b]) or { cont }
+            if limit <= 32 { f.visits += 1, ret }
+            end := m.literal(f.raw.off) or { cont }
+            if limit != end / 8 + 1 { cont }
+            end = end / 8 + 1
+            if low > end or f.cpu.base[r] != null() { cont }
+            indexed := false
+            for b in loop.body {
+                at := b.pc
+                while at < b.end {
+                    ins := program.instructions[at]
+                    if ins.op == .load and ins.index == r and ins.scale == 3 { indexed = true }
+                    at = ins.next
+                }
+            }
+            if not indexed { cont }
+            slot := f.raw
+            while slot != null() and slot.id == f.raw.id {
+                pos := m.literal(slot.off).unwrap() / 8
+                if pos < low { break }
+                p := slot.value.ptr
+                if p != null() and m.latest(f.owned, p.id) != null() and
+                    not m.same(p.offset, m.zero()) { end = pos }
+                if pos == 0 { break }
+                slot = slot.prev
+            }
+            f.visits += 1
+            if low == end {
+                loop.cursor = r
+                loop.window = syn.allocate(t.a, m.Window.{ low, high: end, index: c.constant(low) })
+                f.cycle = loop
+                ret
+            }
+            loop.cursor = r
+            loop.window = syn.allocate(t.a, m.Window.{ low, high: end, index: m.zero() })
+            break
+        }
+    }
     f.cycle = loop
     f.cpu.clear()
     f.cpu.zeros = 0
@@ -103,13 +181,26 @@ enter :: fn(t &m.Context, f &m.Frame, header &ir.Block, program &ir.Program) {
         r := k as u8
         mask := ir.mask(r)
         if r == 4 { cont }
-        if (header.live & mask) == 0 {
+        if loop.window != null() and loop.cursor != r and (loop.varied & mask) != 0 {
+            f.cpu.write(r, c.input(0, 0), 64)
+            loop.start.cpu.write(r, c.input(0, 0), 64)
+        } else if (header.live & mask) == 0 {
             f.cpu.write(r, c.input(0, 0), 64)
         } else if (loop.varied & mask) != 0 and f.cpu.base[r] == null() and m.known(f.cpu.regs[r]) {
-            f.cpu.write(r, t.input(import("std").fmt.fmt(t.a, "loop_{}", .(r)).as_str(), 64), 64)
+            width := 64 as u32
+            if loop.window != null() {
+                width = 1
+                while width < 64 and 1 as u64 << width as u64 < loop.window.high { width += 1 }
+            }
+            f.cpu.write(r, t.input(import("std").fmt.fmt(t.a, "loop_{}", .(r)).as_str(), width), 64)
         }
     }
-    if loop.parent == null() { prefix(t, f, program) }
+    if loop.window != null() {
+        w := loop.window
+        w.index = f.cpu.regs[loop.cursor]
+        f.path = t.g.assume(f.path, t.g.inv(t.g.less(w.index, c.constant(w.low))))
+        f.path = t.g.assume(f.path, t.g.less(w.index, c.constant(w.high)))
+    } else if loop.parent == null() { prefix(t, f, program) }
 }
 
 scratch :: fn(prior, now &m.Slot) bool {
@@ -157,7 +248,8 @@ smaller :: fn(f &m.Frame) bool {
 back :: fn(t &m.Context, f &m.Frame) {
     loop := f.cycle
     prior := &loop.start
-    if prior.backward != f.backward or not scratch(prior.stack, f.stack) or prior.mem != f.mem or
+    if prior.raw != f.raw or prior.backward != f.backward or not scratch(prior.stack, f.stack) or
+        prior.mem != f.mem or
         prior.owned != f.owned or
         prior.released != f.released or
         prior.effects != f.effects or
