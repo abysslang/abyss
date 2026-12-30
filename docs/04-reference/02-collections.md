@@ -44,6 +44,8 @@ main :: fn() {
 | :--- | :--- | :--- |
 | `new` | `fn() Self` | Capacity 4. |
 | `with_cap` | `fn(initial_cap u64) Self` | Pre-reserve (minimum 4). |
+| `try_reserve` | `fn(self &Self, additional u64) bool` | Reserve space for additional elements. Return false on length overflow or allocation failure and preserve the original buffer. |
+| `try_push` | `fn(self &Self, val T) bool` | Append one value or return false without changing the vector. |
 | `destroy` | `fn(self &Self)` | Free backing storage. |
 | `push` | `fn(self &Self, val T)` | Append. |
 | `pop` | `fn(self &Self) T` | Remove and return the last element. The vector must be non-empty. |

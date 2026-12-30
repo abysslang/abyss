@@ -97,7 +97,13 @@ Vec :: fn(T type) type {
         ---
         --- Traps on capacity overflow or allocation failure.
         reserve :: fn(self &Self, additional u64) {
-            new_cap := vec_next_cap(self.len, self.cap, Self.cap_limit(), additional)
+            if not self.try_reserve(additional) { trap() }
+        }
+
+        try_reserve :: fn(self &Self, additional u64) bool {
+            limit := Self.cap_limit()
+            if self.len > limit or additional > limit - self.len { ret false }
+            new_cap := vec_next_cap(self.len, self.cap, limit, additional)
             if new_cap > self.cap {
                 bytes := Self.allocation_bytes(new_cap)
                 new_ptr := if self.cap == 0 {
@@ -105,10 +111,11 @@ Vec :: fn(T type) type {
                 } else {
                     mem.realloc(self.ptr as &u8, bytes)
                 }
-                if new_ptr == 0 as &u8 { trap() }
+                if new_ptr == 0 as &u8 { ret false }
                 self.ptr = new_ptr as &T
                 self.cap = new_cap
             }
+            true
         }
 
         --- Grows the buffer if `len == cap`.
@@ -118,9 +125,14 @@ Vec :: fn(T type) type {
 
         --- Appends `val` to the end of the vector.
         push :: fn(self &Self, val T) {
-            self.grow()
+            if not self.try_push(val) { trap() }
+        }
+
+        try_push :: fn(self &Self, val T) bool {
+            if self.len == self.cap and not self.try_reserve(1) { ret false }
             *(self.ptr + self.len) = val
-            self.len = self.len + 1
+            self.len += 1
+            true
         }
 
         --- Returns the element at `idx` without bounds checking.
