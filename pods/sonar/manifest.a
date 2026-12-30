@@ -58,7 +58,6 @@ PodManifest :: struct {
     name    Str
     version SemVer
     entry   Str
-    seal    Str
     deps    Vec(Dependency)
     c_build CBuildInfo
     default :: fn() Self {
@@ -66,7 +65,6 @@ PodManifest :: struct {
             name:    "my-pod"
             version: SemVer.new(0, 1, 0)
             entry:   "main.a"
-            seal:    ""
             deps:    Vec(Dependency).new()
             c_build: CBuildInfo.empty()
         }
@@ -103,13 +101,7 @@ PodManifest :: struct {
             "main.a"
         }
 
-        profile := root.get_str("seal").unwrap_or("")
-        if root.get("seal").is_some() and not profile.eq("heap") and not profile.eq("memory") and
-            not profile.eq("gc") and
-            not profile.eq("dynamic") and
-            not profile.eq("process") and
-            not profile.eq("conservative") and
-            not profile.eq("contracts") { ret .none() }
+        if root.get("seal").is_some() { ret .none() }
         deps := Vec(Dependency).new()
         deps_opt := root.get_obj("dependencies")
         if deps_opt.is_some() {
@@ -200,7 +192,7 @@ PodManifest :: struct {
             }
         }
         Maybe(Self).some(
-            .{ name: name, version: ver, entry: entry, seal: profile, deps: deps, c_build: c_build }
+            .{ name: name, version: ver, entry: entry, deps: deps, c_build: c_build }
         )
     }
 
@@ -220,10 +212,6 @@ PodManifest :: struct {
         push_json_str(&buf, self.version.format(arena))
         buf.push_str(",\n  \"entry\": ")
         push_json_str(&buf, self.entry)
-        if self.seal.len != 0 {
-            buf.push_str(",\n  \"seal\": ")
-            push_json_str(&buf, self.seal)
-        }
         buf.push_str(",\n  \"dependencies\": {")
         if self.deps.len > 0 {
             buf.push_str("\n")

@@ -535,32 +535,6 @@ cmd_seal :: fn(a &Arena, opts &Options) i32 {
     cmd := shell.Process.new(a, program)
     for arg in .[ "bundle", mode, output ] { cmd.add(arg) }
     if opts.json { cmd.add("--json") }
-    profile := manifest.seal
-    for .(chosen, name) in .[
-        .(opts.process, "process")
-        .(opts.conservative, "conservative")
-        .(opts.gc, "gc")
-        .(opts.dynamic, "dynamic")
-        .(opts.heap, "heap")
-        .(opts.memory, "memory")
-    ] {
-        if not chosen or (name.eq("memory") and profile.eq("heap")) { cont }
-        if profile.len != 0 and not profile.eq(name) { fail("conflicting seal profiles") }
-        profile = name
-    }
-    if profile.len == 0 and opts.entry.len == 0 {
-        for name in .[ "conservative", "process", "gc", "dynamic", "heap", "memory" ] {
-            if File.exists(Path.join(a, "seal", fmt(a, "{}.lock", .(name)).as_str())) {
-                if profile.len != 0 { fail("multiple memory locks, select a profile in pod.json") }
-                profile = name
-            }
-        }
-        if profile.len == 0 and not Dir.exists(c"seal/specs") and
-            not File.exists("seal/seal.lock") { profile = "memory" }
-    }
-    if profile.len != 0 and not profile.eq("contracts") {
-        cmd.add(fmt(a, "--{}", .(profile)).as_str())
-    }
     if opts.entry.len > 0 { cmd.add("--entry"), cmd.add(opts.entry) }
     for pod in pods {
         if pod.name.eq("std") or pod.name.eq("core") { cont }
@@ -583,9 +557,6 @@ Options :: struct {
     backend Backend
     level Maybe(Str)
     json bool
-    memory bool
-    heap bool
-    gc, dynamic, conservative, process bool
     entry Str
 }
 
@@ -605,7 +576,7 @@ main :: fn() {
             "Run with C99, ELF, VM, or JIT"
         ).forwarding_after_separator()
         cli.Command.new(TEST, "test", "", "Discover and run pod tests")
-        cli.Command.new(SEAL, "seal", "", "Prove, replay or inspect linked function contracts")
+        cli.Command.new(SEAL, "seal", "", "Prove, check or inspect symbolic ELF obligations")
         cli.Command.new(HELP, "help", "", "Show help for a command: sonar help <command>")
     ]
     Option :: cli.Option(Options)
@@ -638,54 +609,6 @@ main :: fn() {
     for option in positional { options.push(option) }
     options.push(
         cli.arg(Options, "name", "prove|check|status", "Seal action").in_command(SEAL).require()
-    )
-    options.push(
-        cli.flag(
-            Options
-            "heap"
-            "--heap"
-            "Require closed memory and explicit-root pool verification"
-        ).in_command(SEAL)
-    )
-    options.push(
-        cli.flag(
-            Options
-            "memory"
-            "--memory"
-            "Check closed stack and static memory from the linked entry"
-        ).in_command(SEAL)
-    )
-    options.push(
-        cli.flag(
-            Options
-            "dynamic"
-            "--dynamic"
-            "Check dynamic allocation and arena lifetimes"
-        ).in_command(SEAL)
-    )
-    options.push(
-        cli.flag(
-            Options
-            "gc"
-            "--gc"
-            "Require dynamic memory and a populated heap collection"
-        ).in_command(SEAL)
-    )
-    options.push(
-        cli.flag(
-            Options
-            "conservative"
-            "--conservative"
-            "Require a populated collection with checked native root capture"
-        ).in_command(SEAL)
-    )
-    options.push(
-        cli.flag(
-            Options
-            "process"
-            "--process"
-            "Check a managed program through hosted process return"
-        ).in_command(SEAL)
     )
     options.push(
         cli.flag(Options, "json", "--json", "Emit machine-readable proof status").in_command(SEAL)
@@ -744,21 +667,15 @@ main :: fn() {
     )
     empty := cli.Token.defaulted("")
     config: Options = .{
-        name:         empty
-        version:      empty
-        source:       empty
-        output:       empty
-        test:         empty
-        backend:      Backend.c99
-        level:        Maybe(Str).none()
-        json:         false
-        memory:       false
-        heap:         false
-        gc:           false
-        dynamic:      false
-        conservative: false
-        process:      false
-        entry:        ""
+        name:    empty
+        version: empty
+        source:  empty
+        output:  empty
+        test:    empty
+        backend: Backend.c99
+        level:   Maybe(Str).none()
+        json:    false
+        entry:   ""
     }
     argv := cli.process_args()
     result := parser.parse(argv, HELP, &config)
