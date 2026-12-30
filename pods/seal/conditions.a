@@ -256,7 +256,11 @@ setup :: fn(t &Context, f &Frame) {
     declared := ASet(u32).new(t.a)
     for e in t.spec.setup {
         if t.e.failed() { ret }
-        if e.op.eq("alias") or e.op.eq("readonly") {
+        if e.op.eq("readonly") {
+            if e.arg(0).xs.len != 0 { t.fail("permission", "Name a read-only region."), ret }
+            cont
+        }
+        if e.op.eq("alias") {
             for arg in e.xs {
                 valid := false
                 for formal in t.spec.formals {
@@ -264,11 +268,9 @@ setup :: fn(t &Context, f &Frame) {
                 }
                 if not valid or arg.xs.len != 0 { t.fail("alias", "Name a pointer argument."), ret }
             }
-            if e.op.eq("alias") {
-                if e.arg(0).op.eq(e.arg(1).op) or not t.spec.alias(e.arg(0).op).eq(e.arg(1).op) {
-                    t.fail("alias", "Alias each pointer at most once to an earlier argument.")
-                    ret
-                }
+            if e.arg(0).op.eq(e.arg(1).op) or not t.spec.alias(e.arg(0).op).eq(e.arg(1).op) {
+                t.fail("alias", "Alias each pointer at most once to an earlier argument.")
+                ret
             }
             cont
         }

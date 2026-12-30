@@ -85,6 +85,20 @@ line :: fn(a &Arena, n &closure.Node, state Str) Str {
     out.push_str("]}")
     out.as_str()
 }
+location :: fn(plan &Plan, pc u64, out &AString) {
+    if pc == 0 { ret }
+    for n in plan.order {
+        for bodies in .[ n.members, n.inlined.as_slice() ] {
+            for body in bodies {
+                if pc < body.address or pc - body.address >= body.code.len { cont }
+                field(out, "failed_symbol", body.name)
+                field(out, "failed_contract", n.name)
+                std.fmt.fmt_into(out, `,"symbol_offset":{}`, .(pc - body.address))
+                ret
+            }
+        }
+    }
+}
 present :: fn(data, row Str) bool {
     start: u64 = 0
     for i in data.len {
@@ -237,6 +251,7 @@ main :: fn(a &Arena, args Slice(Str), json bool, tactics Str) i32 {
     }
     std.fmt.fmt_into(&out, `,"steps":{},"checks":{},"loops":{}`, .(steps, checks, loops))
     rep.diagnostics(&out)
+    if not ok { location(&plan, rep.pc, &out) }
     out.push_str(
         if replayed { `,"certificate_checked":true,"replayed":true` } else {
             `,"certificate_checked":false,"replayed":false`

@@ -110,12 +110,22 @@ Plan :: struct {
         }
         if node.provider.len == 0 { node.issue = "missing contract" }
     }
-    provided :: fn(self &Self, name Str) bool {
+    provided :: fn(self &Self, name Str, target u64) bool {
         if not syn.named(name) { ret false }
         for pod in self.providers {
-            if fs.File.exists(fmt(self.a, "{}/specs/{}.spec.seal", .(pod.dir, name)).as_str()) {
-                ret true
-            }
+            path := fmt(self.a, "{}/specs/{}.spec.seal", .(pod.dir, name)).as_str()
+            if not fs.File.exists(path) { cont }
+            if target == 0 or pod.dir.eq("seal") { ret true }
+            text := read(self.a, path, syn.max_bytes) or { ret true }
+            e := syn.Error.clear()
+            p := syn.Parser.new(self.a, &e, text)
+            layout := ct.Layout.parse(&p)
+            if not p.tok.eq("fn") { ret true }
+            spec := ct.Spec.parse(&p, self.file, &layout)
+            if not spec.scoped or not spec.name.eq(name) or p.tok.len != 0 { ret true }
+            if e.failed() {
+                if not e.code.eq("S502") { ret true }
+            } else if spec.body.address == target { ret true }
         }
         false
     }
@@ -203,7 +213,8 @@ Plan :: struct {
                     child := elf.lookup(self.file, "", true, target)
                     if child.is_some() and target != 0 {
                         body := child.unwrap()
-                        expand := hosted and (body.name.eq("main") or not self.provided(body.name))
+                        expand := hosted and
+                            (body.name.eq("main") or not self.provided(body.name, target))
                         for id in n.inline_names { if id.eq(body.name) { expand = true, break } }
                         if expand and target != code.address {
                             seen := false
@@ -271,7 +282,7 @@ Plan :: struct {
     discover :: fn(self &Self) {
         all := self.entry.len == 0
         if all { self.entry = "main" }
-        if self.entry.eq("main") and self.provided("main") {
+        if self.entry.eq("main") and self.provided("main", 0) {
             self.fail("main has an automatic contract")
             ret
         }
