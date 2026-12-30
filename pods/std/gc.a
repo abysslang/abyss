@@ -122,7 +122,8 @@ Heap :: struct {
     --- Whether automatic collections are enabled on allocation.
     enabled bool
     --- Re-entrancy guard set while a collection or destruction is in progress.
-    collecting bool
+    collecting   bool
+    trace_failed bool
 
     --- Creates a heap with `DEFAULT_THRESHOLD` (1 MiB) and automatic collection enabled.
     new :: fn() Self {
@@ -481,15 +482,19 @@ Heap :: struct {
 
     --- Reads all current runtime root words into `self.roots`, growing the buffer as needed.
     capture_roots :: fn(self &Self) {
+        if not self.try_capture_roots() { trap() }
+    }
+
+    try_capture_roots :: fn(self &Self) bool {
         self.roots.clear()
-        if self.roots.cap == 0 { self.roots.reserve(512) }
+        if self.roots.cap == 0 and not self.roots.try_reserve(512) { ret false }
         while true {
             found := abyss_gc_read_roots(self.roots.ptr, self.roots.cap)
             if found <= self.roots.cap {
                 self.roots.len = found
-                ret
+                ret true
             }
-            self.roots.reserve(found + 64)
+            if found > ~(0 as u64) - 64 or not self.roots.try_reserve(found + 64) { ret false }
         }
     }
 
@@ -505,7 +510,9 @@ Heap :: struct {
         self.live_bytes += obj.extent()
         if not obj.atomic() {
             words := obj.size() >> 3
-            if words > 0 { self.worklist.push(Slice(u64).new(obj.base() as &u64, words)) }
+            if words > 0 and not self.worklist.try_push(Slice(u64).new(obj.base() as &u64, words)) {
+                self.trace_failed = true
+            }
         }
     }
 
@@ -550,7 +557,7 @@ Heap :: struct {
     collect :: fn(self &Self) u64 {
         if self.collecting { ret 0 }
         if self.explicit_roots.is_some() { ret self.collect_from(self.explicit_roots.unwrap()) }
-        if self.live_objects != 0 { self.capture_roots() }
+        if self.live_objects != 0 and not self.try_capture_roots() { ret 0 }
         self.gc_trace(self.roots.ptr, self.roots.len)
     }
 
@@ -583,6 +590,17 @@ Heap :: struct {
         self.roots.clear()
         while not self.worklist.is_empty() {
             self.mark_words(self.worklist.pop())
+        }
+        if self.trace_failed {
+            for span in self.space.spans {
+                mem.mem_set(span.marked as &u8, 0, ((span.capacity + 63) >> 6) * 8)
+                span.survivors = 0
+            }
+            self.live_objects = previous_count
+            self.live_bytes = previous_bytes
+            self.trace_failed = false
+            self.collecting = false
+            ret 0
         }
         freed := previous_count - self.live_objects
         self.total_freed_objects += freed

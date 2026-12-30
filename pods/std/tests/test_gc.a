@@ -799,6 +799,30 @@ test_explicit_roots :: fn(t &Test) {
     t.assert_eq(u64, heap.collect(), 0, "")
 }
 
+test_incomplete_trace :: fn(t &Test) {
+    heap := gc.GC.new()
+    first := heap.box(11)
+    second := heap.box(27)
+    t.assert_true(first != null() and second != null(), "")
+    before := heap.stats()
+    heap.trace_failed = true
+    t.assert_eq(u64, heap.collect(), 0, "")
+    t.assert_false(heap.collecting or heap.trace_failed, "")
+    t.assert_eq(u64, heap.live_objects, before.live_objects, "")
+    t.assert_eq(u64, heap.live_bytes, before.live_bytes, "")
+    t.assert_eq(u64, heap.total_freed_objects, before.total_freed_objects, "")
+    t.assert_true(heap.contains(first as &u8) and heap.contains(second as &u8), "")
+    for span in heap.space.spans {
+        t.assert_eq(u64, span.survivors, 0, "")
+        for i in ((span.capacity + 63) >> 6) { t.assert_eq(u64, span.marked[i], 0, "") }
+    }
+    t.assert_true(heap.try_capture_roots(), "")
+    t.assert_true(heap.roots.len > 0, "")
+    t.assert_eq(u64, heap.collect(), 0, "")
+    t.assert_eq(i32, *first + *second, 38, "")
+    heap.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std GC Suite")
@@ -808,6 +832,7 @@ main :: fn() {
     suite.add("gc_global_roots", test_gc_global_roots)
     suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
     suite.add("gc_buffer_edges", test_gc_buffer_edges)
+    suite.add("incomplete_trace", test_incomplete_trace)
     suite.add("gc_atomic_detection", test_gc_atomic_detection)
     suite.add("gc_cycle_and_transitive_reachability", test_gc_cycle_and_transitive_reachability)
     suite.add("gc_interior_pointer_keeps_slice_alive", test_gc_interior_pointer_keeps_slice_alive)
