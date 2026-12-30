@@ -267,10 +267,9 @@ record :: fn(
     d := if g.index == null() { Diagram.new(a, r, g.width, g.cells) } else Diagram.new(a, r, 0, 0)
     if g.index != null() { d.fuel = 65536 }
     d.fuel *= parts
-    count_gates := g.gates.len + c.first_gate as u64
-    results := AList(Result).with_cap(a, count_gates)
-    used := g.cone(claim)
-    if used == null() { ret cert }
+    cone := g.cone(claim) or { ret cert }
+    used := cone.ids
+    results := AList(Result).with_cap(a, cone.live.len + 2)
     results.push(.{ root: 0, proof: k.REFL(r.no) })
     results.push(.{ root: 1, proof: k.REFL(r.yes) })
     if g.index != null() {
@@ -293,16 +292,14 @@ record :: fn(
             d.vars.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
         }
     }
-    levels: [c.first_gate]u32
-    for i in c.first_gate { levels[i] = c.unknown }
-    for i, wire in count(), d.order { levels[wire] = i as u32 }
-    for wire in range(2, c.first_gate as u64) {
-        if used[wire] == 0 {
-            results.push(failed)
-            cont
-        }
-        if levels[wire] == c.unknown { ret cert }
-        results.push(d.input(levels[wire]))
+    levels := a.alloc((cone.inputs + 2) * 4) as &u32
+    for i in cone.inputs { levels[i + 2] = c.unknown }
+    for i, wire in count(), d.order {
+        if used[wire] != 0 { levels[used[wire]] = i as u32 }
+    }
+    for i in cone.inputs {
+        if levels[i + 2] == c.unknown { ret cert }
+        results.push(d.input(levels[i + 2]))
     }
     mark: u64 = 0
     d.tape = tape
@@ -315,17 +312,11 @@ record :: fn(
             if not d.replay_steps() { tape.failed = true, ret cert }
         } else { tape.put(0) }
     }
-    for i, gate in count(), g.gates {
-        t := gate.test as u64
-        l := gate.yes as u64
-        b := gate.no as u64
-        if used[i + c.first_gate as u64] == 0 {
-            results.push(failed)
-            cont
-        }
-        v := results.get(t)
-        x := results.get(l)
-        y := results.get(b)
+    for j in range(cone.inputs, cone.live.len) {
+        gate := g.gates.get((cone.live.get(j) - c.first_gate) as u64)
+        v := results.get(used[gate.test] as u64)
+        x := results.get(used[gate.yes] as u64)
+        y := results.get(used[gate.no] as u64)
         reduced := d.ite(v.root, x.root, y.root)
         if reduced.proof == .invalid { ret cert }
         p := k.TRANS(r.combine(v.proof, x.proof, y.proof), reduced.proof)
@@ -333,7 +324,7 @@ record :: fn(
         results.push(.{ root: reduced.root, proof: p })
     }
     if claim.guard != 1 {
-        root := results.get(claim.guard as u64).root
+        root := results.get(used[claim.guard] as u64).root
         if root == 0 { cert.vacuous = true, ret cert }
         cert.sample = replay(a, &d, g, root, 0)
         if cert.sample.values[claim.guard] != 1 { ret cert }
@@ -344,10 +335,8 @@ record :: fn(
     ty := k.bool_ty()
     proof := k.REFL(k.mk_var("end", ty))
     for i in claim.lanes {
-        x := left[i] as u64
-        y := right[i] as u64
-        u := results.get(x)
-        v := results.get(y)
+        u := results.get(used[left[i]] as u64)
+        v := results.get(used[right[i]] as u64)
         if u.root != v.root {
             if not cert.example.found {
                 w := replay(a, &d, g, u.root, v.root)

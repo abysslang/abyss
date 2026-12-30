@@ -160,23 +160,28 @@ Shape :: struct {
         }
     }
 }
+Cone :: struct {
+    ids    &u32
+    live   AList(u32)
+    inputs u64
+}
 Circuit :: struct {
     gates        AList(Gate)
     width, cells u32
     index        &Index
 
-    cone :: fn(self &Self, claim Claim) &u8 {
+    cone :: fn(self &Self, claim Claim) Maybe(Cone) {
         g := self
         left := claim.left
         right := claim.right
         a := g.gates.alloc
         count_gates := g.gates.len + first_gate as u64
-        used := a.alloc(count_gates)
+        used := a.alloc(count_gates * 4) as &u32
         for i in count_gates { used[i] = 0 }
-        if claim.guard as u64 >= count_gates { ret null() }
+        if claim.guard as u64 >= count_gates { ret .none() }
         used[claim.guard] = 1
         for i in claim.lanes {
-            if left[i] as u64 >= count_gates or right[i] as u64 >= count_gates { ret null() }
+            if left[i] as u64 >= count_gates or right[i] as u64 >= count_gates { ret .none() }
             used[left[i]] = 1
             used[right[i]] = 1
         }
@@ -185,14 +190,24 @@ Circuit :: struct {
             gate := g.gates.get(i)
             end := i + first_gate as u64
             if gate.test as u64 >= end or gate.yes as u64 >= end or gate.no as u64 >= end {
-                ret null()
+                ret .none()
             }
             if used[end] == 0 { cont }
             used[gate.test] = 1
             used[gate.yes] = 1
             used[gate.no] = 1
         }
-        used
+        used[0] = 0
+        used[1] = 1
+        live := AList(u32).new(a)
+        inputs: u64 = 0
+        for wire in range(2 as u64, count_gates) {
+            if used[wire] == 0 { cont }
+            if wire < first_gate as u64 { inputs += 1 }
+            used[wire] = live.len as u32 + 2
+            live.push(wire as u32)
+        }
+        .some(.{ ids: used, live, inputs })
     }
     support :: fn(self &Self, wire u32) u64 {
         if wire < 2 { ret 0 }

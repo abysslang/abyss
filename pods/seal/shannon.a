@@ -115,34 +115,31 @@ Rules :: struct {
         k := self.k
         a := g.gates.alloc
         ty := k.bool_ty()
-        used := g.cone(claim)
-        if used == null() { ret .invalid }
-        raw := AList(Term).with_cap(a, g.gates.len + c.first_gate as u64)
+        cone := g.cone(claim) or { ret .invalid }
+        ids := cone.ids
+        raw := AList(Term).with_cap(a, cone.live.len + 2)
         raw.push(self.no)
         raw.push(self.yes)
-        for wire in range(2, c.first_gate as u64) {
-            bit := wire as u32
-            valid := bit < 2 + g.width or (bit >= 66 and bit < 66 + g.width) or
-                (g.cells != 0 and bit >= c.probe and bit < c.first_cell + 8 * g.cells)
-            raw.push(
-                if valid and used[wire] != 0 {
-                    k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), ty)
-                } else .invalid
-            )
-        }
-        for gate in g.gates {
-            if used[raw.len] == 0 { raw.push(.invalid), cont }
-            t := gate.test as u64
-            l := gate.yes as u64
-            b := gate.no as u64
+        for wire in cone.live {
+            if wire < c.first_gate {
+                valid := wire < 2 + g.width or (wire >= 66 and wire < 66 + g.width) or
+                    (g.cells != 0 and wire >= c.probe and wire < c.first_cell + 8 * g.cells)
+                if not valid { ret .invalid }
+                raw.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), ty))
+                cont
+            }
+            gate := g.gates.get((wire - c.first_gate) as u64)
+            t := ids[gate.test] as u64
+            l := ids[gate.yes] as u64
+            b := ids[gate.no] as u64
             if t >= raw.len or l >= raw.len or b >= raw.len { ret .invalid }
             raw.push(self.pick(raw.get(t), raw.get(l), raw.get(b)))
         }
         left := k.mk_var("end", ty)
         right := left
         for i in claim.lanes {
-            x := claim.left[i] as u64
-            y := claim.right[i] as u64
+            x := ids[claim.left[i]] as u64
+            y := ids[claim.right[i]] as u64
             if x >= raw.len or y >= raw.len { ret .invalid }
             cons := self.lane(a, i)
             left = k.mk_comb(k.mk_comb(cons, raw.get(x)), left)

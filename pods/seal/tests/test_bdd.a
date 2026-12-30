@@ -137,6 +137,33 @@ main :: fn() {
     check(r.statement(&g, claim) != goal)
     claim.left[7] = c.unknown
     check(r.statement(&g, claim) == .invalid)
+    index := c.Index.new(&a)
+    sparse := c.Circuit.{ gates: .new(&a), width: 64, cells: c.max_cells, index: &index }
+    last_bit := c.first_gate - 1
+    unused := sparse.mux(3, 5, 6)
+    high := sparse.mux(last_bit, 2, 0)
+    low := sparse.mux(2, last_bit, 0)
+    claim = .{ guard: 1, lanes: 1, left: c.constant(0), right: c.constant(0) }
+    claim.left[0] = high
+    claim.right[0] = low
+    compact := sparse.cone(claim).unwrap()
+    check(compact.inputs == 2 and compact.live.len == 4)
+    check(compact.ids[unused] == 0 and compact.ids[high] == 4 and compact.ids[low] == 5)
+    proved := bdd.verify(&a, r, &sparse, claim)
+    check(proved.complete and k.concl(proved.theorem) == r.statement(&sparse, claim))
+    claim.right[0] = 0
+    failed := bdd.verify(&a, r, &sparse, claim)
+    check(
+        failed.example.found and failed.example.values[last_bit] == 1 and
+            failed.example.values[2] == 1
+    )
+    claim.guard = unused
+    check(sparse.cone(claim).unwrap().inputs == 5)
+    claim.guard = 1
+    sparse.gates.ptr[0].test = high
+    check(sparse.cone(claim).is_none())
+    check(not bdd.verify(&a, r, &sparse, claim).complete)
+    check(r.statement(&sparse, claim) == .invalid)
     bad := k.TRANS(first.proof, rules.sym(k, x.proof))
     check(not k.is_thm(bad))
     d.fuel = 0
