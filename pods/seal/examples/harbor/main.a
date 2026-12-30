@@ -1,0 +1,69 @@
+mem :: import("std").mem
+
+collect :: fn(readings &Vec(u8), bins &u64) u64 {
+    i: u64 = 0
+    total: u64 = 0
+    while i < readings.len {
+        sample := readings.get(i)
+        bins[sample as u64] += 1
+        total += sample as u64
+        i += 1
+    }
+    total
+}
+
+most_common :: fn(bins &u64) u8 {
+    best: u64 = 0
+    peak: u8 = 0
+    i: u64 = 0
+    while i < 256 {
+        n := bins[i]
+        if n > best {
+            best = n
+            peak = i as u8
+        }
+        i += 1
+    }
+    peak
+}
+
+generate :: fn(dst &u8, n u64) {
+    i: u64 = 0
+    state: u64 = 31
+    while i < n {
+        state = (state << 3) ^ i ^ (state >> 5)
+        dst[i] = state as u8
+        i += 1
+    }
+}
+
+gc := cmpt GC.new()
+
+Report :: struct {
+    samples    u64
+    total      u64
+    peak       u64
+    peak_count u64
+}
+
+report: &Report = 0 as &Report
+
+main :: fn() {
+    count := 1000000 as u64
+    readings := Vec(u8).empty()
+    defer readings.destroy()
+    if not readings.try_reserve(count) { ret }
+    generate(readings.ptr, count)
+    readings.len = count
+    scratch := Arena.new(2048)
+    defer scratch.destroy()
+    data := scratch.alloc(2048)
+    if data == null() { ret }
+    mem.mem_zero(data, 2048)
+    bins := data as &u64
+    total := collect(&readings, bins)
+    peak := most_common(bins)
+    report = gc.box(
+        Report.{ samples: count, total, peak: peak as u64, peak_count: bins[peak as u64] }
+    )
+}

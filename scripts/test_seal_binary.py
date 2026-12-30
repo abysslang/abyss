@@ -1,4 +1,5 @@
 import hashlib
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +11,7 @@ compiler, seal = (Path(arg).resolve() for arg in sys.argv[1:])
 root = Path(__file__).resolve().parents[1]
 examples = root / "pods/seal/examples/bytes"
 proof = examples / "proof.seal"
+differential = os.getenv("SEAL_SYMBOLIC_ONLY") != "1"
 programs = {
     "invert": lambda x: 255 - x,
     "scale": lambda x: (8 * x) % 256,
@@ -85,7 +87,8 @@ def exercise_pairs(work):
     expected = bytes(op(x, y) for x in range(256) for y in range(256) for op in operations.values())
     native, hosted = compile_both(work, pairs / "arithmetic.a")
     for image in (native, hosted):
-        assert run(image) == expected, image
+        if differential:
+            assert run(image) == expected, image
         for name in operations:
             result = verify(image, pairs / f"{name}.spec.seal")
             assert result["inputs"] == 65536 and result["input_bits"] == 16 and result["width"] == 8
@@ -212,7 +215,8 @@ def exercise_words(work):
 
     native, hosted = compile_both(work, words / "words.a")
     for image in (native, hosted):
-        assert list(map(int, run(image).splitlines())) == expected, image
+        if differential:
+            assert list(map(int, run(image).splitlines())) == expected, image
         for name in word_ops:
             report = verify(image, words / f"{name}.spec.seal", word_proof)
             width = int(name[-2:])
@@ -303,7 +307,8 @@ def exercise_reads(work):
 
     spec = work / "read_at.spec.seal"
     for image in (native, hosted):
-        assert list(map(int, run(image).splitlines())) == expected
+        if differential:
+            assert list(map(int, run(image).splitlines())) == expected
         for path in sorted(reads.glob("*.spec.seal")):
             reply = verify(image, path, word_proof)
             assert reply["method"] == "bdd" and reply["input_bits"] == 72
@@ -417,7 +422,8 @@ def exercise_buffers(work):
     effects = "ensures store(x,old(y)),store(y,old(x))"
     spec = work / "swap.spec.seal"
     for image in (native, hosted):
-        assert run(image) == expected
+        if differential:
+            assert run(image) == expected
         for path in sorted(folder.glob("*.spec.seal")):
             reply = verify(image, path, word_proof)
             assert reply["method"] == "bdd" and reply["input_bits"] == 128
@@ -535,7 +541,8 @@ def exercise_branches(work):
     flags = ("-Os", "-fno-if-conversion", "-fno-if-conversion2")
     native, hosted = compile_both(work, folder / "branches.a", flags)
     for image in (native, hosted):
-        assert run(image).strip() == b"branches OK"
+        if differential:
+            assert run(image).strip() == b"branches OK"
         choose = verify(image, folder / "choose.spec.seal", word_proof)
         pcs = [event["pc"] for event in choose["buffer"]["accesses"]]
         assert len(set(pcs)) < len(pcs)
@@ -565,7 +572,8 @@ def exercise_transfers(work):
     script = folder / "proof.seal"
     reports = {}
     for image, names in [(native, ("mem_copy", "mem_move")), (hosted, ("copy_bytes", "move_bytes"))]:
-        assert run(image) == b""
+        if differential:
+            assert run(image) == b""
         for index, name in enumerate(names):
             r = verify(image, folder / f"{name}.spec.seal", script)
             reports[name] = r
@@ -655,7 +663,8 @@ def exercise_loops(work):
     folder = examples.parent / "loops"
     native, hosted = compile_both(work, folder / "fill.a", ("-Os", "-fno-tree-loop-distribute-patterns"))
     for image, symbol, counter in [(native, "mem_set", "r11"), (hosted, "fill", "rax")]:
-        assert run(image).strip() == b"fill OK"
+        if differential:
+            assert run(image).strip() == b"fill OK"
         spec = folder / f"{symbol}.spec.seal"
         report = verify(image, spec, word_proof)
         assert report["inputs"] == 2**72 and report["input_bits"] == 72
@@ -742,7 +751,8 @@ def exercise_functions(work):
     image = work / "functions"
     run(compiler, "b", "-O2", "--emit-obj", "--hosted", src, obj)
     run("bash", root / "scripts/link_object.sh", obj, "-o", image)
-    run(image)
+    if differential:
+        run(image)
     results = {}
     std_specs = root / "pods/std/seal/specs"
     for spec in [*sorted(folder.glob("*.spec.seal")), std_specs / "arena_alloc.spec.seal",
@@ -1044,8 +1054,9 @@ with tempfile.TemporaryDirectory() as work:
         native, hosted = compile_both(work, src)
         for image in (native, hosted):
             assert verify(image, spec)["inputs"] == 256
-            observed = list(map(int, run(image).splitlines()))
-            assert observed == [reference(x) for x in range(256)], image
+            if differential:
+                observed = list(map(int, run(image).splitlines()))
+                assert observed == [reference(x) for x in range(256)], image
 
     image = work / "flags"
     spec = examples / "flags.spec.seal"

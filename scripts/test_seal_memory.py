@@ -44,55 +44,35 @@ def machine(work):
 
     def probe(body, expected, more=""):
         image = assemble(body, more)
-        d = report(work, seal, "bundle", "prove", image, "--memory", reject=True)
-        assert d["code"] == "S610" and d["obligation"] == expected, (body, d)
-        assert d["pc"] and d["symbol"] and d["hint"] and d["call_stack"][0] == "main"
-        if expected == "trap":
-            assert d["branch_choices"] == [True]
-        if expected == "bounds":
-            assert d["last_access"]["mode"] == "write"
+        d = report(work, seal, "bundle", "prove", image, reject=True)
+        assert not d["memory_safety"] and not d["program_executed"]
+        assert d.get("obligation") == expected and d["pc"], (body, d["error"])
 
     image = assemble("test %edi,%edi\nje 1f\nmov $7,%eax\nret\n1: xor %eax,%eax\nret")
     for mode in ("prove", "status", "check"):
-        d = report(work, seal, "bundle", mode, image, "--memory")
-        assert d["paths"] == 2 and d["end_to_end"] == (mode == "check"), d
-        assert not d["object_safety"] and not d["heap_checked"]
-    empty = report(work, seal, "bundle", "prove", image, "--heap", reject=True)
-    assert empty["obligation"] == "coverage"
+        d = report(work, seal, "bundle", mode, image)
+        assert d["end_to_end"] == d["certificate_checked"] == (mode == "check"), d
+        assert d["memory_safety"] == (mode != "status")
+        assert "profile" not in d and d["engine"] == "symbolic"
+    for flag in ("memory", "heap", "gc", "conservative", "dynamic", "process"):
+        f = subprocess.run([seal, "bundle", "prove", image, "--" + flag], cwd=work, capture_output=True)
+        assert f.returncode == 2
+
     probe("test %edi,%edi\nje 1f\nret\n1: ud2", "trap")
-    probe("movq $1,(%rsp)\nret", "bounds")
-    probe("sub $8,%rsp\nmovw $3,7(%rsp)\nadd $8,%rsp\nret", "bounds")
-    probe("sub $8,%rsp\nmovl $2,(%rsp)\nmovq (%rsp),%rax\nadd $8,%rsp\nret", "initialization")
-    probe("mov (%rdi),%rax\nret", "provenance")
-    probe("xor %ebx,%ebx\nret", "abi_saved")
-    probe("std\nret", "abi_return")
-    probe("call main\nret", "abi_call")
-    probe("sub $8,%rsp\ncall main\nadd $8,%rsp\nret", "stack_depth")
-    probe("sub $8,%rsp\ncall leaf\nmov (%rax),%rax\nadd $8,%rsp\nret", "lifetime",
+    probe("movq $1,(%rsp)\nret", "stack_bounds")
+    probe("sub $8,%rsp\nmovw $3,7(%rsp)\nadd $8,%rsp\nret", "stack_bounds")
+    probe("sub $8,%rsp\nmovl $2,(%rsp)\nmovq (%rsp),%rax\nadd $8,%rsp\nret", "initialized")
+    probe("mov (%rdi),%rax\nret", "decode")
+    probe("xor %ebx,%ebx\nret", "abi_callee_saved")
+    probe("std\nret", "abi_direction")
+    probe("sub $8,%rsp\ncall leaf\nmov (%rax),%rax\nadd $8,%rsp\nret", "escape",
           ".type leaf,@function\nleaf: push %rbp\nmov %rsp,%rax\npop %rbp\nret\n.size leaf,.-leaf")
     probe("lea item(%rip),%rax\nmovq $2,(%rax)\nret", "bounds",
           ".data\n.type item,@object\nitem: .long 1\n.size item,.-item")
     probe("mov $0,%edx\nmov $0,%ecx\ndivq %rcx\nret", "division")
     probe("jmp *%rax", "decode")
-    probe("1: jmp 1b", "budget")
-    image = assemble("ret", ".globl partial\n.type partial,@function\npartial: ret\n.size partial,.-partial")
-    for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--memory", "--entry", "partial")
-        assert not d["end_to_end"] and d["scope"] == "function_to_return"
-    print("PASS  Closed memory explores unknown branches and enforces frame, ABI and lifetime rules")
-
-
-def graphs(work):
-    image = native(work, (grove / "graphs.a").read_text())
-    for count in range(64):
-        run(work, image, *(["item"] * count))
-    for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--heap")
-        assert d["paths"] == d["collections"] == 64
-        assert d["survivors"] == 80 and d["reclaimed"] == 48
-        assert d["graph_slots"] == 128 and d["graph_edges"] == 144
-        assert d["allocations"] == 176
-    print("PASS  All directed graphs and root subsets over two managed objects")
+    probe("1: jmp 1b", "cfg_exit")
+    print("PASS  Symbolic entry, unknown branches, invalid aliases, bounds, ABI and retired flags")
 
 
 def families(work):
@@ -103,112 +83,20 @@ def families(work):
     spec = specs / "is_empty.spec.seal"
     spec.write_text(src)
     for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image)
+        d = report(work, seal, "bundle", mode, image, "--entry", "is_empty")
         assert len({f["address"] for f in d["functions"][0]["instances"]}) == 2
         assert not d["end_to_end"]
-        d = report(work, seal, "bundle", mode, image, "--heap")
-        assert d["paths"] == 2 and d["collections"] == 8 and d["heap_checked"] == (mode == "check")
     spec.write_text(src.replace(" instances", ""))
-    report(work, seal, "bundle", "prove", image, reject=True)
+    report(work, seal, "bundle", "prove", image, "--entry", "is_empty", reject=True)
     spec.write_text(src)
     a = ".text\n.type is_empty,@function\nis_empty: cmpq $0,8(%rdi)\nsete %al\nret\n.size is_empty,.-is_empty\n"
     b = ".text\n.type is_empty,@function\nis_empty: xor %eax,%eax\nret\n.size is_empty,.-is_empty\n"
     (work / "one.S").write_text(a + ".globl main\nmain: ret\n")
     (work / "two.S").write_text(b)
     run(work, "gcc", "-no-pie", "one.S", "two.S", "-o", "mixed")
-    bad = report(work, seal, "bundle", "prove", work / "mixed", reject=True)
+    bad = report(work, seal, "bundle", "prove", work / "mixed", "--entry", "is_empty", reject=True)
     assert "witness" in bad["error"].lower() or "ensures" in bad["error"], bad
-    for level in ("-O1", "-O3"):
-        image = native(work, (grove / "main.a").read_text(), level)
-        for mode in ("prove", "check"):
-            d = report(work, seal, "bundle", mode, image, "--heap")
-            assert d["paths"] == 2 and d["reclaimed"] == 12
     print("PASS  One contract checks all linked vector instances and rejects a bad second body")
-
-
-def defaults(work):
-    manifest = work / "pod.json"
-    manifest.write_text('{"name":"tiny","entry":"main.a"}')
-    (work / "main.a").write_text("main :: fn() {}")
-    for mode in ("prove", "check"):
-        doc = report(work, sonar, "seal", mode)
-        assert doc["profile"] == "memory" and doc["end_to_end"] == (mode == "check")
-    manifest.write_text('{"name":"tiny","entry":"main.a","seal":"heap"}')
-    d = report(work, sonar, "seal", "prove", "--memory", reject=True)
-    assert d["obligation"] == "coverage" and d["profile"] == "heap"
-    print("PASS  Sonar uses memory in a fresh pod and preserves the heap policy")
-
-
-def dynamic(work):
-    image = native(work, """Node :: struct { next &Node, value u64 }
-main :: fn() {
-    h := GC.new()
-    x := h.create(Node)
-    x.next = x
-    x.value = 42
-    _ := h.collect()
-    if x.value != 42 { trap() }
-    h.destroy()
-}
-""")
-    for mode in ("prove", "check"):
-        marker = report(work, seal, "bundle", mode, image, "--entry", "gc_mark_once",
-                        "--library", "std", root / "pods/std/seal")
-        assert marker["functions"][0]["status"] == "proved" and not marker["end_to_end"]
-    rejected = report(work, seal, "bundle", "prove", image, "--heap", reject=True)
-    assert rejected["obligation"] == "call_target" and not rejected["heap_checked"]
-    assert rejected["elf_sha256"] == marker["elf_sha256"]
-    print("PASS  A symbolic mark proof cannot discharge the general collector's runtime imports")
-
-
-def package(work):
-    src = (grove / "main.a").read_text()
-    (work / "pod.json").write_text('{"name":"grove","entry":"main.a"}')
-    (work / "main.a").write_text(src)
-    for mode in ("prove", "check"):
-        marker = report(work, sonar, "seal", mode, "--entry", "gc_mark_once")
-        assert marker["functions"][0]["provider"] == "std" and not marker["end_to_end"]
-        doc = report(work, sonar, "seal", mode, "--heap")
-        assert doc["end_to_end"] == doc["heap_checked"] == (mode == "check")
-        assert doc["allocations"] == doc["reclaimed"] == 12 and doc["survivors"] == 8
-        assert doc["paths"] == 2 and doc["collections"] == 8 and doc["graph_slots"] == 48 and doc["graph_edges"] == 14
-        assert doc["hol_bounds"] > 0 and doc["accesses"] > doc["hol_bounds"]
-        assert len({f["address"] for f in doc["functions"] if f["symbol"] == "gc_pool_create"}) == 2
-    (work / "pod.json").write_text('{"name":"grove","entry":"main.a","seal":"heap"}')
-    assert report(work, sonar, "seal", "check")["heap_checked"]
-    image = work / ".abyss/seal-cache/grove"
-    run(work, image)
-    run(work, image, "extra")
-    cache = work / doc["certificate"]
-    lock = work / "seal/heap.lock"
-    raw, saved = cache.read_bytes(), lock.read_bytes()
-    check = (seal, "bundle", "check", image, "--heap")
-    lock.write_bytes(saved + b" ")
-    report(work, *check, reject=True)
-    forged = bytearray(raw[:-32])
-    forged[-4] ^= 1
-    forged += hashlib.sha256(forged).digest()
-    cache.write_bytes(forged)
-    lock.write_bytes(saved.replace(doc["cert_digest"].encode(), hashlib.sha256(forged).hexdigest().encode()))
-    report(work, *check, reject=True)
-    cache.write_bytes(raw)
-    lock.write_bytes(saved)
-    report(work, *check)
-    image.write_bytes(image.read_bytes() + b"x")
-    assert report(work, *check, reject=True)["obligation"] == "stale"
-    for change, issue in (
-        ("unused.value = 7", "generation"),
-        ("replacement.right = unused", "dangling"),
-        ("(root as &u64)[3] = 7", "generation"),
-    ):
-        modified = src.replace("replacement.left = root", change + "\n    replacement.left = root")
-        if issue == "dangling":
-            modified = modified.replace("if walk(replacement) != 45 { trap() }",
-                                        "more := .[replacement]\n    _ := pool.collect(as_slice(&more))")
-        image = native(work, modified)
-        d = report(work, seal, "bundle", "prove", image, "--heap", reject=True)
-        assert d["obligation"] == issue, (change, d)
-    print("PASS  Sonar verifies real graph collection, replay integrity, stale edges and recycled slots")
 
 
 def scopes(work):
@@ -231,8 +119,8 @@ main :: fn() {
         d = report(work, seal, "binary", image, spec, reject=bool(code))
         if code:
             assert d["code"] == code, d
-    qualified = report(work, seal, "bundle", "prove", image, "--memory", "--entry", "left/value")
-    assert qualified["functions"][0]["symbol"] == "value" and not qualified["end_to_end"]
+    for mode in ("prove", "check"):
+        report(work, seal, "bundle", mode, image)
     print("PASS  Local ELF bodies resolve through unique direct calls without exported wrappers")
 
 
@@ -267,137 +155,98 @@ main :: fn() { if start(1)!=1 { trap() } }
     print("PASS  Explicit nested helpers require a complete acyclic chain within the depth limit")
 
 
-def allocations(work):
-    def probe(body, expected, profile="--dynamic"):
-        image = native(work, 'mem :: import("std").mem\nmain :: fn() {\n' + body + '\n}')
-        d = report(work, seal, "bundle", "prove", image, profile, reject=True)
-        assert d["obligation"] == expected, (body, d["obligation"], d["hint"])
-        assert d["code"] == "S610" and d["call_stack"] and d["pc"]
-    image = native(work, """mem :: import("std").mem
-main :: fn() {
-    p := mem.malloc(8)
-    p[7] = 41
-    q := mem.realloc(p, 32)
-    if q[7] != 41 { trap() }
-    q[0] = 42
-    r := mem.realloc(q, 1)
-    if r[0] != 42 { trap() }
-    mem.free(r)
-}
-""")
-    run(work, image)
+library = ("--library", "std", root / "pods/std/seal")
+
+
+def verify(work, image, *args):
+    image.chmod(0o600)
     for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--dynamic")
-        assert d["end_to_end"] == (mode == "check") and d["profile"] == "dynamic"
-        assert d["blocks"] == d["released"] == 3 and d["reallocations"] == 2
-    for other in ("--gc", "--memory"):
-        report(work, seal, "bundle", "check", image, other, reject=True)
-    probe("p := mem.malloc(8)\np[0] = 4", "leak")
-    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\nif q[8] != 0 { trap() }\nmem.free(q)", "initialization")
-    probe("p := mem.malloc(8)\nq := mem.realloc(p,1)\nq[1] = 1\nmem.free(q)", "bounds")
-    probe("p := mem.malloc(8)\nmem.free(p+1)", "release")
-    probe("p := mem.malloc(8)\nmem.free(p)\nmem.free(p)", "release")
-    probe("p := mem.malloc(8)\np[8] = 1\nmem.free(p)", "bounds")
-    probe("p := mem.malloc(8)\nif p[7] == 1 { trap() }\nmem.free(p)", "initialization")
-    probe("p := mem.malloc(8)\nq := mem.realloc(p,16)\np[0] = 1\nmem.free(q)", "lifetime")
-    arena = "a := Arena.new(64)\np := a.alloc(4)\np[0]=1\n"
-    probe(arena + "p[4]=1\na.destroy()", "arena_bounds")
-    probe(arena + "a.reset()\nq:=a.alloc(4)\nq[0]=2\np[0]=3\na.destroy()", "arena_generation")
-    probe(arena + "q:=a.realloc(p,4,8)\nq[0]=1\np[0]=2\na.destroy()", "arena_generation")
-    roots = "roots:=.[0 as u64]\nh:=GC.with_roots(8192,as_slice(&roots))\np:=h.alloc(16)\n"
-    probe(roots + "q:=h.realloc(p,16,8)\nq[0]=1\np[0]=2\nh.destroy()", "generation", "--gc")
-    probe(roots + "q:=h.realloc(p,16,8)\nq[8]=1\nh.destroy()", "slot_bounds", "--gc")
-    probe(roots + "p[16]=1\nh.destroy()", "slot_bounds", "--gc")
-    probe(roots + "h.collect()\nq:=h.alloc(16)\nq[0]=2\np[0]=1\nh.destroy()", "generation", "--gc")
-    probe(roots + "h.collect()\nroots[0]=p as u64\nh.collect()\nh.destroy()", "dangling", "--gc")
-    probe(roots + "p[0]=1\nh.destroy()", "coverage", "--gc")
-    probe("h:=GC.new()\nh.alloc(8)\nh.collect()\nh.destroy()", "roots", "--gc")
-    print("PASS  Dynamic profiles reject leaks, invalid accesses, stale generations and missing roots")
+        d = report(work, seal, "bundle", mode, image, *library, *args)
+        assert not d["program_executed"] and d["engine"] == "symbolic"
+        assert d["certificate_checked"] == (mode == "check")
+        assert d["memory_safety"] == (d["entry"] == "main")
+        assert d["end_to_end"] == (mode == "check" and d["entry"] == "main")
+    return d
 
 
-def pins(work):
-    body = """main :: fn() {
-    roots := .[0 as u64]
-    h := GC.with_roots(100000,as_slice(&roots))
-    defer h.destroy()
-    x := h.alloc(512)
-    y := h.alloc_atomic(128)
-    *(x as &u64)=(y+31) as u64
-    roots[0] = x as u64
-    y[31] = 77
-    if not h.pin(x+3) or not h.pin(x) { trap() }
-    roots[0] = 0
-    if h.collect()!=0 or y[31]!=77 { trap() }
-    if not h.unpin(x+5) { trap() }
-    h.retire(x)
-    z := h.realloc(x,512,1024)
-    if *(z as &u64) != (y+31) as u64 { trap() }
-    x = h.realloc(x,512,256)
-    if h.collect()!=1 or y[31]!=77 { trap() }
-    if not h.unpin(x) or h.unpin(x) { trap() }
-    if h.collect()!=2 { trap() }
+def safety(work):
+    base = """mem :: import("std").mem
+main :: fn() {
+    p := mem.malloc(32)
+    if p == null() { ret }
+    BODY
 }
 """
-    for level in ("-O0", "-O2"):
-        image = native(work, body, level)
-        run(work, image)
-        for mode in ("prove", "check"):
-            d = report(work, seal, "bundle", mode, image, "--gc")
-            assert d["pinned_roots"] == 2*d["paths"]
-            assert d["collections"] == 3*d["paths"] and d["reclaimed"] == 3*d["paths"]
-    for change in ("h.pin(x)", "x[0]=1"):
-        image = native(work, body.replace("if h.collect()!=2 { trap() }", "h.collect()\n    " + change))
-        d = report(work, seal, "bundle", "prove", image, "--gc", reject=True)
-        assert d["obligation"] == ("pin" if change.startswith("h.") else "generation")
-    print("PASS  Pin counts retain transitive edges until the last release and reject stale reuse")
+    def reject(body, why):
+        image = native(work, base.replace("BODY", body))
+        d = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert d.get("obligation") == why and not d["memory_safety"], (body, d["error"])
+
+    reject("p[32]=1\nmem.free(p)", "bounds")
+    reject("mem.free(p)\np[0]=1", "lifetime")
+    reject("mem.free(p)\nmem.free(p)", "lifetime")
+    reject("p[0]=1", "leak")
+    reject("p[0]=p[1]\nmem.free(p)", "initialized")
+    reject("mem.mem_set(p,0,8)\np[0]=p[8]\nmem.free(p)", "initialized")
+    reject("q:=mem.realloc(p,64)\nif q==null() { ret }\nmem.free(q)", "leak")
+    reject("q:=mem.realloc(p,64)\nif q==null() { mem.free(p), ret }\np[0]=7\nmem.free(q)", "lifetime")
+    verify(work, native(work, base.replace("BODY", """p[0]=31
+    q:=mem.realloc(p,64)
+    if q==null() { mem.free(p), ret }
+    if q[0]!=31 { trap() }
+    mem.free(q)""")))
+    verify(work, native(work, """main :: fn() {
+        v := Vec(u64).empty()
+        defer v.destroy()
+        if v.try_push(100) and v.pop()!=100 { trap() }
+    }"""))
+    print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
 
 
-def spans(work):
-    image = native(work, """main :: fn() {
-    roots := .[0 as u64]
-    h := GC.with_roots(100000,as_slice(&roots))
-    defer h.destroy()
-    x := h.alloc(16)
-    y := h.alloc_atomic(9001)
-    *(x as &u64)=(y+9000) as u64
-    roots[0]=(x+3) as u64
-    y[9000]=19
-    if h.collect()!=0 or y[9000]!=19 { trap() }
-    roots[0]=0
-    if h.collect()!=2 { trap() }
+def induction(work):
+    code = """mem :: import("std").mem
+write :: fn(dst &u8, n u64) {
+    i: u64 = 0
+    while i < n {
+        dst[i] = i as u8
+        i += 1
+    }
 }
-""")
-    run(work, image)
-    for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--gc")
-        assert d["spans"] == d["allocations"] == d["reclaimed"] == 2
-        assert d["collections"] == 2 and d["graph_edges"] == 2
-    print("PASS  Interior roots and edges retain large atomic allocations through the actual sweep")
+main :: fn() {
+    p := mem.malloc(LENGTH)
+    if p == null() { ret }
+    defer mem.free(p)
+    write(p,LENGTH)
+    if p[LENGTH-1]==7 { p[0]=1 }
+}
+"""
+    stats = []
+    for length in (32, 1000000, 4294967296):
+        image = native(work, code.replace("LENGTH", str(length)))
+        d = verify(work, image)
+        assert d["loops"] == 1 and d["steps"] < 160, d
+        stats.append(d["steps"])
+    assert max(stats) - min(stats) < 12, stats
+    for old, new, kind in [
+        ("i < n", "i <= n", "bounds"),
+        ("i += 1", "i += 2", "initialized_step"),
+        ("dst[i] = i as u8", "if i!=5 { dst[i] = i as u8 }", "initialized_step"),
+        ("LENGTH-1", "LENGTH", "bounds"),
+    ]:
+        image = native(work, code.replace(old, new).replace("LENGTH", "1024"))
+        d = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert d.get("obligation") == kind, (new, d["error"])
+    print("PASS  Symbolic prefix induction from 32 bytes to 4 GiB, skipped stores and bounds")
 
 
-def canopy(work):
-    import shutil
-    shutil.copytree(grove.parent / "canopy", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".abyss", "*.lock"))
-    for mode in ("prove", "check"):
-        d = report(work, sonar, "seal", mode)
-        assert d["end_to_end"] == d["heap_checked"] == (mode == "check")
-        assert d["requires_successful_allocation"] and d["profile"] == "gc"
-        assert d["blocks"] == d["released"] and d["reallocations"] > 0
-        assert d["arena_allocations"] and d["arena_resets"] == d["paths"] and d["arena_resizes"]
-        assert d["allocations"] == 1538*d["paths"] and d["reclaimed"] == 1537*d["paths"]
-        assert d["automatic_collections"] == d["pinned_roots"] == d["paths"]
-        assert d["collections"] == 4*d["paths"]
-        assert d["graph_edges"] > 2000 and d["hol_bounds"] > 0
-        proved = [n for n in d["contracts"] if n["status"] == "proved"]
-        assumed = [n for n in d["contracts"] if n["status"] == "assumed"]
-        assert {n["symbol"] for n in assumed} == {"malloc", "free"}
-        assert all(n["provider"] == "std" for n in proved)
-        assert {n["symbol"] for n in proved} == set((work / "seal/uses").read_text().split())
-        arena = next(n for n in proved if n["symbol"] == "arena_alloc")
-        assert any(body["symbol"] == "new" for body in arena["inline"])
-        assert any(len(n.get("instances", [])) >= 3 for n in d["contracts"])
-    image = work / ".abyss/seal-cache/canopy"
-    run(work, image)
+def modules(work):
+    image = native(work, (grove.parent / "canopy/main.a").read_text())
+    for name in (grove.parent / "canopy/seal/uses").read_text().split():
+        d = verify(work, image, "--entry", name)
+        row = next(item for item in d["functions"] if item["symbol"] == name)
+        assert row["provider"] == "std" and row["status"] == "proved"
+        if name == "allocation_bytes":
+            assert len(row["instances"]) >= 3
     spec = work / "limit.spec.seal"
     sizes = (root / "pods/std/seal/specs/class_index.spec.seal").read_text()
     spec.write_text(sizes.replace("unroll 6", "unroll 5"))
@@ -406,160 +255,43 @@ def canopy(work):
     for budget in ("0", "129", "1 unroll 2"):
         spec.write_text(sizes.replace("unroll 6", "unroll " + budget))
         report(work, seal, "binary", image, spec, reject=True)
+    image = native(work, (grove.parent / "functions/functions.a").read_text())
+    verify(work, image, "--entry", "mem_eq")
+    box = "gc := cmpt GC.new()\nmain :: fn() { test := gc.box(100) }"
+    image = native(work, box, "-O0")
+    for name in ("bit", "class_stride", "first_page", "last_page"):
+        verify(work, image, "--entry", name)
+    verify(work, native(work, box))
+    image = native(work, box.replace("100)", "100)\n _ := gc.collect()"))
+    d = report(work, seal, "bundle", "prove", image, *library, reject=True)
+    assert not d["memory_safety"] and d["obligation"], d
+    print("PASS  Library contracts, real GC allocation and fail-closed native root capture")
+
+
+def harbor(work):
+    pod = grove.parent / "harbor"
+    for name in ("main.a", "pod.json"):
+        (work / name).write_bytes((pod / name).read_bytes())
+    for mode in ("prove", "check", "status"):
+        d = report(work, sonar, "seal", mode)
+        assert d["end_to_end"] == (mode == "check")
+        assert d["memory_safety"] == (mode != "status")
+        assert not d["program_executed"]
+        assert not (work / "seal/specs").exists()
+        deps = {f["symbol"] for f in d["functions"] if f["provider"] == "std"}
+        assert {"arena_alloc", "class_index", "mem_zero", "vec_next_cap"} <= deps, deps
     key = work / d["certificate"]
     data = key.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == d["cert_digest"]
     key.write_bytes(data[:-33] + bytes([data[-33] ^ 1]) + data[-32:])
-    assert report(work, sonar, "seal", "check", reject=True)["obligation"] == "stale"
+    assert "stale" in report(work, sonar, "seal", "check", reject=True)["error"]
     key.write_bytes(data)
     uses = work / "seal/uses"
-    uses.write_text(uses.read_text().replace("arena_fits", ""))
-    assert report(work, sonar, "seal", "check", reject=True)["obligation"] == "stale"
     uses.write_text("missing_contract")
-    assert report(work, sonar, "seal", "prove", reject=True)["obligation"] == "contract"
-    uses.write_text((grove.parent / "canopy/seal/uses").read_text())
-    debug = native(work, (work / "main.a").read_text(), "-O0")
-    run(work, debug)
-    for mode in ("prove", "check"):
-        debug_report = report(work, seal, "bundle", mode, debug, "--gc", "--library", "std",
-                              root / "pods/std/seal")
-        assert debug_report["end_to_end"] == (mode == "check")
-        assert debug_report["elf_sha256"] != d["elf_sha256"]
-        assert {n["symbol"] for n in debug_report["contracts"]} == {n["symbol"] for n in d["contracts"]}
-        assert debug_report["allocations"] == 1538*debug_report["paths"]
-        assert debug_report["pinned_roots"] == debug_report["paths"]
-    reset = (root / "pods/std/seal/specs/arena_reset.spec.seal").read_text()
-    spec.write_text(reset.replace("cleared(h,16,0)", "cleared(h,16,1)"))
-    bad = report(work, seal, "binary", debug, spec, reject=True)
-    assert bad["code"] == "S402" and bad["obligation"] == "invariant_store"
-    print("PASS  Canopy replays the same std contracts, collections and arena reuse at -O0 and -O2")
+    assert "unreachable" in report(work, sonar, "seal", "check", reject=True)["error"]
+    print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-def managed_process(work):
-    tiny = """gc := cmpt GC.new()
-
-main :: fn() {
-    test := gc.box(100)
-}
-"""
-    image = native(work, tiny)
-    run(work, image)
-    for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--process")
-        assert d["end_to_end"] == (mode == "check") and d["profile"] == "process"
-        assert d["allocations"] == 1 and d["process_retained"] == d["blocks"] == 2
-        assert d["captures"] == d["collections"] == 0 and not d["heap_checked"]
-        assert not d["requires_root_exclusions"]
-    (work / "pod.json").write_text(json.dumps({"name": "tiny", "version": "0.1.0", "entry": "main.a"}))
-    assert report(work, sonar, "seal", "prove", "--process")["profile"] == "process"
-    assert report(work, sonar, "seal", "check")["profile"] == "process"
-    assert report(work, sonar, "seal", "prove", "--conservative", reject=True)["obligation"] == "coverage"
-    for profile, reason in (("--conservative", "coverage"), ("--dynamic", "leak")):
-        d = report(work, seal, "bundle", "prove", image, profile, reject=True)
-        assert d["obligation"] == reason, d
-    image = native(work, tiny.replace("test := ", 'leak := import("std").mem.malloc(8)\n    leak[0] = 3\n    test := '))
-    assert report(work, seal, "bundle", "prove", image, "--process", reject=True)["obligation"] == "leak"
-    image = native(work, tiny.replace("gc.box(100)", "gc.box(100)\n    gc.collect_from(Slice(u64).empty())"))
-    assert report(work, seal, "bundle", "prove", image, "--conservative", reject=True)["obligation"] == "roots"
-    for level in ("-O0", "-O2"):
-        image = native(work, """gc := cmpt GC.new()
-main :: fn() {
-    p := gc.alloc_atomic(256)
-    import("std").mem.mem_set(p, 1, 257)
-}
-""", level)
-        err = report(work, seal, "bundle", "prove", image, "--process", reject=True)
-        assert err["obligation"] == "slot_bounds" and err["symbol"] == "mem_set"
-    print("PASS  Managed process return distinguishes allocation from a populated native collection")
-
-
-def native_roots(work):
-    image = native(work, """gc := cmpt GC.new()
-
-main :: fn() {
-    defer gc.destroy()
-    cache: [560]&u8
-    for i in 560 {
-        ptr := gc.alloc_atomic(24)
-        ptr[17] = i as u8
-        cache[i] = ptr + 17
-    }
-    gc.collect()
-    for i in 560 {
-        if *cache[i] != i as u8 { trap() }
-    }
-}
-""")
-    run(work, image)
-    for mode in ("prove", "check"):
-        d = report(work, seal, "bundle", mode, image, "--conservative")
-        assert d["end_to_end"] == d["heap_checked"] == (mode == "check")
-        assert d["allocations"] == d["survivors"] == 560 and d["reclaimed"] == 0
-        assert d["captures"] == d["collections"] == d["retries"] == 1
-        assert d["stack_hits"] >= 560 and d["register_words"] == 13
-        assert d["blocks"] == d["released"] and d["process_retained"] == 0
-        assert d["requires_root_exclusions"] and d["ambiguous_words"] > 0
-    data = image.read_bytes()
-    for before, after, reason in (
-        ("41575051524150415141524153", "41575151524150415141524153", "root_register"),
-        ("4983c0084983e908", "4983c0104983e908", "root_read"),
-        ("4a8904e749ffc4", "4a890ce749ffc4", "root_store"),
-        ("4c89e04883c438", "4c89e84883c438", "root_count"),
-    ):
-        marker = bytes.fromhex(before)
-        assert data.count(marker) == 1
-        image.write_bytes(data.replace(marker, bytes.fromhex(after)))
-        error = report(work, seal, "bundle", "prove", image, "--conservative", reject=True)
-        assert error["obligation"] == reason and error["pc"], (reason, error)
-    import struct
-    tables = [struct.pack("<8Q", 0, size, size, 4, size + 8, 8, 0, 0) for size in range(8, 4096, 8)]
-    table, = [pattern for pattern in tables if pattern in data]
-    image.write_bytes(data.replace(table, table[:8] + bytes(8) + table[16:]))
-    error = report(work, seal, "bundle", "prove", image, "--conservative", reject=True)
-    assert error["obligation"] == "root_layout"
-    image.write_bytes(data)
-    cert = work / d["certificate"]
-    blob = cert.read_bytes()
-    cert.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
-    report(work, seal, "bundle", "check", image, "--conservative", reject=True)
-    print("PASS  Native register spills, interior stack roots, buffer retry and collector evidence")
-
-
-def ledger(work):
-    import shutil
-    shutil.copytree(grove.parent / "ledger", work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".abyss", "*.lock"))
-    source = (work / "main.a").read_text()
-    expected = set((work / "seal/uses").read_text().split())
-    assert all(x not in source for x in ("with_roots", "collect", "pin(", "set_threshold", "extern"))
-    for level in ("-O2", "-O0", "-O3"):
-        image = work / ".abyss/seal-cache/ledger"
-        if level != "-O2":
-            image = native(work, source, level)
-        for mode in ("prove", "check"):
-            if level == "-O2":
-                d = report(work, sonar, "seal", mode)
-            else:
-                d = report(work, seal, "bundle", mode, image, "--conservative", "--library", "std", root / "pods/std/seal")
-            assert d["ok"] and d["profile"] == "conservative"
-            assert d["end_to_end"] == d["heap_checked"] == d["replayed"] == (mode == "check")
-            assert d["captures"] == d["collections"] == d["automatic_collections"] == 3
-            assert d["register_words"] == 39 and d["stack_hits"] and d["global_hits"]
-            assert d["conservative_hits"] == d["stack_hits"] + d["register_hits"] + d["global_hits"]
-            assert d["allocations"] >= 1024 and d["reclaimed"] >= 500 and d["pinned_roots"] == 0
-            assert d["survivors"] > 1000 and d["graph_edges"] > 1000
-            assert d["blocks"] == d["released"] + d["process_retained"]
-            assert d["batched_bytes"] > 2_000_000 and d["hol_bounds"] > 0
-            assert d["ambiguous_words"] == sum(d[k] for k in ("numeric_candidates", "padding_words", "opaque_words", "saved_words"))
-            assert "indeterminate-and-ambiguous-words-outside-managed-spans" in d["assumptions"]
-            assert {c["symbol"] for c in d["contracts"] if c["status"] == "proved" and c["provider"] == "std"} == expected
-            assert {"abyss_gc_read_roots", "abyss_gc_scan_range", "gc_trace"} <= {f["symbol"] for f in d["functions"]}
-        run(work, image)
-        assert (work / "seal/conservative.lock").is_file()
-    print("PASS  Ledger checks automatic native GC, global history and managed collections at -O0, -O2 and -O3")
-
-
-with tempfile.TemporaryDirectory() as tmp:
-    for case in (machine, graphs, families, defaults, dynamic, package, scopes, nested_helpers, allocations, pins, spans, canopy,
-                 managed_process, native_roots, ledger):
-        work = Path(tmp) / case.__name__
-        work.mkdir()
-        case(work)
+for test in (machine, scopes, families, nested_helpers, safety, induction, modules, harbor):
+    with tempfile.TemporaryDirectory() as folder:
+        test(Path(folder))

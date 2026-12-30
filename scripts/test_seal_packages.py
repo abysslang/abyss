@@ -56,7 +56,7 @@ def slabwal(work):
     (contracts / "wal_mask_page.spec.seal").write_text(mask)
     for mode in ("prove", "check"):
         data = json.loads(run(seal, "bundle", mode, native, "--json", cwd=bundle))
-        assert data["ok"] and len(data["functions"]) == 12
+        assert data["ok"] and len(data["functions"]) == 13 and data["memory_safety"]
     mixed = contracts / "wal_apply_put.spec.seal"
     mixed.write_text(mixed.read_text().replace("gen: u64", "gen: u32"))
     data = json.loads(run(seal, "bundle", "check", native, "--json", cwd=bundle, reject=True))
@@ -188,6 +188,7 @@ main :: fn() { x: [8]u8, clear(&x[0],8) }
     original = lock.read_bytes()
     doc = json.loads(original)
     table = rows(doc)
+    assert result["memory_safety"] and table["main"]["provider"] == "seal"
     assert table["clear"]["callees"] == ["mem_zero"]
     assert table["mem_zero"]["callees"] == ["mem_set"]
     assert table["duplicate"]["callees"] == ["mem_copy"]
