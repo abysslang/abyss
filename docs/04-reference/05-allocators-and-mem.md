@@ -183,7 +183,9 @@ main :: fn() {
 }
 ```
 
-The argument determines the boxed type. This example fits below the default threshold. Use the Seal `process` profile for its allocation and `conservative` to require a populated native collection in a larger program. [Ledger](../../pods/seal/examples/ledger/) exercises automatic collection with a managed map, list and set. Review [the native assumptions](09-seal.md#native-conservative-capture) before relying on a check.
+The argument determines the boxed type. This example fits below the default threshold. If the span registry cannot grow, the allocator frees the unpublished span and returns failure to the heap's retry path. Check for a null result before dereferencing.
+
+The [symbolic package check](09-seal.md#check-a-closed-executable) covers linked allocation paths including failure. The [Ledger](../../pods/seal/examples/ledger/) workload also exercises native conservative collection. That requires an additional argument about register capture, stack roots, tracing and reclamation.
 
 ### Dynamic heaps with explicit roots
 
@@ -224,7 +226,7 @@ main :: fn() {
 
 Call `init` once at the final address. The pool stores pointers into itself. Keep it in place and pass it by reference. `create` returns a zeroed slot or null when full. Initialize all fields required by the type before using the payload. `collect` returns the number of freed objects. Include every live external reference in the root slice and use aligned word fields for references. The collector accepts interior addresses, follows candidate pointers conservatively and skips atomic payloads. Pointers to reclaimed objects stay invalid even if a later call reuses the address.
 
-This pool has no runtime root scan, finalizers, cross-pool tracing or automatic growth. The dynamic `Heap` remains the general allocator. The [closed heap profile](09-seal.md#check-a-closed-executable) checks bounded uses of fixed pools.
+This pool has no runtime root scan, finalizers, cross-pool tracing or automatic growth. The dynamic `Heap` remains the general allocator. The [reachability tests](../../pods/seal/tests/test_reachability.a) check a graph lemma in isolation. They do not establish that a collector discovered every live root.
 
 ## 5. Ownership Discipline
 

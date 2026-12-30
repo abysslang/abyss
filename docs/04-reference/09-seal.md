@@ -432,112 +432,47 @@ fn value(n:u64) -> u64 from left
 ensures result == n + 1
 ```
 
-`from main/main/left` starts at the hosted entry and walks two call edges to `left` and then the edge to `value`. For the closed checker the equivalent selection is `--entry main/main/left/value`. A qualification path may contain up to 16 components. Missing or ambiguous direct targets fail. Inlining can remove the boundary. In that case check the caller. A selected function is a narrower scope than the hosted entry.
+`from main/main/left` starts at the hosted entry and walks two call edges to `left` and then the edge to `value`. A qualification path may contain up to 16 components. Missing or ambiguous direct targets fail. Inlining can remove the boundary. In that case check the caller. A selected function is a narrower scope than the hosted entry.
 
 For small scalar loops use `unroll N` in place of invariants. Each path gets 1 to 128 total loop-header visits. The next visit creates an obligation that the path is impossible. A short budget rejects a reachable continuation with `unroll_limit`. The [size-class contract](../../pods/std/seal/specs/class_index.spec.seal) needs six visits for the full small allocation range. Five fails for size 4097. An explicit `ud2` also requires a proof of unreachability.
 
 ## Check a closed executable
 
-Use the Linux x86-64 native build with symbols. In a project directory run
-
-```sh
-sonar seal prove --heap --json
-sonar seal check --heap --json
-```
-
-For an existing non-PIE image, use `seal bundle prove ./app --heap --json` and `seal bundle check ./app --heap --json`. Replace `--heap` with `--memory` for a program without managed pools. These profiles have a fixed property. They do not consume user-written contracts, scripts, external summaries or assumed library calls. See [Sonar profile selection](08-pods-and-testing.md#verifying-a-pod-with-seal) for defaults.
-
-| Field | Acceptance rule |
-| --- | --- |
-| `mode`, `ok`, `replayed` | Require `check`, true, true and exit status zero. |
-| `end_to_end` | Require true for coverage from global hosted `main` to return along all modeled paths. An alternate symbol, an ordinary contract bundle, `status` or `prove` leaves this false. |
-| `profile`, `property` | Require the property for the selected profile. The `memory` profile checks `frame_and_static_memory_safety`. `object_safety` remains false for arbitrary subobjects in a frame. |
-| `heap_checked` | Require true for the explicit-root protocol in addition to the checks above. |
-| `elf_sha256`, `assumptions` | Match the intended release artifact and approved environment. Pin the checker and policy outside the proof author's workspace. |
-
-The checker resolves every direct call by address. It executes a bounded abstract machine starting with unknown input registers, distinct saved values and a symbolic stack base. It explores both branches of an unresolved condition. Infeasible combinations can produce conservative rejections. An unknown address, an unsupported instruction or a reachable trap fails verification. A successful result requires all explored paths to return with the SysV stack and saved registers restored. The verifier never executes the target as part of proof checking.
-
-Every load, store and repeated byte transfer must stay inside its owning live stack frame or a selected writable ELF data object. Return slots are protected. Stack storage starts uninitialized on reservation. Initial static values are opaque. The profile assumes a mapped, immutable executable image, disjoint static storage below 4 GiB, a private 128 KiB stack above 4 GiB and below the signed 64-bit limit, SysV entry alignment, a clear direction flag and no asynchronous interference. It excludes process startup, the runtime after return, indirect calls, imported functions, the red zone, arbitrary pointers supplied by the environment and general heap allocations.
-
-### Check the pool protocol
-
-The [explicit-root pool](05-allocators-and-mem.md#fixed-storage-with-explicit-roots) uses the following direct-call protocol. The verifier still checks the bodies of all three operations.
-
-| Symbol | Observations |
-| --- | --- |
-| `gc_pool_open` | Handle, payload base, stride, capacity, address of the survivor bitmap pointer and atomic flag. The backing slots start zeroed and the bitmap empty. |
-| `gc_pool_create` | A zeroed, unique slot with a fresh generation, or null when full. |
-| `gc_pool_collect` | Handle, explicit root array and count. The observed bitmap must equal the reachable slots and the returned count must equal the number reclaimed. |
-
-Every path must register a pool and exercise allocation followed by collection in each registered pool. Pointer copies retain their generation. A stale pointer does not become valid when its address is reused. Aligned words can point into an object's interior. The monitor walks reachable words, skips atomic payloads and rejects ambiguous edges. Nonpointer payload words in scanned objects are limited to known small scalars or unambiguous addresses. The monitor checks live payload preservation and rejects cross-pool references. It relies on the protocol names, descriptor values, atomic classification and explicit root convention. Disappearing protocol boundaries can cause rejection after optimization. Verify each final ELF separately.
-
-The HOL rules check ground byte bounds and finite graph facts. Root membership and edge implications supply the premises for each survivor. The kernel discharges the path to each marked slot, so an isolated cycle cannot justify itself. The recorded roots and traversed edges must also agree with the reported set. The [graph fixture](../../pods/seal/examples/grove/graphs.a) exercises all 64 choices of directed edges and roots on two slots. These are finite claims about extracted graphs. They do not prove the collector for arbitrary heaps.
-
-### Dynamic memory and GC
-
-Run the following commands in [Canopy](../../pods/seal/examples/canopy/), or in a copy of that directory.
+[Harbor](../../pods/seal/examples/harbor/main.a) generates a million samples in a `Vec(u8)`, computes a histogram in an arena and boxes a report in a global GC heap. The pod needs no proof annotations, exported wrappers or specification files. From the pod directory run these commands.
 
 ```sh
 sonar seal prove --json
 sonar seal check --json
+sonar seal status --json
 ```
 
-The example uses a fixed input of 512 nodes. Per modeled path it requests 1,538 managed allocations. One threshold collection and three explicit collections reclaim 1,537 objects. The final live list buffer is released at heap destruction. The program checks values after collection, clears the list, reads through a pinned pair and checks that the next collection after release reclaims both nodes. It compares its checksum with the result of a separate index using an arena, map, set and list. A change to this input or algorithm needs a new check.
+For an existing, unstripped Linux SysV x86-64 non-PIE image, use `seal bundle prove ./app --library std /path/to/abyss/pods/std/seal --json` and the matching `check`. The image may have its execute bit cleared. Sonar builds and links the image. Seal reads ELF bytes. Neither proof action launches the target or follows a recorded concrete execution.
 
-For an existing image run `seal bundle prove ELF --gc --library std /path/to/abyss/pods/std/seal --json` in the pod. Use the same arguments with `check` for independent replay.
+The default root is the global `main`, including the hosted adapter emitted by Abyss. The default request also checks the local files under `seal/specs/`. An explicit `--entry NAME` restricts the selection to that root and its dependencies. Reserve `main` for the automatic property. An optional `seal/uses` lists required contract names in the statically discovered dependency closure. That list cannot certify that a particular branch runs. Source profile fields and the old per-profile locks are obsolete. Regenerate `seal/seal.lock` and its certificate together.
 
-| Profile | Property | Additional requirements |
-| --- | --- | --- |
-| `dynamic` | `dynamic_memory_safety` | Every tracked block must be released before entry return. |
-| `gc` | `dynamic_memory_and_explicit_reachability` | Every path must collect a populated dynamic heap with explicit roots and release all storage. |
-| `process` | `managed_process_memory` | Every path must allocate on a managed heap. A run with zero collections is valid. |
-| `conservative` | `dynamic_memory_and_conservative_reachability` | Every path must collect a populated dynamic heap using native root capture. Require `heap_checked` on replay. |
+| Check | Interpretation |
+| --- | --- |
+| `mode == "check"`, `ok`, `certificate_checked` | The certificate matched the inputs and the mathematical evidence checked. `replayed` is a compatibility name for this last result. |
+| `engine == "symbolic"`, `program_executed == false` | The checker reconstructed symbolic obligations from the image. |
+| `entry == "main"`, `memory_safety`, `end_to_end` | The checked scope extends from hosted entry through modeled returns under the listed assumptions. |
+| `steps`, `checks`, `loops` | Instruction visits, generated checks and loop cut visits across symbolic states and contracts. These are independent of the runtime counters in a trace. |
+| `functions` | Contract providers, individual bodies, inline dependencies and assumptions. Review the ELF digest, approved checker and expected dependency set separately. |
 
-The checker follows the actual linked bodies. Each successful positive-size `malloc` or `realloc` returns a fresh identity for disjoint aligned storage above 64 KiB and below the stack. A resize preserves the shared byte prefix and invalidates the old identity even if the numeric address is reused. Reading an uninitialized byte, accessing a released allocation, freeing a non-base pointer or leaking a block fails. Only recognized libc imports are modeled. Allocation failure, loader behavior, the libc implementation, concurrent mutation and arbitrary address arithmetic remain outside the dynamic claim.
+A successful `prove` issues evidence. `status` compares artifacts only. Neither can set `end_to_end`. An unsupported instruction on a reachable edge, an unresolved proof obligation or resource exhaustion prevents acceptance. A failed proof can reflect a weak invariant. Check the PC and symbolic witness before diagnosing a program error.
 
-The arena monitor assigns generations at `arena_alloc` and `arena_resize` and invalidates them on `arena_reset`. The collector monitor observes `gc_allocate`, `gc_resize`, `gc_retire`, `gc_pin` and `gc_trace`. It checks slot bounds, zeroing, span metadata, generations, interior edges, roots and the exact bitmap rotation, including discarded objects. `GC.with_roots` lets threshold-triggered collection borrow explicit roots. Each cycle independently reconstructs reachable objects, checks the linked sweep and discharges finite graph obligations using HOL. Atomic payloads are skipped. An explicit root or a word in a traced object needs a live managed address or a scalar up to 65535. This supports a single stable heap, small span sets and dedicated large allocations. Address-dependent page hashing beyond the small span registry, ambient root discovery and arbitrary finalizers have no general proof here.
+### Inferred loop invariants
 
-The monitor records the expected reference count of each live pinned generation independently of the heap’s own pin table. Pinning an interior address retains the entire allocation. Each collection adds one graph root per pinned object and checks its transitive edges. `pinned_roots` counts these roots across cycles and paths, regardless of multiple pins on a single object. The last `unpin` removes that protection. A growing resize of a pinned allocation leaves the old allocation pinned. A shrinking resize preserves its pins on the new generation. Use the returned pointer after a shrink. The model requires a live managed address for these operations.
+The [graph](../../pods/seal/cfg.a) and [machine](../../pods/seal/machine.a) serve explicit contracts and the generated entry property. The [inductive rule](../../pods/seal/inductive.a) identifies loop blocks through dominators and back edges. It replaces changing live scalar registers with arbitrary words and drops stale flags. One symbolic step must preserve the frame and live pointers. An eligible zero-based indexed writer carries an initialized prefix. Increasing its length requires a store at the old boundary on every continuing path. The exit guard must justify subsequent reads. Stable initialized data may be read as arbitrary values. This abstraction deliberately loses correlations between reads.
 
-An optional `seal/uses` adds symbolic proofs against the same ELF and records their providers, inline bodies, assumptions and hashes. The verifier still walks the actual program calls. `instances` covers each emitted specialization matching the shared contract. A symbolic guarantee such as nonzero allocation size has a narrower meaning than full correctness of the container. Always review the exact `ensures` clauses, root set and expected entry. Changing the selection or a contract invalidates the certificate. Removing a requirement and issuing a new certificate changes the claim. Pin these inputs independently.
+For a finite object chain, structural steps can descend to an earlier allocation identity or remove live objects. Cost can depend on the number of shapes, branches and linked functions. Some explicit contracts use bounded symbolic `unroll`. The inferred safety rule has no termination claim. Explicit `variant` contracts retain their own progress obligations.
 
-Keep the selected `seal/dynamic.lock`, `seal/gc.lock`, `seal/process.lock` or `seal/conservative.lock`. Regenerate dynamic evidence for `seal/closed/3`. Replay recomputes instructions and memory effects. The compact transcript records calls, forks, allocations, graph facts, bounds and selected function evidence. It omits per-instruction and per-access events for the closed dynamic walk. The trusted code includes the allocator model, protocol boundaries and layout, abstract pointer comparisons, root completeness, graph extraction and the symbolic VC generator. Protocol names cannot authenticate a library. Pin the source of the expected standard library and the final ELF. The checker has no kernel theorem relating the entire abstract executor to physical x86 execution.
+### Memory and trust boundary
 
-Dynamic budgets allow 12 million execution steps, 64 MiB traffic, 4 MiB per allocation and 8 MiB cumulative requested bytes. There are at most 8192 managed generations per path and 4096 root words per collection. The combined graphs have separate limits of 16384 vertices and 16384 edges. Counts sum across explored paths, including both directions of address-dependent copies. `peak_bytes` is peak modeled live libc storage. A passing check covers the selected binary, modeled paths and property from hosted `main` to return. It does not imply correctness for other input sizes, arbitrary subobjects, unlinked specializations or all GC clients.
+The checker models memory in live stack frames, writable ELF symbols and distinct allocations. An inline callee can borrow a live window of its caller's stack. The checker tracks writes and expires the view on return. Modeled libc calls admit allocation failure. A successful resize transfers tracked contents and invalidates the old allocation. Failure preserves the original owner. At a hosted return, a successful allocation must have been freed or remain reachable through tracked whole pointer stores from static storage. Overwriting the last such pointer removes its evidence of retention.
 
-### Native conservative capture
+The claim covers modeled machine accesses, initialization, allocation lifetime, ABI preservation, trap exclusion and retention. It does not imply correctness of the histogram, logical bounds of every suballocation inside a larger buffer, revocation after arbitrary arena resets, or correctness of tracing and sweeping. In particular, proving `gc.box` below the threshold is not a proof of a populated conservative collection. [Ledger](../../pods/seal/examples/ledger/) and [Canopy](../../pods/seal/examples/canopy/) remain workloads for extending that model. Indirect finalizers, arbitrary native stack scans, general aliasing, recursion and concurrency are outside the current guarantee.
 
-[Ledger](../../pods/seal/examples/ledger/main.a) settles two batches of transactions with a managed map, list, set and linked history. Each batch builds a page buffer at the default collection threshold. Run the following in a copy of the [pod](../../pods/seal/examples/ledger/).
-
-```sh
-sonar seal prove --json
-sonar seal check --json
-```
-
-The [policy](../../pods/seal/examples/ledger/pod.json) selects `conservative`. The optional [contract list](../../pods/seal/examples/ledger/seal/uses) adds five separate checks on linked standard library functions. The program itself provides no roots, pinning or proof annotations. A hosted Linux x86-64 Keel executable with its local symbols can also be checked directly with `seal bundle prove ELF --conservative` and `seal bundle check ELF --conservative`. Supply the same libraries and contract selection on both runs.
-
-For a program that simply calls `gc.box(100)` on a global `gc := cmpt GC.new()`, select `process`. It checks managed allocation through return even when the program never reaches the threshold. Only `conservative` requires a populated native collection. The two profiles require the hosted `main` entry with `argc = 1` and a non-heap argument vector. Either profile accepts storage retained until process exit only when the verifier identifies collector storage reachable through raw allocation bases from the global heap. `process_retained` counts these live blocks. Unrelated allocations and local heaps still need cleanup.
-
-The [root monitor](../../pods/seal/roots.a) and [machine](../../pods/seal/stack.a) perform the following checks.
-
-1. Cross-check the linked writable image, global objects, stack anchor and terminated range table. The image must fit 64 KiB with at most 62 globals. The model assumes a fixed data image below all managed allocations.
-2. Snapshot the 13 register values, active stack up to the hosted frame pointer, return addresses and globals before executing `abyss_gc_read_roots`. Keep physical stack bytes across frame reuse while enforcing initialization for ordinary program loads. Treat stack scratch space touched by external allocation calls as indeterminate.
-3. Execute both native scanner bodies. Check register order, range boundaries, word reads, byte tails, output order and the full count. Only the nested scan helper may advance the private `r12` counter. An undersized buffer requires another capture. Verify the complete vector again at `gc_trace`.
-4. Resolve physical interior words against allocated slots. A stale stack copy can retain a current occupant without giving the program permission to dereference its old generation. Independently build the reachable set, compare the actual mark bitmaps and reclaimed count, then discharge the finite implications in HOL. A balanced conjunction shares edge premises across the proof.
-
-`captures` counts complete vectors consumed by traces. `retries` counts short attempts. `register_words`, `stack_words` and `global_words` count completed snapshots. The corresponding hit counts include duplicates. `batched_bytes` counts bytes handled by the checked fill-loop summary. It recognizes a decoded byte store, unit increment and unsigned back edge with a register or stack counter. The verifier checks the entire destination extent and resumes at the final comparison. This trusted optimization changes `steps`, which measures model transitions.
-
-**Inspect `requires_root_exclusions` on every check.** When true, the result assumes the reported ambiguous words do not fall inside managed spans at capture. `saved_words` counts incoming saved register copies, `opaque_words` counts other host register values, `padding_words` counts indeterminate stack words and `numeric_candidates` counts unresolved numeric candidates. These counts include retries. They count occurrences, including repeated copies of one value. A real accidental match can change retention, scheduling and subsequent allocations. Reject such a certificate if the application needs a guarantee for every possible host bit pattern. Unresolved instruction results, torn managed pointers and unsupported layouts fail verification.
-
-The capture protocol, image checks, stack model, loop summary, ownership reconstruction and mapping from words to graph edges remain trusted. HOL checks bounded arithmetic and graph claims. The result covers the selected binary and the reported assumptions. It leaves arbitrary heap sizes, the general page-map path, callback finalizers, allocation failures, other calling conventions and general collector correctness open.
-
-### Replay limits and trust
-
-The certificate binds the ELF, model, profile and entry. Keep the corresponding `seal/memory.lock` or `seal/heap.lock` and local `.abyss/seal-cache/*.vc` together. Replay regenerates the execution, path choices, memory events and kernel obligations. The lock and the exact evidence must match. Counters aggregate all explored paths. The number of distinct byte bounds can be much smaller than the access count.
-
-The limits include 500,000 instructions total, 256 paths, 128 unknown choices per path, 128 frames, 512 called bodies, 16 MiB of memory traffic, 8192 distinct bounds, 16,384 graph vertices and edges each, and 32,768 graph-premise checks. Exhaustion is a rejection. `S610` reports the failed obligation, symbol, PC, call stack, branch choices, a repair hint and, where available, the latest memory access. A stack address in diagnostics is relative to the modeled stack region. Unknown branch choices describe an abstract path and need not be a concrete input.
-
-The trusted code includes ELF resolution, x86 decoding and semantics, path enumeration, stack and pointer tags, generation tracking, graph extraction, construction of the HOL propositions and their connection to machine events, hashes, replay, and the HOL kernel. There is no axiom for a GC operation. Arbitrary host root values, system allocator internals, finalization and arbitrary source-level lifetimes require more modeling. Passing the closed profile does not certify functional intent, address every form of undefined behavior or prove a general theorem about native execution.
+The trusted base includes ELF loading assumptions, SysV conventions, the modeled allocator, decoder, lifting, symbolic machine, loop abstraction, stack projection, region and retention rules, SSA merges, call summaries, circuit reductions, evidence checker and HOL kernel. The checker reconstructs the symbolic proof conditions and checks evidence for the resulting equations. Machine-to-equation correspondence remains trusted. The scope excludes startup before `main`, runtime internals, the OS and teardown after return.
 
 ## What verification establishes
 
