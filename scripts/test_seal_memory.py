@@ -350,6 +350,32 @@ def modules(work):
     print("PASS  Library contracts, real GC allocation and invalid span transitions")
 
 
+def atlas(work):
+    source = """main :: fn() {
+    a := Arena.new(2048)
+    defer a.destroy()
+    ids := AList(u64).empty(&a)
+    if not ids.try_push(7) { ret }
+    items := AMap(u64, u64).with_cap(&a, 17)
+    if items.cap != 32 { trap() }
+    items.insert(ids.last(), 42)
+    p := items.get(7)
+    if p == null() or *p != 42 { trap() }
+}
+"""
+    d = verify(work, native(work, source))
+    assert {"next_pow2_min16", "arena_alloc", "vec_next_cap"} <= {
+        f["symbol"] for f in d["functions"] if f["provider"] == "std" and f["status"] == "proved"
+    }
+    for wrong in ("items.cap != 16", "*p != 43"):
+        source_bad = source.replace("items.cap != 32" if "cap" in wrong else "*p != 42", wrong)
+        image = native(work, source_bad)
+        image.chmod(0o600)
+        err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert err["obligation"] == "trap" and not err["program_executed"], err["error"]
+    print("PASS  Shared Arena list and map, capacity rounding, indexed probing and stored value")
+
+
 def reclamation(work):
     source = """gc := cmpt GC.new()
 
@@ -495,6 +521,6 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, conservative, missing_edge, reclamation, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, atlas, conservative, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))
