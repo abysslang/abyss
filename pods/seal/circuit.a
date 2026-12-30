@@ -10,7 +10,7 @@ unknown :: 0xffffffff as u32
 probe :: 130 as u32
 first_cell :: 194 as u32
 byte_limit :: 16 as u32
-input_words :: 64 as u32
+input_words :: 384 as u32
 max_cells :: (input_words - 3) * 8
 Choice :: struct {
     out, yes, no Word
@@ -46,8 +46,13 @@ Index :: struct {
         }
     }
 }
+literal :: fn(v Word) Maybe(u64) {
+    n: u64 = 0
+    for i in 64 { if v[i] > 1 { ret .none() }, n = n | (v[i] as u64 << i as u64) }
+    .some(n)
+}
 same :: fn(a, b Word) bool { as_slice(&a).equals(as_slice(&b)) }
-word_limit :: 131072
+word_limit :: 524288
 first_gate :: first_cell + max_cells * 8
 limit :: 8192
 Claim :: struct {
@@ -175,7 +180,7 @@ Circuit :: struct {
     }
     support :: fn(self &Self, wire u32) u64 {
         if wire < 2 { ret 0 }
-        if wire < first_gate { ret 1 as u64 << ((wire - 2) >> 6) as u64 }
+        if wire < first_gate { ret 1 as u64 << (((wire - 2) >> 6) & 63) as u64 }
         self.index.support.get((wire - first_gate) as u64)
     }
     assume :: fn(self &Self, path, test u32) u32 {
@@ -424,7 +429,8 @@ Circuit :: struct {
         flags.zero = zero
         flags.sign = out[width - 1]
         flags.less = self.xor_bit(flags.sign, flags.overflow)
-        if self.index != null() and not sub and width == 64 and self.index.sums.len < 128 {
+        if self.index != null() and not sub and width == 64 and self.index.sums.len < 128 and
+            literal(out).is_none() {
             self.index.sums.push(.(out, a, b))
         }
         out

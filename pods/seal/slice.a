@@ -15,7 +15,7 @@ Facts :: struct {
             g.index.scratch = g.gates.alloc.alloc(g.index.capacity * 4) as &u32
         }
         known := g.index.scratch
-        for i in n { known[i] = invalid }
+        import("std").mem.mem_set(known as &u8, 255, n * 4)
         known[0] = 0
         known[1] = 1
         .{ g, known, conflict: false, proof: null() }
@@ -126,7 +126,7 @@ Facts :: struct {
     }
 }
 specialize :: fn(g &Circuit, path, test u32) u32 {
-    if path <= 1 or test == 1 or path == invalid or test == invalid { ret test }
+    if path <= 1 or test <= 1 or path == invalid or test == invalid { ret test }
     facts := Facts.new(g)
     facts.assume(path)
     if facts.conflict { ret 1 }
@@ -140,7 +140,7 @@ consequence :: fn(g &Circuit, path, test u32) u32 {
     guard: u32 = 1
     facts := Facts.new(g)
     facts.assume(path)
-    for i in g.gates.len { facts.known[first as u64 + i] = invalid }
+    import("std").mem.mem_set((facts.known + first as u64) as &u8, 255, g.gates.len * 4)
     while path > 1 {
         pair := g.index.paths.get(path)
         clause := path
@@ -226,7 +226,7 @@ search :: fn(g &Circuit, guard u32, bits &u8) bool {
         clause := items.get(items.len - i - 1)
         if bits[clause] == 1 { cont }
         for j in (c.input_words as i32) {
-            if (g.support(clause) & (1 as u64 << j as u64)) == 0 { cont }
+            if (g.support(clause) & (1 as u64 << (j & 63) as u64)) == 0 { cont }
             start := 2 + j * 64
             prior := c.input(start as u32, 64)
             for k in 64 { prior[k] = bits[start + k] as u32 }
