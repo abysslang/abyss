@@ -460,6 +460,16 @@ The default root is the global `main`, including the hosted adapter emitted by A
 
 A successful `prove` issues evidence. `status` compares artifacts only. Neither can set `end_to_end`. An unsupported instruction on a reachable edge, an unresolved proof obligation or resource exhaustion prevents acceptance. A failed proof can reflect a weak invariant. Check the PC and symbolic witness before diagnosing a program error.
 
+A failed obligation inside an expanded callee can have a different owner and instruction site. Use `failed_contract` for the enclosing proof, `failed_symbol` for the exact linked function and `symbol_offset` for the byte displacement from its start. For example, an unsupported register spill during native root capture belongs to `abyss_gc_read_roots` even when the proof starts at `main`.
+
+### Span contracts
+
+The [slot contract](../../pods/std/seal/specs/take.spec.seal) selects `take` through `from gc_allocate`. This keeps automatic library discovery from assigning the slot contract to an unrelated function with the same name. When the scoped body does not match, hosted analysis follows the actual call. Explicit requests for a missing contract still fail.
+
+The slot proof assumes separated payload and metadata ranges, a valid cursor, a small-object stride, and sufficient extent. It checks the returned pointer, cursor advance and packed descriptor including the atomic bit. The [bitmap reset](../../pods/std/seal/specs/reset_marks.spec.seal) checks pointer exchange, the zeroed bitmap, cursor, limit and idle flag. `readonly(marked)` protects the linked bitmap across the swap. Each contract is proved separately for its input regions. The hosted proof expands structural callees to check their real accesses in the caller's heap. These are separate claims from the collector's choice of live objects.
+
+For a range beginning at `index * stride` with length `size` inside `count * stride`, the checker can discharge the bound when `index < count`, `size <= stride` and both `count` and `stride` are below 2^32. Those conditions prevent unsigned multiplication overflow. The full machine-width comparison remains available outside this case. This reduction is part of the trusted model. The search for a witness to the precondition tries comparison boundaries and checks any candidate against the entire guard. A witness establishes only that the domain is inhabited.
+
 ### Inferred loop invariants
 
 The [graph](../../pods/seal/cfg.a) and [machine](../../pods/seal/machine.a) serve explicit contracts and the generated entry property. The [inductive rule](../../pods/seal/inductive.a) identifies loop blocks through dominators and back edges. It replaces changing live scalar registers with arbitrary words and drops stale flags. One symbolic step must preserve the frame and live pointers. An eligible zero-based indexed writer carries an initialized prefix. Increasing its length requires a store at the old boundary on every continuing path. The exit guard must justify subsequent reads. Stable initialized data may be read as arbitrary values. This abstraction deliberately loses correlations between reads.
