@@ -18,15 +18,16 @@ Member :: struct {
 }
 transport :: import("./certificate")
 Report :: struct {
-    hosted              bool
-    tape                &transport.Tape
-    members             AList(Member)
-    edges               AList(cfg.Edge)
-    kind                Str
-    pc                  u64
-    gates, steps, nodes u32
-    inputs              AList(m.Input)
-    witness             &u8
+    hosted                   bool
+    captures, windows, cells u64
+    tape                     &transport.Tape
+    members                  AList(Member)
+    edges                    AList(cfg.Edge)
+    kind                     Str
+    pc                       u64
+    gates, steps, nodes      u32
+    inputs                   AList(m.Input)
+    witness                  &u8
     diagnostics :: fn(self &Self, out &AString) {
         if self.kind.len != 0 {
             out.push_str(`,"obligation":`)
@@ -52,17 +53,20 @@ Report :: struct {
         syn.allocate(
             a
             Self.{
-                tape:    null()
-                hosted:  false
-                members: .new(a)
-                edges:   .new(a)
-                kind:    ""
-                pc:      0
-                gates:   0
-                steps:   0
-                nodes:   0
-                inputs:  .new(a)
-                witness: null()
+                tape:     null()
+                hosted:   false
+                captures: 0
+                windows:  0
+                cells:    0
+                members:  .new(a)
+                edges:    .new(a)
+                kind:     ""
+                pc:       0
+                gates:    0
+                steps:    0
+                nodes:    0
+                inputs:   .new(a)
+                witness:  null()
             }
         )
     }
@@ -126,6 +130,9 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
         t := m.Context.new(p, &g, spec)
         graph := cfg.Graph.init(&t, file, proven.as_slice())
         graph.run()
+        report.captures += graph.captures
+        report.windows += graph.windows
+        report.cells += graph.cells
         report.members.push(
             .{
                 name:        spec.name
