@@ -299,7 +299,24 @@ Context :: struct {
             for j in bit { if start[j] != 0 or limit[j] != 0 { aligned = false } }
             if aligned { ret g.less(start, limit) }
         }
-        g.mux(g.less(limit, start), 0, g.inv(g.less(self.add(limit, start, true), len)))
+        exact := g.mux(g.less(limit, start), 0, g.inv(g.less(self.add(limit, start, true), len)))
+        if g.index == null() or exact <= 1 or exact == c.unknown { ret exact }
+        for .(w, x, y, offset) in g.index.products {
+            if w != 64 or not same(start, offset) { cont }
+            for .(bits, a, b, total) in g.index.products {
+                if bits != 64 or not same(limit, total) { cont }
+                for .(i, stride) in .[ .(x, y), .(y, x) ] {
+                    if not same(stride, a) and not same(stride, b) { cont }
+                    n := if same(stride, a) { b } else a
+                    if not known(n) or not known(i) or not known(stride) { cont }
+                    bound := c.constant(1 as u64 << 32)
+                    narrow := g.mux(g.less(n, bound), g.less(stride, bound), 0)
+                    inside := g.mux(g.less(i, n), g.inv(g.less(stride, len)), 0)
+                    ret g.mux(g.mux(narrow, inside, 0), 1, exact)
+                }
+            }
+        }
+        exact
     }
     access :: fn(self &Self, f &Frame, p &Addr, size Word, store bool) {
         if p == null() or p.id < 18 {

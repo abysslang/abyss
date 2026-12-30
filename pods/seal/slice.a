@@ -197,6 +197,22 @@ search :: fn(g &Circuit, guard u32, bits &u8) bool {
     for i in first { if facts.known[i] == 1 { bits[i] = 1 } }
     evaluate(g, bits)
     if bits[guard] == 1 { ret true }
+    for cmp in g.index.comparisons {
+        strict := facts.known[cmp.bit]
+        if strict > 1 or bits[cmp.bit] as u32 == strict { cont }
+        lower := if strict == 1 { cmp.x } else cmp.y
+        upper := if strict == 1 { cmp.y } else cmp.x
+        value: u64 = strict as u64
+        for i in 64 { value += (bits[lower[i]] as u64) << i as u64 }
+        for i in 64 {
+            bit := upper[i]
+            if bit >= 2 and bit < first and facts.known[bit] == invalid {
+                bits[bit] = ((value >> i as u64) & 1) as u8
+            }
+        }
+        evaluate(g, bits)
+        if bits[guard] == 1 { ret true }
+    }
     items := AList(u32).new(g.gates.alloc)
     p := guard
     while p > 1 {
