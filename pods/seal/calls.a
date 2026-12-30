@@ -28,6 +28,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
         }
     }
+    if s.reads { t.spec.reads = true }
     if s.stores_pointer { t.spec.stores_pointer = true }
     active := f.active
     f.active = null()
@@ -37,6 +38,9 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
     bytes: u64 = 0
     original := t.bindings
     t.bindings = .new(t.a)
+    interior := t.spec.automatic and not s.reads and s.post.len == 1 and
+        s.post.get(0).op.eq("fill") and
+        s.output == 0
     for i, arg in count(), s.formals {
         v := cond.slice(abi.argument(f, i), arg.bits)
         if arg.bits == 65 {
@@ -56,6 +60,13 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 for item in s.setup {
                     if item.op.eq("region") and item.arg(0).op.eq(arg.name) and
                         item.arg(1).op.len == 0 { bytes = item.arg(1).num }
+                    if interior and item.op.eq("region") and item.arg(0).op.eq(arg.name) {
+                        for j, other in count(), s.formals {
+                            if item.arg(1).op.eq(other.name) and other.bits == 64 {
+                                bytes = m.literal(abi.argument(f, j).bits).unwrap_or(0)
+                            }
+                        }
+                    }
                 }
                 pos := m.literal(local.offset).unwrap() as i64
                 if bytes == 0 or bytes > 4096 or pos < abi.sp(t, f) or pos > -(bytes as i64) or
@@ -67,7 +78,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 borrowed = v.ptr
                 t.ranges.push(.{ id: borrowed.id, start: zero(), len: c.constant(bytes) })
                 j: u64 = 0
-                while j < bytes {
+                while not interior and j < bytes {
                     n := if bytes - j >= 8 { 8 as u32 } else 1
                     at := m.address(t.a, 1, 0, c.constant(pos as u64 + j))
                     data := t.load(f, at.ptr, n, false)
@@ -81,6 +92,23 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
             p := cond.pointer(t, v)
             if t.e.failed() { ret }
+            if t.spec.automatic and s.reads and t.region(p.id).fresh {
+                init := m.latest(f.initialized, p.id)
+                if init == null() {
+                    t.fail(
+                        "initialized"
+                        "Establish initialized bytes before granting read access."
+                    )
+                    ret
+                }
+                if init.size != 0 {
+                    t.check(
+                        f.path
+                        "initialized"
+                        t.g.inv(t.g.less(init.off, t.region(p.id).length))
+                    )
+                }
+            }
             t.check(f.path, "call_pre", t.g.inv(p.nil))
             t.access(f, p, zero(), false)
             slot := t.initial
@@ -91,7 +119,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 }
                 slot = slot.prev
             }
-            if not m.same(p.offset, zero()) {
+            if not interior and not m.same(p.offset, zero()) {
                 t.fail("call_pre", "Pass the base of each region.")
                 ret
             }
@@ -135,8 +163,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
     }
     for e in s.pre { t.check(f.path, "call_pre", cond.truth(t, cond.eval(t, f, e, true))) }
     e := s.post.get(0)
-    if s.post.len == 1 and not writable and e.op.eq("eq") and e.xs.len == 2 and
-        e.arg(0).op.eq("result") and
+    if not writable and e.op.eq("eq") and e.xs.len == 2 and e.arg(0).op.eq("result") and
         pure(e.arg(1)) and
         s.output != 0 {
         result := cond.slice(cond.eval(t, f, e.arg(1), true), s.output)
@@ -147,7 +174,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
         abi.clobber(f)
         abi.output(f, value, 64)
     } else if (e.op.eq("fill") or e.op.eq("map")) and s.output == 0 {
-        if borrowed != null() {
+        if borrowed != null() and not interior {
             t.fail("call_frame", "Use a fixed scalar summary for stack objects.")
             ret
         }
@@ -159,7 +186,7 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
             fact := cond.fact(t, f, post)
             p := cond.pointer(t, fact.left)
-            if not m.same(p.offset, zero()) {
+            if not interior and not m.same(p.offset, zero()) {
                 t.fail("call_summary", "Fill from the region base.")
                 ret
             }
@@ -198,7 +225,37 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
             }
             t.check(f.path, "call_frame", covered)
         }
-        for fact in effects { f.effects = syn.allocate(t.a, m.Effect.{ fact, prev: f.effects }) }
+        for fact in effects {
+            p := fact.left.ptr
+            if interior and
+                (borrowed != null() or t.region(p.id).local or not m.same(p.offset, zero())) {
+                length := m.literal(fact.n) or
+                    { t.fail("call_summary", "Require a fixed interior fill."), ret }
+                if length > 4096 { t.fail("call_summary", "Split a large interior fill."), ret }
+                j: u64 = 0
+                while j < length {
+                    width := if length - j >= 8 { 8 as u32 } else 1
+                    word := zero()
+                    for bit in width * 8 { word[bit] = fact.right.bits[bit % 8] }
+                    at := m.address(t.a, p.id, p.nil, t.add(p.offset, c.constant(j), false))
+                    abi.write(t, f, at.ptr, width, m.scalar(word))
+                    j += width as u64
+                }
+            } else if t.spec.automatic and t.region(p.id).local {
+                t.fail("call_frame", "Keep a borrowed write inside a fixed stack window.")
+                ret
+            } else if t.spec.automatic and t.region(p.id).fresh {
+                if fact.op.eq("fill") and not m.same(fact.n, t.region(p.id).length) and
+                    m.latest(f.initialized, p.id) == null() {
+                    f.mem = t.slot(f.mem, p.id, fact.n, 0, fact.right)
+                    cont
+                }
+                t.check(f.path, "initialization_extent", t.g.equal(fact.n, t.region(p.id).length))
+                if m.latest(f.initialized, p.id) == null() {
+                    f.initialized = t.slot(f.initialized, p.id, zero(), 0, fact.left)
+                }
+            } else { f.effects = syn.allocate(t.a, m.Effect.{ fact, prev: f.effects }) }
+        }
         abi.clobber(f)
     } else {
         if s.output == 65 {
@@ -290,25 +347,139 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
     t.prior = null()
     t.bindings = original
 }
+resize :: fn(t &Context, f &Frame) Frame {
+    prior := abi.argument(f, 0)
+    n := abi.argument(f, 1)
+    if not m.known(n.bits) { t.fail("call_pre", "Pass a defined realloc size."), ret *f }
+    t.check(f.path, "call_pre", t.g.inv(t.g.equal(n.bits, zero())))
+    abi.clobber(f)
+    failed := *f
+    nil := t.input("resize_failed", 1)[0]
+    failed.path = t.g.assume(f.path, nil)
+    abi.output(&failed, m.scalar(zero()), 64)
+    f.path = t.g.assume(f.path, t.g.inv(nil))
+    next := t.object(n.bits, 0, true)
+    f.owned = t.slot(f.owned, next.ptr.id, zero(), 0, next)
+    abi.output(f, next, 65)
+    if prior.ptr == null() and m.same(prior.bits, zero()) { ret failed }
+    p := prior.ptr
+    if p == null() or m.latest(f.owned, p.id) == null() or not m.same(p.offset, zero()) {
+        t.fail("lifetime", "Resize a live allocation base.")
+        ret failed
+    }
+    t.access(&failed, p, zero(), false)
+    t.access(f, p, zero(), false)
+    f.released = t.slot(f.released, p.id, zero(), 0, prior)
+    init := m.latest(f.initialized, p.id)
+    if init != null() {
+        len := t.region(p.id).length
+        if init.size != 0 { len = t.g.choose(t.g.less(len, init.off), len, init.off, 64) }
+        f.initialized = t.slot(f.initialized, next.ptr.id, len, 1, next)
+    } else {
+        cur := f.mem
+        slots := AList(&m.Slot).new(t.a)
+        while cur != null() {
+            if cur.id == p.id { slots.push(cur) }
+            cur = cur.prev
+        }
+        while slots.len != 0 {
+            slot := slots.get(slots.len - 1)
+            slots.len -= 1
+            if slot.size == 0 {
+                t.check(f.path, "resize", t.g.inv(t.g.less(n.bits, slot.off)))
+            } else {
+                t.check(f.path, "resize", t.fits(slot.off, c.constant(slot.size as u64), n.bits))
+            }
+            f.mem = t.slot(f.mem, next.ptr.id, slot.off, slot.size, slot.value)
+        }
+    }
+    failed
+}
 runtime :: fn(t &Context, f &Frame, name Str) {
     arg := abi.argument(f, 0)
     abi.clobber(f)
     if name.eq("malloc") {
         if not m.known(arg.bits) { t.fail("call_pre", "Pass an initialized allocation size."), ret }
         p := t.object(arg.bits, t.input("allocation_failed", 1)[0], true)
+        f.owned = t.slot(f.owned, p.ptr.id, zero(), 0, p)
         abi.output(f, p, 65)
     } else if name.eq("free") {
+        if arg.ptr == null() and m.same(arg.bits, zero()) { ret }
         p := cond.pointer(t, arg)
-        if not t.region(p.id).fresh or not m.same(p.offset, zero()) {
+        if m.latest(f.owned, p.id) == null() or not m.same(p.offset, zero()) {
             t.fail("lifetime", "Free a fresh allocation base.")
             ret
         }
-        t.access(f, p, zero(), false)
+        live := *f
+        live.path = t.g.assume(f.path, t.g.inv(p.nil))
+        t.access(&live, p, zero(), false)
         f.released = t.slot(f.released, p.id, zero(), 0, arg)
     } else { t.fail("call_target", "Only explicit malloc and free PLT imports are modeled.") }
 }
+visible :: fn(head, slot &m.Slot) bool {
+    off := m.literal(slot.off) or { ret false }
+    while head != slot {
+        if head.id == slot.id {
+            at := m.literal(head.off) or { ret false }
+            if head.size == 0 or off - at < head.size as u64 or at - off < 8 { ret false }
+        }
+        head = head.prev
+    }
+    true
+}
+
+retention :: fn(t &Context, f &Frame) {
+    if f.owned == null() { ret }
+    roots := AList(u32).new(t.a)
+    for obj in t.objects { roots.push(if obj.global { 1 } else 0) }
+    edges := AList(&m.Slot).new(t.a)
+    slot := f.mem
+    while slot != null() {
+        p := slot.value.ptr
+        if slot.size == 8 and p != null() and p.id >= 18 and slot.id >= 18 and
+            m.latest(f.released, p.id) == null() and
+            m.latest(f.initialized, slot.id) == null() and
+            m.latest(f.owned, p.id) != null() and
+            visible(f.mem, slot) {
+            edges.push(slot)
+        }
+        slot = slot.prev
+    }
+    for _ in edges.len {
+        changed := false
+        for edge in edges {
+            p := edge.value.ptr
+            from := roots.get((edge.id - 18) as u64)
+            if from == 0 { cont }
+            old := roots.ptr[p.id - 18]
+            if old == 1 { cont }
+            wire := t.g.mux(from, t.g.mux(p.nil, old, 1), old)
+            if wire == old { cont }
+            if wire == c.unknown { t.fail("retention", "Reduce the ownership graph."), ret }
+            roots.ptr[p.id - 18] = wire
+            changed = true
+            tape := t.g.index.tape
+            if tape != null() {
+                tape.event(0x524f4f54, t.pc)
+                tape.put(edge.id)
+                tape.word(edge.off)
+                tape.put(p.id)
+                tape.put(wire)
+            }
+        }
+        if not changed { break }
+    }
+    slot = f.owned
+    while slot != null() {
+        if m.latest(f.released, slot.id) == null() {
+            t.check(f.path, "leak", t.g.mux(slot.value.ptr.nil, 1, roots.ptr[slot.id - 18]))
+        }
+        slot = slot.prev
+    }
+}
 finish :: fn(t &Context, f &Frame) {
     abi.saved(t, f)
+    if t.spec.automatic { retention(t, f) }
     if t.spec.output != 0 {
         v := cond.slice(abi.returned(f), t.spec.output)
         if t.spec.output == 65 {

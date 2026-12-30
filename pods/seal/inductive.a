@@ -1,0 +1,203 @@
+m :: import("./model")
+c :: import("./circuit")
+ir :: import("./ir")
+syn :: import("./syntax")
+
+prefix :: fn(t &m.Context, f &m.Frame, program &ir.Program) {
+    loop := f.cycle
+    for block in loop.body {
+        pc := block.pc
+        while pc < block.end {
+            i := program.instructions[pc]
+            pc = i.next
+            if (i.op != .address and i.op != .store) or i.index == ir.none or i.imm != 0 { cont }
+            if (loop.varied & ir.mask(i.index)) == 0 or
+                not m.same(loop.start.cpu.regs[i.index], m.zero()) { cont }
+            base := f.cpu.base[i.a]
+            if base == null() or base.id < 18 or not m.same(base.offset, m.zero()) { cont }
+            if m.latest(f.owned, base.id) == null() or m.latest(f.initialized, base.id) != null() or
+                m.latest(f.mem, base.id) != null() { cont }
+            extent := c.shift(f.cpu.regs[i.index], 64, i.scale as i32)
+            if not m.known(extent) { cont }
+            loop.cursor = i.index
+            loop.scale = i.scale
+            loop.prefix = t.slot(
+                f.initialized
+                base.id
+                extent
+                1 as u32 << i.scale as u32
+                m.read(&f.cpu, i.a)
+            )
+            f.initialized = loop.prefix
+            loop.start.initialized = f.initialized
+            ret
+        }
+    }
+}
+
+empty :: fn(t &m.Context, f m.Frame, loop &m.Cycle, program &ir.Program) bool {
+    b := loop.header
+    pc := b.pc
+    while pc < b.end {
+        i := program.instructions[pc]
+        match i.op {
+            .branch, .jump {
+                test := if i.op == .jump { 1 as u32 } else f.cpu.tests[i.pred]
+                if test > 1 { ret false }
+                dest := if test == 1 { i.target } else i.next
+                next := program.blocks[dest]
+                if not loop.contains(next) { ret true }
+                if next.order <= b.order { ret false }
+                b = next
+                pc = dest
+                cont
+            }
+            .constant, .copy, .extend, .test, .compare, .condition, .alu {
+                if i.a != ir.none and f.cpu.base[i.a] != null() { ret false }
+                if i.b != ir.none and f.cpu.base[i.b] != null() { ret false }
+                if not import("./machine").execute(t, &f, i) { ret false }
+            }
+            else { ret false }
+        }
+        pc = i.next
+    }
+    false
+}
+
+enter :: fn(t &m.Context, f &m.Frame, header &ir.Block, program &ir.Program) {
+    loop := syn.allocate(
+        t.a
+        m.Cycle.{
+            parent: f.cycle
+            header
+            body:   .new(t.a)
+            start:  *f
+            varied: 0
+            cursor: ir.none
+            scale:  0
+            prefix: null()
+        }
+    )
+    loop.body.push(header)
+    j: u64 = 0
+    while j < loop.body.len {
+        block := loop.body.get(j)
+        loop.varied |= block.defs
+        for prev in block.pred {
+            if header.dominates(prev) and not loop.contains(prev) { loop.body.push(prev) }
+        }
+        j += 1
+    }
+    if empty(t, *f, loop, program) { ret }
+    f.cycle = loop
+    f.cpu.clear()
+    f.cpu.zeros = 0
+    tape := t.g.index.tape
+    if tape != null() {
+        tape.event(0x48454144, t.pc)
+        tape.put(header.live)
+        tape.put(loop.varied)
+        tape.put(f.path)
+    }
+    for k in 16 {
+        r := k as u8
+        mask := ir.mask(r)
+        if r == 4 { cont }
+        if (header.live & mask) == 0 {
+            f.cpu.write(r, c.input(0, 0), 64)
+        } else if (loop.varied & mask) != 0 and f.cpu.base[r] == null() and m.known(f.cpu.regs[r]) {
+            f.cpu.write(r, t.input(import("std").fmt.fmt(t.a, "loop_{}", .(r)).as_str(), 64), 64)
+        }
+    }
+    if loop.parent == null() { prefix(t, f, program) }
+}
+
+scratch :: fn(prior, now &m.Slot) bool {
+    while now != prior {
+        if now == null() { ret false }
+        a := m.literal(now.off) or { ret false }
+        slot := prior
+        while slot != null() {
+            b := m.literal(slot.off) or { ret false }
+            if a - b < slot.size as u64 or b - a < now.size as u64 { ret false }
+            slot = slot.prev
+        }
+        now = now.prev
+    }
+    true
+}
+
+smaller :: fn(f &m.Frame) bool {
+    loop := f.cycle
+    prior := &loop.start
+    if loop.prefix != null() or prior.owned != f.owned { ret false }
+    if prior.released != f.released {
+        cur := f.released
+        while cur != null() and cur != prior.released {
+            if m.latest(prior.released, cur.id) == null() { ret true }
+            cur = cur.prev
+        }
+    }
+    less := false
+    for j in 16 {
+        r := j as u8
+        if (loop.header.live & ir.mask(r)) == 0 { cont }
+        a := prior.cpu.base[r]
+        b := f.cpu.base[r]
+        x := if a == null() { 0 as u32 } else a.id
+        y := if b == null() { 0 as u32 } else b.id
+        if x == y { cont }
+        if x < 18 or y >= x or m.latest(prior.owned, x) == null() { ret false }
+        if y == 0 and not m.same(f.cpu.regs[r], m.zero()) { ret false }
+        less = true
+    }
+    less
+}
+
+back :: fn(t &m.Context, f &m.Frame) {
+    loop := f.cycle
+    prior := &loop.start
+    if prior.backward != f.backward or not scratch(prior.stack, f.stack) or prior.mem != f.mem or
+        prior.owned != f.owned or
+        prior.released != f.released or
+        prior.effects != f.effects or
+        prior.initialized != f.initialized {
+        t.fail(
+            "loop_frame"
+            "Keep ownership and exact slots stable across iterations or provide a contract."
+        )
+        ret
+    }
+    tape := t.g.index.tape
+    if tape != null() {
+        tape.event(0x4241434b, t.pc)
+        tape.wide(loop.header.pc)
+        tape.put(f.path)
+    }
+    init := loop.prefix
+    if init != null() {
+        next := c.shift(f.cpu.regs[loop.cursor], 64, loop.scale as i32)
+        end := init.off
+        if f.extended == loop { end = t.add(end, c.constant(init.size as u64), false) }
+        t.check(f.path, "initialized_step", t.g.inv(t.g.less(end, next)))
+    }
+    for k in 16 {
+        r := k as u8
+        mask := ir.mask(r)
+        if r != 4 and (loop.header.live & mask) == 0 { cont }
+        a := m.read(&prior.cpu, r)
+        b := m.read(&f.cpu, r)
+        if a.ptr != null() {
+            if b.ptr == null() or b.ptr.id != a.ptr.id or b.ptr.nil != a.ptr.nil {
+                t.fail("loop_pointer", "Preserve live pointer provenance at the loop header.")
+                ret
+            }
+            t.check(f.path, "loop_pointer", t.g.equal(a.ptr.offset, b.ptr.offset))
+        } else if m.same(a.bits, c.input(0, 0)) or (b.ptr == null() and m.same(a.bits, b.bits)) {
+            cont
+        } else if b.ptr != null() or not m.known(a.bits) or not m.known(b.bits) {
+            t.fail("loop_value", "Preserve defined scalar registers at the loop header.")
+            ret
+        } else if (loop.varied & mask) == 0 { t.check(f.path, "loop_value", t.eq(a, b)) }
+    }
+}

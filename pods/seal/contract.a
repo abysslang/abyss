@@ -241,7 +241,7 @@ Expr :: struct {
             "old", "null", "not", "aligned", "fresh", "base", "readonly", "inline", "runtime", "offset" {
                 1 as u64
             }
-            "let", "region", "alias", "disjoint", "add", "sub", "mul", "div", "rem", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
+            "let", "region", "alias", "disjoint", "add", "sub", "mul", "shl", "shr", "div", "rem", "and", "or", "xor", "eq", "lt", "le", "implies", "fits", "load8", "load16", "load32", "load64", "field", "max" {
                 2 as u64
             }
             "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
@@ -297,15 +297,22 @@ Arg :: struct {
     bits u32
 }
 Spec :: struct {
-    name             Str
-    formals          AList(Arg)
-    output           u32
+    name Str
+    formals AList(Arg)
+    output u32
     setup, pre, post AList(&Expr)
-    cuts             AList(&Cut)
-    body             elf.Function
-    members          Slice(elf.Function)
-    unroll           u64
-    stores_pointer   bool
+    cuts AList(&Cut)
+    body elf.Function
+    members Slice(elf.Function)
+    unroll u64
+    stores_pointer, automatic, reads bool
+    structural :: fn(self &Self) bool {
+        for item in self.setup {
+            if item.op.eq("runtime") or item.op.eq("chain") or item.op.eq("link") or
+                item.op.eq("backing") { ret true }
+        }
+        false
+    }
     alias :: fn(self &Self, name Str) Str {
         for item in self.setup {
             if item.op.eq("alias") and item.arg(0).op.eq(name) { ret item.arg(1).op }
@@ -331,6 +338,8 @@ Spec :: struct {
                 members:        .empty()
                 unroll:         0
                 stores_pointer: false
+                automatic:      false
+                reads:          false
             }
         )
         p.need("(")

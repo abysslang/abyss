@@ -46,6 +46,16 @@ initialized :: fn(head, slot &m.Slot) bool {
 
 slots :: fn(t &m.Context, a, b &m.Frame, head, other_head &m.Slot, test u32) (bool, &m.Slot) {
     if head == other_head { ret .(true, head) }
+    one := head
+    two := other_head
+    while one != two and one != null() and two != null() {
+        if one.id != two.id or one.size != two.size or not m.same(one.off, two.off) or
+            not compatible(one.value.ptr, two.value.ptr) or
+            not m.same(one.value.bits, two.value.bits) { break }
+        one = one.prev
+        two = two.prev
+    }
+    if one == two { ret .(true, head) }
     changes := AList(&m.Slot).new(t.a)
     x := head
     y := other_head
@@ -97,6 +107,9 @@ slots :: fn(t &m.Context, a, b &m.Frame, head, other_head &m.Slot, test u32) (bo
 
 merge :: fn(t &m.Context, a, b &m.Frame, live u32) bool {
     if a.active != null() and a.active.cut.pc == a.pc { ret false }
+    if a.backward != b.backward { ret false }
+    if a.extended != b.extended { ret false }
+    if a.cycle != b.cycle or a.owned != b.owned or a.initialized != b.initialized { ret false }
     if a.effects != b.effects or a.released != b.released or a.active != b.active { ret false }
     for r in 16 {
         if (live & ir.mask(r as u8)) != 0 and not compatible(a.cpu.base[r], b.cpu.base[r]) {

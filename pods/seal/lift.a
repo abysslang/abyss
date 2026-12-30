@@ -26,18 +26,13 @@ Reader :: struct {
         shift := 64 - 8 * n
         ((v << shift) as i64 >> shift as i64) as u64
     }
-    decode :: fn(self &Self, i &Inst) bool { self.decode_mode(i, false) }
-    decode_mode :: fn(self &Self, i &Inst, closed bool) bool {
+    decode :: fn(self &Self, i &Inst) bool {
         op := self.byte()
-        if closed and (op == 0xfc or op == 0xfd) {
-            i.op = .direction
-            i.imm = (op & 1) as u64
-            ret true
-        }
+        if op == 0xfc or op == 0xfd { i.op = .direction, i.imm = (op & 1) as u64, ret true }
         repeated := op == 0xf3
         if repeated {
             op = self.byte()
-            if closed and op == 0xa4 { i.op = .move_bytes, ret true }
+            if op == 0xa4 { i.op = .move_bytes, i.a = 7, i.index = 1, i.b = 6, ret true }
             if op == 0xaa { i.op = .repeat, i.a = 7, i.index = 1, i.b = 0, ret true }
         }
         half := op == 0x66
@@ -103,7 +98,7 @@ Reader :: struct {
             i.mode = r
             ret true
         }
-        if closed and mode == 0 and (modrm & 7) == 5 and not ext and op == 0x8d and width == 64 {
+        if mode == 0 and (modrm & 7) == 5 and not ext and op == 0x8d and width == 64 {
             i.op = .relative
             i.dst = r
             i.imm = self.signed(4)
@@ -252,7 +247,7 @@ Reader :: struct {
             i.imm = if op == 0xd1 { 1 } else self.byte() as u64 & (if width == 64 { 63 } else 31)
             ret true
         }
-        if closed and op == 0xd3 and (group == 4 or group == 5) {
+        if op == 0xd3 and (group == 4 or group == 5) {
             i.op = .variable_shift
             i.mode = group
             i.a = rm
@@ -293,8 +288,7 @@ Reader :: struct {
         ret true
     }
 }
-program :: fn(a &Arena, code Str) ir.Program { graph(a, code, false) }
-graph :: fn(a &Arena, code Str, closed bool) ir.Program {
+program :: fn(a &Arena, code Str) ir.Program {
     p := ir.Program.new(a, code.len)
     owners := a.alloc(code.len)
     for i in code.len { owners[i] = 0 }
@@ -307,7 +301,7 @@ graph :: fn(a &Arena, code Str, closed bool) ir.Program {
         while pc < code.len and p.instructions[pc] == null() {
             r := Reader.{ code, pos: pc, bad: false }
             i := Inst.new(pc)
-            ok := r.decode_mode(&i, closed)
+            ok := r.decode(&i)
             if not ok or r.bad or r.pos - pc > 15 or i.dst == stack { i.op = .invalid }
             i.next = r.pos
             if i.op == .jump and i.target >= code.len { i.op = .tail }
@@ -333,7 +327,7 @@ graph :: fn(a &Arena, code Str, closed bool) ir.Program {
 }
 
 called :: fn(a &Arena, file Str, parent elf.Function, name Str) Maybe(elf.Function) {
-    g := graph(a, parent.code, true)
+    g := program(a, parent.code)
     if not g.valid { ret .none() }
     address: u64 = 0
     for pc in g.len {

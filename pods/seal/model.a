@@ -41,9 +41,10 @@ Binding :: struct {
     v    Value
 }
 Region :: struct {
-    id     u32
-    length Word
-    fresh  bool
+    id                   u32
+    length               Word
+    fresh, local, global bool
+    residue              &Word
 }
 Range :: struct {
     id         u32
@@ -80,15 +81,32 @@ Loop :: struct {
     writes        AList(Fact)
     rotated, back bool
 }
+Cycle :: struct {
+    parent        &Cycle
+    header        &ir.Block
+    body          AList(&ir.Block)
+    start         Frame
+    varied        u32
+    cursor, scale u8
+    prefix        &Slot
+    contains :: fn(self &Self, b &ir.Block) bool {
+        for item in self.body { if item == b { ret true } }
+        false
+    }
+}
 Frame :: struct {
-    redzone    bool
-    cpu        ir.State
-    mem, stack &Slot
-    released   &Slot
-    path       u32
-    active     &Loop
-    effects    &Effect
-    pc, visits u64
+    borrow                    u32
+    returned                  &Slot
+    cycle, extended           &Cycle
+    owned, initialized, views &Slot
+    redzone, backward         bool
+    cpu                       ir.State
+    mem, stack                &Slot
+    released                  &Slot
+    path                      u32
+    active                    &Loop
+    effects                   &Effect
+    pc, visits                u64
 }
 Effect :: struct {
     fact Fact
@@ -194,32 +212,69 @@ Context :: struct {
         }
     }
     input :: fn(self &Self, name Str, width u32) Word {
+        bits := if self.spec.automatic { width } else { 64 as u32 }
+        used := (self.wires - 2) & 63
+        if bits + used > 64 { self.wires += 64 - used }
         if self.wires == 66 { self.wires += 64 }
-        if self.wires + 64 > c.first_gate {
+        if self.wires + bits > c.first_gate {
             self.fail("inputs", "Reduce independent symbolic words.")
             ret zero()
         }
         v := c.extend(c.input(self.wires, width), width, false)
-        self.wires += 64
-        if self.wires > c.first_cell { self.g.cells = (self.wires - c.first_cell) / 8 }
+        self.wires += bits
+        if self.wires > c.first_cell { self.g.cells = ((self.wires - c.first_cell + 63) / 64) * 8 }
         self.inputs.push(.{ name, bits: v })
         v
     }
     object :: fn(self &Self, len Word, nil u32, fresh bool) Value {
         id := 18 + self.objects.len as u32
-        self.objects.push(.{ id, length: len, fresh })
+        self.objects.push(.{ id, length: len, fresh, local: false, global: false, residue: null() })
         address(self.a, id, nil, zero())
     }
     region :: fn(self &Self, id u32) Region {
         if id < 18 or (id - 18) as u64 >= self.objects.len {
             self.fail("bounds", "Declare this pointer's region.")
-            ret .{ id: 0, length: zero(), fresh: false }
+            ret .{
+                id:      0
+                length:  zero()
+                fresh:   false
+                local:   false
+                global:  false
+                residue: null()
+            }
         }
         self.objects.get((id - 18) as u64)
+    }
+    align :: fn(self &Self, p &Addr, mask Word) Value {
+        n := literal(mask) or
+            { self.fail("alignment", "Require a constant alignment mask."), ret scalar(zero()) }
+        if n == 0 or (n | (0 - n)) != n or 0 - n > 4096 or p.id < 18 {
+            self.fail("alignment", "Use power-of-two pointer alignment through 4096 bytes.")
+            ret scalar(zero())
+        }
+        reg := self.region(p.id)
+        if self.e.failed() { ret scalar(zero()) }
+        if reg.residue == null() {
+            reg.residue = alloc(self.a, self.input("base_low_bits", 12))
+            self.objects.ptr[p.id - 18].residue = reg.residue
+        }
+        low := self.g.logic(4, self.add(*reg.residue, p.offset, false), c.constant(~n), 64)
+        address(self.a, p.id, p.nil, self.add(p.offset, low, true))
     }
     add :: fn(self &Self, a, b Word, sub bool) Word {
         if same(b, zero()) { ret a }
         if not sub and same(a, zero()) { ret b }
+        if sub and self.g.index != null() and literal(a).is_none() and known(a) and known(b) {
+            for .(out, x, y) in self.g.index.sums {
+                if same(a, out) and same(b, y) { ret x }
+                if same(a, out) and same(b, x) { ret y }
+            }
+        }
+        if not sub and self.g.index != null() and literal(a).is_none() and literal(b).is_none() {
+            for .(out, x, y) in self.g.index.sums {
+                if same(a, y) and same(b, x) { ret out }
+            }
+        }
         f: c.Flags
         self.g.arithmetic(a, b, sub, &f, 64)
     }
@@ -275,6 +330,10 @@ Context :: struct {
             released = released.prev
         }
         reg := self.region(p.id)
+        if reg.local and latest(f.views, p.id) == null() {
+            self.fail("lifetime", "The borrowed stack window has expired.")
+            ret
+        }
         self.check(f.path, "bounds", self.g.mux(p.nil, 0, self.fits(p.offset, size, reg.length)))
         if not store or reg.fresh { ret }
         ok: u32 = 0
@@ -326,6 +385,17 @@ Context :: struct {
     }
     load :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {
         if p == null() { self.fail("bounds", "Expected a region pointer."), ret scalar(zero()) }
+        init := latest(f.initialized, p.id)
+        if not old and init != null() {
+            if init.size != 0 {
+                self.check(
+                    f.path
+                    "initialized"
+                    self.fits(p.offset, c.constant(size as u64), init.off)
+                )
+            }
+            ret scalar(self.input("initialized_data", size * 8))
+        }
         if not old {
             effect := f.effects
             while effect != null() {
@@ -348,6 +418,20 @@ Context :: struct {
             slot := start
             while slot != null() {
                 if slot.id == p.id {
+                    if slot.size == 0 {
+                        if hits.len != 0 {
+                            self.fail("alias", "Load a single initialized field.")
+                            ret scalar(zero())
+                        }
+                        self.check(
+                            f.path
+                            "initialized"
+                            self.fits(p.offset, c.constant(size as u64), slot.off)
+                        )
+                        word := zero()
+                        for bit in size * 8 { word[bit] = slot.value.bits[bit % 8] }
+                        ret scalar(word)
+                    }
                     if same(slot.off, p.offset) and size == slot.size and hits.len == 0 {
                         ret slot.value
                     }

@@ -10,7 +10,8 @@ unknown :: 0xffffffff as u32
 probe :: 130 as u32
 first_cell :: 194 as u32
 byte_limit :: 16 as u32
-max_cells :: 232 as u32
+input_words :: 64 as u32
+max_cells :: (input_words - 3) * 8
 Choice :: struct {
     out, yes, no Word
     test         u32
@@ -24,9 +25,10 @@ Index :: struct {
     table       AMap((u32, u32, u32), u32)
     choices     AList(Choice)
     comparisons AList(Comparison)
+    products    AList((u32, Word, Word, Word))
     sums        AList((Word, Word, Word))
     paths       AMap(u32, (u32, u32))
-    support     AList(u32)
+    support     AList(u64)
     scratch     &u32
     capacity    u64
     new :: fn(a &Arena) Self {
@@ -36,6 +38,7 @@ Index :: struct {
             choices:     .new(a)
             comparisons: .new(a)
             sums:        .new(a)
+            products:    .new(a)
             paths:       .new(a)
             support:     .new(a)
             scratch:     null()
@@ -170,9 +173,9 @@ Circuit :: struct {
         }
         used
     }
-    support :: fn(self &Self, wire u32) u32 {
+    support :: fn(self &Self, wire u32) u64 {
         if wire < 2 { ret 0 }
-        if wire < first_gate { ret 1 as u32 << ((wire - 2) >> 6) }
+        if wire < first_gate { ret 1 as u64 << ((wire - 2) >> 6) as u64 }
         self.index.support.get((wire - first_gate) as u64)
     }
     assume :: fn(self &Self, path, test u32) u32 {
@@ -367,6 +370,13 @@ Circuit :: struct {
         if self.index != null() and a == b and a != unknown { ret 0 }
         self.mux(a, self.inv(b), b)
     }
+    barrel :: fn(self &Self, x, count Word, width u32, left bool) Word {
+        for j in (if width == 64 { 6 } else 5) {
+            n := 1 as i32 << j as i32
+            x = self.choose(count[j], shift(x, width, if left { n } else { -n }), x, width)
+        }
+        x
+    }
     choose :: fn(self &Self, cond u32, yes, no Word, width u32) Word {
         out := constant(0)
         for i in width { out[i] = self.mux(cond, yes[i], no[i]) }
@@ -420,6 +430,17 @@ Circuit :: struct {
         out
     }
     multiply :: fn(self &Self, a, b Word, width u32) Word {
+        if self.index == null() { ret self.product(a, b, width) }
+        for .(w, x, y, result) in self.index.products {
+            if w == width and ((same(a, x) and same(b, y)) or (same(a, y) and same(b, x))) {
+                ret result
+            }
+        }
+        result := self.product(a, b, width)
+        if self.index.products.len < 32 { self.index.products.push(.(width, a, b, result)) }
+        result
+    }
+    product :: fn(self &Self, a, b Word, width u32) Word {
         out := constant(0)
         flags: Flags
         if width == 64 {

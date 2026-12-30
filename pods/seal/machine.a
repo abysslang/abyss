@@ -12,10 +12,67 @@ place :: fn(f &Frame, slot u8, v Value, width u32) {
 }
 parameter :: fn(f &Frame, i u64, v Value, width u32) { place(f, abi.args[i], v, width) }
 output :: fn(f &Frame, v Value, width u32) { place(f, abi.result, v, width) }
-pass :: fn(outer, inner &Frame) {
+translate :: fn(t &Context, v Value, from, to u32, delta Word) Value {
+    if v.ptr == null() or v.ptr.id != from { ret v }
+    m.address(t.a, to, 0, t.add(v.ptr.offset, delta, false))
+}
+pass :: fn(t &Context, outer, inner &Frame) {
+    inner.views = outer.views
     for slot in abi.args {
         v := m.read(&outer.cpu, slot)
-        if v.ptr == null() or v.ptr.id >= 18 { v.put(&inner.cpu, slot) }
+        if v.ptr == null() or v.ptr.id >= 18 { v.put(&inner.cpu, slot), cont }
+        if not t.spec.automatic or v.ptr.id != 1 { cont }
+        span := c.constant((0 - sp(t, outer)) as u64)
+        if inner.borrow == 0 {
+            view := t.object(span, 0, true)
+            inner.borrow = view.ptr.id
+            inner.views = t.slot(inner.views, inner.borrow, zero(), 0, view)
+            t.objects.ptr[inner.borrow - 18].local = true
+            items := AList(&m.Slot).new(t.a)
+            cur := outer.stack
+            while cur != null() { items.push(cur), cur = cur.prev }
+            while items.len > 0 {
+                cur = items.get(items.len - 1)
+                items.len -= 1
+                val := translate(t, cur.value, 1, inner.borrow, span)
+                if val.ptr != null() and val.ptr.id < 18 { val = m.scalar(c.input(0, 0)) }
+                inner.mem = t.slot(
+                    inner.mem
+                    inner.borrow
+                    t.add(cur.off, span, false)
+                    cur.size
+                    val
+                )
+            }
+            inner.returned = inner.mem
+        }
+        arg := translate(t, v, 1, inner.borrow, span)
+        arg.put(&inner.cpu, slot)
+    }
+}
+restore :: fn(t &Context, inner, outer &Frame) {
+    if inner.borrow == 0 { outer.mem = inner.mem, ret }
+    items := AList(&m.Slot).new(t.a)
+    cur := inner.mem
+    while cur != inner.returned {
+        if cur == null() { t.fail("call_frame", "Keep the borrowed frame intact."), ret }
+        items.push(cur)
+        cur = cur.prev
+    }
+    delta := c.constant(sp(t, outer) as u64)
+    while items.len > 0 {
+        cur = items.get(items.len - 1)
+        items.len -= 1
+        if cur.id == inner.borrow {
+            off := t.add(cur.off, delta, false)
+            if m.literal(off).is_none() {
+                t.fail("stack_bounds", "Require fixed local offsets.")
+                ret
+            }
+            outer.stack = t.slot(outer.stack, 1, off, cur.size, cur.value)
+        } else {
+            outer.mem = t.slot(outer.mem, cur.id, cur.off, cur.size, cur.value)
+        }
     }
 }
 Context :: m.Context
@@ -30,15 +87,23 @@ start :: fn(t &Context) Frame {
     m.address(t.a, 1, 0, zero()).put(&cpu, 4)
     .{
         cpu
-        redzone:  false
-        mem:      null()
-        stack:    null()
-        released: null()
-        path:     1
-        active:   null()
-        visits:   0
-        effects:  null()
-        pc:       0
+        redzone:     false
+        backward:    false
+        mem:         null()
+        stack:       null()
+        borrow:      0
+        returned:    null()
+        views:       null()
+        released:    null()
+        owned:       null()
+        initialized: null()
+        cycle:       null()
+        extended:    null()
+        path:        1
+        active:      null()
+        visits:      0
+        effects:     null()
+        pc:          0
     }
 }
 sp :: fn(t &Context, f &Frame) i64 {
@@ -72,6 +137,7 @@ adjust :: fn(t &Context, f &Frame, n i64) {
     f.cpu.base[4] = m.address(t.a, 1, 0, c.constant(n as u64)).ptr
 }
 saved :: fn(t &Context, f &Frame) {
+    if f.backward { t.check(f.path, "abi_direction", 0) }
     if sp(t, f) != 0 { t.check(f.path, "abi_stack", 0) }
     for r in abi.preserved {
         p := f.cpu.base[r]
@@ -87,7 +153,9 @@ clobber :: fn(f &Frame) {
 }
 write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
     if v.ptr != null() {
-        if p.id != 1 { t.spec.stores_pointer = true }
+        if p.id != 1 {
+            t.spec.stores_pointer = true
+        }
         if p.id != 1 and v.ptr.id >= 18 and not m.same(v.ptr.offset, zero()) {
             t.access(f, v.ptr, zero(), false)
         }
@@ -107,6 +175,17 @@ write :: fn(t &Context, f &Frame, p &m.Addr, size u32, v Value) {
     }
     if p.id == 1 { f.stack = t.slot(f.stack, 1, p.offset, size, v), ret }
     t.access(f, p, c.constant(size as u64), true)
+    if m.latest(f.initialized, p.id) != null() {
+        if v.ptr != null() { t.fail("escape", "Keep initialized byte ranges free of pointers.") }
+        if f.cycle != null() {
+            init := f.cycle.prefix
+            if init != null() and init.id == p.id and init.size == size and
+                m.same(p.offset, init.off) {
+                f.extended = f.cycle
+            }
+        }
+        ret
+    }
     f.mem = t.slot(f.mem, p.id, p.offset, size, v)
 }
 pop :: fn(t &Context, f &Frame, r u8) {
@@ -190,7 +269,10 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 }
             }
         }
-        if p.id != 1 { t.access(f, at.ptr, c.constant(size as u64), false) }
+        if p.id != 1 {
+            t.spec.reads = true
+            t.access(f, at.ptr, c.constant(size as u64), false)
+        }
         data := t.load(f, at.ptr, size, false)
         if i.op == .memop {
             if data.ptr != null() { ret false }
@@ -229,6 +311,58 @@ compare :: fn(g &c.Circuit, s &ir.State, l, r Word, w u32) {
     predicates(g, s, flags)
     s.tests[7] = g.less(r, l)
     s.tests[6] = g.inv(s.tests[7])
+}
+copy_bytes :: fn(t &Context, f &Frame, i &ir.Inst) bool {
+    s := &f.cpu
+    n := m.literal(s.regs[i.index]) or { ret false }
+    if n == 0 { ret true }
+    dst := s.base[i.a]
+    src := s.base[i.b]
+    if n > 4096 or dst == null() or src == null() or f.active != null() { ret false }
+    delta := c.constant(if f.backward { n - 1 } else 0)
+    start := t.add(dst.offset, delta, true)
+    y := m.literal(src.offset) or { ret false }
+    if f.backward { y -= n - 1 }
+    if dst.id == src.id {
+        x := m.literal(start) or { ret false }
+        if x != y and (x - y < n or y - x < n) { ret false }
+    }
+    for p in .[ dst, src ] {
+        off := if p == src { c.constant(y) } else start
+        if p.id == 1 {
+            pos := m.literal(off) or { ret false }
+            if pos as i64 < sp(t, f) or pos as i64 > -(n as i64) { ret false }
+        } else {
+            if p.id < 18 { ret false }
+            if p == src { t.spec.reads = true }
+            at := m.address(t.a, p.id, p.nil, off)
+            t.access(f, at.ptr, c.constant(n), p == dst)
+        }
+    }
+    j: u64 = 0
+    while j < n and not t.e.failed() {
+        size := if n - j >= 8 { 8 as u32 } else 1
+        from := m.address(t.a, src.id, src.nil, c.constant(y + j))
+        to := m.address(t.a, dst.id, dst.nil, t.add(start, c.constant(j), false))
+        if size == 8 {
+            word := if src.id == 1 { f.stack } else f.mem
+            while word != null() {
+                if word.id == src.id {
+                    at := m.literal(word.off) or { ret false }
+                    if at == y + j and word.size == 8 { break }
+                    if at - (y + j) < 8 or y + j - at < word.size as u64 { size = 1, break }
+                }
+                word = word.prev
+            }
+        }
+        write(t, f, to.ptr, size, t.load(f, from.ptr, size, false))
+        j += size as u64
+    }
+    step := if f.backward { 0xffffffffffffffff as u64 } else n
+    m.address(t.a, src.id, src.nil, c.constant(y + step)).put(s, i.b)
+    m.address(t.a, dst.id, dst.nil, t.add(start, c.constant(step), false)).put(s, i.a)
+    s.write(i.index, zero(), 64)
+    true
 }
 repeat :: fn(t &Context, f &Frame, i &ir.Inst) bool {
     s := &f.cpu
@@ -295,7 +429,9 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
         .extend { s.write(d, c.extend(a, i.from, i.signed), w) }
         .load, .store, .address, .vector_store, .memop { ret memory(t, f, i) }
         .vector_zero { s.zeros |= ir.mask(i.mode), {} }
-        .repeat { ret repeat(t, f, i) }
+        .direction { f.backward = i.imm != 0, {} }
+        .move_bytes { ret copy_bytes(t, f, i) }
+        .repeat { if f.backward { ret false }, ret repeat(t, f, i) }
         .push {
             adjust(t, f, sp(t, f) - 8)
             write(t, f, s.base[abi.stack], 8, m.read(s, i.a))
@@ -310,6 +446,11 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             pop(t, f, d)
         }
         .adjust { adjust(t, f, sp(t, f) + i.imm as i64), s.clear() }
+        .variable_shift {
+            if not m.known(c.extend(b, 8, false)) { ret false }
+            s.write(d, g.barrel(a, b, w, i.mode == 4), w)
+            s.clear()
+        }
         .shift {
             n := i.imm as i32
             s.write(d, c.shift(a, w, if i.mode == 4 { n } else { -n }), w)
@@ -335,15 +476,40 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             p := s.base[i.a]
             q: &m.Addr = null()
             if i.b != ir.none { q = s.base[i.b] }
+            if p != null() and q != null() and p.id != q.id and w == 64 {
+                s.clear()
+                order := zero()
+                frame := if p.id == 1 { q } else p
+                here := if p.id == 1 { p } else q
+                if here.id == 1 and frame.id >= 18 and t.region(frame.id).local {
+                    at := m.literal(here.offset) or { ret false }
+                    if at as i64 < sp(t, f) or at as i64 >= 0 { ret false }
+                    t.access(f, frame, zero(), false)
+                    order[0] = (p.id == 1) as u32
+                } else { order = t.input("pointer_order", 2) }
+                for k in 3 {
+                    test := if k < 2 { order[k] } else g.mux(order[0], 1, order[1])
+                    s.tests[2 + 2 * k] = test
+                    s.tests[3 + 2 * k] = g.inv(test)
+                }
+                ret true
+            }
             if p != null() and q != null() and p.id == q.id and p.nil == 0 and q.nil == 0 and
                 w == 64 {
-                t.access(f, p, zero(), false)
-                t.access(f, q, zero(), false)
-                compare(g, s, p.offset, q.offset, 64)
-            } else if p != null() {
-                if p.id < 18 or w != 64 or not m.same(p.offset, zero()) or not m.same(b, zero()) {
-                    ret false
+                if p.id == 1 {
+                    x := m.literal(p.offset) or { ret false }
+                    y := m.literal(q.offset) or { ret false }
+                    if x as i64 >= 0 or y as i64 >= 0 { ret false }
+                    compare(g, s, p.offset, q.offset, 64)
+                } else {
+                    t.access(f, p, zero(), false)
+                    t.access(f, q, zero(), false)
+                    compare(g, s, p.offset, q.offset, 64)
                 }
+                for j in .[ 8, 9, 12, 13, 14, 15 ] { s.tests[j] = c.unknown }
+            } else if p != null() {
+                if p.id < 18 or w != 64 or not m.same(b, zero()) { ret false }
+                if not m.same(p.offset, zero()) { t.access(f, p, zero(), false) }
                 s.clear()
                 s.tests[4] = p.nil
                 s.tests[5] = g.inv(p.nil)
@@ -359,6 +525,12 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             )
         }
         .alu {
+            if w == 64 and i.mode == 4 and s.base[i.a] != null() {
+                result := t.align(s.base[i.a], b)
+                result.put(s, d)
+                s.clear()
+                ret true
+            }
             if i.mode == 0 or i.mode == 5 {
                 p := s.base[i.a]
                 if w == 64 and i.mode == 0 and i.b != ir.none and s.base[i.b] != null() {

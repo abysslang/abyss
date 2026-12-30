@@ -18,6 +18,7 @@ Member :: struct {
 }
 transport :: import("./certificate")
 Report :: struct {
+    hosted              bool
     tape                &transport.Tape
     members             AList(Member)
     edges               AList(cfg.Edge)
@@ -52,6 +53,7 @@ Report :: struct {
             a
             Self.{
                 tape:    null()
+                hosted:  false
                 members: .new(a)
                 edges:   .new(a)
                 kind:    ""
@@ -111,6 +113,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
         }
     }
     for spec in pending {
+        spec.automatic = report.hosted and spec.name.eq("main")
         for prev in proven {
             if prev.body.address == spec.body.address {
                 ct.invalid(p, spec.name, "Give each function a single contract.")
@@ -129,7 +132,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                 address:     spec.body.address
                 steps:       graph.steps
                 checks:      t.count
-                loops:       graph.loops.len
+                loops:       graph.loops.len + graph.cycles
                 blocks:      graph.blocks
                 joins:       graph.joins
                 pruned:      graph.pruned
@@ -260,7 +263,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                                 "{} failed in {} at PC {}"
                                 .(check.kind, spec.name, check.at)
                             ).as_str()
-                            "Replay the reported inputs in this path and check the failing obligation."
+                            "Inspect the symbolic witness and the failing obligation."
                         )
                         ret false
                     }

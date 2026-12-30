@@ -35,7 +35,13 @@ Edge :: struct {
     pc, target u64
     name, kind Str
 }
+Static :: struct {
+    base, size u64
+    value      m.Value
+}
 Graph :: struct {
+    globals AList(Static)
+    cycles u64
     t &Context
     file Str
     proven Slice(&ct.Spec)
@@ -51,10 +57,12 @@ Graph :: struct {
             file
             proven
             inline_code: .new(t.a)
+            globals:     .new(t.a)
+            cycles:      0
             work:        .new(t.a)
             loops:       .new(t.a)
             edges:       .new(t.a)
-            libc:        false
+            libc:        t.spec.automatic
             steps:       0
             blocks:      0
             joins:       0
@@ -70,8 +78,27 @@ Graph :: struct {
         }
         alloc(
             self.t.a
-            Code.{ base: body.address, bytes: body.code, program, name: "", private: false }
+            Code.{ base: body.address, bytes: body.code, program, name: body.name, private: false }
         )
+    }
+    global :: fn(self &Self, base u64) m.Value {
+        t := self.t
+        size := elf.data_size(self.file, base)
+        if size == 0 or not t.spec.automatic {
+            t.fail("static", "Require a uniquely sized writable ELF object.")
+            ret m.scalar(m.zero())
+        }
+        for item in self.globals {
+            if item.base == base { ret item.value }
+            if base < item.base + item.size and item.base < base + size {
+                t.fail("static", "Separate global storage.")
+                ret m.scalar(m.zero())
+            }
+        }
+        value := t.object(c.constant(size), 0, true)
+        t.objects.ptr[value.ptr.id - 18].global = true
+        self.globals.push(.{ base, size, value })
+        value
     }
     queue :: fn(self &Self, code &Code, f Frame, parent &Task) {
         if self.work.len > 1024 {
@@ -84,7 +111,21 @@ Graph :: struct {
             ret
         }
         block := code.program.blocks[f.pc]
-        if block.header and (parent != null() or self.t.spec.cuts.len == 0) {
+        if self.t.spec.automatic {
+            while f.cycle != null() and not f.cycle.contains(block) {
+                f.extended = f.cycle.start.extended
+                f.cycle = f.cycle.parent
+            }
+            if f.cycle != null() and block == f.cycle.header {
+                if import("./inductive").smaller(&f) {
+                    f.extended = f.cycle.start.extended
+                    f.cycle = f.cycle.parent
+                } else {
+                    import("./inductive").back(self.t, &f)
+                    ret
+                }
+            }
+        } else if block.header and (parent != null() or self.t.spec.cuts.len == 0) {
             if parent != null() or self.t.spec.unroll == 0 or
                 code.base != self.t.spec.body.address {
                 self.t.fail("invariant", "Give a decreasing invariant or a bounded unroll limit.")
@@ -104,7 +145,7 @@ Graph :: struct {
                     self.t
                     &other.frame
                     &f
-                    if code.base == self.t.spec.body.address { block.live } else 65535
+                    if code.private { 65535 } else block.live
                 ) { self.joins += 1, ret }
         }
         next := alloc(self.t.a, Task.{ code, frame: f, parent })
@@ -123,6 +164,13 @@ Graph :: struct {
     inline_target :: fn(self &Self, target u64) &Code {
         if target == 0 or target == self.t.spec.body.address { ret null() }
         for body in self.inline_code { if body.base == target { ret body } }
+        if self.t.spec.automatic {
+            member := elf.lookup(self.file, "", true, target) or { ret null() }
+            body := self.code(member)
+            body.name = member.name
+            self.inline_code.push(body)
+            ret body
+        }
         for e in self.t.spec.setup {
             if not e.op.eq("inline") { cont }
             name := e.arg(0).op
@@ -152,12 +200,13 @@ Graph :: struct {
                 }
             }
         }
+        if f.backward { t.fail("abi_direction", "Clear the direction flag before a call."), ret }
         if not abi.aligned(t, f) {
             t.fail("abi_alignment", "Align rsp to 16 bytes before call.")
             ret
         }
         for s in self.proven {
-            if s.body.address == target {
+            if s.body.address == target and not (t.spec.automatic and s.structural()) {
                 calls.summarize(t, f, s)
                 self.record(.{ pc: t.pc, target, name: s.name, kind: "summary" })
                 self.queue(job.code, *f, job.parent)
@@ -173,19 +222,24 @@ Graph :: struct {
             frame := job
             depth: u64 = 0
             while frame != null() {
-                if frame.code.base == target or depth >= 8 {
-                    t.fail("call_target", "Inline only acyclic call paths up to eight levels deep.")
+                if frame.code.base == target or depth >= (if t.spec.automatic { 32 } else { 8 }) {
+                    t.fail(
+                        "call_target"
+                        "Use acyclic calls and split deep call chains with contracts."
+                    )
                     ret
                 }
                 depth += 1
                 frame = frame.parent
             }
             inner := abi.start(t)
-            abi.pass(f, &inner)
             inner.path = f.path
             inner.mem = f.mem
+            abi.pass(t, f, &inner)
             inner.effects = f.effects
             inner.released = f.released
+            inner.initialized = f.initialized
+            inner.owned = f.owned
             self.record(.{ pc: t.pc, target, name: body.name, kind: "inline" })
             self.queue(body, inner, job)
             ret
@@ -193,7 +247,10 @@ Graph :: struct {
         if self.libc {
             name := elf.import_at(self.file, target)
             if name.len != 0 {
-                calls.runtime(t, f, name)
+                if name.eq("realloc") {
+                    failed := calls.resize(t, f)
+                    self.queue(job.code, failed, job.parent)
+                } else { calls.runtime(t, f, name) }
                 self.record(.{ pc: t.pc, target, name, kind: "runtime" })
                 self.queue(job.code, *f, job.parent)
                 ret
@@ -219,14 +276,16 @@ Graph :: struct {
             caller := job.parent.frame
             abi.clobber(&caller)
             result := abi.returned(f)
-            if result.ptr != null() and result.ptr.id < 18 {
+            if result.ptr != null() and (result.ptr.id < 18 or result.ptr.id == f.borrow) {
                 t.fail("escape", "Keep callee stack pointers local.")
                 ret
             }
             abi.output(&caller, result, 64)
-            caller.mem = f.mem
+            abi.restore(t, f, &caller)
             caller.effects = f.effects
             caller.released = f.released
+            caller.initialized = f.initialized
+            caller.owned = f.owned
             caller.path = f.path
             self.queue(job.parent.code, caller, job.parent.parent)
         }
@@ -236,6 +295,11 @@ Graph :: struct {
         program := &job.code.program
         f := &job.frame
         block := program.blocks[f.pc]
+        if block.header and t.spec.automatic {
+            t.pc = job.code.base + f.pc
+            import("./inductive").enter(t, f, block, program)
+            self.cycles += 1
+        }
         while not t.e.failed() and f.pc < block.end {
             self.steps += 1
             pc := f.pc
@@ -258,6 +322,21 @@ Graph :: struct {
             evidence.instruction(tape, job.code.base, job.code.bytes, i, block, f.path)
             f.pc = i.next
             match i.op {
+                .relative {
+                    v := self.global(job.code.base + i.next + i.imm)
+                    v.put(&f.cpu, i.dst)
+                }
+                .invalid {
+                    t.fail(
+                        "decode"
+                        import("std").fmt.fmt(
+                            t.a
+                            "Unsupported instruction in {}."
+                            .(job.code.name)
+                        ).as_str()
+                    )
+                    ret
+                }
                 .trap { t.check(f.path, "trap", 0), ret }
                 .return_ { self.finish(job), ret }
                 .call { self.call(job, job.code.base + i.target), ret }
@@ -336,7 +415,7 @@ Graph :: struct {
         root := self.code(t.spec.body)
         if t.e.failed() { ret }
         f.redzone = abi.leaf(&root.program, false)
-        if t.spec.unroll == 0 { cutpoint.locate(t, &root.program) }
+        if not t.spec.automatic and t.spec.unroll == 0 { cutpoint.locate(t, &root.program) }
         self.queue(root, f, null())
         while not t.e.failed() and self.work.len != 0 {
             job := self.work.get(self.work.len - 1)

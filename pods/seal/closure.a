@@ -47,16 +47,17 @@ Node :: struct {
     }
 }
 Plan :: struct {
-    a            &Arena
-    file, entry  Str
-    providers    AList(Provider)
-    nodes, order AList(&Node)
-    error        Str
+    a                 &Arena
+    file, entry, uses Str
+    providers         AList(Provider)
+    nodes, order      AList(&Node)
+    error             Str
     new :: fn(a &Arena, file Str) Self {
         plan := Self.{
             a
             file
             entry:     ""
+            uses:      ""
             providers: .new(a)
             nodes:     .new(a)
             order:     .new(a)
@@ -109,6 +110,15 @@ Plan :: struct {
         }
         if node.provider.len == 0 { node.issue = "missing contract" }
     }
+    provided :: fn(self &Self, name Str) bool {
+        if not syn.named(name) { ret false }
+        for pod in self.providers {
+            if fs.File.exists(fmt(self.a, "{}/specs/{}.spec.seal", .(pod.dir, name)).as_str()) {
+                ret true
+            }
+        }
+        false
+    }
     visit :: fn(self &Self, name Str, assumed bool, depth u64) &Node {
         for node in self.nodes {
             if node.name.eq(name) {
@@ -147,7 +157,19 @@ Plan :: struct {
             self.fail("closure budget exceeded")
             ret n
         }
-        if assumed {
+        hosted := depth == 0 and name.eq("main") and self.entry.eq("main")
+        if hosted {
+            n.provider = "seal"
+            n.spec_path = "<automatic>"
+            n.source = "fn main(argc:u64, argv:u64) ensures 1"
+            n.libc = true
+            body := lift.resolve(a, self.file, "main") or
+                {
+                    self.fail("expected one global main")
+                    ret n
+                }
+            n.members = .new(syn.allocate(a, body), 1)
+        } else if assumed {
             n.spec_path = ""
             n.provider = "runtime(libc)"
         } else { self.contract(n) }
@@ -168,13 +190,20 @@ Plan :: struct {
                 for pc in program.len {
                     i := program.instructions[pc]
                     if i == null() { cont }
-                    if i.op == .invalid { n.issue = "unsupported instruction", break }
+                    if i.op == .invalid and not hosted {
+                        n.issue = fmt(
+                            a
+                            "unsupported instruction in {} at {}"
+                            .(code.name, code.address + pc)
+                        ).as_str()
+                        break
+                    }
                     if i.op != .call and i.op != .tail { cont }
                     target := code.address + i.target
                     child := elf.lookup(self.file, "", true, target)
                     if child.is_some() and target != 0 {
                         body := child.unwrap()
-                        expand := false
+                        expand := hosted and (body.name.eq("main") or not self.provided(body.name))
                         for id in n.inline_names { if id.eq(body.name) { expand = true, break } }
                         if expand and target != code.address {
                             seen := false
@@ -190,7 +219,15 @@ Plan :: struct {
                         } else { n.dependency(self.visit(body.name, false, depth + 1)) }
                     } else {
                         external := elf.import_at(self.file, target)
-                        if external.len == 0 { n.issue = "unresolved direct target", break }
+                        if external.len == 0 and hosted { cont }
+                        if external.len == 0 {
+                            n.issue = fmt(
+                                a
+                                "unresolved target {} from {} at {}"
+                                .(target, code.name, code.address + pc)
+                            ).as_str()
+                            break
+                        }
                         if not n.libc { n.issue = "missing runtime(libc)" }
                         n.dependency(self.visit(external, true, depth + 1))
                     }
@@ -204,8 +241,43 @@ Plan :: struct {
         if n.issue.len != 0 { self.fail(fmt(a, "{}: {}", .(n.name, n.issue)).as_str()) }
         n
     }
+    required :: fn(self &Self) {
+        if not fs.File.exists("seal/uses") { ret }
+        text := read(self.a, "seal/uses", 8192) or { self.fail("cannot read seal/uses"), ret }
+        e := syn.Error.clear()
+        self.uses = digest(self.a, text)
+        parser := syn.Parser.new(self.a, &e, text)
+        names := AList(Str).new(self.a)
+        while parser.tok.len != 0 and not e.failed() {
+            name := parser.name()
+            for item in names {
+                if item.eq(name) { self.fail("duplicate contract in seal/uses"), ret }
+            }
+            names.push(name)
+            found := false
+            for node in self.order {
+                if node.name.eq(name) and not node.assumed and not node.name.eq("main") {
+                    found = true
+                    break
+                }
+            }
+            if not found {
+                self.fail(fmt(self.a, "unreachable contract {} in seal/uses", .(name)).as_str())
+                ret
+            }
+        }
+        if e.failed() or names.len == 0 { self.fail("expected contract names in seal/uses") }
+    }
     discover :: fn(self &Self) {
-        if self.entry.len != 0 { self.visit(self.entry, false, 0), ret }
+        all := self.entry.len == 0
+        if all { self.entry = "main" }
+        if self.entry.eq("main") and self.provided("main") {
+            self.fail("main has an automatic contract")
+            ret
+        }
+        self.visit(self.entry, false, 0)
+        if self.entry.eq("main") { self.required() }
+        if not all or not fs.Dir.exists(c"seal/specs") { ret }
         folder := fs.Dir.open(c"seal/specs") or { self.fail("expected seal/specs"), ret }
         defer folder.close()
         roots := AList(Str).new(self.a)
@@ -225,7 +297,6 @@ Plan :: struct {
             }
             roots.ptr[j] = name
         }
-        if roots.len == 0 { self.fail("no root contracts") }
         for name in roots { if self.nodes.len > 256 { break }, self.visit(name, false, 0) }
     }
     manifest :: fn(self &Self) Str {
