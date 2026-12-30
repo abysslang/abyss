@@ -538,4 +538,6 @@ A declaration such as `run: Byte -> Byte` introduces a variable of function type
 
 Text files are limited to 64 KiB, identifiers to 64 bytes and syntax nesting to 64 levels. Evaluation also limits depth and charges a shared budget of 100,000 visits for expressions, terms and types. Use OS time and memory limits for hostile workloads. The kernel port, the binding between input and target, and the executable itself have not been formally verified.
 
+Use `SEAL_SYMBOLIC_ONLY=1 ./abyss test-pods` to skip running linked proof subjects for differential comparisons. The compiler, checker, package manager and unit tests still run. The [memory suite](../../scripts/test_seal_memory.py) also checks images with execution permission removed.
+
 Run `./abyss test-pods` for kernel, language and CLI tests. On Linux x86-64 the [binary suite](../../scripts/test_seal_binary.py) links each fixture through the native and C backends, checks the same proof against both executables, compares all byte inputs and selected wide boundary values with an independent reference, and exercises rejected inputs. See [the source attribution](LICENSE) for the HOL Light reference.

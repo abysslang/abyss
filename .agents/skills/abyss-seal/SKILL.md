@@ -31,7 +31,7 @@ description: >-
 
 The kernel checks the original circuit equality conditional on three [selector laws](../../../pods/seal/README.md#trust-boundary). It checks the BDD transformations using kernel theorems. Extraction, register semantics, translation of the independent contract and construction of the raw goal remain trusted. Restrict conclusions to the selected return bits and any explicit bounds obligation under the ABI. The caller, loader, compiler and complete program remain outside the result.
 
-Run `./abyss test-pods` for the repository integration suite on Linux x86-64. The [binary tests](../../../scripts/test_seal_binary.py) include a contract differing at only one of 2^128 input pairs, a truncated 64-bit instruction, altered branches, malformed files and wrong proofs.
+Run `./abyss test-pods` for the repository integration suite on Linux x86-64. If the task forbids running subject binaries, use `SEAL_SYMBOLIC_ONLY=1 ./abyss test-pods`. Report that this skips the differential executions. The checker and ordinary unit tests still run. The [binary tests](../../../scripts/test_seal_binary.py) include a contract differing at only one of 2^128 input pairs, a truncated 64-bit instruction, altered branches, malformed files and wrong proofs.
 
 ### Produce and replay independent evidence
 
