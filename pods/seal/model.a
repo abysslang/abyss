@@ -202,6 +202,10 @@ Context :: struct {
     }
     fail :: fn(self &Self, kind, hint Str) {
         if self.e.failed() { ret }
+        if self.g.gates.len >= c.word_limit and (kind.eq("decode") or kind.eq("cfg_budget")) {
+            kind = "circuit_budget"
+            hint = "The symbolic gate limit was reached. Split the graph using verified call summaries."
+        }
         self.kind = kind
         self.e.fail(
             self.spec.name
@@ -356,6 +360,15 @@ Context :: struct {
                 ret .some(self.offsets.get(*i))
             }
         .some(.{ value: v, lo: n, hi: n, group: 0, index: null(), constant: 0 })
+    }
+    relative_offset :: fn(self &Self, a, b Word) Maybe(u64) {
+        if same(a, b) { ret .some(0) }
+        x := self.interval(a) or { ret .none() }
+        y := self.interval(b) or { ret .none() }
+        if (x.group != 0 and x.group == y.group) or (x.lo == x.hi and y.lo == y.hi) {
+            ret .some(x.lo - y.lo)
+        }
+        .none()
     }
     separate :: fn(self &Self, a Word, size u32, slot &Slot) bool {
         x := self.interval(a) or { ret false }
@@ -560,6 +573,17 @@ Context :: struct {
         }
         alloc(self.a, Slot.{ prev, id, off, size, value })
     }
+    load_bytes :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {
+        word := zero()
+        for j in size {
+            at := *p
+            at.offset = self.add(p.offset, c.constant(j as u64), false)
+            part := self.load(f, &at, 1, old)
+            if self.e.failed() { ret scalar(zero()) }
+            for bit in (8 as u32) { word[j * 8 + bit] = part.bits[bit] }
+        }
+        scalar(word)
+    }
     load :: fn(self &Self, f &Frame, p &Addr, size u32, old bool) Value {
         if p == null() { self.fail("bounds", "Expected a region pointer."), ret scalar(zero()) }
         raw := latest(f.raw, p.id)
@@ -657,17 +681,35 @@ Context :: struct {
                         }
                         ret scalar(word)
                     }
-                    if same(slot.off, p.offset) and size == slot.size and hits.len == 0 {
-                        ret slot.value
+                    if hits.len == 0 {
+                        distance := self.relative_offset(p.offset, slot.off)
+                        if distance.is_some() {
+                            delta := distance.unwrap()
+                            if delta == 0 and size == slot.size { ret slot.value }
+                            if delta >= slot.size as u64 and 0 - delta >= size as u64 {
+                                slot = slot.prev
+                                cont
+                            }
+                            if slot.value.ptr != null() {
+                                self.fail("alias", "Use exact, whole pointer fields.")
+                                ret scalar(zero())
+                            }
+                            if size <= slot.size and delta <= (slot.size - size) as u64 {
+                                ret scalar(
+                                    c.extend(
+                                        c.shift(slot.value.bits, 64, -(delta as i32 * 8))
+                                        size * 8
+                                        false
+                                    )
+                                )
+                            }
+                            if size > 1 and (p.id == 1 or self.region(p.id).fresh) {
+                                ret self.load_bytes(f, p, size, old)
+                            }
+                        }
                     }
                     a := literal(p.offset)
                     b := literal(slot.off)
-                    if hits.len == 0 and a.is_some() and b.is_some() and size <= slot.size and
-                        slot.value.ptr == null() and
-                        a.unwrap() - b.unwrap() <= (slot.size - size) as u64 {
-                        offset := (a.unwrap() - b.unwrap()) as i32 * 8
-                        ret scalar(c.extend(c.shift(slot.value.bits, 64, -offset), size * 8, false))
-                    }
                     if (a.is_none() or b.is_none()) and self.spec.automatic and p.id >= 18 and
                         self.region(p.id).fresh {
                         if self.separate(p.offset, size, slot) { slot = slot.prev, cont }

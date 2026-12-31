@@ -126,7 +126,18 @@ right: {bad}
         run(work, "gcc", "-no-pie", "table.S", "-o", "table")
         return work / "table"
 
-    d = verify(work, table())
+    image = table()
+    d = verify(work, image)
+    cert = work / d["certificate"]
+    trace = bytearray(cert.read_bytes()[:-32])
+    event = trace.index(b"\xff" + (0x44495350).to_bytes(4, "little"), 104)
+    trace[event + 9] ^= 1
+    forged = trace + hashlib.sha256(trace).digest()
+    cert.write_bytes(forged)
+    lock = work / "seal/seal.lock"
+    lock.write_text(lock.read_text().replace(d["cert_digest"], hashlib.sha256(forged).hexdigest()))
+    invalid = report(work, seal, "bundle", "check", image, *library, reject=True)
+    assert "S507" in invalid["error"] and not invalid["certificate_checked"], invalid["error"]
     assert {edge["target"] for edge in d["dispatches"]} == {"left", "right"}
     assert len({edge["pc"] for edge in d["dispatches"]}) == 1
     d = verify(work, table("mov %r11,8(%rsp)"))
@@ -306,6 +317,29 @@ main :: fn() {
         err = report(work, seal, "bundle", "prove", image, *library, reject=True)
         assert err["obligation"] == "trap" and not err["program_executed"], err["error"]
     print("PASS  Address difference reuse respects operand order, allocation identity and offsets")
+
+
+def aligned_fields(work):
+    source = """mem :: import("std").mem
+main :: fn() {
+    raw := mem.malloc(64)
+    if raw == null() { ret }
+    defer mem.free(raw)
+    p := ((raw as u64 + 31) & ~(31 as u64)) as &u8
+    word := p as &u64
+    *word = 0x1122334455667788
+    if *(p as &u32) != 0x55667788 or *((p + 4) as &u32) != 0x11223344 { trap() }
+}
+"""
+    verify(work, native(work, source, "-O0"))
+    patched = source.replace("    if *", "    p[4] = 0\n    if *")
+    verify(work, native(work, patched.replace("0x11223344 {", "0x11223300 {"), "-O0"))
+    for bad in (source.replace("0x11223344 {", "0x11223345 {"),
+                source.replace("p + 4", "p + 8"),
+                patched):
+        d = report(work, seal, "bundle", "prove", native(work, bad, "-O0"), *library, reject=True)
+        assert d["obligation"] in ("trap", "alias", "initialized"), d
+    print("PASS  Aligned subword loads, missing bytes and intervening writes")
 
 
 def fill_ranges(work):
@@ -644,6 +678,17 @@ main :: fn() {
     print("PASS  Default GC pressure, nested list membership and values without explicit collection")
 
 
+def panel(work):
+    source = (grove.parent / "panel/main.a").read_text()
+    d = verify(work, native(work, source))
+    reads = [edge for edge in d["dispatches"] if edge["target"] == "read"]
+    assert len({edge["address"] for edge in reads}) == 2
+    assert len({edge["pc"] for edge in reads}) == 1
+    assert d["snapshot_words"] and d["scan_windows"] and d["cell_summaries"]
+    assert not (work / "seal/specs").exists()
+    print("PASS  A GC list of two dynamic receivers survives collection and dispatches both generic methods")
+
+
 def missing_edge(work):
     for pod in ("core", "std"):
         shutil.copytree(root / "pods" / pod, work / "pods" / pod, ignore=shutil.ignore_patterns(".abyss"))
@@ -687,7 +732,7 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, List, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, dispatch, scopes, families, nested_helpers, safety, address_deltas, fill_ranges, retention,
-             induction, strides, modules, atlas, automatic, conservative, missing_edge, reclamation, harbor):
+for test in (machine, dispatch, scopes, families, nested_helpers, safety, address_deltas, aligned_fields, fill_ranges, retention,
+             induction, strides, modules, atlas, automatic, conservative, panel, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))

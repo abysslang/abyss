@@ -1,0 +1,36 @@
+gc := cmpt GC.new()
+
+Reading :: struct {
+    read &fn(&u8) u64
+}
+
+Gauge :: fn(T type) type {
+    struct {
+        value T
+        read :: fn(self &Self) u64 { self.value as u64 }
+    }
+}
+
+Readings :: List(Dyn(Reading))
+
+Panel :: struct {
+    left  Gauge(u32)
+    right Gauge(u64)
+}
+
+record :: fn(items &Readings) bool {
+    pair := gc.box(Panel.{ left: .{ value: 17 }, right: .{ value: 25 } })
+    if pair == null() { ret false }
+    items.try_push(dyn(Reading, &pair.left)) and items.try_push(dyn(Reading, &pair.right))
+}
+
+main :: fn() {
+    items := Readings.empty(&gc)
+    if not record(&items) { ret }
+    _ := gc.collect()
+    if not gc.contains(items.ptr as &u8) { trap() }
+    a := items.get(0)
+    b := items.get(1)
+    if not gc.contains(a.ptr) or not gc.contains(b.ptr) { trap() }
+    if a.read() + b.read() != 42 { trap() }
+}
