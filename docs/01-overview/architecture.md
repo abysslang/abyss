@@ -56,6 +56,7 @@ The Abyss compiler stores the program differently:
 - A call target is indexed by the original symbol, concrete signature, template signature, owner type and enclosing typed frame. Resolving an inferred signature updates the index. Repeated calls reuse the target without scanning other specializations of the same symbol.
 - Nexus uses distinct 32-bit IDs for HIR nodes, types, symbols, files, unification slots, and monomorphizations. The maximum `u32` represents an absent ID.
 - Symbols refer directly to declarations. A symbol ID never encodes a second kind of reference. Root paths, exports and visibility caches live together in `visibility.State`.
+- Each generic record or nominal tuple specialization gets its own typed body for the constructor body. Resolving a second instance during argument inference preserves the method signature the caller is still checking.
 - Child lists have stable arena storage. A specialization can add lists without invalidating an existing slice.
 - Passes sweep those arrays linearly, keeping caches warm.
 
