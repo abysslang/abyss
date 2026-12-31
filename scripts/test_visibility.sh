@@ -34,7 +34,7 @@ Secret :: secret.Secret
 Handle :: struct {
     public_val i32
     hidden     secret.Secret
-    items      Vec(secret.Secret)
+    items      List(secret.Secret)
 
     get_secret :: fn(self &Self) i32 {
         descriptor := info(Handle)
@@ -74,7 +74,7 @@ make :: fn(x i32) Handle {
     .{
         public_val: x
         hidden: .{ value: x * 2 }
-        items: Vec(secret.Secret).new()
+        items: List(secret.Secret).new()
     }
 }
 
@@ -83,7 +83,7 @@ read :: fn(h Handle) i32 { h.public_val + h.hidden.value }
 leak_ret :: fn() secret.Secret { .{ value: 1 } }
 leak_param :: fn(x &secret.Secret) i32 { x.value }
 leak_maybe :: fn() Maybe(secret.Secret) { Maybe(secret.Secret).none() }
-leak_vec :: fn() Vec(secret.Secret) { Vec(secret.Secret).new() }
+leak_vec :: fn() List(secret.Secret) { List(secret.Secret).new() }
 leak_fn :: fn(cb &fn(secret.Secret) i32) i32 { cb(.{ value: 1 }) }
 leak_tuple :: fn() (i32, secret.Secret) { .(1, .{ value: 2 }) }
 leak_enum :: fn() secret.HiddenEnum { secret.HiddenEnum.a }
@@ -115,7 +115,7 @@ main :: fn() {
     h := pkg.Handle.{
         public_val: 10
         hidden: sec.Secret.{ value: 20 }
-        items: Vec(sec.Secret).new()
+        items: List(sec.Secret).new()
     }
     .{ public_val, hidden, items } := h
     print(public_val + hidden.value + items.len as i32)
@@ -188,7 +188,7 @@ reject_case() {
 reject_case subpath_pkg "cannot import internal path of root 'pkg'; import 'pkg' instead" \
     'main :: fn() { import("pkg/secret") }'
 reject_case subpath_std "cannot import internal path of root 'std'; import 'std' instead" \
-    'main :: fn() { import("std/allocator") }'
+    'main :: fn() { import("std/alloc") }'
 reject_case subpath_core "cannot import internal path of root 'core'; import 'core' instead" \
     'main :: fn() { import("core/target") }'
 reject_case rel_traverse "module is private to root 'pkg'; import 'pkg' instead" \

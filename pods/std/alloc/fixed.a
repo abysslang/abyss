@@ -1,0 +1,75 @@
+--! Fixed-capacity inline bump allocator backed by an `[N]u8` buffer.
+
+arena :: import("./arena")
+mem :: import("../mem")
+align_up :: arena.align_up
+max_aligned :: arena.max_aligned
+
+--- Fixed-capacity inline bump allocator backed by an `[N]u8` buffer.
+---
+--- Never touches the heap and returns null once capacity is exhausted.
+FixedBufferAlloc :: fn(cmpt N u64) type {
+    struct {
+        --- Inline backing byte storage.
+        buf [N]u8
+        --- Current bump offset within `buf`.
+        offset u64
+
+        --- Formats usage and capacity statistics into `f`.
+        display :: fn(self &Self, F type, f &F) {
+            f.write("FixedBufferAlloc(used={}, capacity={})", .(self.offset, N))
+        }
+
+        --- Returns a zero-initialized fixed buffer allocator.
+        new :: fn() Self {
+            res: Self
+            res.offset = 0
+            if N > 0 { mem.mem_set(&res.buf[0], 0, N) }
+            res
+        }
+
+        --- Bump-allocates `size` bytes rounded up to an 8-byte boundary, or returns null if full.
+        alloc :: fn(self &Self, size u64) &u8 {
+            if N == 0 or size > max_aligned { ret 0 as &u8 }
+            aligned_size := align_up(size)
+            if aligned_size > N - self.offset { ret 0 as &u8 }
+            ptr := &self.buf[0] + self.offset
+            self.offset = self.offset + aligned_size
+            ptr
+        }
+
+        --- Resizes `old_ptr` in place if it was the last allocation, or allocates and copies otherwise.
+        realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+            if N == 0 or new_size > max_aligned { ret 0 as &u8 }
+            if new_size <= old_size and old_ptr != (0 as &u8) { ret old_ptr }
+            aligned_old := align_up(old_size)
+            aligned_new := align_up(new_size)
+            base := &self.buf[0]
+            if old_ptr != (0 as &u8) and self.offset >= aligned_old {
+                last_ptr := base + (self.offset - aligned_old)
+                if old_ptr == last_ptr {
+                    diff := aligned_new - aligned_old
+                    if diff <= N - self.offset {
+                        self.offset = self.offset + diff
+                        ret old_ptr
+                    }
+                }
+            }
+            new_ptr := self.alloc(new_size)
+            if new_ptr != (0 as &u8) and old_ptr != (0 as &u8) and old_size > 0 {
+                mem.mem_copy(new_ptr, old_ptr, old_size)
+            }
+            new_ptr
+        }
+
+        --- Resets the bump offset to zero without clearing `buf`.
+        reset :: fn(self &Self) {
+            self.offset = 0
+        }
+
+        --- Returns the number of unallocated bytes remaining in `buf`.
+        remaining :: fn(self &Self) u64 {
+            if N > self.offset { N - self.offset } else { 0 }
+        }
+    }
+}

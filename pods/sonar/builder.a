@@ -1,6 +1,6 @@
 target :: import("core").target
-Arena :: import("std").allocator.Arena
-Vec :: import("std").Vec
+Arena :: import("std").alloc.Arena
+List :: import("std").List
 Path :: import("std").path.Path
 fmt :: import("std").fmt.fmt
 CBuildInfo :: import("./manifest").CBuildInfo
@@ -33,8 +33,8 @@ read_level :: fn(text Str) Maybe(Str) {
 Builder :: struct {
     arena    &Arena
     layout   shell.Layout
-    objects  Vec(Str)
-    ld_flags Vec(Str)
+    objects  List(Str)
+    ld_flags List(Str)
     backend  Backend
     level    Str
 
@@ -42,8 +42,8 @@ Builder :: struct {
         .{
             arena: arena
             layout: layout
-            objects: Vec(Str).new()
-            ld_flags: Vec(Str).new()
+            objects: List(Str).new()
+            ld_flags: List(Str).new()
             backend: backend
             level: level
         }
@@ -80,7 +80,7 @@ Builder :: struct {
         true
     }
 
-    compile_c_sources :: fn(self &Self, pods Vec(ResolvedPod)) bool {
+    compile_c_sources :: fn(self &Self, pods List(ResolvedPod)) bool {
         for pod in pods {
             if not self.compile_manifest_c_sources(pod.root_dir, pod.name, pod.c_build) {
                 ret false
@@ -89,7 +89,7 @@ Builder :: struct {
         true
     }
 
-    command :: fn(self &Self, compiler Str, maps Vec(Str)) shell.Process {
+    command :: fn(self &Self, compiler Str, maps List(Str)) shell.Process {
         cmd := shell.Process.new(self.arena, compiler)
         cmd.add("-I")
         cmd.add(self.layout.vendor)
@@ -102,7 +102,7 @@ Builder :: struct {
         cmd
     }
 
-    execute :: fn(self &Self, compiler, source Str, maps Vec(Str), args Slice(&u8)) i32 {
+    execute :: fn(self &Self, compiler, source Str, maps List(Str), args Slice(&u8)) i32 {
         cmd := self.command(compiler, maps)
         cmd.add("run")
         cmd.add(if self.backend == Backend.jit { "--jit" } else { "--interp" })
@@ -111,7 +111,7 @@ Builder :: struct {
         cmd.run()
     }
 
-    build_target :: fn(self &Self, compiler, source, output Str, maps Vec(Str)) bool {
+    build_target :: fn(self &Self, compiler, source, output Str, maps List(Str)) bool {
         if not shell.ensure_dir_all(self.arena, Path.dir(output)) or
             not shell.ensure_dir_all(self.arena, self.layout.temp) { ret false }
         elf := self.backend == Backend.elf

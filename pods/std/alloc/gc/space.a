@@ -4,20 +4,20 @@
 --! finalization and sweeping of dead spans.
 
 layout :: import("./span")
-mem :: import("../mem")
-allocator :: import("../allocator")
-HeapAlloc :: allocator.HeapAlloc
+mem :: import("../../mem")
+allocator :: import("../../alloc")
+OsAlloc :: allocator.OsAlloc
 Span :: layout.Span
 Object :: layout.Object
 
 --- Collection of GC spans indexed by page number and small-object size class.
 Space :: struct {
     --- All live spans managed by this space.
-    spans Vec(&Span)
+    spans List(&Span)
     --- Head of the active span list for each small-object size class.
     active [layout.CLASS_COUNT]&Span
     --- Map from 4 KiB page number to owning span (or null tombstone for released pages).
-    pages Map(u64, &Span, HeapAlloc)
+    pages Map(u64, &Span, OsAlloc)
     --- Count of tombstone entries in `pages` awaiting table compaction.
     unused_pages u64
     --- Lowest registered page number across all spans.
@@ -61,6 +61,7 @@ Space :: struct {
     add_span :: fn(self &Self, stride u64) &Span {
         span := Span.new(stride)
         if span != null() {
+            if self.spans.cap == 0 { self.spans.alloc = allocator.os() }
             if not self.spans.try_push(span) {
                 span.destroy()
                 ret null()

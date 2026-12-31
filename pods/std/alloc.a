@@ -1,0 +1,255 @@
+--! Unified allocator interface (dual static vtable) and standard allocator implementations.
+--!
+--! `Allocator` is a 16-byte `Dyn((AllocatorOps, AllocatorOps))` fat pointer:
+--! - `.0` dispatches general (pointer-scannable) allocations.
+--! - `.1` dispatches atomic (pointer-free) allocations with zero runtime flag overhead.
+--!
+--! Provides `OsAlloc`, `Arena`, `FixedBufferAlloc`, and `GC` (`std/alloc/gc`).
+
+TypeInfo :: import("core").reflection.TypeInfo
+Dyn :: import("core").Dyn
+mem :: import("std/mem")
+os_mod :: import("./alloc/os")
+arena_mod :: import("./alloc/arena")
+fixed_mod :: import("./alloc/fixed")
+gc :: import("./alloc/gc")
+
+--- Re-exported C/OS heap `free` from `std/mem`.
+free :: mem.free
+--- Re-exported C/OS heap `malloc` from `std/mem`.
+malloc :: mem.malloc
+--- Re-exported `mem_copy` from `std/mem`.
+mem_copy :: mem.mem_copy
+
+--- Stateless OS heap allocator type.
+OsAlloc :: os_mod.OsAlloc
+--- Returns a stateless `&OsAlloc` handle.
+os_handle :: os_mod.os_handle
+--- Chunked bump-pointer arena allocator.
+Arena :: arena_mod.Arena
+--- Backing chunk header used by `Arena`.
+ArenaChunk :: arena_mod.ArenaChunk
+--- Fixed-capacity inline bump allocator.
+FixedBufferAlloc :: fixed_mod.FixedBufferAlloc
+--- Garbage-collected heap allocator.
+GC :: gc.Heap
+
+--- Largest `u64` value that can be rounded up to an 8-byte boundary without overflow.
+max_aligned :: arena_mod.max_aligned
+--- Rounds `n` up to the next multiple of `8`.
+align_up :: arena_mod.align_up
+arena_fits :: arena_mod.arena_fits
+
+--- Function table for one allocation domain (general or pointer-free).
+AllocatorOps :: struct {
+    alloc   &fn(&u8, u64) &u8
+    realloc &fn(&u8, &u8, u64, u64) &u8
+    free    &fn(&u8, &u8)
+    scrub   &fn(&u8, &u8, u64)
+}
+
+--- Type-erased dual-table allocator handle (16 bytes).
+---
+--- `.0` serves general memory; `.1` serves pointer-free (atomic) memory.
+Allocator :: Dyn((AllocatorOps, AllocatorOps))
+
+noop_free :: fn(raw &u8, ptr &u8) {}
+noop_scrub :: fn(raw &u8, ptr &u8, bytes u64) {}
+zero_scrub :: fn(raw &u8, ptr &u8, bytes u64) {
+    if ptr != null() and bytes > 0 { mem.mem_set(ptr, 0, bytes) }
+}
+
+build_allocator_table :: fn(A type) (AllocatorOps, AllocatorOps) {
+    if cmpt not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    }
+    alloc_fn := compiler.member(A, "alloc") as &fn(&u8, u64) &u8
+    realloc_fn := if has_method(A, "realloc") {
+        compiler.member(A, "realloc") as &fn(&u8, &u8, u64, u64) &u8
+    } else {
+        fn(raw &u8, old_ptr &u8, old_size u64, new_size u64) &u8 {
+            realloc_fallback(A, raw as &A, old_ptr, old_size, new_size)
+        }
+    }
+    free_fn := if has_method(A, "free") {
+        compiler.member(A, "free") as &fn(&u8, &u8)
+    } else if has_method(A, "retire") {
+        compiler.member(A, "retire") as &fn(&u8, &u8)
+    } else {
+        noop_free
+    }
+    scrub_fn := if has_method(A, "retire") { zero_scrub } else { noop_scrub }
+    atomic_alloc_fn := if has_method(A, "alloc_atomic") {
+        compiler.member(A, "alloc_atomic") as &fn(&u8, u64) &u8
+    } else {
+        alloc_fn
+    }
+    atomic_realloc_fn := if has_method(A, "realloc_atomic") {
+        compiler.member(A, "realloc_atomic") as &fn(&u8, &u8, u64, u64) &u8
+    } else if has_method(A, "alloc_atomic") {
+        fn(raw &u8, old_ptr &u8, old_size u64, new_size u64) &u8 {
+            realloc_atomic_fallback(A, raw as &A, old_ptr, old_size, new_size)
+        }
+    } else {
+        realloc_fn
+    }
+    .(
+        AllocatorOps.{ alloc: alloc_fn, realloc: realloc_fn, free: free_fn, scrub: scrub_fn }
+        AllocatorOps.{ alloc: atomic_alloc_fn, realloc: atomic_realloc_fn, free: free_fn, scrub: noop_scrub }
+    )
+}
+
+--- Wraps any allocator pointer `&A` into a type-erased dual-table `Allocator`.
+allocator :: fn(alloc &A: type) Allocator {
+    Allocator.{
+        ptr:    alloc as &u8
+        vtable: compiler.static_ref(build_allocator_table(A))
+    }
+}
+
+--- Returns the default stateless `OsAlloc` as a type-erased `Allocator`.
+os :: fn() Allocator {
+    allocator(os_handle())
+}
+
+--- Returns `true` if `descriptor` describes a pointer-free (atomic) type safe to skip during GC tracing.
+info_is_atomic :: fn(descriptor &TypeInfo()) bool {
+    descriptor.is_atomic()
+}
+
+--- Compile-time check returning `true` if `T` contains no pointers, strings, or opaque C types.
+is_atomic :: fn(T type) bool {
+    cmpt { info(T).is_atomic() }
+}
+
+--- Compile-time check returning `true` if allocator type `A` has zero fields.
+is_stateless :: fn(A type) bool {
+    cmpt {
+        descriptor := info(A)
+        descriptor.field_count == 0 and not descriptor.has_private_fields
+    }
+}
+
+--- Allocates `size` bytes through `alloc`, selecting the atomic table at compile time for pointer-free `T`.
+dyn_alloc_typed :: fn(T type, alloc Allocator, size u64) &u8 {
+    if cmpt { info(T).is_atomic() } {
+        alloc.vtable.1.alloc(alloc.ptr, size)
+    } else {
+        alloc.vtable.0.alloc(alloc.ptr, size)
+    }
+}
+
+--- Reallocates `old_ptr` through `alloc`, selecting the atomic table at compile time for pointer-free `T`.
+dyn_realloc_typed :: fn(T type, alloc Allocator, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if cmpt { info(T).is_atomic() } {
+        alloc.vtable.1.realloc(alloc.ptr, old_ptr, old_size, new_size)
+    } else {
+        alloc.vtable.0.realloc(alloc.ptr, old_ptr, old_size, new_size)
+    }
+}
+
+--- Releases non-null `ptr` through `alloc`.
+dyn_free :: fn(alloc Allocator, ptr &u8) {
+    if ptr != (0 as &u8) { alloc.vtable.0.free(alloc.ptr, ptr) }
+}
+
+--- Zeroes vacated non-atomic slots when the backing allocator requires scrubbing (e.g. `GC`).
+dyn_scrub :: fn(T type, alloc Allocator, ptr &u8, bytes u64) {
+    if cmpt { not info(T).is_atomic() } {
+        alloc.vtable.0.scrub(alloc.ptr, ptr, bytes)
+    }
+}
+
+--- Allocates `size` bytes through `alloc.alloc`.
+alloc_mem :: fn(A type, alloc &A, size u64) &u8 {
+    if has_method(A, "alloc") {
+        alloc.alloc(size)
+    } else {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    }
+}
+
+--- Allocates `size` pointer-free bytes via `alloc.alloc_atomic`, falling back to `alloc.alloc`.
+alloc_atomic_mem :: fn(A type, alloc &A, size u64) &u8 {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "alloc_atomic") {
+        alloc.alloc_atomic(size)
+    } else {
+        alloc.alloc(size)
+    }
+}
+
+--- Reallocates by calling `alloc.alloc(new_size)` and copying `min(old_size, new_size)` bytes.
+realloc_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    new_ptr := alloc.alloc(new_size)
+    if new_ptr != (0 as &u8) and old_ptr != (0 as &u8) and old_size > 0 {
+        copy_bytes := if old_size < new_size { old_size } else { new_size }
+        mem.mem_copy(new_ptr, old_ptr, copy_bytes)
+    }
+    new_ptr
+}
+
+--- Reallocates atomic memory by calling `alloc.alloc_atomic(new_size)` and copying existing bytes.
+realloc_atomic_fallback :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if old_ptr == (0 as &u8) { ret alloc.alloc_atomic(new_size) }
+    new_ptr := alloc.alloc_atomic(new_size)
+    if new_ptr != (0 as &u8) and old_size > 0 {
+        copy_bytes := if old_size < new_size { old_size } else { new_size }
+        mem.mem_copy(new_ptr, old_ptr, copy_bytes)
+    }
+    new_ptr
+}
+
+--- Reallocates non-atomic memory via `alloc.realloc`, or falls back to allocate-and-copy.
+realloc_non_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "realloc") {
+        alloc.realloc(old_ptr, old_size, new_size)
+    } else {
+        realloc_fallback(A, alloc, old_ptr, old_size, new_size)
+    }
+}
+
+--- Reallocates atomic memory using `realloc_atomic`, `alloc_atomic` fallback, `realloc`, or `alloc` fallback.
+realloc_atomic_mem :: fn(A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if not has_method(A, "alloc") {
+        compile_error("allocator type must implement alloc(self &Self, size u64) &u8")
+    } else if has_method(A, "realloc_atomic") {
+        alloc.realloc_atomic(old_ptr, old_size, new_size)
+    } else if has_method(A, "alloc_atomic") {
+        realloc_atomic_fallback(A, alloc, old_ptr, old_size, new_size)
+    } else if has_method(A, "realloc") {
+        alloc.realloc(old_ptr, old_size, new_size)
+    } else {
+        realloc_fallback(A, alloc, old_ptr, old_size, new_size)
+    }
+}
+
+--- Releases a non-null `ptr` using `alloc.free` or `alloc.retire` if implemented; otherwise does nothing.
+free_mem :: fn(A type, alloc &A, ptr &u8) {
+    if has_method(A, "free") {
+        if ptr != (0 as &u8) { alloc.free(ptr) }
+    } else if has_method(A, "retire") {
+        if ptr != (0 as &u8) { alloc.retire(ptr) }
+    }
+}
+
+--- Allocates `size` bytes selecting `alloc_atomic_mem` when `T` is atomic, otherwise `alloc_mem`.
+alloc_typed :: fn(T type, A type, alloc &A, size u64) &u8 {
+    if cmpt { info(T).is_atomic() } {
+        alloc_atomic_mem(A, alloc, size)
+    } else {
+        alloc_mem(A, alloc, size)
+    }
+}
+
+--- Reallocates `old_ptr` selecting the atomic path when `T` is atomic, otherwise the non-atomic path.
+realloc_typed :: fn(T type, A type, alloc &A, old_ptr &u8, old_size u64, new_size u64) &u8 {
+    if cmpt { info(T).is_atomic() } {
+        realloc_atomic_mem(A, alloc, old_ptr, old_size, new_size)
+    } else {
+        realloc_non_atomic_mem(A, alloc, old_ptr, old_size, new_size)
+    }
+}

@@ -178,9 +178,9 @@ def generic_hover(server, root):
 }
 
 main :: fn() i32 {
-    values := Vec(i32).new()
-    nested := Vec(Vec(i32)).new()
-    flags := Vec(bool).new()
+    values := List(i32).new()
+    nested := List(List(i32)).new()
+    flags := List(bool).new()
     box: Box(i32, 4096) = .{ value: 0 }
     .(label, .[first, _]) := .("ok", [2]u8.[1, 2])
     Box(i32, 4096).{value} := box
@@ -195,7 +195,7 @@ main :: fn() i32 {
 """
     source.write_text(text, encoding="utf-8")
     requests = [message("initialize", {"rootUri": root.as_uri()}, 0), message("initialized"), opened(uri, text)]
-    expected = {"values": "Vec(i32)", "nested": "Vec(Vec(i32))", "flags": "Vec(bool)", "box": "Box(i32, 4096)"}
+    expected = {"values": "List(i32)", "nested": "List(List(i32))", "flags": "List(bool)", "box": "Box(i32, 4096)"}
     lines = text.splitlines()
     for name in expected:
         line = next(index for index, line in enumerate(lines) if line.startswith(f"    {name} ") or line.startswith(f"    {name}:"))

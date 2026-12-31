@@ -17,9 +17,9 @@ escape :: import("./escape")
 AbiField :: import("pods/keel/abi_types").Field
 types :: import("compiler/types")
 Nexus :: import("compiler/nexus/nexus").Nexus
-allocator :: import("std").allocator
+allocator :: import("std").alloc
 Arena :: allocator.Arena
-HeapAlloc :: allocator.HeapAlloc
+OsAlloc :: allocator.OsAlloc
 mem :: import("std").mem
 k :: hir.hir_kind
 Kind :: types.TyKind
@@ -66,26 +66,26 @@ Module :: struct {
     db               &Nexus
     arena            &Arena
     air              Program
-    symbols          Vec(Symbol)
-    scoped           Map(u64, Symbol, HeapAlloc)
-    strings          Vec(Symbol)
-    literals         Vec(Lit)
-    pending          Vec(Pending)
-    globals          Vec(GlobalInit)
-    statics          Vec(StaticInit)
-    static_cache     Map(u64, Symbol, HeapAlloc)
-    metadata         Vec(Metadata)
-    reflected        Map(u64, Symbol, HeapAlloc)
+    symbols          List(Symbol)
+    scoped           Map(u64, Symbol, OsAlloc)
+    strings          List(Symbol)
+    literals         List(Lit)
+    pending          List(Pending)
+    globals          List(GlobalInit)
+    statics          List(StaticInit)
+    static_cache     Map(u64, Symbol, OsAlloc)
+    metadata         List(Metadata)
+    reflected        Map(u64, Symbol, OsAlloc)
     layout           LayoutCache
-    abi_types        Vec(u32)
-    abi_layouts      Vec(u8)
-    abi_scratch      Vec(AbiField)
-    locals           Vec(Val)
-    local_kinds      Vec(u8)
-    local_dirty      Vec(SymbolId)
-    init_locals      Vec(Val)
-    init_kinds       Vec(u8)
-    init_dirty       Vec(SymbolId)
+    abi_types        List(u32)
+    abi_layouts      List(u8)
+    abi_scratch      List(AbiField)
+    locals           List(Val)
+    local_kinds      List(u8)
+    local_dirty      List(SymbolId)
+    init_locals      List(Val)
+    init_kinds       List(u8)
+    init_dirty       List(SymbolId)
     heap             HeapHooks
     sym_ptr_name     u32
     sym_len_name     u32
@@ -105,26 +105,26 @@ Module :: struct {
             db:               db
             arena:            arena
             air:              Program.new()
-            symbols:          Vec(Symbol).zeroed(sym_cap)
-            scoped:           Map(u64, Symbol, HeapAlloc).new(allocator.heap())
-            strings:          Vec(Symbol).zeroed(str_cap)
-            literals:         Vec(Lit).zeroed(lit_cap)
-            pending:          Vec(Pending).new()
-            globals:          Vec(GlobalInit).new()
-            statics:          Vec(StaticInit).new()
-            static_cache:     Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
-            metadata:         Vec(Metadata).new()
-            reflected:        Map(u64, Symbol, HeapAlloc).empty(allocator.heap())
+            symbols:          List(Symbol).zeroed(sym_cap)
+            scoped:           Map(u64, Symbol, OsAlloc).new(allocator.os_handle())
+            strings:          List(Symbol).zeroed(str_cap)
+            literals:         List(Lit).zeroed(lit_cap)
+            pending:          List(Pending).new()
+            globals:          List(GlobalInit).new()
+            statics:          List(StaticInit).new()
+            static_cache:     Map(u64, Symbol, OsAlloc).empty(allocator.os_handle())
+            metadata:         List(Metadata).new()
+            reflected:        Map(u64, Symbol, OsAlloc).empty(allocator.os_handle())
             layout:           LayoutCache.new(db.types.kinds.len, arch)
-            abi_types:        Vec(u32).zeroed(ty_cap)
-            abi_layouts:      Vec(u8).zeroed(ty_cap)
-            abi_scratch:      Vec(AbiField).new()
-            locals:           Vec(Val).zeroed(sym_cap)
-            local_kinds:      Vec(u8).zeroed(sym_cap)
-            local_dirty:      Vec(SymbolId).new()
-            init_locals:      Vec(Val).empty()
-            init_kinds:       Vec(u8).empty()
-            init_dirty:       Vec(SymbolId).empty()
+            abi_types:        List(u32).zeroed(ty_cap)
+            abi_layouts:      List(u8).zeroed(ty_cap)
+            abi_scratch:      List(AbiField).new()
+            locals:           List(Val).zeroed(sym_cap)
+            local_kinds:      List(u8).zeroed(sym_cap)
+            local_dirty:      List(SymbolId).new()
+            init_locals:      List(Val).empty()
+            init_kinds:       List(u8).empty()
+            init_dirty:       List(SymbolId).empty()
             heap:             HeapHooks.find(db)
             sym_ptr_name:     db.interner.intern("ptr")
             sym_len_name:     db.interner.intern("len")
@@ -383,21 +383,21 @@ Context :: struct {
     module      &Module
     db          &Nexus
     out         keel.Function
-    locals      &Vec(Val)
-    local_kinds &Vec(u8)
-    local_dirty &Vec(SymbolId)
+    locals      &List(Val)
+    local_kinds &List(u8)
+    local_dirty &List(SymbolId)
     loop        &LoopExit
     owner       Symbol
     return_ty   u32
     return_slot Val
-    defers      Vec(u32)
+    defers      List(u32)
 
     new :: fn(
         module      &Module
         result      u32
-        locals      &Vec(Val)
-        local_kinds &Vec(u8)
-        local_dirty &Vec(SymbolId)
+        locals      &List(Val)
+        local_kinds &List(u8)
+        local_dirty &List(SymbolId)
     ) Self {
         for sym in *local_dirty {
             locals.set(sym as u64, Val.none)
@@ -417,7 +417,7 @@ Context :: struct {
             owner:       Symbol.none
             return_ty:   result
             return_slot: Val.none
-            defers:      Vec(u32).new()
+            defers:      List(u32).new()
         }
     }
 
@@ -674,7 +674,7 @@ unwind_defers :: fn(ctx &Context, target u64, pop bool) {
         }
         ret
     }
-    batch := Vec(u32).with_cap(saved_len - target)
+    batch := List(u32).with_cap(saved_len - target)
     i := saved_len
     while i > target {
         i = i - 1
@@ -1885,7 +1885,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret Val.none
         }
         .destructure {
-            targets := Vec(Val).new()
+            targets := List(Val).new()
             if right != none() {
                 for target in items(db, right) {
                     targets.push(place(ctx, target))

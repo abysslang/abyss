@@ -10,11 +10,11 @@ canonical_path :: import("std").sys.canonical_path
 Dir :: import("std").fs.Dir
 File :: import("std").fs.File
 to_cstr :: import("std").fs.to_cstr
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 fmt :: import("std").fmt.fmt
 
-allocator :: import("std").allocator
-HeapAlloc :: allocator.HeapAlloc
+allocator :: import("std").alloc
+OsAlloc :: allocator.OsAlloc
 
 Root :: struct {
     name  Str
@@ -29,32 +29,32 @@ Export :: struct {
 }
 
 State :: struct {
-    roots          Vec(Root)
-    file_roots     Vec(u32)
+    roots          List(Root)
+    file_roots     List(u32)
     scanned_syms   u64
-    entries        Vec(Export)
-    exports        Vec(Export)
-    exported_files Map(u64, u8, HeapAlloc)
-    exported_types Map(u64, u8, HeapAlloc)
-    safe_types     Map(u64, u32, HeapAlloc)
-    safe_methods   Map(u64, u8, HeapAlloc)
-    safe_records   Map(u64, u8, HeapAlloc)
-    type_roots     Vec(u32)
+    entries        List(Export)
+    exports        List(Export)
+    exported_files Map(u64, u8, OsAlloc)
+    exported_types Map(u64, u8, OsAlloc)
+    safe_types     Map(u64, u32, OsAlloc)
+    safe_methods   Map(u64, u8, OsAlloc)
+    safe_records   Map(u64, u8, OsAlloc)
+    type_roots     List(u32)
 
     new :: fn() Self {
-        heap := allocator.heap()
+        heap := allocator.os_handle()
         .{
-            roots:          Vec(Root).new()
-            file_roots:     Vec(u32).new()
+            roots:          List(Root).new()
+            file_roots:     List(u32).new()
             scanned_syms:   0
-            entries:        Vec(Export).new()
-            exports:        Vec(Export).new()
-            exported_files: Map(u64, u8, HeapAlloc).empty(heap)
-            exported_types: Map(u64, u8, HeapAlloc).empty(heap)
-            safe_types:     Map(u64, u32, HeapAlloc).empty(heap)
-            safe_methods:   Map(u64, u8, HeapAlloc).empty(heap)
-            safe_records:   Map(u64, u8, HeapAlloc).empty(heap)
-            type_roots:     Vec(u32).new()
+            entries:        List(Export).new()
+            exports:        List(Export).new()
+            exported_files: Map(u64, u8, OsAlloc).empty(heap)
+            exported_types: Map(u64, u8, OsAlloc).empty(heap)
+            safe_types:     Map(u64, u32, OsAlloc).empty(heap)
+            safe_methods:   Map(u64, u8, OsAlloc).empty(heap)
+            safe_records:   Map(u64, u8, OsAlloc).empty(heap)
+            type_roots:     List(u32).new()
         }
     }
 
@@ -477,7 +477,7 @@ private_type_in_seen :: fn(
     db              &Nexus
     target_root, ty u32
     allowed         Slice(u32)
-    visited         &Vec(u32)
+    visited         &List(u32)
 ) u32 {
     if target_root == ids.id_none() or ty == type_defs.ty_id_none() {
         ret type_defs.ty_id_none()
@@ -628,7 +628,7 @@ private_type_in :: fn(db &Nexus, target_root, ty u32) u32 {
     if is_leaf_public(db.types.kind(ty)) { ret type_defs.ty_id_none() }
     cached := db.visibility.safe_types.get(pair_key(target_root, ty))
     if cached != null() { ret *cached }
-    visited := Vec(u32).new()
+    visited := List(u32).new()
     bad := private_type_in_seen(db, target_root, ty, Slice(u32).empty(), &visited)
     visited.destroy()
     bad
@@ -643,7 +643,7 @@ private_type_in_with :: fn(db &Nexus, target_root, ty u32, allowed Slice(u32)) u
         cached := db.visibility.safe_types.get(pair_key(target_root, ty))
         if cached != null() { ret *cached }
     }
-    visited := Vec(u32).new()
+    visited := List(u32).new()
     bad := private_type_in_seen(db, target_root, ty, allowed, &visited)
     visited.destroy()
     bad
@@ -721,7 +721,7 @@ check_method_signature :: fn(
     if cached != null() and *cached == type_defs.ty_id_none() { ret true }
     mkey := pair_key(owner_ty, ty)
     if db.visibility.safe_methods.get(mkey) != null() { ret true }
-    allowed := Vec(u32).new()
+    allowed := List(u32).new()
     defer allowed.destroy()
     if db.types.kind(owner_ty) == type_defs.TyKind.nominal {
         args := db.types.get_nominal_creator_args(db.types.nominal_origin(owner_ty))

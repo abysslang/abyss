@@ -1,5 +1,5 @@
 FileId :: import("compiler/nexus/id").FileId
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 String :: import("std").string.String
 Path :: import("std").path.Path
 Syntax :: import("./syntax").Syntax
@@ -78,7 +78,7 @@ Document :: struct {
 Publication :: struct {
     uri     Str
     version Maybe(u64)
-    items   Vec(Str)
+    items   List(Str)
 }
 
 Server :: struct {
@@ -86,14 +86,14 @@ Server :: struct {
     state       u8
     markdown    bool
     settings    Arena
-    imports     Vec(Str)
-    maps        Vec((Str, Str))
+    imports     List(Str)
+    maps        List((Str, Str))
     root        Str
     catalog     catalog.Catalog
     catalog_key Str
     catalog_mem Arena
-    documents   Vec(Document)
-    published   Vec(Str)
+    documents   List(Document)
+    published   List(Str)
     publication Arena
     syntax      Syntax
     sources     Sources
@@ -104,14 +104,14 @@ Server :: struct {
             state: 0
             markdown: false
             settings: Arena.new(4096)
-            imports: Vec(Str).new()
-            maps: Vec((Str, Str)).new()
+            imports: List(Str).new()
+            maps: List((Str, Str)).new()
             root: Str.empty()
             catalog: catalog.Catalog.new()
             catalog_key: Str.empty()
             catalog_mem: Arena.new(1024)
-            documents: Vec(Document).new()
-            published: Vec(Str).new()
+            documents: List(Document).new()
+            published: List(Str).new()
             publication: Arena.new(4096)
             syntax: Syntax.new()
             sources: Sources.new()
@@ -141,8 +141,8 @@ Server :: struct {
         Maybe(u64).none()
     }
 
-    overlays :: fn(self &Self) Vec(SourceOverlay) {
-        files := Vec(SourceOverlay).with_cap(self.documents.len)
+    overlays :: fn(self &Self) List(SourceOverlay) {
+        files := List(SourceOverlay).with_cap(self.documents.len)
         for doc in self.documents { files.push(doc.file) }
         files
     }
@@ -154,7 +154,7 @@ Server :: struct {
         files Slice(SourceOverlay)
     ) &analysis.Snapshot {
         if doc.snapshot == null() {
-            discovered := Vec((Str, Str)).new()
+            discovered := List((Str, Str)).new()
             pods.discover_maps_for_source(
                 arena
                 self.root
@@ -264,9 +264,9 @@ Server :: struct {
 
     refresh :: fn(self &Self, arena &Arena) {
         files := self.overlays()
-        batches := Vec(Publication).new()
+        batches := List(Publication).new()
         for doc in self.documents {
-            batches.push(.{ uri: doc.uri, version: doc.version, items: Vec(Str).new() })
+            batches.push(.{ uri: doc.uri, version: doc.version, items: List(Str).new() })
         }
         for doc in self.documents.iter_ref() {
             snapshot := self.snapshot(arena, doc, files.as_slice())
@@ -294,7 +294,7 @@ Server :: struct {
             if not present {
                 self.publish(
                     arena
-                    .{ uri: uri, version: Maybe(u64).none(), items: Vec(Str).new() }
+                    .{ uri: uri, version: Maybe(u64).none(), items: List(Str).new() }
                 )
             }
         }
@@ -382,7 +382,7 @@ Server :: struct {
                 doc.completion_end = cursor.last
                 input := doc.file
                 input.source = cursor.probe_text(arena, input.source)
-                discovered := Vec((Str, Str)).new()
+                discovered := List((Str, Str)).new()
                 pods.discover_maps_for_source(
                     arena
                     self.root
@@ -470,7 +470,7 @@ Server :: struct {
                     self.catalog_mem = Arena.new(1024)
                     self.catalog_key = copy(&self.catalog_mem, active_key)
                 }
-                discovered := Vec((Str, Str)).new()
+                discovered := List((Str, Str)).new()
                 pods.discover_maps_for_source(
                     arena
                     self.root
@@ -637,18 +637,18 @@ setting_path :: fn(arena &Arena, root, path Str) Str {
     copy(arena, Path.normalize(arena, full))
 }
 
-publication_for :: fn(batches &Vec(Publication), uri Str) &Publication {
+publication_for :: fn(batches &List(Publication), uri Str) &Publication {
     index: u64 = 0
     while index < batches.len {
         bucket := batches.ptr_at(index)
         if bucket.uri.eq(uri) { ret bucket }
         index = index + 1
     }
-    batches.push(.{ uri: uri, version: Maybe(u64).none(), items: Vec(Str).new() })
+    batches.push(.{ uri: uri, version: Maybe(u64).none(), items: List(Str).new() })
     batches.ptr_at(index)
 }
 
-diagnostic_uri :: fn(arena &Arena, db &Nexus, file FileId, docs &Vec(Document)) Str {
+diagnostic_uri :: fn(arena &Arena, db &Nexus, file FileId, docs &List(Document)) Str {
     path := source.disk_path(arena, db.cwd, db.get_file_path(file), db.get_file_source(file))
     if path.len == 0 { ret Str.empty() }
     for doc in docs {

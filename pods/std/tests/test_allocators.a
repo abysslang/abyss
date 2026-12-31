@@ -1,6 +1,6 @@
-allocator :: import("std").allocator
+allocator :: import("std").alloc
 FixedBufferAlloc :: allocator.FixedBufferAlloc
-HeapAlloc :: allocator.HeapAlloc
+OsAlloc :: allocator.OsAlloc
 fmt :: import("std").fmt
 gc :: import("std").gc
 list_in :: import("std").list_in
@@ -93,13 +93,13 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
 
 test_list_failure :: fn(t &Test) {
     alloc := FixedBufferAlloc(16).new()
-    xs := List(i32, FixedBufferAlloc(16)).empty(&alloc)
+    xs := List(i32).empty_in(&alloc)
     t.assert_false(xs.try_reserve(~(0 as u64)), "")
     t.assert_eq(u64, xs.cap, 0, "")
     for i in 4 { t.assert_true(xs.try_push(i), "") }
     old := xs.ptr
     t.assert_false(xs.try_push(10), "")
-    t.assert_false(xs.try_reserve(List(i32, FixedBufferAlloc(16)).cap_limit()), "")
+    t.assert_false(xs.try_reserve(List(i32).cap_limit()), "")
     t.assert_true(xs.ptr == old, "")
     t.assert_eq(u64, xs.len, 4, "")
     t.assert_eq(u64, xs.cap, 4, "")
@@ -107,7 +107,7 @@ test_list_failure :: fn(t &Test) {
 }
 
 test_all_allocators_scenario :: fn(t &Test) {
-    heap_alloc := HeapAlloc.new()
+    heap_alloc := OsAlloc.new()
     run_common_scenario(t, &heap_alloc)
 
     arena := Arena.new(256)
@@ -132,33 +132,33 @@ test_all_allocators_scenario :: fn(t &Test) {
 }
 
 test_manual_collections_and_prelude_aliases :: fn(t &Test) {
-    t.assert_eq(u64, info(Vec(u64)).size, 24, "")
-    t.assert_eq(u64, info(Map(u32, u64, HeapAlloc)).size, 48, "")
-    t.assert_eq(u64, info(Set(u32, HeapAlloc)).size, 48, "")
+    t.assert_eq(u64, info(List(u64)).size, 40, "")
+    t.assert_eq(u64, info(Map(u32, u64, OsAlloc)).size, 48, "")
+    t.assert_eq(u64, info(Set(u32, OsAlloc)).size, 48, "")
 
-    v := Vec(i32).new()
+    v := List(i32).new()
     v.push(7)
     t.assert_eq(i32, v.get(0), 7, "")
     v.destroy()
 
-    heap_alloc := HeapAlloc.new()
-    hm := Map(u32, i32, HeapAlloc).new(&heap_alloc)
+    heap_alloc := OsAlloc.new()
+    hm := Map(u32, i32, OsAlloc).new(&heap_alloc)
     _ := hm.insert(1, 10)
     t.assert_eq(i32, *(hm.get(1)), 10, "")
     hm.destroy()
 
-    hs := Set(u32, HeapAlloc).new(&heap_alloc)
+    hs := Set(u32, OsAlloc).new(&heap_alloc)
     _ := hs.insert(5)
     t.assert_true(hs.contains(5), "")
     hs.destroy()
 
-    l_heap := List(i32, HeapAlloc).new(&heap_alloc)
+    l_heap := List(i32).new_in(&heap_alloc)
     l_heap.push(9)
     t.assert_eq(i32, l_heap.get(0), 9, "")
     l_heap.destroy()
 
     arena := Arena.new(1024)
-    al: AList(i32) = AList(i32).new(&arena)
+    al: List(i32) = List(i32).new_in(&arena)
     al.push(11)
     al.push(22)
     t.assert_eq(i32, al.pop(), 22, "")
@@ -178,7 +178,7 @@ test_manual_collections_and_prelude_aliases :: fn(t &Test) {
     arena.destroy()
 
     gc_heap := GC.new()
-    gl: GList(i32) = GList(i32).new(&gc_heap)
+    gl: List(i32) = List(i32).new_in(&gc_heap)
     gl.push(44)
     t.assert_eq(i32, gl.get(0), 44, "")
 
@@ -194,8 +194,7 @@ test_manual_collections_and_prelude_aliases :: fn(t &Test) {
     gstr.push_str("gc")
     t.assert_str_eq(gstr.as_str(), "gc", "")
 
-    t.assert_eq(u32, info(AList(i32)).id, info(List(i32, Arena)).id, "")
-    t.assert_eq(u32, info(GList(f32)).id, info(List(f32, GC)).id, "")
+    t.assert_eq(u32, info(List(i32)).id, info(List(i32)).id, "")
     t.assert_eq(u32, info(AMap(u32, i32)).id, info(Map(u32, i32, Arena)).id, "")
     t.assert_eq(u32, info(GMap(u32, i32)).id, info(Map(u32, i32, GC)).id, "")
     t.assert_eq(u32, info(ASet(u32)).id, info(Set(u32, Arena)).id, "")
@@ -206,8 +205,7 @@ test_manual_collections_and_prelude_aliases :: fn(t &Test) {
     t.assert_eq(u32, info(GC).id, info(gc.Heap).id, "")
 
     std_mod :: import("std")
-    t.assert_eq(u32, info(std_mod.AList(i32)).id, info(List(i32, Arena)).id, "")
-    t.assert_eq(u32, info(std_mod.GList(f32)).id, info(List(f32, GC)).id, "")
+    t.assert_eq(u32, info(std_mod.List(i32)).id, info(List(i32)).id, "")
     t.assert_eq(u32, info(std_mod.AMap(u32, i32)).id, info(Map(u32, i32, Arena)).id, "")
     t.assert_eq(u32, info(std_mod.GMap(u32, i32)).id, info(Map(u32, i32, GC)).id, "")
     t.assert_eq(u32, info(std_mod.ASet(u32)).id, info(Set(u32, Arena)).id, "")
@@ -222,7 +220,7 @@ test_fmt_across_allocators :: fn(t &Test) {
     arena := Arena.new(1024)
     gc_heap := GC.new()
     stack_alloc := FixedBufferAlloc(2048).new()
-    heap_alloc := HeapAlloc.new()
+    heap_alloc := OsAlloc.new()
 
     s_arena := fmt.fmt(&arena, "arena:{}:{}", .(42, true))
     fmt.fmt_into(&s_arena, "+{}", .("ok"))

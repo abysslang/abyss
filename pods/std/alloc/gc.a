@@ -13,14 +13,13 @@
 --! gc.destroy()
 --! ```
 
-allocator :: import("./allocator")
+allocator :: import("../alloc")
 Arena :: allocator.Arena
-Vec :: import("./collections/vec").Vec
-List :: import("./collections/list").List
-Map :: import("./collections/map").Map
-Set :: import("./collections/set").Set
-mem :: import("./mem")
-String :: import("./string").String
+List :: import("../collections/list").List
+Map :: import("../collections/map").Map
+Set :: import("../collections/set").Set
+mem :: import("../mem")
+String :: import("../string").String
 
 --- Re-exported recursive reflection check determining whether a type is pointer-free.
 info_is_atomic :: allocator.info_is_atomic
@@ -93,10 +92,10 @@ Heap :: struct {
     --- Span registry and page lookup table.
     space Space
     --- Reusable buffer holding root words during collection.
-    roots          Vec(u64)
+    roots          List(u64)
     explicit_roots Maybe(Slice(u64))
     --- Mark-phase traversal stack of non-atomic word slices.
-    worklist Vec(Slice(u64))
+    worklist       List(Slice(u64))
     --- Object temporarily kept alive across reallocation.
     protected_object Object
     --- Current count of live allocated objects.
@@ -134,13 +133,6 @@ Heap :: struct {
     with_threshold :: fn(initial_threshold u64) Self {
         heap: Self
         mem.mem_set(&heap as &u8, 0, info(Self).size)
-        heap.space.pages = Map(
-            u64
-            &import("./gc/span").Span
-            import("./allocator").HeapAlloc
-        ).empty(
-            import("./allocator").heap()
-        )
         heap.set_threshold(initial_threshold)
         heap.growth_percent = DEFAULT_GROWTH_PERCENT
         heap.explicit_roots = .none()
@@ -451,14 +443,14 @@ Heap :: struct {
         out
     }
 
-    --- Creates a `List(T, Heap)` backed by this heap.
-    list :: fn(self &Self, T type) List(T, Heap) {
-        List(T, Heap).new(self)
+    --- Creates a `List(T)` backed by this heap.
+    list :: fn(self &Self, T type) List(T) {
+        List(T).new_in(self)
     }
 
-    --- Creates a `List(T, Heap)` backed by this heap with initial capacity `cap`.
-    list_with_cap :: fn(self &Self, T type, cap u64) List(T, Heap) {
-        List(T, Heap).with_cap(self, cap)
+    --- Creates a `List(T)` backed by this heap with initial capacity `cap`.
+    list_with_cap :: fn(self &Self, T type, cap u64) List(T) {
+        List(T).with_cap_in(self, cap)
     }
 
     --- Creates a `Map(K, V, Heap)` backed by this heap.
@@ -488,7 +480,10 @@ Heap :: struct {
 
     try_capture_roots :: fn(self &Self) bool {
         self.roots.clear()
-        if self.roots.cap == 0 and not self.roots.try_reserve(512) { ret false }
+        if self.roots.cap == 0 {
+            self.roots.alloc = allocator.os()
+            if not self.roots.try_reserve(512) { ret false }
+        }
         while true {
             found := abyss_gc_read_roots(self.roots.ptr, self.roots.cap)
             if found <= self.roots.cap {
@@ -511,6 +506,7 @@ Heap :: struct {
         self.live_bytes += obj.extent()
         if not obj.atomic() {
             words := obj.size() >> 3
+            if self.worklist.cap == 0 { self.worklist.alloc = allocator.os() }
             if words > 0 and not self.worklist.try_push(Slice(u64).new(obj.base() as &u64, words)) {
                 self.trace_failed = true
             }
@@ -670,7 +666,7 @@ FixedSpan :: fn(T type, cmpt N u64, cmpt W u64) type {
         }
         gc_pool_collect :: fn(self &Self, roots &&T, count u64) u64 {
             h: Heap
-            h.worklist = .{ ptr: &self.work[0], len: 0, cap: N }
+            h.worklist = .{ alloc: allocator.os(), ptr: &self.work[0], len: 0, cap: N }
             h.live_objects = 0
             h.live_bytes = 0
             for i in count { self.visit(&h, roots[i] as u64) }

@@ -1,5 +1,5 @@
-Arena :: import("std").allocator.Arena
-Vec :: import("std").Vec
+Arena :: import("std").alloc.Arena
+List :: import("std").List
 Env :: import("std").env.Env
 Dir :: import("std").fs.Dir
 File :: import("std").fs.File
@@ -139,7 +139,7 @@ load_manifest :: fn(arena &Arena, path Str) PodManifest {
     manifest.unwrap()
 }
 
-resolve :: fn(arena &Arena, layout shell.Layout, root Str, manifest PodManifest) Vec(
+resolve :: fn(arena &Arena, layout shell.Layout, root Str, manifest PodManifest) List(
     resolver_mod.ResolvedPod
 ) {
     resolver := Resolver.new(arena, layout.git)
@@ -153,7 +153,7 @@ resolve :: fn(arena &Arena, layout shell.Layout, root Str, manifest PodManifest)
     result.pods
 }
 
-vendor :: fn(arena &Arena, layout shell.Layout, pods Vec(resolver_mod.ResolvedPod)) Vec(Str) {
+vendor :: fn(arena &Arena, layout shell.Layout, pods List(resolver_mod.ResolvedPod)) List(Str) {
     manager := VendorManager.new(arena, layout.vendor)
     maps := manager.vendor_all(pods)
     if maps.is_none() { fail("could not vendor dependencies") }
@@ -289,7 +289,7 @@ find_abyssc :: fn() Str {
     "abyssc"
 }
 
-prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) Vec(Str) {
+prepare :: fn(arena &Arena, builder &Builder, root Str, manifest PodManifest) List(Str) {
     if not shell.valid_name(manifest.name) { fail("invalid name in pod.json") }
     prepare_resolved(arena, builder, root, manifest, resolve(arena, builder.layout, root, manifest))
 }
@@ -299,8 +299,8 @@ prepare_resolved :: fn(
     builder  &Builder
     root     Str
     manifest PodManifest
-    pods     Vec(resolver_mod.ResolvedPod)
-) Vec(Str) {
+    pods     List(resolver_mod.ResolvedPod)
+) List(Str) {
     maps := vendor(arena, builder.layout, pods)
     if builder.backend.direct() {
         if native_sources(manifest.c_build) { fail("VM and JIT cannot link native C dependencies") }
@@ -395,7 +395,7 @@ find_test_pod_path :: fn(arena &Arena) Str {
 
 cmd_test :: fn(arena &Arena, config &Options) {
     target_arg := config.test.text
-    test_files := Vec(Str).new()
+    test_files := List(Str).new()
     pod_root := Str.empty()
 
     if target_arg.ends_with(".a") {
@@ -434,7 +434,7 @@ cmd_test :: fn(arena &Arena, config &Options) {
     root := if pod_root.len > 0 { pod_root } else { "." }
     layout := shell.Layout.new(arena, root)
     builder := Builder.new(arena, layout, config.backend, config.level.unwrap_or(""))
-    map_args := Vec(Str).new()
+    map_args := List(Str).new()
     pod_json_path := Path.join(arena, root, "pod.json")
     if File.exists(pod_json_path) {
         manifest := load_manifest(arena, pod_json_path)
@@ -605,7 +605,7 @@ main :: fn() {
         cli.arg(Options, "test", "TARGET", "Test file or pod directory").in_command(TEST)
         cli.arg(Options, "name", "COMMAND", "Command to show help for").in_command(HELP)
     ]
-    options := Vec(Option).new()
+    options := List(Option).new()
     for option in positional { options.push(option) }
     options.push(
         cli.arg(Options, "name", "prove|check|status", "Seal action").in_command(SEAL).require()

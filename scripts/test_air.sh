@@ -158,7 +158,7 @@ interp :: import("./keel/target/interp")
 mem2reg :: import("./keel/opt/mem2reg")
 fall :: import("std").sys.fall
 abi :: import("./keel/abi_types")
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 Os :: import("core").target.Os
 Ty :: keel.Ty
 Val :: keel.Val

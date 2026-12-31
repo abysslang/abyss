@@ -1,6 +1,6 @@
-allocator :: import("std").allocator
+allocator :: import("std").alloc
 Arena :: allocator.Arena
-HeapAlloc :: allocator.HeapAlloc
+OsAlloc :: allocator.OsAlloc
 Interner :: import("std").interner.Interner
 fs :: import("std").fs
 Path :: import("std").path.Path
@@ -110,22 +110,22 @@ is_file_exposed_to :: fn(arena &Arena, target_file, caller_file Str) bool {
 
 Collector :: struct {
     arena   &Arena
-    maps    Vec((Str, Str))
+    maps    List((Str, Str))
     keys    Interner
-    seen    Set(u32, HeapAlloc)
-    visited Set(u32, HeapAlloc)
+    seen    Set(u32, OsAlloc)
+    visited Set(u32, OsAlloc)
 
     new :: fn(arena &Arena) Self {
         keys := Interner.new()
-        seen := Set(u32, HeapAlloc).new(allocator.heap())
+        seen := Set(u32, OsAlloc).new(allocator.os_handle())
         seen.insert(keys.intern("core"))
         seen.insert(keys.intern("std"))
         .{
             arena: arena
-            maps: Vec((Str, Str)).new()
+            maps: List((Str, Str)).new()
             keys: keys
             seen: seen
-            visited: Set(u32, HeapAlloc).new(allocator.heap())
+            visited: Set(u32, OsAlloc).new(allocator.os_handle())
         }
     }
 
@@ -259,7 +259,7 @@ discover_maps :: fn(
     arena &Arena
     root, file_path Str
     explicit Slice((Str, Str))
-    out &Vec((Str, Str))
+    out &List((Str, Str))
 ) {
     source := if file_path.len != 0 {
         fs.File.read_to_string(arena, file_path).unwrap_or(Str.empty())
@@ -273,7 +273,7 @@ discover_maps_for_source :: fn(
     arena &Arena
     root, file_path, source Str
     explicit Slice((Str, Str))
-    out &Vec((Str, Str))
+    out &List((Str, Str))
 ) {
     collector := Collector.new(arena)
     for mapping in explicit {

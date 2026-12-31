@@ -1,0 +1,34 @@
+--! Stateless OS heap allocator delegating to `std/mem` (`malloc`, `realloc`, `free`).
+
+mem :: import("../mem")
+
+--- Stateless allocator delegating directly to the OS/libc heap.
+OsAlloc :: struct {
+    --- Returns an `OsAlloc` handle.
+    new :: fn() Self {
+        .{}
+    }
+
+    --- Allocates at least `1` byte (or `size` bytes when nonzero).
+    alloc :: fn(self &Self, size u64) &u8 {
+        needed := if size == 0 { 1 as u64 } else { size }
+        mem.malloc(needed)
+    }
+
+    --- Resizes `old_ptr`, allocating fresh memory if `old_ptr` is null.
+    realloc :: fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8 {
+        needed := if new_size == 0 { 1 as u64 } else { new_size }
+        if old_ptr == (0 as &u8) { ret mem.malloc(needed) }
+        mem.realloc(old_ptr, needed)
+    }
+
+    --- Frees `ptr` if non-null.
+    free :: fn(self &Self, ptr &u8) {
+        if ptr != (0 as &u8) { mem.free(ptr) }
+    }
+}
+
+--- Returns a stateless `&OsAlloc` handle suitable for allocator-parameterized containers.
+os_handle :: fn() &OsAlloc {
+    0 as &OsAlloc
+}

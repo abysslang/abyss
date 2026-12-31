@@ -26,7 +26,7 @@ if grep -Eq 'StaticProjectionOnly|unique_projection_name' "${WORK_DIR}/scalar.c"
 fi
 cat > "${WORK_DIR}/format.a" <<'ABYSS'
 format :: import("std").fmt
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 print :: import("std").io.print
 main :: fn() {
     arena := Arena.new(64)

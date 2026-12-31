@@ -88,7 +88,7 @@ host :: import("pods/keel/host")
 abi :: import("pods/keel/abi_types")
 fs :: import("std").fs
 io :: import("std").io
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 fall :: import("std").sys.fall
 Ty :: keel.Ty
 Val :: keel.Val

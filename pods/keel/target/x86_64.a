@@ -7,7 +7,7 @@ id :: import("../id")
 program :: import("../program")
 sysv :: import("./sysv")
 regalloc :: import("./regalloc")
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 Op :: ir.Op
 Ty :: ir.Ty
 Val :: ir.Val
@@ -474,7 +474,7 @@ emit_entry_params :: fn(code &Buffer, body &ir.Function, allocation &regalloc.Al
     gp_count: u64 = 0
     xmm_moves: [8]EntryMove
     xmm_count: u64 = 0
-    stack_moves := Vec(EntryMove).new()
+    stack_moves := List(EntryMove).new()
     args := Arguments.new()
     pos: u32 = 0
     while pos < count {
@@ -598,7 +598,7 @@ Location :: struct {
 }
 
 Plan :: struct {
-    args       Vec(Location)
+    args       List(Location)
     result     Location
     bytes, sse u64
 }
@@ -615,7 +615,7 @@ plan_call :: fn(air &Program, key u32) Plan {
         memory: result.size > 16
         aggregate: air.abi_type(sig.inner).indirect()
     }
-    locations := Vec(Location).with_cap(sig.count as u64)
+    locations := List(Location).with_cap(sig.count as u64)
     gp: u64 = output.memory as u64
     sse: u64 = 0
     stack: u64 = 0
@@ -856,8 +856,8 @@ Encoder :: struct {
     addresses          Slice(u32)
     body               &ir.Function
     allocation         regalloc.Allocation
-    blocks             Vec(u64)
-    jumps              Vec(Fixup)
+    blocks             List(u64)
+    jumps              List(Fixup)
     scratch, stack_top u64
     next_block         Block
     leaf               bool
@@ -1412,7 +1412,7 @@ Encoder :: struct {
         code := &self.image.text
         target := body.edge_target(edge)
         count := body.argument_count(edge)
-        heap := Vec(EntryMove).with_cap(count as u64)
+        heap := List(EntryMove).with_cap(count as u64)
         pos: u32 = 0
         while pos < count {
             value := body.argument(edge, pos)
@@ -2149,8 +2149,8 @@ emit_body :: fn(
         addresses: addresses
         body: body
         allocation: allocation
-        blocks: Vec(u64).with_cap(block_count)
-        jumps: Vec(Fixup).new()
+        blocks: List(u64).with_cap(block_count)
+        jumps: List(Fixup).new()
         scratch: scratch
         stack_top: stack_top
         next_block: Block.none
@@ -2241,7 +2241,7 @@ emit_gc_scan_range :: fn(image &Image, scan_sym u32) {
 emit_gc_runtime :: fn(
     image &Image
     read_roots_sym, set_bottom_sym, scan_sym, stack_bottom_sym, data_base_sym, global_table_sym u32
-    globals &Vec(GlobalSpan)
+    globals &List(GlobalSpan)
 ) {
     if image.alignment < 8 { image.alignment = 8 }
     image.data.align(8)
@@ -2314,8 +2314,8 @@ compile :: fn(arena &Arena, air &Program) Image {
     stack_bottom_sym: u32 = 0
     data_base_sym: u32 = 0
     global_table_sym: u32 = 0
-    symbols := Vec(u32).with_cap(air.declarations.len)
-    addresses := Vec(u32).with_cap(air.declarations.len)
+    symbols := List(u32).with_cap(air.declarations.len)
+    addresses := List(u32).with_cap(air.declarations.len)
     for decl in air.declarations {
         bridge := decl.kind == program.Kind.function and sysv.needs_bridge(air, decl.abi_signature)
         is_gc_roots := decl.kind == program.Kind.external and decl.name.eq("abyss_gc_read_roots")
@@ -2362,7 +2362,7 @@ compile :: fn(arena &Arena, air &Program) Image {
         at = at + 1
     }
     profile.leave(symbol_span)
-    globals := Vec(GlobalSpan).empty()
+    globals := List(GlobalSpan).empty()
     at = 0
     for decl in air.declarations {
         index := symbols.get(at)

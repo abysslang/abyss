@@ -3,9 +3,9 @@ SlotId :: ids.SlotId
 SymbolId :: ids.SymbolId
 TypeId :: ids.TypeId
 HirId :: ids.HirId
-allocator :: import("std").allocator
+allocator :: import("std").alloc
 Arena :: allocator.Arena
-HeapAlloc :: allocator.HeapAlloc
+OsAlloc :: allocator.OsAlloc
 fmt :: import("std").fmt.fmt
 hash :: import("std").hash
 sorting :: import("std").sort
@@ -85,18 +85,18 @@ TY_PROP_MASK :: 15 as u8
 TY_FINAL_MASK :: 3 as u8
 
 TypeStorage :: struct {
-    kinds                      Vec(TyKind)
-    flags                      Vec(u8)
-    payloads, extra_data Vec(u32)
-    next Vec(TypeId)
-    intern                     Map(u32, TypeId, HeapAlloc)
-    names                      Vec(Str)
-    origin_types               Map(u32, TypeId, HeapAlloc)
-    nominal_creators           Map(u32, u32, HeapAlloc)
-    nominal_creator_items      Vec(u32)
-    nominal_struct_node        Map(u32, HirId, HeapAlloc)
+    kinds                      List(TyKind)
+    flags                      List(u8)
+    payloads, extra_data List(u32)
+    next List(TypeId)
+    intern                     Map(u32, TypeId, OsAlloc)
+    names                      List(Str)
+    origin_types               Map(u32, TypeId, OsAlloc)
+    nominal_creators           Map(u32, u32, OsAlloc)
+    nominal_creator_items      List(u32)
+    nominal_struct_node        Map(u32, HirId, OsAlloc)
     new :: fn() Self {
-        result: Self = .{ kinds: Vec(TyKind).new(), flags: Vec(u8).new(), payloads: Vec(u32).new(), next: Vec(TypeId).new(), extra_data: Vec(u32).new(), intern: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), names: Vec(Str).new(), origin_types: Map(u32, TypeId, HeapAlloc).new(allocator.heap()), nominal_creators: Map(u32, u32, HeapAlloc).new(allocator.heap()), nominal_creator_items: Vec(u32).new(), nominal_struct_node: Map(u32, HirId, HeapAlloc).new(allocator.heap()) }
+        result: Self = .{ kinds: List(TyKind).new(), flags: List(u8).new(), payloads: List(u32).new(), next: List(TypeId).new(), extra_data: List(u32).new(), intern: Map(u32, TypeId, OsAlloc).new(allocator.os_handle()), names: List(Str).new(), origin_types: Map(u32, TypeId, OsAlloc).new(allocator.os_handle()), nominal_creators: Map(u32, u32, OsAlloc).new(allocator.os_handle()), nominal_creator_items: List(u32).new(), nominal_struct_node: Map(u32, HirId, OsAlloc).new(allocator.os_handle()) }
         primitives: [8]TyKind = .[ TyKind.unknown, TyKind.untyped_int, TyKind.untyped_float, TyKind.bool, TyKind.type_, TyKind.unit, TyKind.never, TyKind.error ]
         primitive_flags: [8]u8 = .[ TY_HAS_INFER, TY_HAS_UNTYPED, TY_HAS_UNTYPED, 0, TY_HAS_PARAM, 0, 0, TY_HAS_INFER ]
         i: u64 = 0
@@ -553,7 +553,7 @@ TypeStorage :: struct {
         right := if self.kind(b) == TyKind.union_ { self.union_members(b) } else { Slice(u32).new(&b, 1) }
         total := left.len + right.len
         buf: [32]u32
-        heap := if total > 32 { Vec(u32).with_cap(total) } else { Vec(u32).empty() }
+        heap := if total > 32 { List(u32).with_cap(total) } else { List(u32).empty() }
         out := if total > 32 { heap.ptr } else { &buf[0] }
 
         li: u64 = 0
@@ -793,7 +793,7 @@ TypeStorage :: struct {
         }
     }
 
-    has_infer_seen :: fn(self &Self, ty_id u32, visited &Vec(u32)) bool {
+    has_infer_seen :: fn(self &Self, ty_id u32, visited &List(u32)) bool {
         if ty_id == ty_id_none() {
             ret false
         }
@@ -863,7 +863,7 @@ TypeStorage :: struct {
         if (self.type_flags(ty_id) & (TY_HAS_INFER | TY_UNSEALED)) == 0 {
             ret false
         }
-        visited := Vec(u32).new()
+        visited := List(u32).new()
         res := self.has_infer_seen(ty_id, &visited)
         visited.destroy()
         res

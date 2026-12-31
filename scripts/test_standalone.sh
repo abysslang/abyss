@@ -44,7 +44,7 @@ cp "${ROOT_DIR}/tests/23_embedded_core.a" "${WORK_DIR}/main.a"
     done
     cp "${ROOT_DIR}/tests/23_embedded_core.a" main.a
     mkdir -p std/collections core
-    printf 'this is invalid Abyss\n' > std/collections/vec.a
+    printf 'this is invalid Abyss\n' > std/collections/list.a
     printf 'this is invalid Abyss\n' > core/prelude.a
     timeout 30s ./abyssc main.a shadow.c
     cmp out.c shadow.c
