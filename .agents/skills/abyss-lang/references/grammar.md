@@ -35,6 +35,9 @@ After an `if` or `while` condition, or the source list of a `for`, parse one bod
   - `info(T).name`: Returns the canonical name of type `T` as a compile-time `Str` literal.
   - `info(T)`: Returns `&TypeInfo()` at compile time or runtime. At runtime, call `info` directly to get metadata owned by the program; a pointer produced by an explicit `cmpt` expression cannot escape into runtime code. `print(info(T))`, `fmt`, and `String.of` show the type name and shape. References to other types are displayed by name, so recursive types format without following cycles.
   - `compiler.type_from_id(id)`: Reconstructs a `type` from a compile-time integer type ID.
+  - `compiler.member(T, "name")`: Resolves an associated constant or method on `T` using normal dot-lookup and visibility rules.
+  - `compiler.static_ref(value)`: Returns `&T` to a unique static global initialized once before `main()`.
+  - `compiler.struct_type(fields[, Template])`: Synthesizes a struct from `[N]` or `Slice` of `StructField`, or generates real forwarding methods from `compiler.Forward(M)` onto an optional nominal template.
   - `compiler.element_type(ArrayOrPtr)`: Extracts the underlying element type from an array `[N]T` or pointer `&T`.
   - `StructOrTuple[name_or_index]`: Selects a struct or tuple field by a compile-time `Str` name or integer index.
 - Comptime keyword: `cmpt` (forces compile-time constant evaluation for expressions, variables, or function parameters)

@@ -180,6 +180,9 @@ main :: fn() {
 | `S[name]` | Field type of a struct or tuple by compile-time `Str` or integer index. |
 | `compiler.element_type(X)` | Element type of `[N]T` or `&T`. |
 | `compiler.type_from_id(n)` | The type with compile-time id `n`. |
+| `compiler.member(T, "name")` | Associated constant or method on `T` (shares dot-lookup and visibility rules). |
+| `compiler.static_ref(value)` | Pointer to a static global initialized once before `main()`. |
+| `compiler.struct_type(fields[, Template])` | Build a struct from `[N]`/`Slice` of `StructField` or generate forwarding methods from `compiler.Forward(M)` onto a nominal template. |
 
 ### Working with a descriptor
 

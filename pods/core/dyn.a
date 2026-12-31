@@ -86,12 +86,62 @@ narrow_dyn :: fn(Iface, Target type, ptr &u8, vtable &Iface) Dyn(Target) {
     }
 }
 
---- Two-word fat pointer pairing an erased receiver address with a static vtable.
+exposed :: fn(Iface type, name Str) bool {
+    if name.eq("view") or name.eq("of") or name.eq("ptr") or name.eq("vtable") { ret false }
+    if cmpt info(Iface).kind == TypeKind.tuple {
+        found := false
+        for cmpt .(_, Sub) in Iface {
+            for cmpt .(key, _) in Sub {
+                if key.eq(name) {
+                    if found { ret false }
+                    found = true
+                }
+            }
+        }
+    }
+    true
+}
+
+entries :: fn(Iface type, fields &compiler.Forward(3)) u64 {
+    i: u64 = 0
+    if cmpt info(Iface).kind == TypeKind.tuple {
+        for cmpt .(group, Sub) in Iface {
+            for cmpt .(name, _) in Sub {
+                if exposed(Iface, name) {
+                    if fields != null() {
+                        fields[i] = .{ name: name, target: .["vtable", group, name], receiver: "ptr" }
+                    }
+                    i += 1
+                }
+            }
+        }
+    } else {
+        for cmpt .(name, _) in Iface {
+            if exposed(Iface, name) {
+                if fields != null() {
+                    fields[i] = .{ name: name, target: .["vtable", "", name], receiver: "ptr" }
+                }
+                i += 1
+            }
+        }
+    }
+    i
+}
+
+methods :: fn(Iface type, cmpt N u64) [N]compiler.Forward(3) {
+    fields: [N]compiler.Forward(3)
+    entries(Iface, &fields[0])
+    fields
+}
+
 Dyn :: fn(Iface type) type {
+    if cmpt entries(Iface, null()) == 0 { Handle(Iface) } else {
+        compiler.struct_type(cmpt methods(Iface, cmpt entries(Iface, null())), Handle(Iface))
+    }
+}
+
+Handle :: fn(Iface type) type {
     struct {
-        --- Marks this struct for zero-cost vtable method forwarding (`a.method(...)`).
-        __vtable__ :: true
-        --- Erased pointer to the concrete receiver value.
         ptr &u8
         --- Pointer to the static vtable for `Iface`.
         vtable &Iface

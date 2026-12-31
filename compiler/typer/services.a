@@ -20,7 +20,7 @@ apply :: fn(eng &Engine, id u32, op Service) {
     tbl := &db.hir
     args := db.get_list(tbl.rhs(id))
     expected := op.arity()
-    if args.len != expected {
+    if args.len != expected and not op.optional_argument(args.len) {
         db.type_error(
             id
             import("std").fmt.fmt(
@@ -175,47 +175,10 @@ apply :: fn(eng &Engine, id u32, op Service) {
             db.bind_type(slot, db.types.alloc_ptr(val_ty))
         }
         .make_struct {
-            arg_ty := db.get_node_type(arg)
-            if db.types.kind(arg_ty) != types.TyKind.array {
-                db.type_error(arg, "struct_type expects a compile-time array of field descriptors")
-                ret
-            }
-            elem_ty := db.types.get_array_type(arg_ty)
-            name_key := db.interner.intern("name")
-            tid_key := db.interner.intern("type_id")
-            if db.types.field_type(elem_ty, name_key) != eng.get_str_type() or
-                db.types.field_type(elem_ty, tid_key) == types.ty_id_none() {
-                db.type_error(
-                    arg
-                    "field descriptor must have 'name Str' and 'type_id' integer fields"
-                )
-                ret
-            }
-            raw := eval_const(db, arg)
+            ty := import("./records").build(eng, arg, args)
             if db.type_failed { ret }
-            count := db.types.get_array_len(arg_ty) as u64
-            stride := storage.constant_stride(db, elem_ty, arg)
-            fields := Vec(u32).with_cap(count * 2)
-            defer fields.destroy()
-            for i in count {
-                row: u64 = 0
-                memcpy(&row as &u8, (raw as &u8) + i * stride, stride)
-                name_bits := storage.reflection_read(db, row, elem_ty, "name")
-                ptr := storage.reflection_read(db, name_bits, db.str_type, "ptr") as &u8
-                len := storage.reflection_read(db, name_bits, db.str_type, "len")
-                field_ty := storage.reflection_read(db, row, elem_ty, "type_id") as u32
-                if field_ty >= db.types.len() or db.types.has_infer(field_ty) or
-                    db.types.kind(field_ty) == types.TyKind.service {
-                    db.type_error(arg, "invalid field type id in struct_type")
-                    ret
-                }
-                fname := db.interner.intern(Str.new(ptr, len))
-                fields.push(fname)
-                fields.push(field_ty)
-            }
-            out_ty := db.types.alloc_struct(fields.as_slice())
             db.bind_type(slot, types.ty_id_type())
-            db.set_const_type(id, out_ty)
+            db.set_const_type(id, ty)
             db.set_is_const(id, true)
         }
         .copy {

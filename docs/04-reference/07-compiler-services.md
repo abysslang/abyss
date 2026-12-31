@@ -52,6 +52,9 @@ If a local binding already uses a short name, qualify the call with `compiler`. 
 | `compiler.element_type(X)` | array or pointer type | `type` | Element type of `[N]T` or `&T`. |
 | `info(T).length` | one type | `u64` | Fixed array length, or zero for other types. |
 | `has_method(T, "name")` | type, compile-time `Str` | `bool` | Whether the type declares an instance method with that name. |
+| `compiler.member(T, "name")` | type, compile-time `Str` | member | Associated constant or method on `T`, sharing normal dot-lookup and visibility checks. |
+| `compiler.static_ref(value)` | expression of type `T` | `&T` | Pointer to a static global initialized once before `main()`, unique per specialization/call site. |
+| `compiler.struct_type(fields[, Template])` | `[N]`/`Slice` of `StructField` or `Forward(M)`, optional nominal template | `type` | Synthesize a struct with data fields or generated forwarding methods. Rejects duplicate names and invalid `type_id`s. |
 | `compile_error(message)` | compile-time `Str` | none | Report a compile error at this expression. |
 | `is(value, T)` | value, type | `bool` | Does the tagged union hold `T`? |
 | `tag(value)` | tagged union value | `u32` | Discriminant index. |

@@ -45,14 +45,6 @@ OrUnwrap :: struct {
     target_ty u32
 }
 
-VTableCall :: struct {
-    slot_name u32
-    name_id   u32
-    sub_ty    u32
-    vt_ty     u32
-    fn_ty     u32
-}
-
 Instance :: struct {
     args   Slice(u32)
     result ids.TypeId
@@ -179,7 +171,7 @@ Nexus :: struct {
     for_sources               Map(u32, u32, HeapAlloc)
     for_maybes                Map(u32, ForMaybe, HeapAlloc)
     or_unwraps                Map(u32, OrUnwrap, HeapAlloc)
-    vtable_calls              Map(ids.SlotId, VTableCall, HeapAlloc)
+    generated_members              Map(u32, u32, HeapAlloc)
     pending_methods           Vec(u32)
     extern_fns                Map(u32, u32, HeapAlloc)
     extern_modules            Map(u32, u32, HeapAlloc)
@@ -255,7 +247,7 @@ Nexus :: struct {
             for_sources:               .new(allocator.heap())
             for_maybes:                .new(allocator.heap())
             or_unwraps:                .new(allocator.heap())
-            vtable_calls:              .new(allocator.heap())
+            generated_members:              .new(allocator.heap())
             pending_methods:           .new()
             str_type:                  type_defs.ty_id_none()
             const_status:              .new()
@@ -307,7 +299,7 @@ Nexus :: struct {
         self.for_sources.destroy()
         self.for_maybes.destroy()
         self.or_unwraps.destroy()
-        self.vtable_calls.destroy()
+        self.generated_members.destroy()
         self.pending_methods.destroy()
         self.extern_fns.destroy()
         self.extern_modules.destroy()
@@ -489,6 +481,8 @@ Nexus :: struct {
     }
 
     type_members :: fn(self &Self, ty u32) Slice(u32) {
+        generated := self.generated_members.get(ty)
+        if generated != null() { ret self.get_list(*generated) }
         site := self.member_site(ty)
         if site == ir.hir_none() { ret Slice(u32).empty() }
         list := self.hir.extra(site)
@@ -1373,19 +1367,6 @@ Nexus :: struct {
 
     set_or_unwrap :: fn(self &Self, id u32, info OrUnwrap) {
         self.or_unwraps.insert(id, info)
-    }
-
-    has_vtable_call :: fn(self &Self, id u32) bool {
-        slot := self.unify.get_slot(id)
-        slot != ids.SlotId.none and self.vtable_calls.get(slot) != null()
-    }
-
-    get_vtable_call :: fn(self &Self, id u32) VTableCall {
-        *self.vtable_calls.get(self.unify.get_slot(id))
-    }
-
-    set_vtable_call :: fn(self &Self, id u32, info VTableCall) {
-        self.vtable_calls.insert(self.unify.get_slot(id), info)
     }
 
     get_match_eq :: fn(self &Self, id u32) u32 {

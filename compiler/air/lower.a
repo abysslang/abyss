@@ -1434,10 +1434,6 @@ convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) V
 name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     db := ctx.db
     table := &db.hir
-    if db.has_vtable_call(node) {
-        storage.error(db, node, "vtable method must be called directly (or use .vtable)")
-        ret Val.none
-    }
     sym := db.resolve_sym(db.get_hir_symbol(node))
     if sym.is_some() and table.kind(node) == k.member {
         base := table.lhs(node)
@@ -2643,44 +2639,6 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
 call :: fn(ctx &Context, node u32, dest Val) Val {
     db := ctx.db
     callee := db.hir.lhs(node)
-    if db.has_vtable_call(callee) {
-        vc := db.get_vtable_call(callee)
-        owner := db.hir.lhs(callee)
-        owner_ty := db.types.unwrap_ptr(db.get_node_type(owner))
-        base := record_base(ctx, owner)
-        if not ctx.open() { ret Val.none }
-        ptr_val := ctx.out.load(Ty.ptr, record_field(ctx, base, owner_ty, ctx.module.sym_ptr_name, callee))
-        vt_val := ctx.out.load(Ty.ptr, record_field(ctx, base, owner_ty, db.interner.intern("vtable"), callee))
-        sub_addr := if vc.slot_name == none() { vt_val } else {
-            record_field(ctx, vt_val, vc.vt_ty, vc.slot_name, callee)
-        }
-        fn_val := ctx.out.load(Ty.ptr, record_field(ctx, sub_addr, vc.sub_ty, vc.name_id, callee))
-        raw_args := items(db, db.call_args(node))
-        stack: [16]Val
-        args := scratch(&stack[0], 16, raw_args.len + 2)
-        defer { if args != &stack[0] { mem.free(args as &u8) } }
-        result := db.types.func_return(vc.fn_ty)
-        arg_count: u64 = 0
-        result_slot := if storage.aggregate(db, result) {
-            if dest != Val.none { dest } else { ctx.slot(result, node) }
-        } else { Val.none }
-        if result_slot != Val.none { args[0] = result_slot, arg_count = 1 }
-        args[arg_count] = ptr_val
-        arg_count += 1
-        for arg in raw_args {
-            ty := db.get_node_type(arg)
-            value := expr(ctx, arg)
-            if not ctx.open() { ret Val.none }
-            if ty == types.ty_id_unit() { cont }
-            args[arg_count] = value
-            arg_count += 1
-        }
-        ty := if result_slot != Val.none { Ty.void_ } else { storage.scalar(db, result, node) }
-        value := ctx.out.call_abi(fn_val, ty, Slice(Val).new(args, arg_count), ctx.module.abi_type(vc.fn_ty, node))
-        if result == types.ty_id_never() { ctx.out.trap(), ret Val.none }
-        if result_slot != Val.none { ret result_slot }
-        ret value
-    }
     sym := resolve_call(db, node, callee)
     func := db.get_fn_node(sym)
     sig := if sym.is_none() { db.get_node_type(callee) } else { func_type(db, sym, func) }

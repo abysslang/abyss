@@ -172,16 +172,14 @@ specialize_nominal_impl :: fn(
             (tbl.kind(struct_node) == hir.hir_kind.struct_) or
                 (tbl.kind(struct_node) == hir.hir_kind.nominal_tuple)
         )
-    if is_nom_struct {
-        has_infer_arg := false
-        arg_i: u64 = 0
-        while arg_i < concrete_args.len {
-            if db.types.has_infer(concrete_args.ptr[arg_i]) {
-                has_infer_arg = true
-                break
-            }
-            arg_i = arg_i + 1
-        }
+    has_infer_arg := false
+    for ty in concrete_args {
+        if types_ptr.has_infer(ty) { has_infer_arg = true, break }
+    }
+    if is_nom_struct or has_infer_arg {
+        nom_name := db.interner.get(db.sym_name(callee_sym))
+        nom_ty := types_ptr.new_instance(nom_name, callee_sym, concrete_args)
+        if not is_nom_struct { ret nom_ty }
         db.use_body(null())
         if body_id != hir.hir_none() {
             n := func_node + 1
@@ -196,16 +194,9 @@ specialize_nominal_impl :: fn(
         }
         bind_creator_params(eng, fn_params_slice, concrete_args)
         is_nom_tuple := tbl.kind(struct_node) == hir.hir_kind.nominal_tuple
-        nom_origin := types_ptr.len() | 2147483648
-        nom_name := db.interner.get(db.sym_name(callee_sym))
-        nom_ty := types_ptr.alloc_nominal(type_defs.ty_id_none(), nom_name, nom_origin)
         db.set_const_type(struct_node, nom_ty)
-        types_ptr.record_nominal_struct_node(nom_origin, struct_node)
-        if not has_infer_arg {
-            db.add_mono_nominal(callee_sym, concrete_args, nom_ty)
-        }
-        types_ptr.record_nominal_creator(nom_origin, callee_sym, concrete_args)
-        types_ptr.mark_nominal_creator(nom_ty, concrete_args)
+        types_ptr.record_nominal_struct_node(types_ptr.nominal_origin(nom_ty), struct_node)
+        if not has_infer_arg { db.add_mono_nominal(callee_sym, concrete_args, nom_ty) }
 
         names_list := if is_nom_tuple { hir.hir_none() } else { tbl.lhs(struct_node) }
         types_list := if is_nom_tuple { tbl.lhs(struct_node) } else { tbl.rhs(struct_node) }

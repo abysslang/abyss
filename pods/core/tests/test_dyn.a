@@ -20,6 +20,56 @@ Entity :: struct {
 CloseA :: struct { close &fn(&u8) i32 }
 CloseB :: struct { close &fn(&u8) i32 }
 
+WideOps :: struct {
+    sum10 &fn(&u8, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) i32
+}
+
+WideCalc :: struct {
+    base i32
+    sum10 :: fn(self &Self, a, b, c, d, e, f, g, h, i, j i32) i32 {
+        self.base + a + b + c + d + e + f + g + h + i + j
+    }
+}
+
+Actions :: struct {
+    read &fn(&u8, i32) i32
+}
+
+RawCtx :: struct {
+    offset i32
+    read :: fn(self &Self, n i32) i32 { self.offset + n }
+}
+
+ReqBase :: fn(T type) type {
+    struct {
+        ctx     &u8
+        actions &T
+        tag     :: 99
+
+        read_twice :: fn(self &Self, n i32) i32 {
+            self.actions.read(self.ctx, n) * 2
+        }
+    }
+}
+
+TemplateBase :: fn(K type) type {
+    struct {
+        bias :: 7
+        init :: fn(v K) Self { .{ value: v } }
+        sum  :: fn(self &Self, extra K) K { self.value + extra + Self.bias }
+    }
+}
+
+sub_slice_fields :: fn() Slice(StructField) {
+    all := .[
+        StructField.{ name: "skip", type_id: info(u8).id }
+        StructField.{ name: "x", type_id: info(i32).id }
+        StructField.{ name: "y", type_id: info(i32).id }
+        StructField.{ name: "tail", type_id: info(u8).id }
+    ]
+    Slice(StructField).new(&all[1], 2)
+}
+
 Closable :: struct {
     tag i32
     close :: fn(self &Self) i32 { self.tag }
@@ -161,6 +211,7 @@ test_multi_dyn_and_views :: fn(t &Test) {
     -- Disambiguating colliding method names via .view(Interface).
     res := Closable.{ tag: 77 }
     ab := dyn((CloseA, CloseB), &res)
+    t.assert_false(has_method(typeof(ab), "close"), "ambiguous method hidden on outer Dyn")
     t.assert_eq(i32, ab.view(CloseA).close(), 77, "disambiguated CloseA.close")
     t.assert_eq(i32, ab.view(CloseB).close(), 77, "disambiguated CloseB.close")
 }
@@ -222,6 +273,42 @@ test_multi_arity_and_primitives :: fn(t &Test) {
     t.assert_eq(i32, soa.hp[1], 200, "SoA hp[1]")
 }
 
+test_struct_type_slice_template_and_forward :: fn(t &Test) {
+    -- >8 arguments supported without any arity cap.
+    wc := WideCalc.{ base: 5 }
+    wide := dyn(WideOps, &wc)
+    t.assert_eq(i32, wide.sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 60, "10-arg dyn dispatch")
+
+    -- struct_type accepts Slice(StructField) sub-slices.
+    Sliced :: compiler.struct_type(cmpt sub_slice_fields())
+    t.assert_eq(u64, info(Sliced).field_count, 2, "slice struct_type field count")
+    sp := Sliced.{ x: 14, y: 28 }
+    t.assert_eq(i32, sp.x + sp.y, 42, "slice struct_type fields")
+
+    -- struct_type with optional template inherits constants and methods with updated Self.
+    Ext :: compiler.struct_type(
+        .[StructField.{ name: "value", type_id: info(i32).id }]
+        TemplateBase(i32)
+    )
+    e := Ext.init(10)
+    t.assert_eq(i32, Ext.bias, 7, "template constant inherited")
+    t.assert_eq(i32, e.sum(5), 22, "template method sees new Self field")
+
+    -- Generic Forward(N) generates real methods from field paths (outside Dyn).
+    Request :: compiler.struct_type(
+        .[compiler.Forward(2).{ name: "read", receiver: "ctx", target: .["actions", "read"] }]
+        ReqBase(Actions)
+    )
+    raw := RawCtx.{ offset: 100 }
+    vt := vtable_of(Actions, RawCtx)
+    req := Request.{ ctx: &raw as &u8, actions: vt }
+    t.assert_true(has_method(Request, "read"), "generated forward method visible to has_method")
+    t.assert_eq(i32, req.read(23), 123, "forwarded method instance call")
+    t.assert_eq(i32, Request.read(req, 23), 123, "forwarded method type call")
+    t.assert_eq(i32, Request.tag, 99, "template constant preserved with Forward")
+    t.assert_eq(i32, req.read_twice(10), 220, "template method preserved with Forward")
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Core Dyn and VTable Test Suite")
@@ -229,6 +316,7 @@ main :: fn() {
     suite.add("multi_dyn_and_views", test_multi_dyn_and_views)
     suite.add("static_vtable_identity_and_generics", test_static_vtable_identity_and_generics)
     suite.add("multi_arity_and_primitives", test_multi_arity_and_primitives)
+    suite.add("struct_type_slice_template_and_forward", test_struct_type_slice_template_and_forward)
     suite.run_and_exit()
     arena.destroy()
 }
