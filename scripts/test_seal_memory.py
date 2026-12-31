@@ -212,6 +212,29 @@ main :: fn() {
     print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
 
 
+def address_deltas(work):
+    source = """mem :: import("std").mem
+distance :: fn(x, y &u8) u64 { x as u64 - y as u64 }
+main :: fn() {
+    a := mem.malloc(32)
+    if a == null() { ret }
+    defer mem.free(a)
+    b := mem.malloc(32)
+    if b == null() { ret }
+    defer mem.free(b)
+    prior := distance(a + 3, b + 5)
+    if prior != distance(a + 3, b + 5) { trap() }
+}
+"""
+    verify(work, native(work, source, "-O0"))
+    for pair in ("a + 4, b + 5", "a + 3, b + 6", "b + 3, a + 5"):
+        image = native(work, source.replace("prior != distance(a + 3, b + 5)", f"prior != distance({pair})"), "-O0")
+        image.chmod(0o600)
+        err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert err["obligation"] == "trap" and not err["program_executed"], err["error"]
+    print("PASS  Address difference reuse respects operand order, allocation identity and offsets")
+
+
 def fill_ranges(work):
     source = """mem :: import("std").mem
 main :: fn() {
@@ -522,7 +545,20 @@ main :: fn() {
         image.chmod(0o600)
         err = report(work, seal, "bundle", "prove", image, *library, reject=True)
         assert err["obligation"] == "trap" and err["counterexample"], err["error"]
-    print("PASS  Default GC threshold triggers a conservative cycle during allocation without explicit collection")
+    reef = (grove.parent / "reef/main.a").read_text()
+    assert reef.count("_ := gc.collect()") == 1
+    pressure = reef.replace("_ := gc.collect()", """before := gc.collections
+    page := gc.alloc_atomic(1048576)
+    if gc.collections - before > 1 { trap() }
+    if page != null() {
+        if page[1048575] != 0 { trap() }
+        page[1048575] = 7
+    }""")
+    d = verify(work, native(work, pressure))
+    assert min(d[k] for k in ("snapshot_words", "scan_windows", "cell_summaries")) > 0
+    assert not (work / "seal/specs").exists()
+    assert (work / d["certificate"]).stat().st_size <= 64 * 1024 * 1024
+    print("PASS  Default GC pressure, nested list membership and values without explicit collection")
 
 
 def missing_edge(work):
@@ -568,6 +604,7 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, fill_ranges, retention, induction, strides, modules, atlas, automatic, conservative, missing_edge, reclamation, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, address_deltas, fill_ranges, retention,
+             induction, strides, modules, atlas, automatic, conservative, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))
