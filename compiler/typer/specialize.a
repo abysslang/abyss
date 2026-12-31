@@ -440,6 +440,14 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
     synth_type_node(eng, id)
 }
 
+bind_method_type :: fn(db &Nexus, arg, ty u32) {
+    ident := db.hir.lhs(arg)
+    db.set_const_type(arg, ty)
+    db.set_const_type(ident, ty)
+    source := db.get_sym_hir(db.resolve_sym(db.get_hir_symbol(ident)))
+    if source != id_none() { db.set_const_type(source, ty) }
+}
+
 specialize_nominal_method :: fn(
     eng       &Engine
     origin    u32
@@ -485,19 +493,9 @@ specialize_nominal_method :: fn(
                 m_ident := tbl.lhs(m_arg)
                 m_slot := db.unify.new_slot(m_ident)
                 m_infer := types_ptr.alloc_infer(m_slot)
-                db.set_const_type(m_ident, m_infer)
-                db.set_const_type(m_arg, m_infer)
+                bind_method_type(db, m_arg, m_infer)
                 m_saved.push(m_arg)
-                m_saved.push(m_ident)
                 m_saved.push(m_infer)
-                p_sym := db.get_hir_symbol(m_ident)
-                if p_sym.is_some() {
-                    p_real := db.resolve_sym(p_sym)
-                    p_hir := db.get_sym_hir(p_real)
-                    if p_hir != id_none() {
-                        db.set_const_type(p_hir, m_infer)
-                    }
-                }
             }
             mp_i = mp_i + 1
         }
@@ -520,19 +518,8 @@ specialize_nominal_method :: fn(
     if m_ret_node != hir.hir_none() {
         concrete_ret = eval_type_expr(eng, m_ret_node)
     }
-    si: u64 = 0
-    while si < m_saved.len {
-        m_arg := m_saved.get(si)
-        m_ident := m_saved.get(si + 1)
-        m_infer := m_saved.get(si + 2)
-        db.set_const_type(m_arg, m_infer)
-        db.set_const_type(m_ident, m_infer)
-        p_sym := db.get_hir_symbol(m_ident)
-        if p_sym.is_some() {
-            p_hir := db.get_sym_hir(db.resolve_sym(p_sym))
-            if p_hir != id_none() { db.set_const_type(p_hir, m_infer) }
-        }
-        si = si + 3
+    for saved in m_saved.as_slice().chunks(2) {
+        bind_method_type(db, saved.get(0), saved.get(1))
     }
     c_p_slice: Slice(u32) = .{ ptr: null(), len: 0 }
     if concrete_params_vec.len > 0 {

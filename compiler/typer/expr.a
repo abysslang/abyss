@@ -610,6 +610,23 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     }
 }
 
+compatible_functions :: fn(types &type_defs.TypeStorage, src, dst u32) bool {
+    if types.func_is_extern(src) or types.func_is_extern(dst) or
+        types.func_return(src) != types.func_return(dst) { ret false }
+    args := types.func_params(src)
+    params := types.func_params(dst)
+    if args.len != params.len { ret false }
+    for i in args.len {
+        a := args.get(i)
+        b := params.get(i)
+        if a != b and
+            (types.kind(a) != type_defs.TyKind.ptr or types.kind(b) != type_defs.TyKind.ptr) {
+            ret false
+        }
+    }
+    true
+}
+
 synth_cast :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
@@ -696,6 +713,10 @@ synth_cast :: fn(eng &Engine, id u32) {
         }
         if not (
             (src_num and dst_num) or
+                (
+                    src == type_defs.TyKind.func and dst == type_defs.TyKind.func and
+                        compatible_functions(types, lhs_type, rhs_type)
+                ) or
                 ((src == type_defs.TyKind.ptr) and (dst == type_defs.TyKind.ptr)) or
                 (src_int and (dst == type_defs.TyKind.ptr)) or
                 ((src == type_defs.TyKind.ptr) and dst_int) or

@@ -551,13 +551,29 @@ synth_member :: fn(eng &Engine, id u32) {
             ret
         }
     }
+    if resolve_associated(eng, id, lhs_ty, name_id, is_type) { ret }
+    if not is_type and has_vtable_marker(db, lhs_ty) {
+        if resolve_vtable_member(db, id, lhs_ty, name_id, slot) { ret }
+        if db.type_failed { ret }
+    }
+    message := fmt(&db.comptime_arena, "type '", .())
+    types_ptr.format_type(&message, lhs_ty, false)
+    message.append("' has no field or method named '").append(db.interner.get(name_id)).append("'")
+    db.type_error(id, message.as_str())
+}
+
+resolve_associated :: fn(eng &Engine, id, lhs_ty, name_id u32, is_type bool) bool {
+    db := &eng.nexus
+    tbl := &db.hir
+    types_ptr := &db.types
+    slot := db.ensure_slot(id)
     for binding in db.type_members(lhs_ty) {
         if tbl.lhs(tbl.lhs(binding)) != name_id { cont }
         value := tbl.extra(binding)
         is_function := tbl.kind(value) == hir.hir_kind.function
         if not is_type and (not is_function or not db.func_has_self(value)) {
             db.type_error(id, "associated member requires the type")
-            ret
+            ret true
         }
         db.set_hir_symbol(id, db.get_hir_symbol(binding))
         origin := types_ptr.nominal_origin(lhs_ty)
@@ -582,7 +598,7 @@ synth_member :: fn(eng &Engine, id u32) {
                     db.interner.get(name_id)
                     ty
                 ) {
-                    ret
+                    ret true
                 }
                 db.specialize_target(id, id, ty)
             }
@@ -609,16 +625,9 @@ synth_member :: fn(eng &Engine, id u32) {
                 }
             }
         }
-        ret
+        ret true
     }
-    if not is_type and has_vtable_marker(db, lhs_ty) {
-        if resolve_vtable_member(db, id, lhs_ty, name_id, slot) { ret }
-        if db.type_failed { ret }
-    }
-    message := fmt(&db.comptime_arena, "type '", .())
-    types_ptr.format_type(&message, lhs_ty, false)
-    message.append("' has no field or method named '").append(db.interner.get(name_id)).append("'")
-    db.type_error(id, message.as_str())
+    false
 }
 
 has_vtable_marker :: fn(db &Nexus, ty u32) bool {
@@ -664,7 +673,11 @@ resolve_vtable_member :: fn(db &Nexus, id, lhs_ty, name_id u32, slot SlotId) boo
     }
     if matches == 0 { ret false }
     if matches > 1 {
-        msg := fmt(&db.comptime_arena, "ambiguous vtable method '{}'; call .view(Interface) first", .(db.interner.get(name_id)))
+        msg := fmt(
+            &db.comptime_arena
+            "ambiguous vtable method '{}'; call .view(Interface) first"
+            .(db.interner.get(name_id))
+        )
         db.type_error(id, msg.as_str())
         ret false
     }
@@ -678,6 +691,15 @@ resolve_vtable_member :: fn(db &Nexus, id, lhs_ty, name_id u32, slot SlotId) boo
     }
     stripped := types_ptr.alloc_func(rest, types_ptr.func_return(found_fn), false)
     db.bind_type(slot, stripped)
-    db.set_vtable_call(id, .{ slot_name: found_slot, name_id: name_id, sub_ty: found_sub, vt_ty: vt_ty, fn_ty: found_fn })
+    db.set_vtable_call(
+        id
+        .{
+            slot_name: found_slot
+            name_id:   name_id
+            sub_ty:    found_sub
+            vt_ty:     vt_ty
+            fn_ty:     found_fn
+        }
+    )
     true
 }

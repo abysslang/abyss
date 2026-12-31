@@ -33,81 +33,23 @@ build_vtable :: fn(Iface, T type) Iface {
             if cmpt info(F).param_count == 0 {
                 compile_error("dyn interface function must take a pointer receiver")
             }
-            if cmpt info(F).params[0].kind != TypeKind.ptr {
-                compile_error("dyn interface first parameter must be a pointer")
+            if cmpt info(F).params[0].id != info(&u8).id {
+                compile_error("dyn interface receiver must be &u8")
             }
-            R :: compiler.type_from_id(cmpt info(F).result.id)
-            vt[name] = match cmpt info(F).param_count {
-                1 {
-                    fn(raw &u8) R {
-                        compiler.member(T, name)(raw as &T)
-                    }
-                }
-                2 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    fn(raw &u8, a0 A0) R {
-                        compiler.member(T, name)(raw as &T, a0)
-                    }
-                }
-                3 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    fn(raw &u8, a0 A0, a1 A1) R {
-                        compiler.member(T, name)(raw as &T, a0, a1)
-                    }
-                }
-                4 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    A2 :: compiler.type_from_id(cmpt info(F).params[3].id)
-                    fn(raw &u8, a0 A0, a1 A1, a2 A2) R {
-                        compiler.member(T, name)(raw as &T, a0, a1, a2)
-                    }
-                }
-                5 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    A2 :: compiler.type_from_id(cmpt info(F).params[3].id)
-                    A3 :: compiler.type_from_id(cmpt info(F).params[4].id)
-                    fn(raw &u8, a0 A0, a1 A1, a2 A2, a3 A3) R {
-                        compiler.member(T, name)(raw as &T, a0, a1, a2, a3)
-                    }
-                }
-                6 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    A2 :: compiler.type_from_id(cmpt info(F).params[3].id)
-                    A3 :: compiler.type_from_id(cmpt info(F).params[4].id)
-                    A4 :: compiler.type_from_id(cmpt info(F).params[5].id)
-                    fn(raw &u8, a0 A0, a1 A1, a2 A2, a3 A3, a4 A4) R {
-                        compiler.member(T, name)(raw as &T, a0, a1, a2, a3, a4)
-                    }
-                }
-                7 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    A2 :: compiler.type_from_id(cmpt info(F).params[3].id)
-                    A3 :: compiler.type_from_id(cmpt info(F).params[4].id)
-                    A4 :: compiler.type_from_id(cmpt info(F).params[5].id)
-                    A5 :: compiler.type_from_id(cmpt info(F).params[6].id)
-                    fn(raw &u8, a0 A0, a1 A1, a2 A2, a3 A3, a4 A4, a5 A5) R {
-                        compiler.member(T, name)(raw as &T, a0, a1, a2, a3, a4, a5)
-                    }
-                }
-                8 {
-                    A0 :: compiler.type_from_id(cmpt info(F).params[1].id)
-                    A1 :: compiler.type_from_id(cmpt info(F).params[2].id)
-                    A2 :: compiler.type_from_id(cmpt info(F).params[3].id)
-                    A3 :: compiler.type_from_id(cmpt info(F).params[4].id)
-                    A4 :: compiler.type_from_id(cmpt info(F).params[5].id)
-                    A5 :: compiler.type_from_id(cmpt info(F).params[6].id)
-                    A6 :: compiler.type_from_id(cmpt info(F).params[7].id)
-                    fn(raw &u8, a0 A0, a1 A1, a2 A2, a3 A3, a4 A4, a5 A5, a6 A6) R {
-                        compiler.member(T, name)(raw as &T, a0, a1, a2, a3, a4, a5, a6)
-                    }
-                }
-                else { compile_error("dyn method arity exceeds supported limit (8)") }
+            M :: typeof(compiler.member(T, name))
+            if cmpt info(M).params[0].id != info(&T).id {
+                compile_error("dyn implementation receiver must be &Self")
             }
+            if cmpt info(M).param_count != info(F).param_count or
+                info(M).result.id != info(F).result.id {
+                compile_error("dyn method signature does not match the interface")
+            }
+            for cmpt i in cmpt info(F).param_count {
+                if cmpt i != 0 and info(M).params[i].id != info(F).params[i].id {
+                    compile_error("dyn method parameter does not match the interface")
+                }
+            }
+            vt[name] = compiler.member(T, name) as F
         }
     }
     vt
@@ -150,9 +92,9 @@ Dyn :: fn(Iface type) type {
         --- Marks this struct for zero-cost vtable method forwarding (`a.method(...)`).
         __vtable__ :: true
         --- Erased pointer to the concrete receiver value.
-        ptr        &u8
+        ptr &u8
         --- Pointer to the static vtable for `Iface`.
-        vtable     &Iface
+        vtable &Iface
 
         --- Wraps `target` in a zero-cost `Dyn(Iface)` fat pointer.
         of :: fn(target &T: type) Self {

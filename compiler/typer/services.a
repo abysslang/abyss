@@ -9,7 +9,6 @@ parse :: import("compiler/parser/common")
 eval_const :: import("compiler/air/eval").eval_const
 specialize :: import("./specialize")
 decl :: import("./decl")
-visibility :: import("compiler/visibility")
 expr :: import("./expr")
 reflect :: import("./reflection")
 common :: import("./common")
@@ -77,64 +76,18 @@ apply :: fn(eng &Engine, id u32, op Service) {
                 if db.type_failed { ret }
                 key := db.interner.intern(name)
                 owner_ty := db.types.unwrap_ptr(target)
+                if op == Service.lookup {
+                    if not decl.resolve_associated(eng, id, owner_ty, key, true) {
+                        db.type_error(id, "type has no member with that name")
+                    }
+                    ret
+                }
                 found := false
                 for binding in db.type_members(owner_ty) {
                     if tbl.lhs(tbl.lhs(binding)) != key { cont }
                     value := tbl.extra(binding)
-                    is_fn := tbl.kind(value) == hir.hir_kind.function
-                    if op == Service.method {
-                        if is_fn and db.func_has_self(value) { found = true, break }
-                        cont
-                    }
-                    db.set_hir_symbol(id, db.get_hir_symbol(binding))
-                    origin := db.types.nominal_origin(owner_ty)
-                    creator := db.types.get_nominal_creator_sym(origin)
-                    if is_fn and creator.is_some() {
-                        ty := specialize.specialize_nominal_method(
-                            eng
-                            origin
-                            db.member_site(owner_ty)
-                            value
-                            owner_ty
-                        )
-                        db.set_const_type(id, ty)
-                        db.bind_type(slot, ty)
-                        if not db.types.has_infer(ty) and not db.types.func_has_type_param(ty) and
-                            db.types.func_return(ty) != types.ty_id_type() {
-                            if visibility.check_method_signature(
-                                db
-                                id
-                                db.get_hir_file(id)
-                                owner_ty
-                                name
-                                ty
-                            ) { db.specialize_target(id, id, ty) }
-                        }
-                    } else {
-                        frame := if creator.is_none() { null() } else {
-                            decl.associated_body(eng, owner_ty, origin, creator, binding)
-                        }
-                        decl.bind_associated(eng, id, binding, slot, true, frame)
-                        if is_fn and not visibility.same_type_root(db, db.get_hir_file(id), owner_ty) {
-                            bound_ty := db.get_node_type(id)
-                            if not db.types.has_infer(bound_ty) and
-                                not db.types.func_has_type_param(bound_ty) {
-                                visibility.check_method_signature(
-                                    db
-                                    id
-                                    db.get_hir_file(id)
-                                    owner_ty
-                                    name
-                                    bound_ty
-                                )
-                            }
-                        }
-                    }
-                    ret
-                }
-                if op == Service.lookup {
-                    db.type_error(id, "type has no member with that name")
-                    ret
+                    found = tbl.kind(value) == hir.hir_kind.function and db.func_has_self(value)
+                    break
                 }
                 db.bind_type(slot, types.ty_id_bool())
                 db.set_const_val(id, found as u64)
@@ -232,7 +185,10 @@ apply :: fn(eng &Engine, id u32, op Service) {
             tid_key := db.interner.intern("type_id")
             if db.types.field_type(elem_ty, name_key) != eng.get_str_type() or
                 db.types.field_type(elem_ty, tid_key) == types.ty_id_none() {
-                db.type_error(arg, "field descriptor must have 'name Str' and 'type_id' integer fields")
+                db.type_error(
+                    arg
+                    "field descriptor must have 'name Str' and 'type_id' integer fields"
+                )
                 ret
             }
             raw := eval_const(db, arg)
