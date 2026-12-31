@@ -212,6 +212,29 @@ main :: fn() {
     print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
 
 
+def fill_ranges(work):
+    source = """mem :: import("std").mem
+main :: fn() {
+    p := mem.malloc(8208)
+    if p == null() { ret }
+    defer mem.free(p)
+    mem.mem_set(p + 8, 0x85, 8192)
+    if p[8] != 0x85 or p[8199] != 0x85 { trap() }
+    if *((p + 8192) as &u64) != 0x8585858585858585 { trap() }
+    p[8] = 4
+    if p[8] != 4 or p[9] != 0x85 { trap() }
+}
+"""
+    verify(work, native(work, source))
+    for old, new, why in (("p[8199]", "p[8200]", "initialized"), ("p[8199]", "p[7]", "initialized"),
+                          ("p[8] != 4", "p[8] != 0x85", "trap"), ("0x85, 8192", "0x85, 8201", "call_pre")):
+        image = native(work, source.replace(old, new))
+        image.chmod(0o600)
+        err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert err["obligation"] == why and not err["program_executed"], err["error"]
+    print("PASS  Large interior fills, exact byte limits, overlapping writes and frame failures")
+
+
 def retention(work):
     graph = """mem :: import("std").mem
 Node :: struct { next &Node }
@@ -478,6 +501,30 @@ main :: fn() {
     print("PASS  Conservative roots, post-sweep membership, nonvacuity and nested generic GC lists")
 
 
+def automatic(work):
+    source = """gc := cmpt GC.new()
+
+main :: fn() {
+    row := List(i32, GC).empty(&gc)
+    if not row.try_push(14) or not row.try_push(28) { ret }
+    page := gc.alloc_atomic(1048576)
+    if page != null() {
+        if page[1048575] != 0 { trap() }
+        page[1048575] = 7
+    }
+    if not gc.contains(row.ptr as &u8) or row.last() + row.get(0) != 42 { trap() }
+}
+"""
+    d = verify(work, native(work, source))
+    assert min(d[k] for k in ("snapshot_words", "scan_windows", "cell_summaries")) > 0
+    for wrong in ("gc.collections != 0", "page[1048575] == 0"):
+        image = native(work, source.replace("page[1048575] != 0", wrong))
+        image.chmod(0o600)
+        err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+        assert err["obligation"] == "trap" and err["counterexample"], err["error"]
+    print("PASS  Default GC threshold triggers a conservative cycle during allocation without explicit collection")
+
+
 def missing_edge(work):
     for pod in ("core", "std"):
         shutil.copytree(root / "pods" / pod, work / "pods" / pod, ignore=shutil.ignore_patterns(".abyss"))
@@ -521,6 +568,6 @@ def harbor(work):
     print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, retention, induction, strides, modules, atlas, conservative, missing_edge, reclamation, harbor):
+for test in (machine, scopes, families, nested_helpers, safety, fill_ranges, retention, induction, strides, modules, atlas, automatic, conservative, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))

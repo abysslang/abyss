@@ -614,11 +614,23 @@ Context :: struct {
             slot := start
             while slot != null() {
                 if slot.id == p.id {
-                    if slot.size == 0 {
+                    if slot.size == 0 or slot.size > 8 {
+                        start := p.offset
+                        limit := slot.off
+                        if slot.size > 8 {
+                            if self.separate(p.offset, size, slot) { slot = slot.prev, cont }
+                            self.check(
+                                f.path
+                                "initialized"
+                                self.g.inv(self.g.less(p.offset, slot.off))
+                            )
+                            start = self.add(p.offset, slot.off, true)
+                            limit = c.constant(slot.size as u64)
+                        }
                         self.check(
                             f.path
                             "initialized"
-                            self.fits(p.offset, c.constant(size as u64), slot.off)
+                            self.fits(start, c.constant(size as u64), limit)
                         )
                         word := zero()
                         for bit in size * 8 { word[bit] = slot.value.bits[bit % 8] }

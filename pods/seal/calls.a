@@ -285,7 +285,18 @@ summarize :: fn(t &Context, f &Frame, s &ct.Spec) {
                 (borrowed != null() or t.region(p.id).local or not m.same(p.offset, zero())) {
                 length := m.literal(fact.n) or
                     { t.fail("call_summary", "Require a fixed interior fill."), ret }
-                if length > 4096 { t.fail("call_summary", "Split a large interior fill."), ret }
+                if length > 4096 {
+                    if borrowed != null() or not t.region(p.id).fresh or t.region(p.id).local or
+                        length > 0xffffffff or
+                        m.latest(f.owned, p.id) == null() or
+                        fact.right.ptr != null() or
+                        not m.known(c.extend(fact.right.bits, 8, false)) {
+                        t.fail("call_summary", "Keep a large fixed fill inside owned heap storage.")
+                        ret
+                    }
+                    f.mem = t.slot(f.mem, p.id, p.offset, length as u32, fact.right)
+                    cont
+                }
                 j: u64 = 0
                 while j < length {
                     width := if length - j >= 8 { 8 as u32 } else 1
