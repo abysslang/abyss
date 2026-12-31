@@ -6,21 +6,21 @@ Buffer :: struct {
     bytes String
 
     new :: fn(arena &Arena) Self { .{ bytes: String.new(arena) } }
-    len :: fn(self &Self) u64 { self.bytes.len }
+    len :: fn(self &Self) u64 { self.bytes.len() }
     view :: fn(self &Self) Str { self.bytes.as_str() }
     raw :: fn(self &Self, bytes Str) { self.bytes.push_str(bytes) }
 
     put :: fn(self &Self, value u64, size u64) {
         start := self.len()
         self.bytes.reserve(start + size)
-        self.bytes.len = start + size
+        self.bytes.set_len(start + size)
         self.patch(start, value, size)
     }
 
     patch :: fn(self &Self, at, value, size u64) {
         pos: u64 = 0
         while pos < size {
-            self.bytes.ptr[at + pos] = (value >> (pos * 8)) as u8
+            self.bytes.ptr()[at + pos] = (value >> (pos * 8)) as u8
             pos = pos + 1
         }
     }
@@ -32,8 +32,8 @@ Buffer :: struct {
     zeros :: fn(self &Self, size u64) {
         start := self.len()
         self.bytes.reserve(start + size)
-        if size != 0 { mem.mem_set(self.bytes.ptr + start, 0, size) }
-        self.bytes.len = start + size
+        if size != 0 { mem.mem_set(self.bytes.ptr() + start, 0, size) }
+        self.bytes.set_len(start + size)
     }
 }
 
@@ -103,7 +103,7 @@ Image :: struct {
         while index < self.symbols.len {
             item := self.symbols.get(index)
             if item.exported and item.section != Section.external and
-                Str.of(self.names.bytes.ptr + item.name as u64).eq(name) {
+                Str.of(self.names.bytes.ptr() + item.name as u64).eq(name) {
                 ret index as u32
             }
             index = index + 1

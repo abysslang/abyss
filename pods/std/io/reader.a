@@ -75,7 +75,7 @@ Reader :: struct {
 
     --- Reads either the next line (`token == false`) or whitespace-delimited token (`token == true`) into `out`.
     take :: fn(self &Self, out &String, token bool) Str | InputError {
-        out.len = 0
+        out.clear()
         if token {
             while self.fill() and text.space(self.buffer[self.cursor]) { self.cursor += 1 }
         }
@@ -88,28 +88,30 @@ Reader :: struct {
             }
             size := self.cursor - start
             if size != 0 {
-                if size > ~(0 as u64) - out.len or not out.try_reserve(out.len + size) {
-                    out.len = 0
+                if size > ~(0 as u64) - out.len() or not out.try_reserve(out.len() + size) {
+                    out.clear()
                     self.cursor = self.end
                     self.terminal = Maybe(InputError).some(InputError.out_of_memory)
                     ret InputError.out_of_memory
                 }
-                memcpy(out.ptr + out.len, &self.buffer[start], size)
-                out.len += size
+                memcpy(out.ptr() + out.len(), &self.buffer[start], size)
+                out.set_len(out.len() + size)
             }
             if self.cursor < self.end {
                 if not token {
                     self.cursor += 1
-                    if out.len != 0 and out.ptr[out.len - 1] == '\r' { out.len -= 1 }
+                    if out.len() != 0 and out.ptr()[out.len() - 1] == '\r' {
+                        out.set_len(out.len() - 1)
+                    }
                 }
                 ret out.as_str()
             }
         }
         failure := self.terminal.unwrap()
-        if failure == InputError.end_of_input and out.len != 0 {
+        if failure == InputError.end_of_input and out.len() != 0 {
             ret out.as_str()
         }
-        out.len = 0
+        out.clear()
         ret failure
     }
 

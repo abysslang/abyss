@@ -501,7 +501,7 @@ def pods_and_visibility(server, root):
     std_case = "main :: fn() i32 {\n    FRAGMENT\n}\n"
     std_cases = [
         ("std.|", "std_entry"),
-        ("map_in|", "no_std_map_internal"),
+        ("List|", "no_std_list_internal"),
     ]
     std_reqs = [
         message("initialize", {"rootUri": app_dir.as_uri()}, 0),

@@ -11,31 +11,6 @@ alloc_mod :: import("../alloc")
 Allocator :: alloc_mod.Allocator
 mem :: import("../mem")
 
---- Returns the maximum element count addressable without overflowing `u64` byte size.
-list_cap_limit :: fn(T type) u64 {
-    stride := info(T).size
-    if stride == 0 { ret ~(0 as u64) }
-    ~(0 as u64) / stride
-}
-
---- Returns the allocation size in bytes for `cap` elements of `T`, with a minimum of `1`.
-list_alloc_bytes :: fn(T type, cap u64) u64 {
-    bytes := cap * info(T).size
-    if bytes == 0 { 1 } else { bytes }
-}
-
---- Computes the next capacity needed to hold `len + additional` elements, doubling from `cap`.
----
---- Traps if the requested length overflows `limit`.
-list_next_cap :: fn(len, cap, limit, additional u64) u64 {
-    if len > limit or additional > limit - len { trap() }
-    needed := len + additional
-    if needed <= cap { ret cap }
-    doubled := if cap <= limit / 2 { cap * 2 } else { needed }
-    growth := if doubled < 4 { 4 } else { doubled }
-    if growth < needed { needed } else { growth }
-}
-
 --- Contiguous growable array of `T` carrying its own 16-byte dual-table `Allocator`.
 List :: fn(T type) type {
     struct {
@@ -71,9 +46,25 @@ List :: fn(T type) type {
         --- Creates an unallocated list bound to a type-erased `Allocator` handle.
         empty_with :: fn(a Allocator) Self { .{ alloc: a, ptr: 0 as &T, len: 0, cap: 0 } }
         --- Returns the maximum element capacity supported for type `T`.
-        cap_limit :: fn() u64 { list_cap_limit(T) }
-        --- Returns the byte size required for `cap` elements of type `T`.
-        allocation_bytes :: fn(cap u64) u64 { list_alloc_bytes(T, cap) }
+        cap_limit :: fn() u64 {
+            stride := info(T).size
+            if stride == 0 { ret ~(0 as u64) }
+            ~(0 as u64) / stride
+        }
+        --- Returns the byte size required for `cap` elements of type `T`, with a minimum of `1`.
+        allocation_bytes :: fn(cap u64) u64 {
+            bytes := cap * info(T).size
+            if bytes == 0 { 1 } else { bytes }
+        }
+        --- Computes the next capacity needed to hold `len + additional` elements, doubling from `cap`.
+        next_cap :: fn(len, cap, limit, additional u64) u64 {
+            if len > limit or additional > limit - len { trap() }
+            needed := len + additional
+            if needed <= cap { ret cap }
+            doubled := if cap <= limit / 2 { cap * 2 } else { needed }
+            growth := if doubled < 4 { 4 } else { doubled }
+            if growth < needed { needed } else { growth }
+        }
 
         --- Creates a list bound to `a` with at least `initial_cap` elements of capacity (minimum `4`).
         ---
@@ -115,7 +106,7 @@ List :: fn(T type) type {
         try_reserve :: fn(self &Self, additional u64) bool {
             limit := Self.cap_limit()
             if self.len > limit or additional > limit - self.len { ret false }
-            new_cap := list_next_cap(self.len, self.cap, limit, additional)
+            new_cap := Self.next_cap(self.len, self.cap, limit, additional)
             if new_cap > self.cap {
                 bytes := Self.allocation_bytes(new_cap)
                 old_bytes := if self.cap == 0 { 0 as u64 } else { Self.allocation_bytes(self.cap) }
@@ -245,10 +236,3 @@ List :: fn(T type) type {
         }
     }
 }
-
---- Convenience constructor binding a new list to allocator `&a`.
-list_in :: fn(T type, a &A: type) List(T) { List(T).new(a) }
---- Convenience constructor returning an unallocated list bound to allocator `&a`.
-list_empty_in :: fn(T type, a &A: type) List(T) { List(T).empty(a) }
---- Convenience constructor with initial capacity bound to allocator `&a`.
-list_with_cap :: fn(T type, a &A: type, cap u64) List(T) { List(T).with_cap(a, cap) }

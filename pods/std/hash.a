@@ -1,4 +1,4 @@
---! Fast non-cryptographic 32-bit FNV-1a-style hashing helpers.
+--! Fast non-cryptographic hashing helpers and raw byte equality for hash collections.
 
 --- Mixes a 32-bit `value` into `seed` using one FNV-1a round.
 hash_combine :: fn(seed u32, value u32) u32 {
@@ -11,4 +11,47 @@ hash_words :: fn(values Slice(u32), seed u32) u32 {
         seed = hash_combine(seed, value)
     }
     seed
+}
+
+--- Hashes the raw bytes of `*val` using integer mixing for 4/8-byte values or 64-bit FNV-1a otherwise.
+hash_bytes :: fn(T type, val &T) u64 {
+    if cmpt { info(T).size == 4 } {
+        x := *(val as &u32) as u64
+        h := (x ^ (x >> 16)) * 11400714819323198485
+        ret h ^ (h >> 32)
+    }
+    if cmpt { info(T).size == 8 } {
+        x := *(val as &u64)
+        h := (x ^ (x >> 30)) * 13787848793156543929
+        ret h ^ (h >> 27)
+    }
+    bytes := val as &u8
+    h: u64 = 14695981039346656037
+    i: u64 = 0
+    while i < info(T).size {
+        byte := *(bytes + i) as u64
+        h = (h ^ byte) * 1099511628211
+        i = i + 1
+    }
+    h
+}
+
+--- Returns `true` if `*a` and `*b` have identical raw byte representations.
+bytes_equal :: fn(T type, a &T, b &T) bool {
+    if cmpt { info(T).size == 4 } {
+        ret *(a as &u32) == *(b as &u32)
+    }
+    if cmpt { info(T).size == 8 } {
+        ret *(a as &u64) == *(b as &u64)
+    }
+    pa := a as &u8
+    pb := b as &u8
+    i: u64 = 0
+    while i < info(T).size {
+        if *(pa + i) != *(pb + i) {
+            ret false
+        }
+        i = i + 1
+    }
+    true
 }

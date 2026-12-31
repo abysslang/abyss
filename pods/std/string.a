@@ -1,4 +1,4 @@
---! Growable UTF-8 string builder backed by a type-erased `Allocator` and string conversion utilities.
+--! Growable UTF-8 string backed by `List(u8)` and string conversion utilities.
 --!
 --! ```abyss
 --! s := String.new(&arena)
@@ -10,30 +10,25 @@
 Str :: import("core").string.Str
 allocator :: import("std/alloc")
 Allocator :: allocator.Allocator
+List :: import("std/collections/list").List
 convert :: import("std/convert")
-mem_copy :: import("std/mem").mem_copy
 
---- Growable byte buffer backed by a type-erased `Allocator`.
+--- Growable UTF-8 byte buffer wrapping `List(u8)`.
 String :: struct {
-    --- Allocator used to grow or free the buffer.
-    alloc Allocator
-    --- Pointer to the backing byte buffer.
-    ptr   &u8
-    --- Current length in bytes.
-    len   u64
-    --- Allocated capacity in bytes.
-    cap   u64
+    --- Backing byte buffer storing UTF-8 bytes.
+    buf List(u8)
 
     --- Implements custom formatting by emitting the string contents.
     display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
 
     --- Creates an empty string using allocator `a` with no initial allocation.
-    new :: fn(a &A: type) Self { Self.from_alloc(allocator.allocator(a)) }
+    new :: fn(a &A: type) Self { .{ buf: List(u8).empty(a) } }
+
+    --- Creates a string using allocator `a` with space for at least `cap` bytes.
+    with_cap :: fn(a &A: type, cap u64) Self { .{ buf: List(u8).with_cap(a, cap) } }
 
     --- Creates an empty string backed by a type-erased `Allocator` handle.
-    from_alloc :: fn(alloc Allocator) Self {
-        .{ alloc: alloc, ptr: 0 as &u8, len: 0, cap: 0 }
-    }
+    from_alloc :: fn(alloc Allocator) Self { .{ buf: List(u8).empty_with(alloc) } }
 
     --- Formats `value` into a new `String` allocated from `a` using `std/convert`.
     of :: fn(T type, a &A: type, value T) Self {
@@ -42,28 +37,29 @@ String :: struct {
         buffer
     }
 
-    --- Releases the backing buffer and resets `ptr`, `len`, and `cap` to zero.
-    destroy :: fn(self &Self) {
-        allocator.dyn_free(self.alloc, self.ptr)
-        self.ptr = 0 as &u8
-        self.len = 0
-        self.cap = 0
-    }
+    --- Releases the backing buffer and resets the string to empty.
+    destroy :: fn(self &Self) { self.buf.destroy() }
+
+    --- Returns the length in bytes.
+    len :: fn(self &Self) u64 { self.buf.len }
+    --- Returns the allocated capacity in bytes.
+    cap :: fn(self &Self) u64 { self.buf.cap }
+    --- Returns a raw pointer to the backing bytes.
+    ptr :: fn(self &Self) &u8 { self.buf.ptr }
+    --- Returns the backing allocator handle.
+    alloc :: fn(self &Self) Allocator { self.buf.alloc }
+    --- Returns `true` if the string has length zero.
+    is_empty :: fn(self &Self) bool { self.buf.is_empty() }
+    --- Clears all bytes while keeping allocated capacity.
+    clear :: fn(self &Self) { self.buf.clear() }
+    --- Sets the initialized length in bytes (for callers writing directly into reserved storage).
+    set_len :: fn(self &Self, len u64) { self.buf.len = len }
 
     --- Ensures capacity for at least `needed` bytes, returning `false` on allocation failure.
     try_reserve :: fn(self &Self, needed u64) bool {
-        if needed <= self.cap { ret true }
-        capacity := self.cap
-        if capacity < 64 { capacity = 64 }
-        while capacity < needed {
-            if capacity > (~(0 as u64) >> 1) { capacity = needed, break }
-            capacity = capacity * 2
-        }
-        ptr := self.alloc.vtable.1.realloc(self.alloc.ptr, self.ptr, self.cap, capacity)
-        if ptr == null() { ret false }
-        self.ptr = ptr
-        self.cap = capacity
-        true
+        if needed <= self.buf.cap { ret true }
+        target := if self.buf.cap < 64 and needed < 64 { 64 as u64 } else { needed }
+        self.buf.try_reserve(target - self.buf.len)
     }
 
     --- Ensures capacity for at least `needed` bytes, trapping on allocation failure.
@@ -73,9 +69,8 @@ String :: struct {
 
     --- Appends a single byte `c`.
     push_char :: fn(self &Self, c u8) {
-        self.reserve(self.len + 1)
-        *(self.ptr + self.len) = c
-        self.len = self.len + 1
+        self.reserve(self.buf.len + 1)
+        self.buf.push(c)
     }
 
     --- Encodes Unicode scalar value `cp` as UTF-8 and appends it.
@@ -83,60 +78,47 @@ String :: struct {
         if cp < 128 {
             self.push_char(cp as u8)
         } else if cp < 2048 {
-            self.reserve(self.len + 2)
-            *(self.ptr + self.len) = (192 | (cp >> 6)) as u8
-            *(self.ptr + self.len + 1) = (128 | (cp & 63)) as u8
-            self.len = self.len + 2
+            self.reserve(self.buf.len + 2)
+            *(self.buf.ptr + self.buf.len) = (192 | (cp >> 6)) as u8
+            *(self.buf.ptr + self.buf.len + 1) = (128 | (cp & 63)) as u8
+            self.buf.len = self.buf.len + 2
         } else if cp < 65536 {
-            self.reserve(self.len + 3)
-            *(self.ptr + self.len) = (224 | (cp >> 12)) as u8
-            *(self.ptr + self.len + 1) = (128 | ((cp >> 6) & 63)) as u8
-            *(self.ptr + self.len + 2) = (128 | (cp & 63)) as u8
-            self.len = self.len + 3
+            self.reserve(self.buf.len + 3)
+            *(self.buf.ptr + self.buf.len) = (224 | (cp >> 12)) as u8
+            *(self.buf.ptr + self.buf.len + 1) = (128 | ((cp >> 6) & 63)) as u8
+            *(self.buf.ptr + self.buf.len + 2) = (128 | (cp & 63)) as u8
+            self.buf.len = self.buf.len + 3
         } else {
-            self.reserve(self.len + 4)
-            *(self.ptr + self.len) = (240 | (cp >> 18)) as u8
-            *(self.ptr + self.len + 1) = (128 | ((cp >> 12) & 63)) as u8
-            *(self.ptr + self.len + 2) = (128 | ((cp >> 6) & 63)) as u8
-            *(self.ptr + self.len + 3) = (128 | (cp & 63)) as u8
-            self.len = self.len + 4
+            self.reserve(self.buf.len + 4)
+            *(self.buf.ptr + self.buf.len) = (240 | (cp >> 18)) as u8
+            *(self.buf.ptr + self.buf.len + 1) = (128 | ((cp >> 12) & 63)) as u8
+            *(self.buf.ptr + self.buf.len + 2) = (128 | ((cp >> 6) & 63)) as u8
+            *(self.buf.ptr + self.buf.len + 3) = (128 | (cp & 63)) as u8
+            self.buf.len = self.buf.len + 4
         }
     }
 
     --- Appends all bytes from slice `s`.
     push_str :: fn(self &Self, s Str) {
-        if s.len == 0 {
-            ret
-        }
-        self.reserve(self.len + s.len)
-        mem_copy(self.ptr + self.len, s.ptr, s.len)
-        self.len = self.len + s.len
+        if s.len == 0 { ret }
+        self.reserve(self.buf.len + s.len)
+        self.buf.extend(s.ptr, s.len)
     }
 
     --- Returns a borrowed `Str` view over the current bytes.
-    as_str :: fn(self &Self) Str {
-        Str.new(self.ptr, self.len)
-    }
+    as_str :: fn(self &Self) Str { Str.new(self.buf.ptr, self.buf.len) }
 
     --- Returns the current length for later rollback with `reset`.
-    mark :: fn(self &Self) u64 {
-        self.len
-    }
+    mark :: fn(self &Self) u64 { self.buf.mark() }
 
     --- Truncates the string back to a previously saved `mark`.
-    reset :: fn(self &Self, mark u64) {
-        self.len = mark
-    }
+    reset :: fn(self &Self, mark u64) { self.buf.reset(mark) }
 
     --- Returns a pointer to the byte at `offset`.
-    ptr_at :: fn(self &Self, offset u64) &u8 {
-        self.ptr + offset
-    }
+    ptr_at :: fn(self &Self, offset u64) &u8 { self.buf.ptr_at(offset) }
 
     --- Appends `val` formatted as base-10 ASCII digits.
-    push_u32 :: fn(self &Self, val u32) {
-        convert.write_unsigned64(self, val as u64)
-    }
+    push_u32 :: fn(self &Self, val u32) { convert.write_unsigned64(self, val as u64) }
 
     --- Appends slice `value` and returns `self` for chaining.
     append :: fn(self &Self, value Str) &Self {
@@ -155,18 +137,6 @@ String :: struct {
         convert.write_unsigned64(self, value)
         self
     }
-}
-
---- Creates an empty `String` using allocator `alloc`.
-string_in :: fn(alloc &A: type) String {
-    String.new(alloc)
-}
-
---- Creates a `String` initialized with a copy of `s`.
-string_from :: fn(alloc &A: type, s Str) String {
-    out := String.new(alloc)
-    out.push_str(s)
-    out
 }
 
 --- Parses an unsigned 32-bit integer from `s` with optional `0x`, `0o`, or `0b` prefix and `'_'` separators.

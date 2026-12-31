@@ -3,13 +3,8 @@ FixedBufferAlloc :: allocator.FixedBufferAlloc
 OsAlloc :: allocator.OsAlloc
 fmt :: import("std").fmt
 gc :: import("std").gc
-list_in :: import("std").list_in
-map_in :: import("std").map_in
-set_in :: import("std").set_in
 string :: import("std").string
 String :: string.String
-string_from :: string.string_from
-string_in :: string.string_in
 
 Suite :: import("test").Suite
 Test :: import("test").Test
@@ -38,16 +33,17 @@ TinyBumpAlloc :: struct {
 }
 
 run_common_scenario :: fn(t &Test, alloc &A: type) {
-    s := string_from(alloc, "ab")
+    s := String.new(alloc)
+    s.push_str("ab")
     s.push_char('-')
     s.push_str("payload-")
     _ := s.append_u32(42)
     s.push_str("-tail-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
     t.assert_true(s.as_str().starts_with("ab-payload-42-tail-"), "")
-    t.assert_eq(u64, s.len, 81, "")
+    t.assert_eq(u64, s.len(), 81, "")
     s.destroy()
 
-    l := list_in(u64, alloc)
+    l := List(u64).new(alloc)
     i: u64 = 0
     while i < 40 {
         l.push(i * 3)
@@ -60,7 +56,7 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
     t.assert_eq(u64, l.len, 39, "")
     l.destroy()
 
-    m := map_in(u32, u64, alloc)
+    m := Map(u32, u64).new(alloc)
     k: u32 = 0
     while k < 32 {
         t.assert_true(m.insert(k, (k as u64) * 100), "")
@@ -76,7 +72,7 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
     t.assert_eq(u64, m.len, 31, "")
     m.destroy()
 
-    set := set_in(u32, alloc)
+    set := Set(u32).new(alloc)
     j: u32 = 0
     while j < 32 {
         t.assert_true(set.insert(j + 10), "")
@@ -237,12 +233,12 @@ test_fmt_across_allocators :: fn(t &Test) {
 
 test_fixed_buffer_inplace_growth :: fn(t &Test) {
     stack_alloc := FixedBufferAlloc(256).new()
-    s := string_in(&stack_alloc)
+    s := String.new(&stack_alloc)
     s.push_str("1234567890")
-    before_ptr := s.ptr
+    before_ptr := s.ptr()
     for _ in range(0, 10) { s.push_str("abcdefghij") }
-    t.assert_true(s.ptr == before_ptr, "")
-    t.assert_eq(u64, s.len, 110, "")
+    t.assert_true(s.ptr() == before_ptr, "")
+    t.assert_eq(u64, s.len(), 110, "")
     t.assert_true(stack_alloc.remaining() >= 128, "")
 }
 
