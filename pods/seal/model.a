@@ -167,7 +167,7 @@ Context :: struct {
     folds              AList(Fold)
     offsets            AList(Offset)
     locations          AMap(Word, u64)
-    distances          AList((Word, &Addr, Word))
+    distances          AMap((u32, u32, Word, u32, u32, Word), Word)
     guard, wires       u32
     count              u64
     chain, link_offset u64
@@ -301,13 +301,14 @@ Context :: struct {
         self.check(f.path, "address", self.g.inv(p.nil))
         f.path = self.g.assume(f.path, self.g.inv(self.g.less(delta, c.constant(length - off.hi))))
     }
-    distance :: fn(self &Self, a Word, p &Addr) Word {
-        if p.id < 18 { ret self.input("address_delta", 64) }
-        for .(w, q, d) in self.distances {
-            if same(a, w) and p.id == q.id and p.nil == q.nil and same(p.offset, q.offset) { ret d }
-        }
+    distance :: fn(self &Self, a Value, b &Addr) Word {
+        if b.id < 18 or (a.ptr != null() and a.ptr.id < 18) { ret self.input("address_delta", 64) }
+        key := .(0 as u32, 0 as u32, a.bits, b.id, b.nil, b.offset)
+        if a.ptr != null() { key = .(a.ptr.id, a.ptr.nil, a.ptr.offset, b.id, b.nil, b.offset) }
+        old := self.distances.get(key)
+        if old != null() { ret *old }
         v := self.input("address_delta", 64)
-        self.distances.push(.(a, p, v))
+        self.distances.insert(key, v)
         v
     }
     align :: fn(self &Self, p &Addr, mask Word) Value {

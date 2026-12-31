@@ -1,6 +1,6 @@
 digest :: import("./sha256").digest
 magic :: "SEALVC05"
-model :: "seal/symbolic/8 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v3 hol-local-v1"
+model :: "seal/symbolic/9 sysv-amd64 little-endian region-alias-v1 df-clear libc-if-declared ir-events-v4 hol-local-v1"
 limit :: 67108864 as u64
 header :: 104 as u64
 
@@ -14,6 +14,7 @@ Tape :: struct {
     locations AMap((u64, u64), u32)
     static_ir ASet((u64, u64))
     vectors AMap([64]u32, u32)
+    labels AList((Str, u32))
     rules AList(u64)
     seen ASet(u64)
     init :: fn(a &Arena, reading bool, data Str, elf, spec Str) Self {
@@ -40,6 +41,7 @@ Tape :: struct {
             locations: .new(a)
             static_ir: .new(a)
             vectors:   .new(a)
+            labels:    .new(a)
             rules:     .new(a)
             seen:      .new(a)
         }
@@ -80,12 +82,21 @@ Tape :: struct {
         while i < 64 {
             start := i
             i += 1
-            while i < 64 and w[i] == w[start] { i += 1 }
-            self.put((i - start) as u32)
+            step := i < 64 and w[start] > 1 and w[start] < 0xffffffff and w[i] == w[start] + 1
+            if step {
+                while i < 64 and w[i - 1] < 0xffffffff and w[i] == w[i - 1] + 1 { i += 1 }
+            } else {
+                while i < 64 and w[i] == w[start] { i += 1 }
+            }
+            self.put((i - start) as u32 | (if step { 128 } else { 0 }))
             self.put(w[start])
         }
     }
     text :: fn(self &Self, s Str) {
+        for .(name, at) in self.labels {
+            if s.eq(name) { self.put(0x80000000 | at), ret }
+        }
+        self.labels.push(.(s, self.pos as u32))
         self.put(s.len as u32)
         packed: u32 = 0
         for i in s.len {
