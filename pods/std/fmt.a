@@ -296,8 +296,8 @@ Fmt :: struct {
 Part :: struct { text Str, debug bool }
 
 part :: fn(pattern Str, index, count u64) Part {
-    arena := Arena.new(256)
-    text := String.new(&arena)
+    start: u64 = 0
+    escaped := false
     argument: u64 = 0
     i: u64 = 0
     while i < pattern.len {
@@ -306,23 +306,45 @@ part :: fn(pattern Str, index, count u64) Part {
         if c == '{' or c == '}' {
             if i < pattern.len and pattern[i] == c {
                 i += 1
+                escaped = true
             } else {
                 if c == '}' { conversion_error("[format error] unmatched '}' in format string\n") }
                 debug := i + 3 <= pattern.len and pattern.sub(i, 3).eq(":?}")
                 if not debug and (i == pattern.len or pattern[i] != '}') {
                     conversion_error("[format error] expected '{}', '{:?}' or '{{' escape\n")
                 }
-                if argument == count { conversion_error("[format error] not enough arguments for format string\n") }
-                if argument == index { ret .{ text: text.as_str(), debug: debug } }
+                if argument == count {
+                    conversion_error("[format error] not enough arguments for format string\n")
+                }
+                if argument == index {
+                    ret .{ text: literal(pattern.sub(start, i - 1 - start), escaped), debug: debug }
+                }
                 argument += 1
                 i += if debug { 3 } else { 1 }
-                cont
+                start = i
+                escaped = false
             }
         }
-        if argument == index { text.push_char(c) }
     }
-    if argument != count { conversion_error("[format error] too many arguments for format string\n") }
-    .{ text: text.as_str(), debug: false }
+    if argument != count {
+        conversion_error("[format error] too many arguments for format string\n")
+    }
+    .{ text: literal(pattern.sub(start, i - start), escaped), debug: false }
+}
+
+literal :: fn(raw Str, escaped bool) Str {
+    if not escaped { ret raw }
+    arena := Arena.new(raw.len)
+    text := Str.new(arena.alloc(raw.len), 0)
+    if text.ptr == null() { conversion_error("[format error] out of memory\n") }
+    i: u64 = 0
+    while i < raw.len {
+        c := raw[i]
+        text.ptr[text.len] = c
+        text.len += 1
+        i += if c == '{' or c == '}' { 2 } else { 1 }
+    }
+    text
 }
 
 fmt_into :: fn(out &S: type, cmpt pattern Str, args T: type) {
