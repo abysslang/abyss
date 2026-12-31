@@ -91,7 +91,7 @@ def dispatch(work):
     failure = report(work, seal, "bundle", "prove", image, *library, reject=True)
     assert failure["obligation"] == "trap" and not failure["program_executed"]
 
-    def table(update="", bad="mov $42,%eax"):
+    def table(update="", bad="mov $42,%eax", operand="8(%rsp)"):
         assembly = f""".text
 .globl main
 .type main,@function
@@ -105,7 +105,7 @@ main:
 1:
     mov %rax,8(%rsp)
     {update}
-    call *8(%rsp)
+    call *{operand}
     add $24,%rsp
     cmp $42,%eax
     jne 2f
@@ -140,6 +140,12 @@ right: {bad}
     assert "S507" in invalid["error"] and not invalid["certificate_checked"], invalid["error"]
     assert {edge["target"] for edge in d["dispatches"]} == {"left", "right"}
     assert len({edge["pc"] for edge in d["dispatches"]}) == 1
+    for setup, operand in (("mov 8(%rsp),%r11", "%r11"), ("mov $1,%r10", "(%rsp,%r10,8)")):
+        d = verify(work, table(setup, operand=operand))
+        assert {edge["target"] for edge in d["dispatches"]} == {"left", "right"}
+    for operand, obligation in (("16(%rsp)", "initialized"), ("24(%rsp)", "stack_bounds")):
+        d = report(work, seal, "bundle", "prove", table(operand=operand), reject=True)
+        assert d["obligation"] == obligation and d["pc"], d["error"]
     d = verify(work, table("mov %r11,8(%rsp)"))
     assert [edge["target"] for edge in d["dispatches"]] == ["right"]
     d = report(work, seal, "bundle", "prove", table(bad="mov $43,%eax"), reject=True)
