@@ -17,6 +17,7 @@ Result :: struct {
 failed :: Result.{ root: 0, proof: .invalid }
 
 Diagram :: struct {
+    arena      &Arena
     rules      sh.Rules
     nodes      List(Node)
     unique     Map(Triple, u32)
@@ -29,13 +30,14 @@ Diagram :: struct {
 
     new :: fn(a &Arena, r sh.Rules, width, cells u32) Self {
         d: Self
+        d.arena = a
         d.rules = r
         d.tape = null()
         d.nodes = .new(a)
         d.unique = .new(a)
         d.computed = .new(a)
-        d.vars = .new(a)
-        d.order = .new(a)
+        d.vars = .empty(a)
+        d.order = .with_cap(a, cells as u64 * 8 + width as u64 * 3)
         d.fuel = if cells == 0 { 32768 as u32 } else 65536
         d.nodes.push(.{ level: c.unknown, hi: 0, lo: 0, term: r.no })
         d.nodes.push(.{ level: c.unknown, hi: 1, lo: 1, term: r.yes })
@@ -46,9 +48,6 @@ Diagram :: struct {
             d.order.push(2 + j)
             d.order.push(66 + j)
             if cells != 0 { d.order.push(c.probe + j) }
-        }
-        for wire in d.order {
-            d.vars.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
         }
         for i in 8 {
             xs := .[ r.a, r.d, r.f ]
@@ -86,7 +85,14 @@ Diagram :: struct {
     }
     input :: fn(self &Self, level u32) Result {
         r := &self.rules
-        sub := .[ .(self.vars.get(level as u64), r.v) ]
+        if level as u64 >= self.order.len { ret failed }
+        self.vars.grow_zeroed(self.order.len)
+        term := self.vars.ptr_at(level as u64)
+        if *term == .invalid {
+            wire := self.order.get(level as u64)
+            *term = r.k.mk_var(fmt(self.arena, "bit{}", .(wire)).as_str(), r.k.bool_ty())
+        }
+        sub := .[ .(*term, r.v) ]
         .{ root: self.intern(level, 1, 0), proof: r.k.INST(as_slice(&sub), r.literal) }
     }
     step :: fn(self &Self, id, level u32, high bool) u32 {
@@ -287,9 +293,6 @@ record :: fn(
                 wire := 2 + j as u32 * 64 + 63 - i as u32
                 if not singles[j] and used[wire] != 0 { d.order.push(wire) }
             }
-        }
-        for wire in d.order {
-            d.vars.push(k.mk_var(fmt(a, "bit{}", .(wire)).as_str(), k.bool_ty()))
         }
     }
     levels := a.alloc((cone.inputs + 2) * 4) as &u32
