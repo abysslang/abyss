@@ -183,9 +183,11 @@ main :: fn() {
 }
 ```
 
-The argument determines the boxed type. This example fits below the default threshold. If the span registry cannot grow, the allocator frees the unpublished span and returns failure to the heap's retry path. Check for a null result before dereferencing.
+The argument determines the boxed type. This example fits below the default threshold. If the span registry cannot grow, the allocator frees the unpublished span and returns failure to the heap's retry path. On the slow path a failed allocation outside a running collection gets one retry. If the threshold already triggered a collection attempt, the retry skips a second scan. If the heap has no spans, there is nothing to reclaim before retrying. This can change the number of collections and when idle spans are released under pressure. Check for a null result before dereferencing.
 
-The [symbolic package check](09-seal.md#check-a-closed-executable) covers linked allocation paths including failure. The [Ledger](../../pods/seal/examples/ledger/) workload also exercises native conservative collection. That requires an additional argument about register capture, stack roots, tracing and reclamation.
+`heap.try_capture_roots()` returns false on failure to grow the root buffer. `heap.capture_roots()` traps on failure. During `collect()` an incomplete capture aborts before marking. If the traversal worklist runs out of space, the heap discards partial marks and restores the previous live counts before returning. Both cases return zero reclaimed objects and skip finalization and sweep. A zero return alone cannot distinguish a skipped cycle from one in which everything survived.
+
+The [symbolic package check](09-seal.md#native-conservative-collection) covers linked paths through capture, tracing and sweep for a populated heap in [Reef](../../pods/seal/examples/reef/main.a). The proof applies to the specific linked image and heap shapes it reaches.
 
 ### Dynamic heaps with explicit roots
 

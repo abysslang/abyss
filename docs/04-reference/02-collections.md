@@ -67,6 +67,23 @@ main :: fn() {
 
 Fields are `ptr &T`, `len u64`, `cap u64`. Iterate values with `for item in v`, or pointers with `for ref in &v`.
 
+### Allocator-backed lists
+
+`List(T, A).empty(&alloc)` borrows an allocator and defers the first allocation. `try_reserve(additional)` and `try_push(value)` return `false` on capacity overflow or a null result from the allocator. A failed operation preserves the original pointer, length, capacity and elements. A trapping allocator can still trap. `new(&alloc)`, `reserve` and `push` retain their trapping interfaces.
+
+```abyss
+gc := cmpt GC.new()
+
+main :: fn() {
+    items := List(i32, GC).empty(&gc)
+    if not items.try_push(21) { ret }
+    _ := gc.collect()
+    if items.last() != 21 { trap() }
+}
+```
+
+[Reef](../../pods/seal/examples/reef/main.a) stores a GC-backed list inside another list and checks both buffers after collection. The [symbolic package check](09-seal.md#native-conservative-collection) includes allocation failure.
+
 ## 2. `Map(K, V, A)`
 
 `Map(K, V, A)` is an allocator-backed, open-addressing, linear-probing table with parallel key, value, and occupancy arrays. Keys are hashed with FNV-1a over `info(K).size` raw bytes and compared byte-for-byte. When `info(V).size == 0` (for example `unit`), `Map` skips allocating, freeing, zeroing, reading, and writing the `values` array at compile time.
