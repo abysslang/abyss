@@ -253,7 +253,7 @@ setup :: fn(t &Context, f &Frame) {
         t.bind(arg.name, v)
         abi.parameter(f, i, v, arg.bits)
     }
-    declared := ASet(u32).new(t.a)
+    declared := Set(u32).new(t.a)
     for e in t.spec.setup {
         if t.e.failed() { ret }
         if e.op.eq("readonly") {
@@ -322,13 +322,31 @@ setup :: fn(t &Context, f &Frame) {
             t.ranges.push(.{ id: a.id, start: b.bits, len })
             cont
         }
-        if not e.op.eq("link") and not e.op.eq("chain") and not e.op.eq("backing") {
+        if not e.op.eq("slot") and not e.op.eq("link") and not e.op.eq("chain") and
+            not e.op.eq("backing") {
             t.fail("contract", "Unknown region clause.")
             ret
         }
         off := m.literal(b.bits)
         if off.is_none() { t.fail("contract", "Use a fixed field offset."), ret }
         t.check(1, "layout", t.fits(b.bits, c.constant(8), t.region(a.id).length))
+        slot := t.initial
+        while slot != null() {
+            if slot.id == a.id and
+                (
+                    t.g.equal(slot.off, b.bits) != 0 or m.literal(slot.off).is_none() or
+                        m.literal(slot.off).unwrap() - off.unwrap() < 8 or
+                        off.unwrap() - m.literal(slot.off).unwrap() < slot.size as u64
+                ) {
+                t.fail("layout", "Declare pointer fields before reading them, without overlap.")
+                ret
+            }
+            slot = slot.prev
+        }
+        if e.op.eq("slot") {
+            t.initial = t.slot(t.initial, a.id, b.bits, 8, scalar(c.constant(e.num)))
+            cont
+        }
         name := e.arg(2).op
         if e.arg(2).xs.len != 0 { t.fail("contract", "Name the linked region."), ret }
         length := eval(t, f, e.arg(3), true).bits
@@ -345,19 +363,6 @@ setup :: fn(t &Context, f &Frame) {
             t.check(1, "layout", t.fits(length, c.constant(8), t.region(a.id).length))
             length = t.load(f, cap, 8, true).bits
         } else { nil = t.input(name, 1)[0] }
-        slot := t.initial
-        while slot != null() {
-            if slot.id == a.id and
-                (
-                    t.g.equal(slot.off, b.bits) != 0 or m.literal(slot.off).is_none() or
-                        m.literal(slot.off).unwrap() - off.unwrap() < 8 or
-                        off.unwrap() - m.literal(slot.off).unwrap() < slot.size as u64
-                ) {
-                t.fail("layout", "Declare pointer fields before reading them, without overlap.")
-                ret
-            }
-            slot = slot.prev
-        }
         child := t.object(length, nil, false)
         t.initial = t.slot(t.initial, a.id, b.bits, 8, child)
         t.bind(name, child)

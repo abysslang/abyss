@@ -21,12 +21,12 @@ Report :: struct {
     hosted                   bool
     captures, windows, cells u64
     tape                     &transport.Tape
-    members                  AList(Member)
-    edges                    AList(cfg.Edge)
+    members                  List(Member)
+    edges                    List(cfg.Edge)
     kind                     Str
     pc                       u64
     gates, steps, nodes      u32
-    inputs                   AList(m.Input)
+    inputs                   List(m.Input)
     witness                  &u8
     explain :: fn(self &Self, t &m.Context, check m.Check, bits &u8) {
         self.kind = check.kind
@@ -48,7 +48,19 @@ Report :: struct {
             }
         }
     }
-    diagnostics :: fn(self &Self, out &AString) {
+    diagnostics :: fn(self &Self, out &String) {
+        out.push_str(`,"dispatches":[`)
+        first := true
+        for edge in self.edges {
+            if not edge.indirect { cont }
+            if not first { out.push_char(',') }
+            first = false
+            out.push_str(`{"target":`)
+            import("../json").write_string(out, edge.name)
+            import("std").fmt.fmt_into(out, `,"pc":{},"address":{}`, .(edge.pc, edge.target))
+            out.push_char('}')
+        }
+        out.push_char(']')
         if self.kind.len != 0 {
             out.push_str(`,"obligation":`)
             import("../json").write_string(out, self.kind)
@@ -92,7 +104,7 @@ Report :: struct {
     }
 }
 hex :: fn(a &Arena, code Str) Str {
-    text := AString.new(a)
+    text := String.new(a)
     digits := "0123456789abcdef"
     for i in code.len {
         v := code.ptr[i]
@@ -113,13 +125,13 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
     a := s.a
     tape := report.tape
     reading := transport.checking(tape)
-    proven := AList(&ct.Spec).new(a)
+    proven := List(&ct.Spec).new(a)
     r := sh.Rules.new(&s.g)
     k := r.k
     total := hol.Thm.invalid
     target := hol.Term.invalid
     layouts := ct.Layout.parse(p)
-    pending := AList(&ct.Spec).new(a)
+    pending := List(&ct.Spec).new(a)
     while p.tok.len != 0 and not s.e.failed() {
         original := ct.Spec.parse(p, file, &layouts)
         if s.e.failed() { ret false }
@@ -146,7 +158,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
         }
         index := c.Index.new(a)
         index.tape = tape
-        g := c.Circuit.{ gates: .new(a), width: 64, cells: 8, index: &index }
+        g := c.Circuit.{ a: a, gates: .new(a), width: 64, cells: 8, index: &index }
         t := m.Context.new(p, &g, spec)
         graph := cfg.Graph.init(&t, file, proven.as_slice())
         graph.run()
@@ -244,7 +256,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                 ret false
             }
             goal := r.goal(raw)
-            orders := AList(&induction.Order).new(a)
+            orders := List(&induction.Order).new(a)
             .(l, b) := k.dest_eq(raw)
             for loop in graph.loops {
                 if start_index != 0 or loop.next != null() { cont }
@@ -362,7 +374,7 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
             if cursor == tape.rules.len { break }
         }
     }
-    labels := AList((logic.Term, Str)).new(a)
+    labels := List((logic.Term, Str)).new(a)
     labels.push(
         .(
             target

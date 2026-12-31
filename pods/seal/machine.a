@@ -24,7 +24,7 @@ pass :: fn(t &Context, outer, inner &Frame) {
     for slot in abi.args {
         v := m.read(&outer.cpu, slot)
         if v.ptr == null() or v.ptr.id >= 18 { v.put(&inner.cpu, slot), cont }
-        if not t.spec.automatic or v.ptr.id != 1 { cont }
+        if v.ptr.id != 1 { cont }
         span := c.constant((0 - sp(t, outer)) as u64)
         if inner.borrow == 0 {
             view := t.object(span, 0, true)
@@ -32,7 +32,7 @@ pass :: fn(t &Context, outer, inner &Frame) {
             inner.views = t.slot(inner.views, inner.borrow, zero(), 0, view)
             t.objects.ptr[inner.borrow - 18].local = true
             t.objects.ptr[inner.borrow - 18].origin = inner.depth - 8
-            items := AList(&m.Slot).new(t.a)
+            items := List(&m.Slot).new(t.a)
             cur := outer.stack
             while cur != null() { items.push(cur), cur = cur.prev }
             while items.len > 0 {
@@ -56,7 +56,7 @@ pass :: fn(t &Context, outer, inner &Frame) {
 }
 restore :: fn(t &Context, inner, outer &Frame) {
     if inner.borrow == 0 { outer.mem = inner.mem, ret }
-    items := AList(&m.Slot).new(t.a)
+    items := List(&m.Slot).new(t.a)
     cur := inner.mem
     while cur != inner.returned {
         if cur == null() { t.fail("call_frame", "Keep the borrowed frame intact."), ret }
@@ -131,7 +131,7 @@ adjust :: fn(t &Context, f &Frame, n i64) {
     if n > old {
         kept: &m.Slot = null()
         cur := f.stack
-        xs := AList(&m.Slot).new(t.a)
+        xs := List(&m.Slot).new(t.a)
         while cur != null() {
             if m.literal(cur.off).unwrap() as i64 >= n { xs.push(cur) }
             cur = cur.prev
@@ -221,7 +221,7 @@ leaf :: fn(p &ir.Program, isolated bool) bool {
         i := p.instructions[pc]
         if i == null() { cont }
         match i.op {
-            .call, .tail, .push, .pop, .restore, .adjust, .invalid { ret false }
+            .call, .indirect, .tail, .push, .pop, .restore, .adjust, .invalid { ret false }
             else {}
         }
         if isolated and
@@ -239,7 +239,7 @@ refine :: fn(t &Context, f &Frame, v Word) Word {
     if not facts.conflict { for j in 64 { v[j] = facts.fold(v[j], 0) } }
     v
 }
-memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
+memory :: fn(t &Context, f &Frame, i &ir.Inst, target &Value) bool {
     s := &f.cpu
     off := c.constant(i.imm)
     if i.index != ir.none {
@@ -307,6 +307,7 @@ memory :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             t.access(f, at.ptr, c.constant(size as u64), false)
         }
         data := t.load(f, at.ptr, size, false)
+        if target != null() { *target = data, ret true }
         if i.op == .memop {
             if data.ptr != null() { ret false }
             x := c.extend(data.bits, i.from, false)
@@ -463,7 +464,7 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
             if w == 64 { v.put(s, d) } else { s.write(d, a, w) }
         }
         .extend { s.write(d, c.extend(a, i.from, i.signed), w) }
-        .load, .store, .address, .vector_store, .memop { ret memory(t, f, i) }
+        .load, .store, .address, .vector_store, .memop { ret memory(t, f, i, null()) }
         .vector_zero { s.zeros |= ir.mask(i.mode), {} }
         .direction { f.backward = i.imm != 0, {} }
         .move_bytes { ret copy_bytes(t, f, i) }
@@ -500,7 +501,14 @@ execute :: fn(t &Context, f &Frame, i &ir.Inst) bool {
                 s.write(d, g.choose(test, a, b, w), w)
             }
         }
-        .mul { s.write(d, g.multiply(a, b, w), w), s.clear() }
+        .mul {
+            if f.raw != null() {
+                a = refine(t, f, a)
+                b = refine(t, f, b)
+            }
+            s.write(d, g.multiply(a, b, w), w)
+            s.clear()
+        }
         .divide {
             hi := s.regs[i.index]
             t.check(f.path, "division", g.less(hi, b))

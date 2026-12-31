@@ -35,22 +35,24 @@ Task :: struct {
 Edge :: struct {
     pc, target u64
     name, kind Str
+    indirect   bool
 }
 Static :: struct {
     base, size u64
     value      m.Value
 }
 Graph :: struct {
-    globals AList(Static)
+    globals List(Static)
+    targets List(u64)
     cycles, partitions u64
     captures, windows, cells u64
     t &Context
     file Str
     proven Slice(&ct.Spec)
-    inline_code AList(&Code)
-    work AList(Task)
-    loops AList(&m.Loop)
-    edges AList(Edge)
+    inline_code List(&Code)
+    work List(Task)
+    loops List(&m.Loop)
+    edges List(Edge)
     libc bool
     steps, exits, blocks, joins, pruned u64
     init :: fn(t &Context, file Str, proven Slice(&ct.Spec)) Self {
@@ -60,6 +62,7 @@ Graph :: struct {
             proven
             inline_code: .new(t.a)
             globals:     .new(t.a)
+            targets:     .new(t.a)
             cycles:      0
             partitions:  0
             captures:    0
@@ -217,10 +220,58 @@ Graph :: struct {
         }
         null()
     }
-    call :: fn(self &Self, job &Task, target u64) {
+    dispatch :: fn(self &Self, job &Task, i &ir.Inst) {
         t := self.t
         f := &job.frame
-        if target != 0 and job.parent == null() and job.code.base != t.spec.body.address and
+        v := m.read(&f.cpu, i.a)
+        if i.mode == 1 and not abi.memory(t, f, i, &v) {
+            t.fail("call_target", "Read a complete function address from a live table.")
+            ret
+        }
+        if t.e.failed() { ret }
+        if v.ptr != null() or not m.known(v.bits) {
+            t.fail("call_target", "Load a defined code address instead of a data pointer.")
+            ret
+        }
+        tape := t.g.index.tape
+        if tape != null() {
+            tape.event(0x44495350, t.pc)
+            tape.word(v.bits)
+        }
+        bits := abi.refine(t, f, v.bits)
+        target := m.literal(bits)
+        if target.is_some() {
+            if not self.targets.contains(target.unwrap()) {
+                t.fail(
+                    "call_target"
+                    "Select an exact linked entry from the table or declare its slot."
+                )
+                ret
+            }
+            self.call(job, target.unwrap(), true)
+            ret
+        }
+        if t.g.selected(v.bits, t.g.index.choices.len) == 0 {
+            t.fail("call_target", "Prove a finite selection of linked methods before calling.")
+            ret
+        }
+        covered: u32 = 0
+        for address in self.targets {
+            guard := t.g.equal_bits(bits, c.constant(address))
+            if guard == 0 { cont }
+            covered = t.g.mux(guard, 1, covered)
+            child := *job
+            child.frame.path = t.g.assume(f.path, guard)
+            if child.frame.path != 0 { self.call(&child, address, true) }
+            if t.e.failed() { ret }
+        }
+        t.check(f.path, "call_target", covered)
+    }
+    call :: fn(self &Self, job &Task, target u64, indirect bool) {
+        t := self.t
+        f := &job.frame
+        if not indirect and target != 0 and job.parent == null() and
+            job.code.base != t.spec.body.address and
             f.active == null() {
             selected := elf.resolve(self.file, "", true, target, true)
             if selected.is_some() {
@@ -229,7 +280,7 @@ Graph :: struct {
                     body.private = true
                     inner := *f
                     inner.pc = 0
-                    self.record(.{ pc: t.pc, target, name: "fragment", kind: "leaf" })
+                    self.record(.{ pc: t.pc, target, indirect, name: "fragment", kind: "leaf" })
                     self.queue(body, inner, alloc(t.a, *job))
                     ret
                 }
@@ -246,7 +297,7 @@ Graph :: struct {
                 if not calls.cell(t, f, s) { cont }
                 self.cells += 1
             } else { calls.summarize(t, f, s) }
-            self.record(.{ pc: t.pc, target, name: s.name, kind: "summary" })
+            self.record(.{ pc: t.pc, target, indirect, name: s.name, kind: "summary" })
             self.queue(job.code, *f, job.parent)
             ret
         }
@@ -256,20 +307,21 @@ Graph :: struct {
         }
         body := self.inline_target(target)
         if body != null() {
-            if t.spec.automatic and import("./snapshot").local(body) and
+            if not indirect and t.spec.automatic and import("./snapshot").local(body) and
                 elf.resolve(self.file, "", true, target, true).is_some() {
                 body.private = true
                 body.raw = true
                 local := *f
                 local.pc = 0
-                self.record(.{ pc: t.pc, target, name: body.name, kind: "leaf" })
+                self.record(.{ pc: t.pc, target, indirect, name: body.name, kind: "leaf" })
                 self.queue(body, local, alloc(t.a, *job))
                 ret
             }
             frame := job
             depth: u64 = 0
             while frame != null() {
-                if frame.code.base == target or depth >= (if t.spec.automatic { 32 } else { 8 }) {
+                if (not t.spec.automatic and frame.code.base == target) or
+                    depth >= (if t.spec.automatic { 32 } else { 8 }) {
                     t.fail(
                         "call_target"
                         "Use acyclic calls and split deep call chains with contracts."
@@ -287,7 +339,7 @@ Graph :: struct {
             inner.released = f.released
             inner.initialized = f.initialized
             inner.owned = f.owned
-            self.record(.{ pc: t.pc, target, name: body.name, kind: "inline" })
+            self.record(.{ pc: t.pc, target, indirect, name: body.name, kind: "inline" })
             self.queue(body, inner, alloc(t.a, *job))
             ret
         }
@@ -298,7 +350,7 @@ Graph :: struct {
                     failed := calls.resize(t, f)
                     self.queue(job.code, failed, job.parent)
                 } else { calls.runtime(t, f, name) }
-                self.record(.{ pc: t.pc, target, name, kind: "runtime" })
+                self.record(.{ pc: t.pc, target, indirect, name, kind: "runtime" })
                 self.queue(job.code, *f, job.parent)
                 ret
             }
@@ -449,7 +501,11 @@ Graph :: struct {
             }
             match i.op {
                 .relative {
-                    v := self.global(job.code.base + i.next + i.imm)
+                    addr := job.code.base + i.next + i.imm
+                    v := if addr != 0 and elf.lookup(self.file, "", true, addr).is_some() {
+                        if not self.targets.contains(addr) { self.targets.push(addr) }
+                        m.scalar(c.constant(addr))
+                    } else self.global(addr)
                     v.put(&f.cpu, i.dst)
                 }
                 .invalid {
@@ -465,7 +521,8 @@ Graph :: struct {
                 }
                 .trap { t.check(f.path, "trap", 0), ret }
                 .return_ { self.finish(job), ret }
-                .call { self.call(job, job.code.base + i.target), ret }
+                .call { self.call(job, job.code.base + i.target, false), ret }
+                .indirect { self.dispatch(job, i), ret }
                 .tail {
                     target := job.code.base + i.target
                     part := elf.lookup(self.file, "", true, target)
@@ -474,7 +531,9 @@ Graph :: struct {
                         t.fail("cfg_target", "Use a unique direct function fragment outside loops.")
                         ret
                     }
-                    self.record(.{ pc: t.pc, target, name: "fragment", kind: "tail" })
+                    self.record(
+                        .{ pc: t.pc, target, indirect: false, name: "fragment", kind: "tail" }
+                    )
                     f.pc = 0
                     self.queue(self.code(part.unwrap()), *f, job.parent)
                     ret
@@ -520,8 +579,9 @@ Graph :: struct {
             tape.wide(edge.target)
             tape.text(edge.name)
             tape.text(edge.kind)
+            tape.put(edge.indirect as u32)
         }
-        for prev in self.edges { if prev.pc == edge.pc { ret } }
+        for prev in self.edges { if prev.pc == edge.pc and prev.target == edge.target { ret } }
         self.edges.push(edge)
     }
     run :: fn(self &Self) {
@@ -530,6 +590,17 @@ Graph :: struct {
         cond.setup(t, &f)
         if t.e.failed() { ret }
         for e in t.spec.setup {
+            if e.op.eq("slot") {
+                body := elf.lookup(self.file, e.arg(2).op, true, e.num) or
+                    {
+                        t.fail("call_target", "Select a linked method body.")
+                        ret
+                    }
+                if not self.targets.contains(body.address) {
+                    self.targets.push(body.address)
+                    self.inline_code.push(self.code(body))
+                }
+            }
             if e.op.eq("runtime") {
                 if not e.arg(0).op.eq("libc") or e.arg(0).xs.len != 0 {
                     t.fail("contract", "Use runtime(libc) for explicit allocation assumptions.")
@@ -554,6 +625,15 @@ Graph :: struct {
         for loop in self.loops {
             if not loop.back { t.fail("invariant", "No back edge reaches this header.") }
         }
-        if self.exits == 0 and t.guard != 0 { t.fail("cfg_exit", "No modeled return was reached.") }
+        if self.exits == 0 and t.guard != 0 {
+            for check in t.checks {
+                if check.kind.eq("trap") and check.reduced == 0 {
+                    t.pc = check.at
+                    t.fail("trap", "The entry reaches an unconditional trap.")
+                    ret
+                }
+            }
+            t.fail("cfg_exit", "No modeled return was reached.")
+        }
     }
 }

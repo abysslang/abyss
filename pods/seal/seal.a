@@ -1,6 +1,8 @@
-allocator :: import("std").allocator
-HeapAlloc :: allocator.HeapAlloc
-string_from :: import("std").string.string_from
+string_from :: fn(a &Arena, s Str) String {
+    text := String.new(a)
+    text.push_str(s)
+    text
+}
 
 Ty :: enum u128 {
     invalid
@@ -42,17 +44,17 @@ Kernel :: {
         tail &Env
     }
 
-    key :: fn(xs &Vec(T: type), i u64) u128 { ((xs as u64) as u128 << 64) | (i as u128) }
-    owns :: fn(xs &Vec(T: type), h H: type) bool {
+    key :: fn(xs &List(T: type), i u64) u128 { ((xs as u64) as u128 << 64) | (i as u128) }
+    owns :: fn(xs &List(T: type), h H: type) bool {
         i := (h as u128) as u64
         i < xs.len and key(xs, i) == h as u128
     }
-    read :: fn(xs &Vec(T: type), h H: type) T {
+    read :: fn(xs &List(T: type), h H: type) T {
         if not owns(xs, h) { fall(source_location()) }
         xs.get((h as u128) as u64)
     }
     copy :: fn(a &Arena, xs Slice(T: type)) Slice(T) {
-        out := AList(T).empty(a)
+        out := List(T).empty(a)
         out.extend(xs.ptr, xs.len)
         out.as_slice()
     }
@@ -74,7 +76,7 @@ Kernel :: {
 
     single :: fn(a &Arena, v T: type) Slice(T) { copy(a, Slice(T).new(&v, 1)) }
     union :: fn(a &Arena, left, right Slice(T: type)) Slice(T) {
-        out := AList(T).empty(a)
+        out := List(T).empty(a)
         for x in left { if not right.contains(x) { out.push(x) } }
         out.extend(right.ptr, right.len)
         out.as_slice()
@@ -88,15 +90,15 @@ Kernel :: {
 
     Store :: struct {
         arena               Arena
-        types               AList((Str, i64))
-        constants           AList((Str, Ty))
-        tys                 Vec(TypeNode)
-        terms               Vec(Node)
-        atom_next           Vec(u64)
-        atoms               Map((u64, u64, u64), u64, HeapAlloc)
-        compounds           Map((u64, u64, u64), u64, HeapAlloc)
-        proofs              Vec(Sequent)
-        axioms, definitions AList(Thm)
+        types               List((Str, i64))
+        constants           List((Str, Ty))
+        tys                 List(TypeNode)
+        terms               List(Node)
+        atom_next           List(u64)
+        atoms               Map((u64, u64, u64), u64)
+        compounds           Map((u64, u64, u64), u64)
+        proofs              List(Sequent)
+        axioms, definitions List(Thm)
         boolean, alpha      Ty
 
         text :: fn(self &Self, name Str) Str { string_from(&self.arena, name).as_str() }
@@ -199,7 +201,7 @@ Kernel :: {
             if theta.len == 0 { ret ty }
             if t.variable { ret rev_assoc(theta, ty) }
             if t.args.len == 0 { ret ty }
-            args := AList(Ty).empty(&self.arena)
+            args := List(Ty).empty(&self.arena)
             for x in t.args { args.push(self.type_subst(theta, x)) }
             self.intern(false, t.name, args.as_slice())
         }
@@ -224,7 +226,7 @@ Kernel :: {
                 .constant { Terms.empty() }
                 .comb { union(&self.arena, self.frees(n.a), self.frees(n.b)) }
                 .abs {
-                    out := AList(Term).empty(&self.arena)
+                    out := List(Term).empty(&self.arena)
                     for x in self.frees(n.b) { if x != n.a { out.push(x) } }
                     out.as_slice()
                 }
@@ -266,7 +268,7 @@ Kernel :: {
             }
             for p in theta {
                 if p.1 != n.a { cont }
-                filtered := AList((Term, Term)).empty(&self.arena)
+                filtered := List((Term, Term)).empty(&self.arena)
                 for q in theta { if q.1 != n.a { filtered.push(q) } }
                 theta = filtered.as_slice()
                 break
@@ -276,7 +278,7 @@ Kernel :: {
             for .(value, x) in theta {
                 if self.free(x, n.b) and self.free(n.a, value) {
                     v := self.variant(single(&self.arena, body), n.a)
-                    renamed := AList((Term, Term)).new(&self.arena)
+                    renamed := List((Term, Term)).new(&self.arena)
                     renamed.push(.(v, n.a))
                     renamed.extend(theta.ptr, theta.len)
                     ret self.join(.abs, v, self.subst(renamed.as_slice(), n.b))
@@ -372,7 +374,7 @@ Kernel :: {
         merge :: fn(self &Self, left, right Terms) Terms {
             if left.len == 0 { ret right }
             if right.len == 0 or left.equals(right) { ret left }
-            out := AList(Term).empty(&self.arena)
+            out := List(Term).empty(&self.arena)
             i := 0 as u64
             j := 0 as u64
             while i < left.len and j < right.len {
@@ -388,7 +390,7 @@ Kernel :: {
             out.as_slice()
         }
         remove :: fn(self &Self, t Term, xs Terms) Terms {
-            out := AList(Term).empty(&self.arena)
+            out := List(Term).empty(&self.arena)
             for x in xs { if self.orda(t, x, null()) != 0 { out.push(x) } }
             out.as_slice()
         }
@@ -431,7 +433,7 @@ Kernel :: {
     }
 
     snapshot :: fn(a &Arena, xs Slice(T: type)) Slice(T) {
-        out := AList(T).empty(a)
+        out := List(T).empty(a)
         for i in xs.len { out.push(xs.get(xs.len - 1 - i)) }
         out.as_slice()
     }
@@ -454,12 +456,12 @@ Kernel :: {
             s.arena = arena
             s.types = .new(&s.arena)
             s.constants = .new(&s.arena)
-            s.tys = .new()
-            s.terms = .new()
-            s.atom_next = .new()
-            s.atoms = .new(allocator.heap())
-            s.compounds = .new(allocator.heap())
-            s.proofs = .new()
+            s.tys = .new(alloc.os_handle())
+            s.terms = .new(alloc.os_handle())
+            s.atom_next = .new(alloc.os_handle())
+            s.atoms = .new(alloc.os_handle())
+            s.compounds = .new(alloc.os_handle())
+            s.proofs = .new(alloc.os_handle())
             s.axioms = .empty(&s.arena)
             s.definitions = .empty(&s.arena)
             k := (s as u64) as Self

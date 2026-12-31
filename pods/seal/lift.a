@@ -104,6 +104,13 @@ Reader :: struct {
             i.imm = self.signed(4)
             ret true
         }
+        indirect := op == 0xff and not ext and not half and group == 2
+        if indirect and mode == 3 {
+            i.op = .indirect
+            i.a = rm
+            i.width = 64
+            ret true
+        }
         if mode != 3 {
             i.a = rm
             if (modrm & 7) == 4 {
@@ -114,6 +121,7 @@ Reader :: struct {
             }
             if mode == 0 and (i.a & 7) == 5 { ret false }
             if mode != 0 { i.imm = self.signed(if mode == 1 { 1 } else 4) }
+            if indirect { i.op = .indirect, i.mode = 1, i.width = 64, ret true }
             if ext and op == 0x1f and group == 0 { i.op = .nop, ret true }
             if not ext and op == 0x8d { i.op = .address, i.dst = r, ret r != stack }
             i.from = width
@@ -292,7 +300,7 @@ program :: fn(a &Arena, code Str) ir.Program {
     p := ir.Program.new(a, code.len)
     owners := a.alloc(code.len)
     for i in code.len { owners[i] = 0 }
-    todo := AList(u64).new(a)
+    todo := List(u64).new(a)
     todo.push(0)
     while todo.len > 0 and p.valid {
         pc := todo.get(todo.len - 1)
@@ -324,6 +332,27 @@ program :: fn(a &Arena, code Str) ir.Program {
         p.analyse(saved, kills, params)
     }
     p
+}
+
+method :: fn(a &Arena, file, name, dependency Str) Maybe(elf.Function) {
+    if dependency.len == 0 { ret elf.function(file, name, true) }
+    found := Maybe(elf.Function).none()
+    for body in elf.instances(a, file, name) {
+        g := program(a, body.code)
+        if not g.valid { cont }
+        for pc in g.len {
+            i := g.instructions[pc]
+            if i == null() or (i.op != .call and i.op != .tail) { cont }
+            target := body.address + i.target
+            if target == 0 { cont }
+            if elf.lookup(file, dependency, true, target).is_none() and
+                not elf.import_at(file, target).eq(dependency) { cont }
+            if found.is_some() { ret .none() }
+            found = .some(body)
+            break
+        }
+    }
+    found
 }
 
 called :: fn(a &Arena, file Str, parent elf.Function, name Str) Maybe(elf.Function) {

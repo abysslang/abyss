@@ -12,7 +12,7 @@ Facts :: struct {
         n := g.gates.len + first as u64
         if n > g.index.capacity {
             g.index.capacity = n * 2
-            g.index.scratch = g.gates.alloc.alloc(g.index.capacity * 4) as &u32
+            g.index.scratch = g.a.alloc(g.index.capacity * 4) as &u32
             import("std").mem.mem_set(g.index.scratch as &u8, 255, g.index.capacity * 4)
         } else {
             for bit in g.index.touched { g.index.scratch[bit] = invalid }
@@ -55,7 +55,7 @@ Facts :: struct {
             self.propagate(path)
             if not self.conflict and self.g.index.touched.len >= 8 {
                 keys := self.g.index.touched.as_slice()
-                pairs := AList(u32).with_cap(self.g.gates.alloc, keys.len)
+                pairs := List(u32).with_cap(self.g.a, keys.len)
                 for k in keys { pairs.push((k << 1) | self.known[k]) }
                 cache.insert(path, pairs.as_slice())
             }
@@ -196,7 +196,7 @@ refute :: fn(g &Circuit, guard, wire u32, bits &u8) bool {
 
 inhabited :: fn(g &Circuit, guard u32) bool {
     if guard <= 1 { ret guard == 1 }
-    bits := g.gates.alloc.alloc(first as u64 + g.gates.len)
+    bits := g.a.alloc(first as u64 + g.gates.len)
     for i in first { bits[i] = 0 }
     bits[1] = 1
     tape := g.index.tape
@@ -250,7 +250,7 @@ search :: fn(g &Circuit, guard u32, bits &u8) bool {
         evaluate(g, bits)
         if bits[guard] == 1 { ret true }
     }
-    items := AList(u32).new(g.gates.alloc)
+    items := List(u32).new(g.a)
     p := guard
     while p > 1 {
         entry := g.index.paths.get(p)

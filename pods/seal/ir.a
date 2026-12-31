@@ -29,6 +29,7 @@ Op :: enum {
     restore
     adjust
     call
+    indirect
     branch
     jump
     return_
@@ -64,7 +65,8 @@ Inst :: struct {
         }
     }
     ends :: fn(self &Self) bool {
-        self.op == .branch or self.op == .jump or self.op == .call or self.op == .return_ or
+        self.op == .branch or self.op == .jump or self.op == .call or self.op == .indirect or
+            self.op == .return_ or
             self.op == .invalid or
             self.op == .trap or
             self.op == .tail
@@ -93,7 +95,7 @@ State :: struct {
 mask :: fn(slot u8) u32 { if slot == none { 0 } else { 1 as u32 << slot as u32 } }
 Block :: struct {
     pc, end, order   u64
-    succ, pred       AList(&Block)
+    succ, pred       List(&Block)
     dom              &Block
     live, uses, defs u32
     header           bool
@@ -112,7 +114,7 @@ Program :: struct {
     a            &Arena
     instructions &&Inst
     blocks       &&Block
-    order        AList(&Block)
+    order        List(&Block)
     len          u64
     valid        bool
     new :: fn(a &Arena, len u64) Self {
@@ -159,7 +161,7 @@ Program :: struct {
                 if i.op == .tail { reads = 65535 }
                 if i.op == .repeat { writes = mask(i.a) | mask(i.index) }
                 if i.op == .move_bytes { writes = reads }
-                if i.op == .call { reads = arguments, writes = clobbers }
+                if i.op == .call or i.op == .indirect { reads |= arguments, writes = clobbers }
                 if i.op == .return_ { reads = results }
                 if i.op == .divide { writes |= mask(i.index) }
                 b.uses |= reads & ~b.defs
@@ -176,7 +178,7 @@ Program :: struct {
         }
         if not self.valid { ret }
         entry := self.blocks[0]
-        todo := AList(&Block).new(self.a)
+        todo := List(&Block).new(self.a)
         todo.push(entry)
         while todo.len != 0 {
             b := todo.get(todo.len - 1)

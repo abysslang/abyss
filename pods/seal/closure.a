@@ -35,12 +35,17 @@ Node :: struct {
     name, provider, spec_path, proof_path, source, script, header, bytes Str
     fields Slice(ct.Field)
     members Slice(elf.Function)
-    inline_names AList(Str)
-    inlined AList(elf.Function)
-    calls AList(&Node)
+    inline_names List(Str)
+    inlined List(elf.Function)
+    calls List(&Node)
     assumed, libc, visiting, stale bool
     issue Str
     row Str
+    include :: fn(self &Self, body elf.Function) {
+        for b in self.inlined { if b.address == body.address { ret } }
+        if self.inlined.len >= 1024 { self.issue = "too many inline bodies", ret }
+        self.inlined.push(body)
+    }
     dependency :: fn(self &Self, target &Self) {
         for item in self.calls { if item == target { ret } }
         self.calls.push(target)
@@ -49,8 +54,8 @@ Node :: struct {
 Plan :: struct {
     a                 &Arena
     file, entry, uses Str
-    providers         AList(Provider)
-    nodes, order      AList(&Node)
+    providers         List(Provider)
+    nodes, order      List(&Node)
     error             Str
     new :: fn(a &Arena, file Str) Self {
         plan := Self.{
@@ -98,6 +103,14 @@ Plan :: struct {
             node.members = s.members
             if node.members.len == 0 { node.members = .new(&s.body, 1) }
             for item in s.setup {
+                if item.op.eq("slot") {
+                    member := elf.lookup(self.file, item.arg(2).op, true, item.num) or
+                        {
+                            node.issue = "missing dispatch method"
+                            ret
+                        }
+                    node.include(member)
+                }
                 if item.op.eq("inline") { node.inline_names.push(item.arg(0).op) }
                 if item.op.eq("runtime") and item.arg(0).op.eq("libc") { node.libc = true }
             }
@@ -183,12 +196,10 @@ Plan :: struct {
             n.spec_path = ""
             n.provider = "runtime(libc)"
         } else { self.contract(n) }
-        hashes := AString.new(a)
-        bodies := AList(elf.Function).new(a)
-        for member in n.members { bodies.push(member) }
+        hashes := String.new(a)
         j: u64 = 0
-        while j < bodies.len {
-            code := bodies.get(j)
+        while j < n.members.len + n.inlined.len {
+            code := if j < n.members.len { n.members.get(j) } else n.inlined.get(j - n.members.len)
             j += 1
             if n.issue.len != 0 { break }
             if j <= n.members.len {
@@ -208,25 +219,19 @@ Plan :: struct {
                         ).as_str()
                         break
                     }
-                    if i.op != .call and i.op != .tail { cont }
-                    target := code.address + i.target
+                    address := i.op == .relative and hosted
+                    if not address and i.op != .call and i.op != .tail { cont }
+                    target := code.address + (if address { i.next + i.imm } else i.target)
                     child := elf.lookup(self.file, "", true, target)
+                    if address and child.is_none() { cont }
                     if child.is_some() and target != 0 {
                         body := child.unwrap()
                         expand := hosted and
                             (body.name.eq("main") or not self.provided(body.name, target))
                         for id in n.inline_names { if id.eq(body.name) { expand = true, break } }
+                        if expand and target == code.address and hosted { cont }
                         if expand and target != code.address {
-                            seen := false
-                            for b in n.inlined { if b.address == target { seen = true, break } }
-                            if not seen {
-                                if n.inlined.len >= 128 {
-                                    n.issue = "too many inline bodies"
-                                    break
-                                }
-                                n.inlined.push(body)
-                                bodies.push(body)
-                            }
+                            n.include(body)
                         } else { n.dependency(self.visit(body.name, false, depth + 1)) }
                     } else {
                         external := elf.import_at(self.file, target)
@@ -258,7 +263,7 @@ Plan :: struct {
         e := syn.Error.clear()
         self.uses = digest(self.a, text)
         parser := syn.Parser.new(self.a, &e, text)
-        names := AList(Str).new(self.a)
+        names := List(Str).new(self.a)
         while parser.tok.len != 0 and not e.failed() {
             name := parser.name()
             for item in names {
@@ -291,13 +296,13 @@ Plan :: struct {
         if not all or not fs.Dir.exists(c"seal/specs") { ret }
         folder := fs.Dir.open(c"seal/specs") or { self.fail("expected seal/specs"), ret }
         defer folder.close()
-        roots := AList(Str).new(self.a)
+        roots := List(Str).new(self.a)
         suffix := ".spec.seal"
         for item in folder {
             if not item.is_file() or not item.name.ends_with(suffix) { cont }
             name := item.name.sub(0, item.name.len - suffix.len)
             if name.len == 0 or roots.len >= 256 { self.fail("invalid root list"), ret }
-            buf := AString.new(self.a)
+            buf := String.new(self.a)
             buf.push_str(name)
             name = buf.as_str()
             j := roots.len
@@ -311,13 +316,13 @@ Plan :: struct {
         for name in roots { if self.nodes.len > 256 { break }, self.visit(name, false, 0) }
     }
     manifest :: fn(self &Self) Str {
-        result := AString.new(self.a)
-        layouts := AList((Str, Str)).new(self.a)
+        result := String.new(self.a)
+        layouts := List((Str, Str)).new(self.a)
         for node in self.order {
             i: u64 = 0
             while i < node.fields.len {
                 name := node.fields.get(i).owner
-                body := AString.new(self.a)
+                body := String.new(self.a)
                 while i < node.fields.len and node.fields.get(i).owner.eq(name) {
                     field := node.fields.get(i)
                     if body.as_str().len != 0 { body.push_char(',') }

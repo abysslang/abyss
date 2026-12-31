@@ -63,7 +63,7 @@ locate :: fn(a &Arena, src, at Str) Location {
             start = i + 1
         }
     }
-    text := AString.new(a)
+    text := String.new(a)
     for i in range(start, src.len) {
         c := src.ptr[i]
         if c == 10 or c == 13 { break }
@@ -72,16 +72,16 @@ locate :: fn(a &Arena, src, at Str) Location {
     .{ line, column: offset - start + 1, offset, snippet: text.as_str() }
 }
 
-field :: fn(out &AString, key, value Str) {
+field :: fn(out &String, key, value Str) {
     out.push_str(",\"")
     out.push_str(key)
     out.push_str("\":")
     quote(out, value)
 }
-position :: fn(out &AString, pos Location) {
+position :: fn(out &String, pos Location) {
     format(out, `,"line":{},"column":{},"offset":{}`, .(pos.line, pos.column, pos.offset))
 }
-arm_json :: fn(out &AString, step &loops.Step) {
+arm_json :: fn(out &String, step &loops.Step) {
     field(out, "invariant", step.inv.name)
     if step.inv.constraint.len != 0 { field(out, "where", step.inv.constraint) }
     field(out, "counter", step.counter)
@@ -89,7 +89,7 @@ arm_json :: fn(out &AString, step &loops.Step) {
     format(out, `,"head":{},"back":{},"store":{}`, .(step.head, step.back, step.store))
     if step.copy { format(out, `,"load":{}`, .(step.load)) }
 }
-loop_json :: fn(out &AString, step &loops.Step) {
+loop_json :: fn(out &String, step &loops.Step) {
     out.push_str(`,"loop":{"induction":"hol-u64"`)
     format(out, `,"symbolic_bits":{}`, .(if step.copy { 216 } else 208))
     arm_json(out, step)
@@ -108,7 +108,7 @@ loop_json :: fn(out &AString, step &loops.Step) {
     if step.move { out.push_str(`,"overlap"`) }
     out.push_str("]}")
 }
-loop_example :: fn(out &AString, step &loops.Step, w bdd.Witness) {
+loop_example :: fn(out &String, step &loops.Step, w bdd.Witness) {
     bits := w.values
     format(out, `"n":{},"i":{}`, .(w.x, bdd.value(bits, step.index, 64)))
     field(out, "direction", if step.reverse { "backward" } else "forward")
@@ -140,7 +140,7 @@ loop_example :: fn(out &AString, step &loops.Step, w bdd.Witness) {
     )
     field(out, "failure", step.replay(w))
 }
-buffer_json :: fn(out &AString, image binary.Image) {
+buffer_json :: fn(out &String, image binary.Image) {
     b := image.buffer
     out.push_str(`,"buffer":{`)
     format(
@@ -158,7 +158,7 @@ buffer_json :: fn(out &AString, image binary.Image) {
     }
     out.push_str("]}")
 }
-buffer_example :: fn(out &AString, image binary.Image) {
+buffer_example :: fn(out &String, image binary.Image) {
     b := image.buffer
     w := image.example
     format(out, `"x":{},"y":{},"offset":{},"length":{}`, .(w.x, w.y, b.offset, image.length))
@@ -211,7 +211,7 @@ buffer_failure :: fn(s &proof.Session, image binary.Image) {
     }
 }
 report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
-    out := AString.new(s.a)
+    out := String.new(s.a)
     e := s.e
     .(file, source) := s.origin(e.at, path)
     if json {
@@ -243,7 +243,7 @@ report :: fn(s &proof.Session, path, mode Str, json bool, image binary.Image) {
                         import("./manifest").hex(s.a, tape.data.sub(40, 32))
                     )
                     field(&out, "model", transport.model)
-                    format(&out, `,"certificate_bytes":{}`, .(transport.header + 32 + 4 * tape.pos))
+                    format(&out, `,"certificate_bytes":{}`, .(transport.header + 32 + tape.pos))
                     format(
                         &out
                         `,"events":{},"decoded_rules":{},"checked_updates":{},"local_lemmas":{}`
@@ -553,9 +553,9 @@ embedded :: fn(file Str) Str {
 
 main :: fn() i32 {
     a := Arena.new(8192)
-    args := AList(Str).new(&a)
+    args := List(Str).new(&a)
     json := false
-    modules := AList(Str).new(&a)
+    modules := List(Str).new(&a)
     pending := false
     for i in range(1, Env.args_len()) {
         arg := Str.of(Env.arg(i))

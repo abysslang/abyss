@@ -10,7 +10,7 @@ slice :: import("../slice")
 
 slicing :: fn(a &Arena) {
     index := c.Index.new(a)
-    g := c.Circuit.{ gates: .new(a), width: 64, cells: 8, index: &index }
+    g := c.Circuit.{ a: a, gates: .new(a), width: 64, cells: 8, index: &index }
     x := c.extend(c.input(2, 64), 4, false)
     y := c.extend(c.input(66, 64), 4, false)
     zero := c.constant(0)
@@ -74,13 +74,32 @@ slicing :: fn(a &Arena) {
 
 Tape :: import("../certificate").Tape
 
+encoding :: fn(a &Arena) {
+    t := Tape.init(a, false, "", "image", "claim")
+    limits: [9]u32 = .[ 0, 127, 128, 16383, 16384, 0x3effff, 0x3f0000, 0xfffffffe, 0xffffffff ]
+    lengths: [9]u64 = .[ 1, 1, 2, 2, 3, 3, 5, 5, 5 ]
+    t.append(0, 4)
+    for x, size in limits, lengths {
+        start := t.pos
+        t.put((x >> 2) | (x << 30))
+        check(t.pos == start + size)
+    }
+    t.patch(0, 0x80000001)
+    r := Tape.init(a, true, t.bytes(), "image", "claim")
+    check(r.read(4) == 0x80000001 and not r.complete())
+    for x in limits { check(r.get() == ((x >> 2) | (x << 30))) }
+    check(r.complete())
+    _ := r.get()
+    check(r.failed)
+}
+
 records :: fn(a &Arena) {
     t := Tape.init(a, false, "", "image", "claim")
     w := c.input(100, 64)
     t.word(w)
-    check(t.pos == 2)
+    check(t.pos == 4)
     t.word(w)
-    check(t.pos == 3)
+    check(t.pos == 5)
     t.text("initialized")
     at := t.pos
     t.text("initialized")
@@ -106,6 +125,7 @@ records :: fn(a &Arena) {
 
 main :: fn() {
     a := Arena.new(8192)
+    encoding(&a)
     records(&a)
     slicing(&a)
     err := syn.Error.clear()
@@ -147,7 +167,7 @@ main :: fn() {
     check(values[65] == 0 and values[129] == 0)
     check(d.ite(y.root, x.root, x.root).root == x.root)
     check(d.ite(x.root, y.root, 0).proof == first.proof)
-    g := c.Circuit.{ gates: .new(&a), width: 64, cells: 0, index: null() }
+    g := c.Circuit.{ a: &a, gates: .new(&a), width: 64, cells: 0, index: null() }
     claim := c.Claim.{ guard: 1, lanes: 1, left: c.input(c.probe, 64), right: c.constant(0) }
     check(r.statement(&g, claim) == .invalid)
     check(not bdd.verify(&a, r, &g, claim).complete)
@@ -175,7 +195,7 @@ main :: fn() {
     claim.left[7] = c.unknown
     check(r.statement(&g, claim) == .invalid)
     index := c.Index.new(&a)
-    sparse := c.Circuit.{ gates: .new(&a), width: 64, cells: c.max_cells, index: &index }
+    sparse := c.Circuit.{ a: &a, gates: .new(&a), width: 64, cells: c.max_cells, index: &index }
     last_bit := c.first_gate - 1
     unused := sparse.mux(3, 5, 6)
     high := sparse.mux(last_bit, 2, 0)

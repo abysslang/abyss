@@ -33,7 +33,9 @@ encoding :: fn(code Str, i &ir.Inst, t &Tape) bool {
         }
         ret i.op == .branch and i.pred == (op & 15)
     }
-    move := (op & 0xfc) == 0x88
+    indirect := op == 0xff and not half and p < i.next and (code.ptr[p] & 56) == 16
+    if (i.op == .indirect) != indirect { ret false }
+    move := (op & 0xfc) == 0x88 or indirect
     if p >= i.next or (not move and (op & 0xc4) != 0) or (not move and code.ptr[p] < 192) {
         t.decoded -= 1
         ret true
@@ -42,7 +44,9 @@ encoding :: fn(code Str, i &ir.Inst, t &Tape) bool {
     p += 1
     reg := ((b >> 3) & 7) + ((rex & 4) * 2)
     rm := (b & 7) + ((rex & 1) * 8)
-    width := if (op & 1) == 0 { 8 as u32 } else if half { 16 } else if (rex & 8) == 0 { 32 } else 64
+    width := if indirect { 64 as u32 } else if (op & 1) == 0 { 8 as u32 } else if half {
+        16
+    } else if (rex & 8) == 0 { 32 } else 64
     if i.width != width or (width == 8 and rex == 0 and (reg >= 4 or (b >= 192 and rm >= 4))) {
         ret false
     }
@@ -64,9 +68,11 @@ encoding :: fn(code Str, i &ir.Inst, t &Tape) bool {
             i.from != width or
             i.signed { ret false }
         if i.imm != (if n == 0 { 0 as u64 } else delta(code, p, n)) { ret false }
+        if indirect { ret i.mode == 1 }
         ret if reverse { i.op == .load and i.dst == reg } else i.op == .store and i.b == reg
     }
     if p != i.next { ret false }
+    if indirect { ret i.mode == 0 and i.a == rm }
     if reverse { .(rm, reg) = .(reg, rm) }
     if move { ret i.op == .copy and i.dst == rm and i.a == reg }
     if i.mode != op >> 3 or i.a != rm or i.b != reg or i.signed { ret false }

@@ -18,11 +18,11 @@ failed :: Result.{ root: 0, proof: .invalid }
 
 Diagram :: struct {
     rules      sh.Rules
-    nodes      AList(Node)
-    unique     AMap(Triple, u32)
-    computed   AMap(Triple, Result)
-    vars       AList(Term)
-    order      AList(u32)
+    nodes      List(Node)
+    unique     Map(Triple, u32)
+    computed   Map(Triple, Result)
+    vars       List(Term)
+    order      List(u32)
     distribute [8]Thm
     fuel       u32
     tape       &transport.Tape
@@ -172,7 +172,7 @@ Diagram :: struct {
     }
     replay_steps :: fn(self &Self) bool {
         tape := self.tape
-        n := tape.get()
+        n := tape.read(4)
         if n > self.fuel { ret false }
         for i in n {
             t := tape.get()
@@ -269,7 +269,7 @@ record :: fn(
     d.fuel *= parts
     cone := g.cone(claim) or { ret cert }
     used := cone.ids
-    results := AList(Result).with_cap(a, cone.live.len + 2)
+    results := List(Result).with_cap(a, cone.live.len + 2)
     results.push(.{ root: 0, proof: k.REFL(r.no) })
     results.push(.{ root: 1, proof: k.REFL(r.yes) })
     if g.index != null() {
@@ -310,7 +310,7 @@ record :: fn(
         mark = tape.pos
         if tape.reading {
             if not d.replay_steps() { tape.failed = true, ret cert }
-        } else { tape.put(0) }
+        } else { tape.append(0, 4) }
     }
     for j in range(cone.inputs, cone.live.len) {
         gate := g.gates.get((cone.live.get(j) - c.first_gate) as u64)
@@ -331,7 +331,7 @@ record :: fn(
     }
     cert.nodes = d.nodes.len as u32 - 2
     cert.steps = d.computed.len as u32
-    if tape != null() and not tape.reading and not tape.failed { tape.words.ptr[mark] = cert.steps }
+    if tape != null() and not tape.reading and not tape.failed { tape.patch(mark, cert.steps) }
     ty := k.bool_ty()
     proof := k.REFL(k.mk_var("end", ty))
     for i in claim.lanes {

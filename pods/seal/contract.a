@@ -82,8 +82,8 @@ Field :: struct {
     offset              u64
 }
 Layout :: struct {
-    fields AList(Field)
-    args   AList((Str, Str))
+    fields List(Field)
+    args   List((Str, Str))
     parse :: fn(p &Parser) Self {
         s := Self.{ fields: .new(p.arena), args: .new(p.arena) }
         while not p.error.failed() and p.eat("layout") {
@@ -161,7 +161,7 @@ Expr :: struct {
     }
     arg :: fn(self &Self, i u64) &Self { self.xs.ptr[i] }
     make :: fn(p &Parser, op Str, l, r &Self) &Self {
-        xs := AList(&Self).new(p.arena)
+        xs := List(&Self).new(p.arena)
         xs.push(l)
         if r != null() { xs.push(r) }
         syn.allocate(p.arena, Self.{ op, num: 0, xs: xs.as_slice() })
@@ -230,7 +230,7 @@ Expr :: struct {
         if not syn.named(at) { x.num = number(p), x.op = "", ret x }
         p.take()
         if not p.eat("(") { ret x }
-        items := AList(&Self).new(p.arena)
+        items := List(&Self).new(p.arena)
         while not p.error.failed() {
             items.push(Self.parse(p, env, depth + 1, 1))
             if not p.eat(",") { break }
@@ -247,6 +247,7 @@ Expr :: struct {
             "select", "modifies", "fill", "equal", "cleared", "store8", "store16", "store32", "store64" {
                 3 as u64
             }
+            "slot" { if items.len == 3 { 3 as u64 } else 4 }
             "link", "backing", "map", "fold" { 4 as u64 }
             "chain", "contains" { 5 as u64 }
             else { invalid(p, at, "Use a supported expression or clause."), 0 as u64 }
@@ -262,7 +263,7 @@ Cut :: struct {
     live       [16]bool
     fact, rank &Expr
     name       Str
-    more       AList(&Expr)
+    more       List(&Expr)
     auto, used bool
     parse :: fn(p &Parser, env &Layout) &Self {
         cut: Self
@@ -298,10 +299,10 @@ Arg :: struct {
 }
 Spec :: struct {
     name Str
-    formals AList(Arg)
+    formals List(Arg)
     output u32
-    setup, pre, post AList(&Expr)
-    cuts AList(&Cut)
+    setup, pre, post List(&Expr)
+    cuts List(&Cut)
     body elf.Function
     members Slice(elf.Function)
     unroll u64
@@ -309,7 +310,8 @@ Spec :: struct {
     structural :: fn(self &Self) bool {
         for item in self.setup {
             if item.op.eq("runtime") or item.op.eq("chain") or item.op.eq("link") or
-                item.op.eq("backing") { ret true }
+                item.op.eq("backing") or
+                item.op.eq("slot") { ret true }
         }
         false
     }
@@ -364,7 +366,7 @@ Spec :: struct {
         path := name
         if not family and p.eat("from") {
             s.scoped = true
-            caller := AString.new(a)
+            caller := String.new(a)
             caller.push_str(p.name())
             while not p.error.failed() and p.eat("/") {
                 caller.push_char('/')
@@ -390,6 +392,26 @@ Spec :: struct {
                 if item.xs.len == 0 { invalid(p, item.op, "Use a function clause with operands.") }
                 if item.op.eq("alias") and item.xs.len == 2 and s.alias(item.arg(0).op).len != 0 {
                     invalid(p, item.op, "Declare each alias exactly once.")
+                }
+                if not p.error.failed() and item.op.eq("slot") {
+                    for i in range(2 as u64, item.xs.len) {
+                        if item.arg(i).xs.len != 0 or not syn.named(item.arg(i).op) {
+                            invalid(p, name, "Use a method name and an optional direct dependency.")
+                            ret s
+                        }
+                    }
+                    dep := if item.xs.len == 4 { item.arg(3).op } else ""
+                    member := abi.method(a, file, item.arg(2).op, dep) or
+                        {
+                            p.error.fail(
+                                name
+                                "S502"
+                                "Missing or ambiguous method"
+                                "Select one linked method by name and optional direct dependency."
+                            )
+                            ret s
+                        }
+                    item.num = member.address
                 }
                 if not p.error.failed() { s.setup.push(item) }
             }
