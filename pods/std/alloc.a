@@ -41,7 +41,7 @@ align_up :: arena_mod.align_up
 arena_fits :: arena_mod.arena_fits
 
 --- Function table for one allocation domain (general or pointer-free).
-AllocatorOps :: struct {
+AllocatorOps :: extern struct {
     alloc   &fn(&u8, u64) &u8
     realloc &fn(&u8, &u8, u64, u64) &u8
     free    &fn(&u8, &u8)
@@ -95,7 +95,12 @@ build_allocator_table :: fn(A type) (AllocatorOps, AllocatorOps) {
     }
     .(
         AllocatorOps.{ alloc: alloc_fn, realloc: realloc_fn, free: free_fn, scrub: scrub_fn }
-        AllocatorOps.{ alloc: atomic_alloc_fn, realloc: atomic_realloc_fn, free: free_fn, scrub: noop_scrub }
+        AllocatorOps.{
+            alloc:   atomic_alloc_fn
+            realloc: atomic_realloc_fn
+            free:    free_fn
+            scrub:   noop_scrub
+        }
     )
 }
 
@@ -132,7 +137,7 @@ is_stateless :: fn(A type) bool {
 
 --- Allocates `size` bytes through `alloc`, selecting the atomic table at compile time for pointer-free `T`.
 dyn_alloc_typed :: fn(T type, alloc Allocator, size u64) &u8 {
-    if info(T).is_atomic() {
+    if is_atomic(T) {
         alloc.vtable.1.alloc(alloc.ptr, size)
     } else {
         alloc.vtable.0.alloc(alloc.ptr, size)
@@ -141,7 +146,7 @@ dyn_alloc_typed :: fn(T type, alloc Allocator, size u64) &u8 {
 
 --- Reallocates `old_ptr` through `alloc`, selecting the atomic table at compile time for pointer-free `T`.
 dyn_realloc_typed :: fn(T type, alloc Allocator, old_ptr &u8, old_size u64, new_size u64) &u8 {
-    if info(T).is_atomic() {
+    if is_atomic(T) {
         alloc.vtable.1.realloc(alloc.ptr, old_ptr, old_size, new_size)
     } else {
         alloc.vtable.0.realloc(alloc.ptr, old_ptr, old_size, new_size)
@@ -155,7 +160,7 @@ dyn_free :: fn(alloc Allocator, ptr &u8) {
 
 --- Zeroes vacated non-atomic slots when the backing allocator requires scrubbing (e.g. `GC`).
 dyn_scrub :: fn(T type, alloc Allocator, ptr &u8, bytes u64) {
-    if not info(T).is_atomic() {
+    if not is_atomic(T) {
         alloc.vtable.0.scrub(alloc.ptr, ptr, bytes)
     }
 }

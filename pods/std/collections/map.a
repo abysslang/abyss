@@ -16,23 +16,32 @@ Allocator :: allocator.Allocator
 hash :: import("../hash")
 mem_set :: import("../mem").mem_set
 
+next_pow2_min16 :: fn(initial_cap u64) u64 {
+    cap: u64 = 16
+    while cap < initial_cap {
+        if cap > (~(0 as u64) >> 1) { ret cap }
+        cap = cap * 2
+    }
+    cap
+}
+
 --- Generic hash map from `K` to `V` backed by a type-erased `Allocator`.
 ---
 --- Table capacity is always a power of two (at least `16` once allocated) and grows when load reaches 50%.
 Map :: fn(K type, V type) type {
     struct {
         --- Allocator used for key, value, and occupancy arrays.
-        alloc    Allocator
+        alloc Allocator
         --- Array of keys indexed by slot (null when `K` is zero-sized or unallocated).
-        keys     &K
+        keys &K
         --- Array of values indexed by slot (null when `V` is zero-sized or unallocated).
-        values   &V
+        values &V
         --- Per-slot occupancy bitmap.
         occupied &bool
         --- Number of live entries in the map.
-        len      u64
+        len u64
         --- Total number of hash slots (power of two, or `0` when empty/unallocated).
-        cap      u64
+        cap u64
 
         --- Formats the map entries into `f`.
         display :: fn(self &Self, F type, f &F) {
@@ -60,14 +69,7 @@ Map :: fn(K type, V type) type {
         keys_equal :: fn(a &K, b &K) bool { hash.bytes_equal(K, a, b) }
 
         --- Rounds `initial_cap` up to the next power of two, with a minimum of `16`.
-        next_cap :: fn(initial_cap u64) u64 {
-            cap: u64 = 16
-            while cap < initial_cap {
-                if cap > (~(0 as u64) >> 1) { ret cap }
-                cap = cap * 2
-            }
-            cap
-        }
+        next_cap :: next_pow2_min16
 
         --- Probes for `key` in this map and returns either its slot or the first empty slot.
         find_slot :: fn(self &Self, key &K) u64 {
