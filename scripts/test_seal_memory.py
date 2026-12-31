@@ -558,6 +558,12 @@ main :: fn() {
     assert min(d[k] for k in ("snapshot_words", "scan_windows", "cell_summaries")) > 0
     assert not (work / "seal/specs").exists()
     assert (work / d["certificate"]).stat().st_size <= 64 * 1024 * 1024
+    image = native(work, pressure.replace("gc.collections - before > 1", "gc.collections != before"))
+    image.chmod(0o600)
+    err = report(work, seal, "bundle", "prove", image, *library, reject=True)
+    assert err["obligation"] == "trap" and err["pc"] and not err["program_executed"], err["error"]
+    names = {item["name"] for item in err["counterexample"]}
+    assert "allocation_failed" in names and not names.intersection({"argc", "argv"}), names
     print("PASS  Default GC pressure, nested list membership and values without explicit collection")
 
 

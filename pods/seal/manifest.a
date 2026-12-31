@@ -28,6 +28,26 @@ Report :: struct {
     gates, steps, nodes      u32
     inputs                   AList(m.Input)
     witness                  &u8
+    explain :: fn(self &Self, t &m.Context, check m.Check, bits &u8) {
+        self.kind = check.kind
+        self.pc = check.at
+        self.witness = bits
+        self.inputs = t.inputs
+        if not t.spec.automatic { ret }
+        cone := t.g.cone(
+            .{ guard: t.guard, lanes: 1, left: m.bit(check.wire).bits, right: c.constant(1) }
+        ) or
+            { ret }
+        self.inputs = .new(t.a)
+        for input in t.inputs {
+            for wire in input.bits {
+                if wire > 1 and wire < c.first_gate and cone.ids[wire] != 0 {
+                    self.inputs.push(input)
+                    break
+                }
+            }
+        }
+    }
     diagnostics :: fn(self &Self, out &AString) {
         if self.kind.len != 0 {
             out.push_str(`,"obligation":`)
@@ -244,24 +264,29 @@ verify :: fn(s &proof.Session, file Str, report &Report) bool {
                 )
                 ret false
             }
+            values := if cert.example.found { cert.example.values } else null()
             if not cert.complete {
-                s.e.fail(
-                    spec.name
-                    "S010"
-                    "Incomplete BDD reduction"
-                    "Simplify the contract or split the function."
-                )
-                ret false
+                values = null()
+                bits := a.alloc(c.first_gate as u64 + g.gates.len)
+                for i in n {
+                    wire := t.checks.get(start_index + i).wire
+                    if import("./slice").refute(&g, t.guard, wire, bits) { values = bits, break }
+                }
+                if values == null() {
+                    s.e.fail(
+                        spec.name
+                        "S010"
+                        "Incomplete BDD reduction"
+                        "Simplify the contract or split the function."
+                    )
+                    ret false
+                }
             }
-            w := cert.example
-            if w.found {
-                if w.values[t.guard] == 1 {
+            if values != null() {
+                if values[t.guard] == 1 {
                     for check in t.checks {
-                        if w.values[check.wire] != 0 { cont }
-                        report.kind = check.kind
-                        report.pc = check.at
-                        report.inputs = t.inputs
-                        report.witness = w.values
+                        if values[check.wire] != 0 { cont }
+                        report.explain(&t, check, values)
                         s.e.fail(
                             spec.name
                             "S402"

@@ -178,6 +178,22 @@ evaluate :: fn(g &Circuit, bits &u8) {
         bits[i + first as u64] = if bits[gate.test] != 0 { bits[gate.yes] } else bits[gate.no]
     }
 }
+refute :: fn(g &Circuit, guard, wire u32, bits &u8) bool {
+    facts := Facts.new(g)
+    facts.learn(guard, 1, 0, 0)
+    facts.learn(wire, 0, 0, 0)
+    if facts.conflict { ret false }
+    for free in 2 {
+        for i in first {
+            b := facts.known[i]
+            bits[i] = if b <= 1 { b as u8 } else free as u8
+        }
+        evaluate(g, bits)
+        if bits[guard] == 1 and bits[wire] == 0 { ret true }
+    }
+    false
+}
+
 inhabited :: fn(g &Circuit, guard u32) bool {
     if guard <= 1 { ret guard == 1 }
     bits := g.gates.alloc.alloc(first as u64 + g.gates.len)
