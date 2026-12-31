@@ -293,13 +293,14 @@ Heap :: struct {
 
     --- Runs the slow allocation path, triggering collection if thresholds are met or memory is exhausted.
     allocate_slow :: fn(self &Self, size, extent u64, atomic bool) &u8 {
-        if self.enabled and not self.collecting and
-            (self.live_bytes >= self.next_gc or extent >= self.next_gc - self.live_bytes) {
+        due := self.enabled and not self.collecting and
+            (self.live_bytes >= self.next_gc or extent >= self.next_gc - self.live_bytes)
+        if due {
             _ := self.collect()
         }
         raw := self.space.allocate_slow(size, extent, atomic)
         if raw == null() and not self.collecting {
-            _ := self.collect()
+            if not due and not self.space.spans.is_empty() { _ := self.collect() }
             raw = self.space.allocate_slow(size, extent, atomic)
         }
         raw

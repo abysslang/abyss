@@ -799,6 +799,23 @@ test_explicit_roots :: fn(t &Test) {
     t.assert_eq(u64, heap.collect(), 0, "")
 }
 
+test_allocation_pressure :: fn(t &Test) {
+    heap := gc.GC.new()
+    defer heap.destroy()
+    value := heap.box(100)
+    t.assert_true(value != null(), "")
+    before := heap.collections
+    t.assert_true(heap.alloc_atomic(~(0 as u64)) == null(), "")
+    t.assert_eq(u64, heap.collections - before, 1, "")
+    t.assert_true(heap.contains(value as &u8), "")
+    t.assert_eq(i32, *value, 100, "")
+    page := heap.alloc_atomic(1048576)
+    t.assert_true(page != null(), "")
+    t.assert_eq(u64, heap.collections - before, 2, "")
+    t.assert_eq(u8, page[1048575], 0, "")
+    t.assert_eq(i32, *value, 100, "")
+}
+
 test_incomplete_trace :: fn(t &Test) {
     heap := gc.GC.new()
     first := heap.box(11)
@@ -832,6 +849,7 @@ main :: fn() {
     suite.add("gc_global_roots", test_gc_global_roots)
     suite.add("gc_stack_and_frame_roots", test_gc_stack_and_frame_roots)
     suite.add("gc_buffer_edges", test_gc_buffer_edges)
+    suite.add("allocation_pressure", test_allocation_pressure)
     suite.add("incomplete_trace", test_incomplete_trace)
     suite.add("gc_atomic_detection", test_gc_atomic_detection)
     suite.add("gc_cycle_and_transitive_reachability", test_gc_cycle_and_transitive_reachability)
