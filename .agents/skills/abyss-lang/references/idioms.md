@@ -82,9 +82,9 @@ Abyss favors scoped arena allocation over pervasive individual heap allocations:
 
 ```abyss
 Arena :: import("std").allocator.Arena
-Vec :: import("std").Vec
+List :: import("std").List
 
-process_batch :: fn(items &Vec(Str)) {
+process_batch :: fn(items &List(Str)) {
     -- 1. Create a local scratch arena
     scratch := Arena.new(1024 * 1024)
 
@@ -99,14 +99,12 @@ process_batch :: fn(items &Vec(Str)) {
 
 ---
 
-## 4. Collections: `Vec(T)`
+## 4. Collections: `List(T)`
 
-`Vec(T)` is a dynamically resizable array:
+`List(T)` is a dynamically resizable array carrying its `Allocator`:
 
 ```abyss
-Vec :: import("std").Vec
-
-list := Vec(u32).new()
+list := List(u32).new(alloc.os_handle())
 list.push(10)
 list.push(20)
 list.push(30)
@@ -166,7 +164,7 @@ Symbol | Source | Purpose
 `NonNull(T)` | `core/prelude` | Non-null pointer wrapper (`__niche__ :: .(0, 1)`) enabling zero-cost `Maybe(NonNull(T))` and `NonNull(T) \| Err(unit)`.
 `NonZero(T)` | `core/prelude` | Non-zero integer wrapper (`__niche__ :: .(0, 1)`) enabling zero-cost `Maybe(NonZero(T))` and `NonZero(T) \| Err(unit)`.
 `Str` | `core/prelude` | Native UTF-8 string slice struct.
-`Vec(T)` | `std/prelude` | Dynamically growing heap array.
+`List(T)` | `std/prelude` | Dynamically growing allocator-backed array.
 `Set(T, A)` / `Map(K, V, A)` | `std/prelude` | Allocator-backed hash collections (`Set` wraps `Map(T, unit, A)`).
 `printf` / `print` | `std/prelude` | Standard I/O output functions.
 `Range`, `Slice` | `core/prelude` | Range iterators and memory slice views.
@@ -199,7 +197,7 @@ Abyss provides structural iterators through `Iterator` and `RefIterator` from `c
 ### Implementing an Iterator:
 ```abyss
 MyIter :: struct {
-    items &Vec(u32)
+    items &List(u32)
     idx   u64
 
     next :: fn(self &Self) Maybe(u32) {
@@ -283,7 +281,7 @@ Abyss infers local types and can capture compile-time bindings from a signature 
 identity :: fn(value T: type) T { value }
 length :: fn(items [N: u64]T: type) u64 { N }
 
-list := Vec(i32).new()
+list := List(i32).new(alloc.os_handle())
 list.push(identity(42))
 ptr: &i32 = null()
 ```

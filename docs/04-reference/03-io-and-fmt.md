@@ -103,7 +103,7 @@ Line and token reads preserve input bytes without validating UTF-8.
 A format template is a compile-time `Str`. The formatter checks the template against the argument tuple before generating code.
 
 - Each `{}` or `{:?}` consumes the next tuple element. Write `{{` and `}}` for literal braces.
-- `{}` uses the same display rules as `print`, `write`, `String(A).of` and `Fmt(A).value`.
+- `{}` uses the same display rules as `print`, `write`, `String.of` and `Fmt.value`.
 - `{:?}` shows the structure of the value. It skips custom display methods throughout the value, quotes `Str` and prints pointer addresses, including `&u8` buffers.
 - Too few or too many arguments, an unclosed `{`, an unmatched `}`, or a non-tuple argument list is a compile error.
 - The pattern must be a compile-time `Str`; a runtime pattern is rejected.
@@ -133,7 +133,7 @@ Point :: struct {
 
 main :: fn() {
     arena := Arena.new(512)
-    points := AList(Point).new(&arena)
+    points := List(Point).new(&arena)
     points.push(.{ x: 2, y: 3 })
     print(points)
     printf("{:?}\n", .(points.get(0)))
@@ -153,8 +153,8 @@ Lists, vectors and slices print their elements in order. A worklist shows only t
 
 | Function | Signature | Notes |
 | :--- | :--- | :--- |
-| `fmt` | `fn(alloc &A: type, cmpt pattern Str, args T: type) String(A)` | New buffer in `alloc`. |
-| `fmt_into` | `fn(out &String(A: type), cmpt pattern Str, args T: type)` | Append into `out`. |
+| `fmt` | `fn(alloc &A: type, cmpt pattern Str, args T: type) String` | New buffer in `alloc`. |
+| `fmt_into` | `fn(out &S: type, cmpt pattern Str, args T: type)` | Append into `out`. |
 
 ```abyss
 fmt :: import("std").fmt.fmt
@@ -182,7 +182,7 @@ Arena :: import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(256)
-    text := fmt.Fmt(Arena).new(&arena).str("point(").value(3).comma().value(4).str(")").as_str()
+    text := fmt.Fmt.new(&arena).str("point(").value(3).comma().value(4).str(")").as_str()
     print(text)
     arena.destroy()
 }
@@ -192,7 +192,7 @@ The builder exposes `value`, `str`, `cstr`, `char`, `uint32`, `uint64`, `int32`,
 
 ## 5. `String`
 
-`std/string.String(A)` is a growable UTF-8 buffer backed by allocator `A`. Prefer `fmt` for templates and `String` for building byte-by-byte:
+`std/string.String` is a growable UTF-8 buffer wrapping `List(u8)`. Prefer `fmt` for templates and `String` for building byte-by-byte:
 
 ```abyss
 String :: import("std").string.String
@@ -200,7 +200,7 @@ Arena :: import("std").allocator.Arena
 
 main :: fn() {
     arena := Arena.new(256)
-    s := String(Arena).new(&arena)
+    s := String.new(&arena)
     s.push_str("Hello")
     s.push_char(' ')
     s.push_str("World")
@@ -212,7 +212,7 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn(a &A) String(A)` | Empty buffer. |
+| `new` | `fn(a &A: type) String` | Empty buffer. |
 | `of` | `fn(T type, alloc &A, value T) Self` | Format a value into a new buffer. |
 | `push_str` | `fn(self &Self, s Str)` | Append bytes. |
 | `push_char` | `fn(self &Self, c u8)` | Append one byte. |

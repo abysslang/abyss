@@ -3,7 +3,7 @@
 Abyss manages memory in two layers: the scoped `Arena` for phase-oriented allocation, and the raw `std/mem` primitives it is built on. Both are explicit, so you always know when memory is reserved and when it is released.
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 Point :: struct {
     x i32
@@ -29,7 +29,7 @@ main :: fn() {
 `Arena` hands out memory by advancing an offset inside a chain of chunks. A bump allocation is a pointer add; freeing the whole arena walks the chunk list once. Everything allocated from one arena is contiguous, which keeps caches warm.
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -42,18 +42,20 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn(default_chunk_size u64) Arena` | Start with one chunk of the given size. |
+| `new` | `fn(default_chunk_size u64) Arena` | Start with one chunk backed by `OsAlloc`. |
+| `new_in` | `fn(backing &A: type, default_chunk_size u64) Arena` | Start with one chunk backed by `backing`. |
+| `from_alloc` | `fn(backing Allocator, default_chunk_size u64) Arena` | Start with one chunk backed by a type-erased `Allocator`. |
 | `alloc` | `fn(self &Self, s u64) &u8` | Bump-allocate `s` bytes, 8-byte aligned. |
 | `realloc` | `fn(self &Self, old_ptr &u8, old_size u64, new_size u64) &u8` | Grow the most recent allocation in place when possible, otherwise allocate and copy. |
 | `reset` | `fn(self &Self)` | Rewind every chunk to zero for reuse; keeps the memory. |
-| `destroy` | `fn(self &Self)` | Free every chunk back to the system. |
+| `destroy` | `fn(self &Self)` | Free every chunk through `self.backing`. |
 
-Fields are `current &ArenaChunk` and `default_chunk_size u64`. A chunk carries `next_chunk`, `memory`, `offset`, and `cap`; `ArenaChunk.size()` is `32` bytes.
+Fields are `backing Allocator`, `current &ArenaChunk`, and `default_chunk_size u64`. A chunk carries `next_chunk`, `memory`, `offset`, and `cap`; `ArenaChunk.size()` is `32` bytes.
 
 `alloc` returns uninitialized bytes. Cast to `&T` for typed storage, and initialize before reading — the arena does not zero memory for you:
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 main :: fn() {
     arena := Arena.new(4096)
@@ -70,12 +72,12 @@ main :: fn() {
 }
 ```
 
-There is no `alloc_type` or `alloc_slice`; multiply the element size and cast. `realloc` knows how to extend the last allocation in place, which is the pattern behind `Vec` growth.
+There is no `alloc_type` or `alloc_slice`; multiply the element size and cast. `realloc` knows how to extend the last allocation in place, which is the pattern behind `List` growth.
 
 ### Scoped Lifecycle
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 handle_request :: fn() {
     scratch := Arena.new(65536)
@@ -91,7 +93,7 @@ main :: fn() {
 One `destroy` releases everything the request allocated, regardless of how many allocations were made. For a long-lived loop, `reset()` reclaims the space each iteration without returning it to the OS:
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 main :: fn() {
     frame_arena := Arena.new(1 << 20)
@@ -141,12 +143,12 @@ Provide valid ranges for the entire count. Zero-length operations touch no memor
 | :--- | :--- | :--- |
 | Phase, request, or pass | `Arena` | Near-constant allocation, single-point cleanup. |
 | Per-frame work | `Arena` with `reset()` | No new allocations after warmup. |
-| A growing list or map | `Vec` / `List` / `Map` / `Set` | Allocator-backed or heap-owned storage (`Set` wraps `Map(T, unit, A)`). |
+| A growing list or map | `List` / `Map` / `Set` | Carry a 16-byte dual-vtable `Allocator` (`Set` wraps `Map(T, unit)`). |
 | One long-lived object | `malloc` / a dedicated `Arena` | Match the object's lifetime. |
 | Text building | `String` over an arena | Reuses one arena for many fragments. |
 | Graphs with cycles and independent lifetimes | `GC` | Reclaims unreachable objects without moving survivors. |
 
-## 4. Optional collection with `std/gc`
+## 4. Optional collection with `std/alloc/gc`
 
 ```abyss
 Node :: struct {
@@ -234,17 +236,17 @@ This pool has no runtime root scan, finalizers, cross-pool tracing or automatic 
 
 Use an arena by default when allocations share a lifetime. Keep ownership explicit for every allocation strategy.
 
-- Every `Arena.new`, `String`, `Vec`, and `HeapAlloc`-backed `List`, `Map`, and `Set` has an owner, and the owner calls `destroy`.
-- Slices and `Worklist` are views; they are never freed.
+- Every `Arena.new` and `OsAlloc`-backed `List`, `Map`, `Set`, and `String` has an owner, and the owner calls `destroy`.
+- Slices are views; they are never freed.
 - Free in reverse order of creation when lifetimes are nested.
 - Prefer one arena per phase over many small allocations, then destroy it once.
 - Keep heap allocations behind a struct that frees them in its own `destroy`.
 
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 
 Report :: struct {
-    rows Vec(Str)
+    rows List(Str)
 
     destroy :: fn(self &Self) {
         self.rows.destroy()
@@ -253,7 +255,7 @@ Report :: struct {
 
 main :: fn() {
     arena := Arena.new(8192)
-    report: Report = .{ rows: Vec(Str).new() }
+    report: Report = .{ rows: List(Str).new(&arena) }
     report.rows.push("first")
     report.rows.push("second")
     print(report.rows.len)

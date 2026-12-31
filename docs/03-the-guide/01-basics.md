@@ -102,7 +102,7 @@ Constants are also used to alias types:
 
 ```abyss
 Distance :: f64
-Ids :: Vec(u64)
+Ids :: List(u64)
 ```
 
 ## 3. Module-Level State

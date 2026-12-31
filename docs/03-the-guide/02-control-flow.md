@@ -168,7 +168,7 @@ main :: fn() {
         print(n)
     }
 
-    names := Vec(Str).new()
+    names := List(Str).new(alloc.os_handle())
     names.push("alice")
     names.push("bob")
     for name in names {
@@ -503,7 +503,7 @@ main :: fn() {
 
 ```abyss
 sum_temp :: fn(flag bool) i32 {
-    tmp := Vec(i32).new()
+    tmp := List(i32).new(alloc.os_handle())
     defer tmp.destroy()
     tmp.push(3)
     tmp.push(4)

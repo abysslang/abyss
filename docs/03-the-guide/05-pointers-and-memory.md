@@ -209,7 +209,7 @@ Writing through a slice writes to the underlying array. A slice never copies and
 
 ## 5. Arena Allocation
 
-The `Arena` in `std/allocator` hands out memory by bumping a pointer inside a chain of chunks. Allocation and deallocation are both near-constant time, and everything you allocate from one arena lives next to everything else, which keeps the cache warm.
+The `Arena` in `std/alloc` hands out memory by bumping a pointer inside a chain of chunks. Allocation and deallocation are both near-constant time, and everything you allocate from one arena lives next to everything else, which keeps the cache warm.
 
 ```abyss
 Arena :: import("std").allocator.Arena
@@ -247,11 +247,11 @@ Pass `&arena` to functions that build dynamic values. A single `destroy` at the 
 
 ## 6. Heap Collections
 
-`Vec(T)` allocates its backing storage from the system heap and owns it. Free that storage with `.destroy()` when the value's lifetime ends (or use `Map(K, V, HeapAlloc)` and `Set(T, HeapAlloc)` with `allocator.heap()`):
+`List(T)`, `Map(K, V)`, `Set(T)`, and `String` carry a 16-byte `Allocator` (`std/alloc`) and take an explicit allocator on construction (for example `&arena`, `&gc`, or `alloc.os_handle()`). Free OS-backed storage with `.destroy()` when the value's lifetime ends:
 
 ```abyss
 main :: fn() {
-    numbers := Vec(i32).new()
+    numbers := List(i32).new(alloc.os_handle())
     numbers.push(10)
     numbers.push(20)
     print(numbers.len)

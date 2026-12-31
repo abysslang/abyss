@@ -38,9 +38,8 @@ main :: fn() {
 | `compiler` | [Compiler services](07-compiler-services.md) with short aliases in the prelude. |
 | `TypeInfo`, `FieldInfo`, `StructField`, `TypeKind` | Reflection and `struct_type` descriptor records. |
 | `Dyn(Iface)`, `dyn(Iface, &val)`, `vtable_of(Iface, T)` | Zero-cost static vtable fat pointers with generated forwarding methods (supports tuples like `(Writer, Reader)` and unlimited arity). |
-| `Vec`, `List`, `Map`, `Set`, `Worklist` | Standard collections. |
-| `Arena`, `GC` | Default arena and conservative mark-sweep GC heap types. |
-| `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `AString`, `GString` | Allocator-parameterized collections and `Arena`/`GC` string aliases. |
+| `List`, `Map`, `Set`, `String` | Unified allocator-carrying collections and UTF-8 string (`std/collections` and `std/string`). |
+| `alloc`, `Allocator`, `AllocatorOps`, `Arena`, `FixedBufferAlloc`, `GC`, `OsAlloc` | Dual-vtable allocator interface and standard allocators (`std/alloc`). |
 | `fall` | Abort with an explicit location, as in `fall(source_location())`. |
 | `print`, `printf` | Formatted output. |
 

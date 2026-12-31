@@ -104,7 +104,7 @@ main :: fn() {
 | `open` | `fn(path &u8) Maybe(DirStream)` | Open for iteration. |
 | `exists` | `fn(path &u8) bool` | Directory exists. |
 | `is_directory` | `fn(path &u8) bool` | Same as `exists`. |
-| `walk` | `fn(a &Arena, root Str, ext Str) Vec(Str)` | Recursively collect files with extension `ext` (or all when empty). |
+| `walk` | `fn(a &Arena, root Str, ext Str) List(Str)` | Recursively collect files with extension `ext` (or all when empty). |
 
 `DirStream` has `open(path &u8) Maybe(Self)`, `close() bool`, and `next() Maybe(DirEntry)`. A `DirEntry` holds `name Str` and `kind DirEntryKind`, with `is_file()` and `is_dir()`; `DirEntryKind` is `enum u8 { unknown, file, directory }`. `.` and `..` are skipped for you.
 
@@ -121,7 +121,7 @@ main :: fn() {
 }
 ```
 
-`Dir.walk` returns a `Vec(Str)` whose backing storage you still own; `for path in ...` iterates it directly.
+`Dir.walk` returns a `List(Str)` whose backing storage you still own; `for path in ...` iterates it directly.
 
 ## 4. `Path`
 

@@ -69,7 +69,7 @@ length :: fn(items [N: u64]T: type) u64 { N }
 main :: fn() {
     print(add(1, 2))
     print(length(.[1, 2, 3]))
-    numbers := Vec(u32).new()
+    numbers := List(u32).new(alloc.os_handle())
     numbers.push(7)
     numbers.destroy()
 }
@@ -179,7 +179,7 @@ A type function is a value, so it can be stored in a binding and called later:
 
 ```abyss
 main :: fn() {
-    V :: Vec(i32)
+    V :: List(i32)
     v := V.new()
     v.push(1)
     print(v.len)
@@ -220,7 +220,7 @@ A concrete function can be stored in a collection of function pointers:
 
 ```abyss
 main :: fn() {
-    callbacks := Vec(&fn(i32) i32).new()
+    callbacks := List(&fn(i32) i32).new(alloc.os_handle())
     callbacks.push(double)
     cb := callbacks.get(0)
     print(cb(4))
@@ -237,8 +237,8 @@ Each distinct set of type and value arguments produces exactly one specialized c
 
 ```abyss
 main :: fn() {
-    a := Vec(u32).new()
-    b := Vec(u32).new()
+    a := List(u32).new(alloc.os_handle())
+    b := List(u32).new(alloc.os_handle())
     a.push(1 as u32)
     b.push(2 as u32)      -- same instantiation as 'a'
     print(a.len + b.len)
@@ -251,7 +251,7 @@ The consequences are the usual zero-cost guarantees:
 
 - The emitted C contains only the instantiations your program actually uses.
 - Generic calls compile to direct, specialized code with no dynamic dispatch.
-- `info(Vec(u32)).size` is resolved at compile time.
+- `info(List(u32)).size` is resolved at compile time.
 
 A generic struct that refers to itself only through a pointer is fine; a value cycle, such as a struct containing itself by value, is an error (`recursive value type has infinite size`). A type function whose expansion never bottoms out is also rejected (`generic type specialization exceeded recursion limit`) instead of hanging the compiler.
 

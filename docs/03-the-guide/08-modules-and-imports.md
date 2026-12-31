@@ -49,10 +49,10 @@ You can also bind a single member directly, which keeps a call site short:
 
 ```abyss
 Arena :: import("std").allocator.Arena
-Vec :: import("std").Vec
+List :: import("std").List
 
 main :: fn() {
-    v := Vec(i32).new()
+    v := List(i32).new(alloc.os_handle())
     v.push(1)
     arena := Arena.new(1024)
     print(v.len)
@@ -160,7 +160,7 @@ abyssc r main.a --map json=/opt/pods/json
 
 Each mapped prefix (along with the built-in `core` and `std` roots) defines a **sealed root**:
 
-- **External imports only target the entry file:** Outside a root, only bare `import("json")`, `import("std")`, or `import("core")` is allowed. Sub-paths such as `import("std/allocator")` or `import("json/codec")`, as well as relative (`../`) or symlink traversals into another root's directory, are compile errors.
+- **External imports only target the entry file:** Outside a root, only bare `import("json")`, `import("std")`, or `import("core")` is allowed. Sub-paths such as `import("std/alloc")` or `import("json/codec")`, as well as relative (`../`) or symlink traversals into another root's directory, are compile errors.
 - **Lazy, on-demand loading:** In imported files, top-level `name :: import("...")` bindings are resolved only when `name` is actually referenced, so unused re-exports are never loaded or parsed.
 - **Default-private internals:** Inside a root, files import each other freely. Outside a root, only bindings defined in or explicitly re-exported by the root's entry file are reachable. Module imports inside non-entry submodules cannot be traversed externally.
 - **No private type leaks:** If a public function or method signature recursively references a private nominal type or enum of the same root (directly or inside pointers, arrays, tuples, unions, function types, or generic arguments), compilation fails with a type-leak error.

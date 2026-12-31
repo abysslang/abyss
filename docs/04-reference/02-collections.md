@@ -1,17 +1,15 @@
 # Collections
 
-The collections in `std/collections` are flat and cache-friendly: contiguous storage, no node chaining, and explicit ownership. `Vec`, `Map`, `Set`, `List`, and `Worklist` are injected by `std/prelude` and need no import.
+The collections in `std/collections` are flat, contiguous, and cache-friendly. Every collection stores a 16-byte dual-vtable `Allocator` (`std/alloc`) and requires an explicit allocator at construction time. `List`, `Map`, `Set`, and `String` are injected by `std/prelude` and need no import.
 
 ```abyss
-allocator :: import("std").allocator
-
 main :: fn() {
-    scores := Vec(i32).new()
+    scores := List(i32).new(alloc.os_handle())
     scores.push(95)
     scores.push(100)
     print(scores.get(0))
 
-    lookup := Map(i32, i32, allocator.HeapAlloc).new(allocator.heap())
+    lookup := Map(i32, i32).new(alloc.os_handle())
     lookup.insert(7, 8080)
     print(*(lookup.get(7)))
 
@@ -22,15 +20,15 @@ main :: fn() {
 
 ---
 
-## 1. `Vec(T)`
+## 1. `List(T)`
 
-`Vec(T).zeroed(count)` constructs a vector with `count` elements initialized to all-zero bytes. `v.grow_zeroed(count)` preserves existing elements and zeroes only the new suffix. Smaller counts leave the vector unchanged. Use these operations only when an all-zero representation is valid for `T`.
+`List(T)` is the single unified dynamic array in Abyss. It stores its `Allocator` handle (`alloc Allocator`, 16 bytes) alongside `ptr`, `len`, and `cap` (40 bytes total). Pointer-free element types automatically dispatch through the allocator's atomic vtable at compile time with zero runtime flag overhead.
 
-`Vec(T)` is a dynamically growing contiguous array. It allocates its backing storage from the system heap and doubles capacity as needed.
+`List(T).zeroed(&alloc, count)` constructs a list with `count` elements initialized to all-zero bytes. `v.grow_zeroed(count)` preserves existing elements and zeroes only the new suffix. Smaller counts leave the list unchanged. Use these operations only when an all-zero representation is valid for `T`.
 
 ```abyss
 main :: fn() {
-    numbers := Vec(i32).new()
+    numbers := List(i32).new(alloc.os_handle())
     numbers.push(10)
     numbers.push(20)
     numbers.set(1, 25)
@@ -42,13 +40,16 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn() Self` | Capacity 4. |
-| `with_cap` | `fn(initial_cap u64) Self` | Pre-reserve (minimum 4). |
-| `try_reserve` | `fn(self &Self, additional u64) bool` | Reserve space for additional elements. Return false on length overflow or allocation failure and preserve the original buffer. |
-| `try_push` | `fn(self &Self, val T) bool` | Append one value or return false without changing the vector. |
-| `destroy` | `fn(self &Self)` | Free backing storage. |
+| `new` | `fn(a &A: type) Self` | Initial capacity 4. |
+| `empty` | `fn(a &A: type) Self` | No initial allocation. |
+| `with_cap` | `fn(a &A: type, initial_cap u64) Self` | Pre-reserve (minimum 4). |
+| `zeroed` | `fn(a &A: type, count u64) Self` | Pre-populated with `count` zeroed elements. |
+| `from_alloc` / `empty_with` / `with_cap_with` | `fn(a Allocator, ...) Self` | Construct from a type-erased `Allocator`. |
+| `try_reserve` | `fn(self &Self, additional u64) bool` | Reserve space for additional elements. Returns `false` on overflow or allocation failure. |
+| `try_push` | `fn(self &Self, val T) bool` | Append one value or return `false` without changing the list. |
+| `destroy` | `fn(self &Self)` | Free backing storage through `self.alloc`. |
 | `push` | `fn(self &Self, val T)` | Append. |
-| `pop` | `fn(self &Self) T` | Remove and return the last element. The vector must be non-empty. |
+| `pop` | `fn(self &Self) T` | Remove and return the last element (scrubs non-atomic slots when required). |
 | `get` | `fn(self &Self, idx u64) T` | Read by index. |
 | `set` | `fn(self &Self, idx u64, val T)` | Write by index. |
 | `last` | `fn(self &Self) T` | The final element. |
@@ -63,36 +64,28 @@ main :: fn() {
 | `ptr_at` | `fn(self &Self, offset u64) &T` | Pointer to an element. |
 | `as_slice` | `fn(self &Self) Slice(T)` | Borrow as a slice. |
 | `iter` / `iter_ref` | `fn(self &Self) Iterator(T)` / `RefIterator(T)` | Value and pointer iteration. |
-| `collect` | `fn(iter Iterator(T)) Self` | Drain an iterator into a new vector. |
+| `collect` | `fn(a &A: type, iter Iterator(T)) Self` | Drain an iterator into a new list. |
 
-Fields are `ptr &T`, `len u64`, `cap u64`. Iterate values with `for item in v`, or pointers with `for ref in &v`.
-
-### Allocator-backed lists
-
-`List(T, A).empty(&alloc)` borrows an allocator and defers the first allocation. `try_reserve(additional)` and `try_push(value)` return `false` on capacity overflow or a null result from the allocator. A failed operation preserves the original pointer, length, capacity and elements. A trapping allocator can still trap. `new(&alloc)`, `reserve` and `push` retain their trapping interfaces.
+Fields are `alloc Allocator`, `ptr &T`, `len u64`, `cap u64`. Iterate values with `for item in v`, or pointers with `for ref in &v`.
 
 ```abyss
 gc := cmpt GC.new()
 
 main :: fn() {
-    items := List(i32, GC).empty(&gc)
+    items := List(i32).empty(&gc)
     if not items.try_push(21) { ret }
     _ := gc.collect()
     if items.last() != 21 { trap() }
 }
 ```
 
-[Reef](../../pods/seal/examples/reef/main.a) stores a GC-backed list inside another list and checks both buffers after collection. The [symbolic package check](09-seal.md#native-conservative-collection) includes allocation failure.
+## 2. `Map(K, V)`
 
-## 2. `Map(K, V, A)`
-
-`Map(K, V, A)` is an allocator-backed, open-addressing, linear-probing table with parallel key, value, and occupancy arrays. Keys are hashed with FNV-1a over `info(K).size` raw bytes and compared byte-for-byte. When `info(V).size == 0` (for example `unit`), `Map` skips allocating, freeing, zeroing, reading, and writing the `values` array at compile time.
+`Map(K, V)` is an open-addressing, linear-probing table carrying its `Allocator` handle (56 bytes total) with parallel key, value, and occupancy arrays. Keys are hashed via `std/hash.hash_bytes` over `info(K).size` raw bytes and compared with `std/hash.bytes_equal`. When `info(V).size == 0` (for example `unit`), `Map` skips allocating, freeing, zeroing, reading, and writing the `values` array at compile time.
 
 ```abyss
-allocator :: import("std").allocator
-
 main :: fn() {
-    ages := Map(i32, u32, allocator.HeapAlloc).new(allocator.heap())
+    ages := Map(i32, u32).new(alloc.os_handle())
     ages.insert(1, 36)
     ages.insert(2, 41)
 
@@ -108,28 +101,26 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` | `fn(alloc &A) Self` | Capacity 16. |
-| `empty` | `fn(alloc &A) Self` | No initial allocation. |
-| `with_cap` | `fn(alloc &A, initial_cap u64) Self` | Minimum 16. |
-| `destroy` | `fn(self &Self)` | Free backing arrays. |
+| `new` | `fn(alloc &A: type) Self` | Capacity 16. |
+| `empty` | `fn(alloc &A: type) Self` | No initial allocation. |
+| `with_cap` | `fn(alloc &A: type, initial_cap u64) Self` | Minimum 16. |
+| `from_alloc` / `empty_with` / `with_cap_with` | `fn(alloc Allocator, ...) Self` | Construct from a type-erased `Allocator`. |
+| `destroy` | `fn(self &Self)` | Free backing arrays through `self.alloc`. |
 | `insert` | `fn(self &Self, key K, val V) bool` | `true` if the key was new, `false` if it updated. |
 | `get` | `fn(self &Self, key K) &V` | Pointer to the value, or a null pointer if absent. |
 | `contains_key` | `fn(self &Self, key K) bool` | Membership. |
-| `remove` | `fn(self &Self, key K) bool` | `true` if the key was present. |
+| `remove` | `fn(self &Self, key K) bool` | `true` if the key was present (scrubs non-atomic slots when required). |
 | `is_empty` | `fn(self &Self) bool` | No entries. |
 | `clear` | `fn(self &Self)` | Drop all entries, keep capacity. |
 
 `get` returns `&V` so you can read or mutate the stored value in place; a missing key yields `0 as &V`. Check with `contains_key`, or compare the pointer against `0 as &V` before dereferencing. Fields are `alloc`, `keys`, `values`, `occupied`, `len`, and `cap`.
 
-Use scalar key types. Each key is written into the key array with a whole-value assignment, which currently round-trips only for register-sized scalars, so `i32`, `u32`, `u64`, `f64`, and similar keys work while struct and pointer keys — including `Str` — do not. Map an interned id for string keys:
-
 ```abyss
-allocator :: import("std").allocator
 Interner :: import("std").interner.Interner
 
 main :: fn() {
     names := Interner.new()
-    ports := Map(u32, i32, allocator.HeapAlloc).new(allocator.heap())
+    ports := Map(u32, i32).new(alloc.os_handle())
     ports.insert(names.intern("http"), 80)
     ports.insert(names.intern("https"), 443)
     print(*(ports.get(names.intern("https"))))
@@ -138,15 +129,13 @@ main :: fn() {
 }
 ```
 
-## 3. `Set(T, A)`
+## 3. `Set(T)`
 
-`Set(T, A)` is a thin wrapper over `Map(T, unit, A)`. Because `unit` is zero-sized, `Map` allocates no `values` buffer.
+`Set(T)` is a thin wrapper over `Map(T, unit)`. Because `unit` is zero-sized, `Map` allocates no `values` buffer.
 
 ```abyss
-allocator :: import("std").allocator
-
 main :: fn() {
-    seen := Set(i32, allocator.HeapAlloc).new(allocator.heap())
+    seen := Set(i32).new(alloc.os_handle())
     print(seen.insert(42))
     print(seen.insert(42))
     print(seen.contains(42))
@@ -158,7 +147,8 @@ main :: fn() {
 
 | Member | Signature | Notes |
 | :--- | :--- | :--- |
-| `new` / `empty` / `with_cap` | `fn(alloc &A) Self` / `fn(alloc &A) Self` / `fn(alloc &A, initial_cap u64) Self` | Capacity 16 minimum. |
+| `new` / `empty` / `with_cap` | `fn(alloc &A: type, ...) Self` | Capacity 16 minimum. |
+| `from_alloc` / `empty_with` / `with_cap_with` | `fn(alloc Allocator, ...) Self` | Construct from a type-erased `Allocator`. |
 | `insert` | `fn(self &Self, val T) bool` | `true` if newly added. |
 | `contains` | `fn(self &Self, val T) bool` | Membership. |
 | `remove` | `fn(self &Self, val T) bool` | `true` if present. |
@@ -166,37 +156,7 @@ main :: fn() {
 | `is_empty` / `clear` | — | Length checks and reset. |
 | `destroy` | `fn(self &Self)` | Free backing storage. |
 
-The single field is `inner Map(T, unit, A)`. Use `AMap`/`ASet` with `Arena`, `GMap`/`GSet` with `GC`, or `Map(K, V, HeapAlloc)`/`Set(T, HeapAlloc)` with `allocator.heap()`.
-
-## 4. `Worklist(T)`
-
-`Worklist(T)` is a cursor over a `Vec(T)` for graph traversals and work queues. It does not own the vector; it holds a pointer and advances an index:
-
-```abyss
-main :: fn() {
-    queue := Vec(u32).new()
-    queue.push(1)
-    queue.push(2)
-    queue.push(3)
-
-    for item in Worklist(u32).new(&queue) {
-        print(item)
-    }
-
-    queue.destroy()
-}
-```
-
-| Member | Signature | Notes |
-| :--- | :--- | :--- |
-| `new` | `fn(vec &Vec(T)) Self` | Borrow a vector. |
-| `next` | `fn(self &Self) Maybe(T)` | Next item, or `none` at the end. |
-| `has_next` | `fn(self &Self) bool` | Anything left. |
-| `remaining` | `fn(self &Self) u64` | Count left. |
-
-Because `next` satisfies the iterator protocol, `for item in Worklist(T).new(&v)` works directly.
-
-## 5. `Interner`
+## 4. `Interner`
 
 `Interner` maps a `Str` to a stable `u32` id: identical strings intern to the same id, and ids index back to their strings in insertion order.
 
@@ -222,7 +182,7 @@ main :: fn() {
 | `len` | `fn(self &Self) u64` | Number of distinct strings. |
 | `destroy` | `fn(self &Self)` | Free the table and its strings. |
 
-## 6. `sort` and `hash`
+## 5. `sort` and `hash`
 
 `std/sort` provides an in-place heapsort over a slice:
 
@@ -230,7 +190,7 @@ main :: fn() {
 sort :: import("std").sort.sort
 
 main :: fn() {
-    values := Vec(i32).new()
+    values := List(i32).new(alloc.os_handle())
     values.push(3)
     values.push(1)
     values.push(2)
@@ -244,27 +204,29 @@ main :: fn() {
 | :--- | :--- | :--- |
 | `sort` | `fn(T type, values Slice(T))` | Sorts using `<` on the elements. |
 
-`std/hash` exposes the mixing primitives used by the collections:
+`std/hash` exposes the hashing and byte-comparison primitives used by `Map` and `Set`:
 
 | Function | Signature | Notes |
 | :--- | :--- | :--- |
 | `hash_combine` | `fn(seed u32, value u32) u32` | Fold one 32-bit value into a seed. |
 | `hash_words` | `fn(values Slice(u32), seed u32) u32` | Fold a slice of words. |
+| `hash_bytes` | `fn(T type, val &T) u64` | Fast integer mixing (4/8 B) or 64-bit FNV-1a. |
+| `bytes_equal` | `fn(T type, a &T, b &T) bool` | Byte-wise equality over `info(T).size`. |
 
-## 7. Ownership and Cleanup
+## 6. Ownership and Cleanup
 
-Every collection allocates from the system heap and owns its storage. Free it with `.destroy()` when its lifetime ends; nothing frees it for you:
+Every collection carries its allocator and owns its storage. Free it with `.destroy()` when its lifetime ends unless backed by an `Arena` or `GC`:
 
 ```abyss
 process :: fn() {
-    scratch := Vec(Str).new()
+    scratch := List(Str).new(alloc.os_handle())
     scratch.push("a")
     scratch.push("b")
     scratch.destroy()
 }
 ```
 
-Slices (`Slice(T)`, `[]T`) and `Worklist(T)` are views: they never allocate and never need cleanup.
+Slices (`Slice(T)`, `[]T`) are views: they never allocate and never need cleanup.
 
 ---
 

@@ -23,8 +23,8 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 2. **Import modules as namespace values:**
    - The prelude binds `compiler` and aliases such as `import`, `info` and `source_location`. Use normal calls and constant aliases. The at-sign prefix is invalid. The lexical call node supplies the file and span even through a re-export. An ordinary wrapper uses the call in its own body.
-   - Write `std :: import("std")` for a namespace or `Arena :: import("std").allocator.Arena` to bind a member.
-   - Sealed roots (`core`, `std`, and every `--map prefix=path` entry) are **default-private**: outside a root, only bare `import("core")`, `import("std")`, or `import("prefix")` is allowed — sub-path imports like `import("std/allocator")`, `../`, or symlink traversals into another root are hard compile errors. The compiler stays blind to `pod.json` and Sonar.
+   - Write `std :: import("std")` for a namespace or `Arena :: import("std").alloc.Arena` to bind a member.
+   - Sealed roots (`core`, `std`, and every `--map prefix=path` entry) are **default-private**: outside a root, only bare `import("core")`, `import("std")`, or `import("prefix")` is allowed — sub-path imports like `import("std/alloc")`, `../`, or symlink traversals into another root are hard compile errors. The compiler stays blind to `pod.json` and Sonar.
    - In imported modules, top-level `name :: import("...")` bindings are lazy and only loaded/parsed when referenced.
    - Public functions/methods cannot leak private nominal/enum types of the same root (checked recursively across pointers, arrays, tuples, unions, function types, and generic arguments). Struct fields whose type recursively contains a private type of the same root are automatically private outside the root (blocking member access, `T[name]`, literal construction, and destructuring, and omitted from external `info`).
    - Paths are compile-time `Str` expressions. Use `./` or `../` relative to the current file and slash-separated workspace paths for other imports.
@@ -44,34 +44,33 @@ Abyss is a statically typed, expression-oriented systems programming language fe
    - A function whose first parameter is `self` can also be called as `stream.close()` with an implicit receiver. The same function is available as `Stream.close` with its full signature. A function pointer stored in a field receives only the written arguments.
 
 5. **Memory & Allocations:**
-   - Use `Vec(T)` for standalone manual `malloc`/`realloc`/`free` vectors with no allocator dependency, and call `.destroy()` when its lifecycle ends.
-   - Use `List(T, A)`, `Map(K, V, A)`, `Set(T, A)` (built on `Map(T, unit, A)` with zero `values` allocation), `String(A)`, and `Fmt(A)` with `Arena`, `HeapAlloc` (`allocator.heap()`), `FixedBufferAlloc(N)`, `GC` (alias for `std/gc.Heap`), or custom duck-typed allocators (`has_method`-checked `alloc(self &Self, size u64) &u8`, optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`).
-   - Use the convenience aliases `AList(T)` / `GList(T)`, `AMap(K, V)` / `GMap(K, V)`, `ASet(T)` / `GSet(T)`, `AString` / `GString`, or helper functions (`list_in`, `map_in`, `set_in`, `string_in`, `fmt`, `fmt_into`).
-   - Call `.destroy()` on manual/heap objects (`Vec`, `Arena`, `HeapAlloc`-backed containers, `gc.Heap`) when their lifecycle ends, or schedule cleanup right after creation with block-scoped `defer expr` (LIFO on normal exit, `ret`, `break`, and `cont`). `defer` has type `unit`, cannot appear at file scope, and forbids `ret`/`break`/`cont` exiting its body.
+   - **Unified containers with explicit `Allocator`**: `List(T)`, `Map(K, V)`, `Set(T)` (built on `Map(T, unit)` with zero `values` allocation), `String` (wrapping `List(u8)` with `len()`, `cap()`, `ptr()`, `alloc()`, `is_empty()`, `clear()`, `set_len()`), and `Fmt` (wrapping `String`) all store a 16-byte dual-vtable `Allocator :: Dyn((AllocatorOps, AllocatorOps))` (`std/alloc`), where `.0` serves general (pointer-scannable) allocations and `.1` serves atomic (pointer-free) allocations chosen at compile time via `info(T).is_atomic()`.
+   - Every collection constructor takes an explicit allocator: `List(T).new(&arena)`, `empty(&gc)`, `with_cap(alloc.os_handle(), n)`, `zeroed(&arena, n)`, `collect(&arena, iter)`, or `from_alloc(a)` / `empty_with(a)` / `with_cap_with(a, n)`. `Arena`, `OsAlloc`, `FixedBufferAlloc(N)`, and `GC` (`std/alloc/gc.Heap`) live under `std/alloc`; `Arena.new(size)` defaults to `OsAlloc` (and `Arena.new_in(&backing, size)` accepts any backing allocator). Custom allocators provide `alloc(self &Self, size u64) &u8` and optional `realloc`, `alloc_atomic`, `realloc_atomic`, `free`, `retire`.
+   - Call `.destroy()` on manual/heap objects (`Arena`, `OsAlloc`-backed containers, `gc.Heap`) when their lifecycle ends, or schedule cleanup right after creation with block-scoped `defer expr` (LIFO on normal exit, `ret`, `break`, and `cont`). `defer` has type `unit`, cannot appear at file scope, and forbids `ret`/`break`/`cont` exiting its body.
 
 6. **Leverage `core` and `std` Prelude Primitives:**
    - **Zero-Import Preludes**: The compiler automatically injects `core/prelude` and `std/prelude` into source files. The following symbols are **available without calling `import`**:
      - From `core/prelude`: `Maybe`, `Err`, `err`, `or_step`, `NonNull`, `NonZero`, `Str`, `CharIter`, `Iterator`, `RefIterator`, `range`, `Range`, `count`, `count_as`, `Slice`, `SourceLocation`, `TypeInfo`, `FieldInfo`, `TypeKind`, `null`.
-     - From `std/prelude`: `Arena`, `GC`, `List`, `AList`, `GList`, `Map`, `AMap`, `GMap`, `Set`, `ASet`, `GSet`, `String`, `AString`, `GString`, `Vec`, `Worklist`, `fall`, `print`, `printf`.
+     - From `std/prelude`: `alloc`, `Allocator`, `AllocatorOps`, `Arena`, `FixedBufferAlloc`, `GC`, `OsAlloc`, `List`, `Map`, `Set`, `String`, `fall`, `print`, `printf`.
    - Scalar types are ordinary core prelude bindings: `bool`, `type`, `unit`, `i8` through `i128`, `u8` through `u128`, `f32`, and `f64`. Use the short names for fixed types. For a computed compile-time width, use `compiler.int(bits)`, `compiler.uint(bits)`, or `compiler.float(bits)`; they return those same canonical types.
    - **`print` vs `write` Output Semantics**:
      - `print(value)` in `std.io` **automatically outputs a trailing newline (`\n`)** after the formatted value! It behaves like `println` in other languages. Never append `\n` to `print` or wrap it with an extra newline printer, or you will create double blank lines.
      - `write(value)` in `std.io` formats and prints `value` **without** a trailing newline. Use `write` for inline output, concatenations, or progress indicators.
      - `printf(pattern, args)` in `std.io` formats according to `pattern` without an automatic trailing newline.
-   - **Display and debug**: `print`, `write`, `{}`, `String(A).of` and `Fmt(A).value` select `display :: fn(self &Self, F type, f &F)` on structs and enums at compile time. Use `f.str(s)`, `f.char(c)`, `f.text(s)` (quoted when nested), `f.value(item)` or `f.write(pattern, args)` to append to the borrowed output. Leave the trailing newline to the caller. Lists, slices, vectors, worklists, maps and sets show their contents. Without a display method, formatting falls back to reflection. Use `{:?}` to bypass display recursively and inspect fields and pointer addresses, including `&u8`.
-   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String(Arena)` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Operations return `T | io.InputError`; check with `is` or `match` before casting with `as`. `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
-   - **Build text with `std/fmt`**: Use `fmt(alloc, pattern, args)` for a new `String(A)` and `fmt_into(&buffer, pattern, args)` to append to an existing one. Both specialize the template at compile time. Pass arguments as tuples: `.(name, value)`, or `.()` for an empty argument list. For single fragments, call `String(A)` methods directly; use `Fmt(A)` to chain small writes into a new fragment.
+   - **Display and debug**: `print`, `write`, `{}`, `String.of` and `Fmt.value` select `display :: fn(self &Self, F type, f &F)` on structs and enums at compile time. Use `f.str(s)`, `f.char(c)`, `f.text(s)` (quoted when nested), `f.value(item)` or `f.write(pattern, args)` to append to the borrowed output. Leave the trailing newline to the caller. Lists, slices, maps and sets show their contents. Without a display method, formatting falls back to reflection. Use `{:?}` to bypass display recursively and inspect fields and pointer addresses, including `&u8`.
+   - **Read and parse with `std/io`**: Keep one `io.stdin()` reader per stream. Use `read_line(&arena)`, `read_token(&arena)`, `read(T, &arena)`, or `read_bytes(slice)`. Reuse a `String` with `read_line_into(&buffer)`, `read_token_into(&buffer)`, and `read_into(T, &buffer)`; returned text borrows the buffer until the next read into it. Use `io.parse(T, text)` for existing text. Operations return `T | io.InputError`; check with `is` or `match` before casting with `as`. `io.InputError.end_of_input` is distinct from `read_failed` and parse errors. Hosted targets also support decimal floats.
+   - **Build text with `std/fmt`**: Use `fmt(&alloc, pattern, args)` for a new `String` and `fmt_into(&buffer, pattern, args)` to append to an existing one. Both specialize the template at compile time. Pass arguments as tuples: `.(name, value)`, or `.()` for an empty argument list. For single fragments, call `String` methods directly; use `Fmt` to chain small writes into a new fragment.
    - **Run native threads with `std/thread`**: Pass pointer-free captures by value with `spawn_with`. Use `spawn_shared` for explicit borrows, `Mutex(T)` to synchronize mutable state, and `join()` to collect a typed result.
    - **Measure elapsed time with `std/time`**: Capture `Instant.now()` and call `.elapsed().as_nanos()` or `.as_millis()`. Use `Instant.try_now()` if the host may lack a monotonic clock.
    - **Check terminal color with `std/sys/terminal`**: Call `supports_color(fd)` with the output descriptor (1 for stdout, 2 for stderr). It respects `NO_COLOR` and `TERM=dumb`.
-   - **Inspect conservative GC roots and use `std/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets. Use `GC` from `std/prelude` (alias for `std/gc.Heap`) with `gc.string()`, `gc.string_from()`, `gc.list(T)`, `gc.list_with_cap(T, cap)`, `gc.map(K, V)`, `gc.map_with_cap(K, V, cap)`, `gc.set(T)`, and `gc.set_with_cap(T, cap)` for conservative mark-sweep managed buffers (`is_atomic(T)` selects `alloc_atomic`/`realloc_atomic` automatically, and `retire` clears stale payload slots). Limits: each `gc.Heap` is single-threaded, finalizers must not allocate into or mutate the collecting `Heap`, and `cmpt` `is_atomic`/allocator/`gc.Heap` evaluations cannot return raw pointers into runtime values.
+   - **Inspect conservative GC roots and use `std/alloc/gc`**: Call `root_count()`, `read_roots(buf Slice(u64))`, or `collect_roots(&arena)` to scan candidate `u64` words from live registers, active stack frames, and mutable globals across VM, C99, ELF, and JIT targets. Use `GC` from `std/prelude` (alias for `std/alloc/gc.Heap`) with `gc.string()`, `gc.string_from()`, `gc.list(T)`, `gc.list_with_cap(T, cap)`, `gc.map(K, V)`, `gc.map_with_cap(K, V, cap)`, `gc.set(T)`, and `gc.set_with_cap(T, cap)` for conservative mark-sweep managed buffers (`is_atomic(T)` selects `alloc_atomic`/`realloc_atomic` automatically, and `retire` clears stale payload slots). Limits: each `gc.Heap` is single-threaded, finalizers must not allocate into or mutate the collecting `Heap`, and `cmpt` `is_atomic`/allocator/`gc.Heap` evaluations cannot return raw pointers into runtime values.
    - For [explicit roots on a dynamic heap](../../../docs/04-reference/05-allocators-and-mem.md#dynamic-heaps-with-explicit-roots), `GC.with_roots(threshold, as_slice(&roots))` borrows live storage at a stable address. Keep every live base or interior address published before an allocation can collect. Refresh the root after a buffer moves. Pair each successful `pin` with `unpin` on the same live object. Initialize optional fields with `.none()` because zeroed bytes can encode a present value. `collect_from(slice)` sets the roots of one cycle. Default `GC.new()` still captures conservative roots.
    - For a bounded, single-span pool use `std.gc.FixedHeap(T,N)` at a stable address. Initialize once with `init()`. Handle `create()` returning null. Pass a complete `Slice(&T)` of explicit roots to `collect` and discard reclaimed pointers. Use word-aligned references and zero-initializable slot types with sizes divisible by eight, at most 8 KiB per slot and 32 KiB of payload total. Never move or copy an initialized pool. See [Grove](../../../pods/seal/examples/grove/main.a).
    - For an ordinary global heap use `gc := cmpt GC.new()`. A call such as `gc.box(100)` infers the captured type. Check for null before dereferencing. Keep native root policy unchanged. `try_capture_roots()` can report buffer allocation failure. On an incomplete native capture or trace, `collect()` preserves live objects and returns zero. Check membership explicitly when it is a functional requirement. See [nested GC lists](../../../pods/seal/examples/reef/main.a) and [the verified scope](../../../docs/04-reference/09-seal.md#native-conservative-collection).
-   - Use `Vec(T).empty()` or `List(T, A).empty(&alloc)` with `try_reserve(additional)` or `try_push(value)` for fallible growth. Failure returns false and keeps the original contents and capacity. The ordinary `reserve` and `push` interfaces still trap on failure.
-   - **Heap internals**: Keep collection in `std/gc` with the existing backend root reader. `GC.new()` starts at 1 MiB. A failed slow allocation outside a collection gets one retry. A threshold-triggered attempt and the retry share at most one collection scan. `GC.with_threshold(bytes)` selects a different minimum. Objects up to 8 KiB share size-class spans with allocation and mark bitmaps. The span cursor covers the allocated prefix, and the previous marks identify survivors beyond it. Keep exact allocation extents for interior pointers, even when the scan size shrinks. Pin references held only in unmanaged storage or another heap, then balance each pin with `unpin`.
+   - Use `List(T).empty(&alloc)` with `try_reserve(additional)` or `try_push(value)` for fallible growth. Failure returns false and keeps the original contents and capacity. The ordinary `reserve` and `push` interfaces still trap on failure.
+   - **Heap internals**: Keep collection in `std/alloc/gc` with the existing backend root reader. `GC.new()` starts at 1 MiB. A failed slow allocation outside a collection gets one retry. A threshold-triggered attempt and the retry share at most one collection scan. `GC.with_threshold(bytes)` selects a different minimum. Objects up to 8 KiB share size-class spans with allocation and mark bitmaps. The span cursor covers the allocated prefix, and the previous marks identify survivors beyond it. Keep exact allocation extents for interior pointers, even when the scan size shrinks. Pin references held only in unmanaged storage or another heap, then balance each pin with `unpin`.
    - **Parse command lines with the `cli` pod**: Declare typed options with `cli.flag`, `cli.value`, `cli.optional`, `cli.repeated`, and `cli.arg`. Use the same schema with `cli.Parser(Settings).parse`, `.terminal_help` for stdout, and `.help` for plain text. Keep target checks and other application policy in the caller; see `docs/04-reference/08-pods-and-testing.md`.
-   - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`Vec`, `List`, `Map`, `Set`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
+   - **Prefer High-Level Abstractions**: Never write low-level C-style null checks, ad-hoc arrays, or manual loop copies when standard collections (`List`, `Map`, `Set`) or abstractions (`Maybe`) can make the code clean, concise, and expressive.
    - **Embrace `Maybe`, `T | E` Error Unions, and `or` Unwrapping**: Use `Maybe` for optional values (`is_some`, `is_none`, `unwrap`, `unwrap_ref`, `unwrap_or`) instead of sentinels. For typed errors, return `T | Error` (or `T | Err(T)` with `err(value)` when success and error share the same type). Use `or` for concise unwrapping without new keywords or `or e { ... }`: it works on `Maybe(T)`, tagged unions (target inferred from annotation, return, call arg, unique fallback literal, `rhs as T`, or `lhs as T`), and custom wrappers providing `as_union()` (unwrapped recursively via `core.or_step`) or `is_some()`/`unwrap()`. Braces are optional on `or`, and `ret`/`break`/`cont` work directly; use `match` when you need the error payload. On `bool`, `or` remains logical OR; on `Maybe(bool)`, it unwraps (`some(false) or true` == `false`). All tagged unions automatically use compact tags (`u8`/`u16`/`u32`), `tag_only` all-ZST layout, and recursive niche optimization (`bool`, sparse `enum`, inner union, struct/tuple, array element 0, and single-field wrappers declaring `__niche__ :: .(start, count)` — e.g., `NonNull`, `NonZero`, `Maybe(Maybe(bool))` == 1 B; nullable `&T` stays tagged).
    - **Use `null()` at raw pointer boundaries**: The result pattern `&T: type` captures its pointee type from context, as in `ptr: &u8 = null()` or `ptr == null()`. Give the result a pointer type if there is no other context. `null` is an ordinary prelude binding.
    - **Boolean Constants & Structural `match` Equality**: `true` and `false` are ordinary `core/prelude` constants (`1 == 1` and `1 != 1`), not keywords (Abyss has 19 keywords total). When `match` compares structs, nominals, tuples, arrays, or `Str`, it lowers through `core.eq(&a, &b)`, which calls `a.eq(*b)` when `T` defines `eq` and otherwise compares unions, arrays, and fields structurally at compile time; scalars, enums, `bool`, and union tags keep direct `Op.eq`.
@@ -117,7 +116,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
 
 11. **Deferred Type Inference & Lean Annotations:**
     - Rely on the bidirectional unification engine: omit redundant type annotations inside function bodies.
-    - Every declared parameter requires an argument: use `Vec(i32).new()` and call `fn(T type, a, b T) T` as `add(i32, 1, 2)`. In `fn(a, b T: type) T`, the type pattern captures `T` without adding a parameter. A fixed array pattern `[N: u64]T: type` captures a length and element type; `Buffer(T: type, N: u64)` captures a nominal type's specialization arguments. Captures are compile-time bindings. A result pattern such as `&T: type` can capture its type from context.
+    - Every declared parameter requires an argument: use `List(i32).new(&arena)` and call `fn(T type, a, b T) T` as `add(i32, 1, 2)`. In `fn(a, b T: type) T`, the type pattern captures `T` without adding a parameter. A fixed array pattern `[N: u64]T: type` captures a length and element type; `Buffer(T: type, N: u64)` captures a nominal type's specialization arguments. Captures are compile-time bindings. A result pattern such as `&T: type` can capture its type from context.
     - Explicit type annotations are strictly reserved for boundary points: function parameters and explicit function return types.
 
 12. **Typed metaprogramming**
@@ -135,7 +134,7 @@ Abyss is a statically typed, expression-oriented systems programming language fe
       ```
     - `info(expr).type` is the reflected type. `info(T).type` gives T itself and `typeof(T)` gives the metatype. Reflection does not evaluate the argument. Use `info(T).size`, `.name`, `.length` and `.kind` for direct projections. Use `compiler.element_type(T)` for pointers and arrays. A runtime descriptor supports `.field(name)`, `.iter()`, `.is_integer()`, `.is_numeric()` and `.is_atomic()`. A runtime descriptor has no `.type` member.
     - Treat `info(T)` metadata as read-only. Requests in one file can share the same graph. Compare type IDs within one compilation and avoid persisting them across builds.
-    - `Vec(T).zeroed(n)` and `v.grow_zeroed(n)` initialize storage with zero bytes. Only use them for types that permit that representation. `std.convert.decimal_value` expects a validated decimal token. Use `std.io.parse` when reading user input.
+    - `List(T).zeroed(&alloc, n)` and `v.grow_zeroed(n)` initialize storage with zero bytes. Only use them for types that permit that representation. `std.convert.decimal_value` expects a validated decimal token. Use `std.io.parse` when reading user input.
     - `fall(source_location())` reports the current file, one-based line and byte column and exits with status 1. Forward a `SourceLocation` explicitly to preserve the caller's location. Use `compile_error("message")` for a reachable compile-time failure.
     - `std.fs.Embed.file` reads raw bytes. Evaluate `Embed.tree` or `Embed.sources` with `cmpt` and use `Embed.lookup(archive, name)` to retrieve packed files.
 
@@ -254,33 +253,27 @@ match union_val {
 
 ### Memory Management, Collections & GC
 ```abyss
-alloc :: import("std").allocator
-str :: import("std").string
-gc :: import("std").gc
+arena := Arena.new(65536)
+buf := FixedBufferAlloc(256).new()
+os_items := List(Str).new(alloc.os_handle())
+os_items.push("hello")
 
-arena := alloc.Arena.new(65536)
-buf: alloc.FixedBufferAlloc(256) = alloc.FixedBufferAlloc(256).new()
-heap := alloc.HeapAlloc.new()
-
-vec_items := Vec(Str).new()
-vec_items.push("hello")
-
-arena_list := AList(i32).new(&arena)
+arena_list := List(i32).new(&arena)
 arena_list.push(10)
 
-gc_heap := gc.Heap.new()
+gc_heap := GC.new()
 managed := gc_heap.list(i64)
 managed.push(42)
 
-s := str.String(alloc.Arena).new(&arena)
+s := String.new(&arena)
 s.push_str("ok")
 
-s_buf := str.string_in(&buf)
+s_buf := String.new(&buf)
 s_buf.push_str("stack")
 
 -- Clean up
 gc_heap.destroy()
-vec_items.destroy()
+os_items.destroy()
 arena.destroy()
 ```
 
@@ -404,7 +397,7 @@ Abyss features an integrated unit testing and assertion framework built around c
 
 ### Example Test Suite (`tests/test_example.a`)
 ```abyss
-Arena :: import("std").allocator.Arena
+Arena :: import("std").alloc.Arena
 Suite :: import("test").Suite
 Test :: import("test").Test
 assert_eq :: import("test").assert_eq
@@ -619,5 +612,5 @@ end_of_file :: fn() i32 { compiler.c_value("stdio.h", "EOF", i32) }
 Read these detailed documents when implementing complex features:
 - [Compiler Architecture & Codebase Layout](./references/architecture.md): Subsystems, pipeline phases, Nexus data structures, and bootstrap invariants.
 - [Grammar & Syntax Reference](./references/grammar.md): Full formal grammar, expressions, types, and compiler internals.
-- [Idiomatic Patterns & Standard Library](./references/idioms.md): Detailed recipes for `Str`, `Maybe`, `Vec`, memory ownership, and error handling.
+- [Idiomatic Patterns & Standard Library](./references/idioms.md): Detailed recipes for `Str`, `Maybe`, `List`, memory ownership, and error handling.
 - [Native Threads](./references/threading.md): Typed workers, capture rules, mutexes, and lifecycle.
