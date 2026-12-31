@@ -15,14 +15,14 @@ identifier :: fn(db &Nexus, node u32) Str {
     db.interner.get(db.hir.lhs(node))
 }
 
-type_text :: fn(arena &Arena, db &Nexus, ty u32) Str {
+type_text :: fn(alloc Allocator, db &Nexus, ty u32) Str {
     if ty == types.ty_id_none() or ty == types.ty_id_error() { ret Str.empty() }
-    out := AString.new(arena)
+    out := String.from_alloc(alloc)
     write_type(&out, db, ty, 0)
     out.as_str()
 }
 
-write_list :: fn(out &AString, db &Nexus, items Slice(u32), separator Str, depth u32) {
+write_list :: fn(out &String, db &Nexus, items Slice(u32), separator Str, depth u32) {
     first := true
     for item in items {
         if not first { out.append(separator) }
@@ -31,7 +31,7 @@ write_list :: fn(out &AString, db &Nexus, items Slice(u32), separator Str, depth
     }
 }
 
-write_argument :: fn(out &AString, db &Nexus, owner, arg u32, index u64) {
+write_argument :: fn(out &String, db &Nexus, owner, arg u32, index u64) {
     store := &db.types
     func := db.get_fn_node(store.get_nominal_creator_sym(store.nominal_origin(owner)))
     if func == hir.hir_none() or db.hir.lhs(func) == hir.hir_none() { out.push_char('_'), ret }
@@ -47,7 +47,7 @@ write_argument :: fn(out &AString, db &Nexus, owner, arg u32, index u64) {
     }
 }
 
-write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
+write_type :: fn(out &String, db &Nexus, ty, depth u32) {
     store := &db.types
     if depth >= 32 { out.append("…"), ret }
     match store.kind(ty) {
@@ -132,7 +132,7 @@ write_type :: fn(out &AString, db &Nexus, ty, depth u32) {
     }
 }
 
-annotation :: fn(out &AString, db &Nexus, node, ty u32) {
+annotation :: fn(out &String, db &Nexus, node, ty u32) {
     if ty != types.ty_id_none() and ty != types.ty_id_error() and
         db.types.kind(ty) != types.TyKind.infer {
         write_type(out, db, ty, 0)
@@ -153,8 +153,8 @@ annotation :: fn(out &AString, db &Nexus, node, ty u32) {
     write_type(out, db, ty, 0)
 }
 
-signature :: fn(arena &Arena, db &Nexus, func, ty u32, name Str) Str {
-    out := AString.new(arena)
+signature :: fn(alloc Allocator, db &Nexus, func, ty u32, name Str) Str {
+    out := String.from_alloc(alloc)
     if name.len != 0 { out.append(name).append(" :: ") }
     if db.is_extern_fn(func) { out.append("extern ") }
     out.append("fn(")

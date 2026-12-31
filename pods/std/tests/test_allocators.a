@@ -93,7 +93,7 @@ run_common_scenario :: fn(t &Test, alloc &A: type) {
 
 test_list_failure :: fn(t &Test) {
     alloc := FixedBufferAlloc(16).new()
-    xs := List(i32).empty_in(&alloc)
+    xs := List(i32).empty(&alloc)
     t.assert_false(xs.try_reserve(~(0 as u64)), "")
     t.assert_eq(u64, xs.cap, 0, "")
     for i in 4 { t.assert_true(xs.try_push(i), "") }
@@ -133,86 +133,75 @@ test_all_allocators_scenario :: fn(t &Test) {
 
 test_manual_collections_and_prelude_aliases :: fn(t &Test) {
     t.assert_eq(u64, info(List(u64)).size, 40, "")
-    t.assert_eq(u64, info(Map(u32, u64, OsAlloc)).size, 48, "")
-    t.assert_eq(u64, info(Set(u32, OsAlloc)).size, 48, "")
+    t.assert_eq(u64, info(Map(u32, u64)).size, 56, "")
+    t.assert_eq(u64, info(Set(u32)).size, 56, "")
 
-    v := List(i32).new()
+    v := List(i32).new(alloc.os_handle())
     v.push(7)
     t.assert_eq(i32, v.get(0), 7, "")
     v.destroy()
 
     heap_alloc := OsAlloc.new()
-    hm := Map(u32, i32, OsAlloc).new(&heap_alloc)
+    hm := Map(u32, i32).new(&heap_alloc)
     _ := hm.insert(1, 10)
     t.assert_eq(i32, *(hm.get(1)), 10, "")
     hm.destroy()
 
-    hs := Set(u32, OsAlloc).new(&heap_alloc)
+    hs := Set(u32).new(&heap_alloc)
     _ := hs.insert(5)
     t.assert_true(hs.contains(5), "")
     hs.destroy()
 
-    l_heap := List(i32).new_in(&heap_alloc)
+    l_heap := List(i32).new(&heap_alloc)
     l_heap.push(9)
     t.assert_eq(i32, l_heap.get(0), 9, "")
     l_heap.destroy()
 
     arena := Arena.new(1024)
-    al: List(i32) = List(i32).new_in(&arena)
+    al: List(i32) = List(i32).new(&arena)
     al.push(11)
     al.push(22)
     t.assert_eq(i32, al.pop(), 22, "")
     t.assert_eq(i32, al.get(0), 11, "")
 
-    am: AMap(u32, Str) = AMap(u32, Str).new(&arena)
+    am: Map(u32, Str) = Map(u32, Str).new(&arena)
     _ := am.insert(3, "three")
     t.assert_str_eq(*(am.get(3)), "three", "")
 
-    aset: ASet(u32) = ASet(u32).new(&arena)
+    aset: Set(u32) = Set(u32).new(&arena)
     _ := aset.insert(77)
     t.assert_true(aset.contains(77), "")
 
-    astr: AString = AString.new(&arena)
+    astr: String = String.new(&arena)
     astr.push_str("arena")
     t.assert_str_eq(astr.as_str(), "arena", "")
     arena.destroy()
 
     gc_heap := GC.new()
-    gl: List(i32) = List(i32).new_in(&gc_heap)
+    gl: List(i32) = List(i32).new(&gc_heap)
     gl.push(44)
     t.assert_eq(i32, gl.get(0), 44, "")
 
-    gm: GMap(u32, Str) = GMap(u32, Str).new(&gc_heap)
+    gm: Map(u32, Str) = Map(u32, Str).new(&gc_heap)
     _ := gm.insert(8, "eight")
     t.assert_str_eq(*(gm.get(8)), "eight", "")
 
-    gs: GSet(u64) = GSet(u64).new(&gc_heap)
+    gs: Set(u64) = Set(u64).new(&gc_heap)
     _ := gs.insert(99)
     t.assert_true(gs.contains(99), "")
 
-    gstr: GString = GString.new(&gc_heap)
+    gstr: String = String.new(&gc_heap)
     gstr.push_str("gc")
     t.assert_str_eq(gstr.as_str(), "gc", "")
 
-    t.assert_eq(u32, info(List(i32)).id, info(List(i32)).id, "")
-    t.assert_eq(u32, info(AMap(u32, i32)).id, info(Map(u32, i32, Arena)).id, "")
-    t.assert_eq(u32, info(GMap(u32, i32)).id, info(Map(u32, i32, GC)).id, "")
-    t.assert_eq(u32, info(ASet(u32)).id, info(Set(u32, Arena)).id, "")
-    t.assert_eq(u32, info(GSet(u32)).id, info(Set(u32, GC)).id, "")
-    t.assert_eq(u32, info(AString).id, info(String(Arena)).id, "")
-    t.assert_eq(u32, info(GString).id, info(String(GC)).id, "")
     t.assert_eq(u32, info(Arena).id, info(allocator.Arena).id, "")
     t.assert_eq(u32, info(GC).id, info(gc.Heap).id, "")
 
     std_mod :: import("std")
     t.assert_eq(u32, info(std_mod.List(i32)).id, info(List(i32)).id, "")
-    t.assert_eq(u32, info(std_mod.AMap(u32, i32)).id, info(Map(u32, i32, Arena)).id, "")
-    t.assert_eq(u32, info(std_mod.GMap(u32, i32)).id, info(Map(u32, i32, GC)).id, "")
-    t.assert_eq(u32, info(std_mod.ASet(u32)).id, info(Set(u32, Arena)).id, "")
-    t.assert_eq(u32, info(std_mod.GSet(u32)).id, info(Set(u32, GC)).id, "")
-    t.assert_eq(u32, info(std_mod.String(Arena)).id, info(String(Arena)).id, "")
-    t.assert_eq(u32, info(std_mod.AString).id, info(String(Arena)).id, "")
-    t.assert_eq(u32, info(std_mod.GString).id, info(String(GC)).id, "")
+    t.assert_eq(u32, info(std_mod.Map(u32, i32)).id, info(Map(u32, i32)).id, "")
+    t.assert_eq(u32, info(std_mod.Set(u32)).id, info(Set(u32)).id, "")
+    t.assert_eq(u32, info(std_mod.String).id, info(String).id, "")
     gc_heap.destroy()
 }
 
@@ -237,7 +226,7 @@ test_fmt_across_allocators :: fn(t &Test) {
     s_heap := fmt.fmt(&heap_alloc, "heap:{}", .(123))
     t.assert_str_eq(s_heap.as_str(), "heap:123", "")
 
-    builder := fmt.Fmt(Arena).new(&arena)
+    builder := fmt.Fmt.new(&arena)
     _ := builder.str("direct-").uint64(5)
     t.assert_str_eq(builder.as_str(), "direct-5", "")
 
@@ -286,6 +275,46 @@ test_gc_container_ergonomics :: fn(t &Test) {
     heap.destroy()
 }
 
+CountingAlloc :: struct {
+    allocs u64
+    frees  u64
+
+    new :: fn() Self { .{ allocs: 0, frees: 0 } }
+    alloc :: fn(self &Self, size u64) &u8 {
+        self.allocs = self.allocs + 1
+        allocator.os_handle().alloc(size)
+    }
+    free :: fn(self &Self, ptr &u8) {
+        self.frees = self.frees + 1
+        allocator.os_handle().free(ptr)
+    }
+}
+
+test_hierarchical_arena :: fn(t &Test) {
+    counter := CountingAlloc.new()
+    tracked := Arena.new_in(&counter, 64)
+    t.assert_eq(u64, counter.allocs, 2, "")
+    _ := tracked.alloc(128)
+    t.assert_eq(u64, counter.allocs, 4, "")
+    tracked.destroy()
+    t.assert_eq(u64, counter.frees, 4, "")
+
+    parent := Arena.new(512)
+    child := Arena.new_in(&parent, 64)
+    items := List(i32).new(&child)
+    for i in 32 { items.push(i) }
+    t.assert_eq(u64, items.len, 32, "")
+    t.assert_eq(i32, items.get(31), 31, "")
+    child.destroy()
+    parent.destroy()
+
+    stack := FixedBufferAlloc(256).new()
+    stack_arena := Arena.new_in(&stack, 64)
+    p := stack_arena.alloc(48)
+    t.assert_true(p != null(), "")
+    stack_arena.destroy()
+}
+
 main :: fn() {
     arena := Arena.new(4096)
     suite := Suite.new(&arena, "Std Duck-Typed Allocator & Collection Suite")
@@ -295,6 +324,7 @@ main :: fn() {
     suite.add("fmt_across_allocators", test_fmt_across_allocators)
     suite.add("fixed_buffer_inplace_growth", test_fixed_buffer_inplace_growth)
     suite.add("gc_container_ergonomics", test_gc_container_ergonomics)
+    suite.add("hierarchical_arena", test_hierarchical_arena)
     suite.run_and_exit()
     arena.destroy()
 }

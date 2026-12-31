@@ -84,7 +84,7 @@ parse_for :: fn(p &Parser) u32 {
     env_mark := p.env.mark()
     unroll := p.consume(t.kw_cmpt)
 
-    vars := List(u32).new()
+    vars := List(u32).new(alloc.os_handle())
     vars.push(parse_expr(p, Precedence.above_var_def as u8))
     while (p.peek() != t.kw_in) and (not p.is_eof()) {
         p.separator(t.kw_in, "expected ',' or newline between for variables")
@@ -97,7 +97,7 @@ parse_for :: fn(p &Parser) u32 {
     if not p.consume(t.kw_in) {
         p.error("expected 'in' after for variables")
     }
-    iters := List(u32).new()
+    iters := List(u32).new(alloc.os_handle())
     iters.push(parse_expr(p, 0))
     while iters.len < vars.len and p.peek() != t.o_brace and not p.is_eof() {
         p.separator(t.o_brace, "expected ',' or newline between for iterators")
@@ -111,7 +111,7 @@ parse_for :: fn(p &Parser) u32 {
     }
     vars_id := parse_common.add_list(p, &vars)
     iters_id := parse_common.add_list(p, &iters)
-    seen := Set(u32, OsAlloc).new(allocator.os_handle())
+    seen := Set(u32).new(alloc.os_handle())
     for pattern in vars { decl.prepare_pattern(p, pattern, &seen, decl.PatternUse.local) }
     seen.destroy()
     if unroll and not p.failed {
@@ -302,7 +302,7 @@ parse_match :: fn(p &Parser) u32 {
     binder := hir.hir_none()
     if p.consume(t.kw_in) {
         value = parse_expr(p, 0)
-        seen := Set(u32, OsAlloc).new(allocator.os_handle())
+        seen := Set(u32).new(alloc.os_handle())
         decl.prepare_pattern(p, first, &seen, decl.PatternUse.arm)
         seen.destroy()
         binder = first
@@ -310,11 +310,11 @@ parse_match :: fn(p &Parser) u32 {
     if not p.consume(t.o_brace) {
         p.error("expected '{' after match value")
     }
-    arms := List(u32).new()
+    arms := List(u32).new(alloc.os_handle())
     while (p.peek() != t.c_brace) and (not p.is_eof()) {
         arm_sp_start := p.span()
 
-        patterns := List(u32).new()
+        patterns := List(u32).new(alloc.os_handle())
         is_else := p.consume(t.kw_else)
         if not is_else {
             patterns.push(parse_expr(p, Precedence.logic_or as u8))

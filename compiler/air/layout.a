@@ -48,14 +48,14 @@ LayoutCache :: struct {
         cap := type_count + 16
         .{
             pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
-            shapes:        List(Shape).zeroed(cap)
-            union_offsets: List(u32).zeroed(cap)
-            union_plans:   List(UnionPlan).zeroed(cap)
-            niches:        List(Niche).zeroed(cap)
-            niche_done:    List(u8).zeroed(cap)
-            records:       List(u32).zeroed(cap)
-            record_pool:   List(Record).new()
-            record_fields: List(RecordField).new()
+            shapes:        List(Shape).zeroed(alloc.os_handle(), cap)
+            union_offsets: List(u32).zeroed(alloc.os_handle(), cap)
+            union_plans:   List(UnionPlan).zeroed(alloc.os_handle(), cap)
+            niches:        List(Niche).zeroed(alloc.os_handle(), cap)
+            niche_done:    List(u8).zeroed(alloc.os_handle(), cap)
+            records:       List(u32).zeroed(alloc.os_handle(), cap)
+            record_pool:   List(Record).new(alloc.os_handle())
+            record_fields: List(RecordField).new(alloc.os_handle())
         }
     }
 
@@ -92,7 +92,7 @@ LayoutCache :: struct {
         if cached.align != 0 { ret cached }
         table := &db.types
         if depth == 64 {
-            queue := List(u32).new()
+            queue := List(u32).new(alloc.os_handle())
             queue.push(ty)
             sorted := topo.topo_sort(db, &queue)
             sorted.destroy()
@@ -262,8 +262,8 @@ LayoutCache :: struct {
         cached := self.union_plans.get(ty as u64)
         if cached.align != 0 { ret cached }
         members := db.types.union_members(ty)
-        sizes := List(u32).with_cap(members.len)
-        aligns := List(u32).with_cap(members.len)
+        sizes := List(u32).with_cap(alloc.os_handle(), members.len)
+        aligns := List(u32).with_cap(alloc.os_handle(), members.len)
         sole_ty := types.ty_id_none()
         non_zst: u32 = 0
         for member in members {
@@ -415,7 +415,7 @@ shape :: fn(db &Nexus, ty, node u32) Shape {
 shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
     table := &db.types
     if depth == 64 {
-        queue := List(u32).new()
+        queue := List(u32).new(alloc.os_handle())
         queue.push(ty)
         sorted := topo.topo_sort(db, &queue)
         sorted.destroy()

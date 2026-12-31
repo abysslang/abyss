@@ -1,12 +1,13 @@
 --! String formatting, builder utilities, and ANSI terminal escape sequences.
 --!
 --! Use `fmt` and `fmt_into` for compile-time checked `{}` and `{:?}` formatting,
---! or `Fmt(A)` for fluent imperative string building.
+--! or `Fmt` for fluent imperative string building.
 --!
 --! ```abyss
 --! msg := fmt(&arena, "hello, {} ({:?})", .("world", 42))
 --! ```
 
+Allocator :: import("std/alloc").Allocator
 Arena :: import("std/alloc").Arena
 convert :: import("std/convert")
 Formatter :: import("./formatter").Formatter
@@ -148,143 +149,147 @@ escape :: fn() Escape {
     }
 }
 
---- Returns a fluent string builder backed by allocator type `A`.
-Fmt :: fn(A type) type {
-    struct {
-        --- Underlying growable string buffer.
-        buf String(A)
-        --- Creates an empty builder using allocator `alloc`.
-        new :: fn(alloc &A) Self {
-            .{ buf: String(A).new(alloc) }
-        }
+--- Fluent string builder backed by a type-erased `Allocator`.
+Fmt :: struct {
+    --- Underlying growable string buffer.
+    buf String
 
-        --- Appends a string slice and returns `self`.
-        str :: fn(self &Self, s Str) &Self {
-            self.buf.push_str(s)
-            ret self
-        }
+    --- Creates an empty builder using allocator `alloc`.
+    new :: fn(alloc &A: type) Self {
+        .{ buf: String.new(alloc) }
+    }
 
-        --- Appends a null-terminated C string and returns `self`.
-        cstr :: fn(self &Self, s &u8) &Self {
-            self.str(Str.of(s))
-            ret self
-        }
+    --- Creates an empty builder backed by a type-erased `Allocator`.
+    from_alloc :: fn(alloc Allocator) Self {
+        .{ buf: String.from_alloc(alloc) }
+    }
 
-        --- Appends a single byte and returns `self`.
-        char :: fn(self &Self, c u8) &Self {
-            self.buf.push_char(c)
-            ret self
-        }
+    --- Appends a string slice and returns `self`.
+    str :: fn(self &Self, s Str) &Self {
+        self.buf.push_str(s)
+        ret self
+    }
 
-        --- Appends an unsigned 32-bit integer in base 10 and returns `self`.
-        uint32 :: fn(self &Self, v u32) &Self {
-            self.buf.push_u32(v)
-            ret self
-        }
+    --- Appends a null-terminated C string and returns `self`.
+    cstr :: fn(self &Self, s &u8) &Self {
+        self.str(Str.of(s))
+        ret self
+    }
 
-        --- Appends an unsigned 64-bit integer in base 10 and returns `self`.
-        uint64 :: fn(self &Self, v u64) &Self {
-            convert.write_unsigned64(&self.buf, v)
-            ret self
-        }
+    --- Appends a single byte and returns `self`.
+    char :: fn(self &Self, c u8) &Self {
+        self.buf.push_char(c)
+        ret self
+    }
 
-        --- Appends a signed 32-bit integer in base 10 and returns `self`.
-        int32 :: fn(self &Self, v i32) &Self {
-            convert.write_signed64(&self.buf, v as i64)
-            ret self
-        }
+    --- Appends an unsigned 32-bit integer in base 10 and returns `self`.
+    uint32 :: fn(self &Self, v u32) &Self {
+        self.buf.push_u32(v)
+        ret self
+    }
 
-        --- Appends `"true"` or `"false"` and returns `self`.
-        boolean :: fn(self &Self, v bool) &Self {
-            convert.write_boolean(&self.buf, v)
-            ret self
-        }
+    --- Appends an unsigned 64-bit integer in base 10 and returns `self`.
+    uint64 :: fn(self &Self, v u64) &Self {
+        convert.write_unsigned64(&self.buf, v)
+        ret self
+    }
 
-        --- Appends a single ASCII space (`' '`) and returns `self`.
-        space :: fn(self &Self) &Self {
-            self.buf.push_char(32 as u8)
-            ret self
-        }
+    --- Appends a signed 32-bit integer in base 10 and returns `self`.
+    int32 :: fn(self &Self, v i32) &Self {
+        convert.write_signed64(&self.buf, v as i64)
+        ret self
+    }
 
-        --- Appends a newline byte (`'\n'`) and returns `self`.
-        newline :: fn(self &Self) &Self {
-            self.buf.push_char(10 as u8)
-            ret self
-        }
+    --- Appends `"true"` or `"false"` and returns `self`.
+    boolean :: fn(self &Self, v bool) &Self {
+        convert.write_boolean(&self.buf, v)
+        ret self
+    }
 
-        --- Appends `";\n"` and returns `self`.
-        semi :: fn(self &Self) &Self {
-            self.str(Str.of(";\n"))
-            ret self
-        }
+    --- Appends a single ASCII space (`' '`) and returns `self`.
+    space :: fn(self &Self) &Self {
+        self.buf.push_char(32 as u8)
+        ret self
+    }
 
-        --- Appends `", "` and returns `self`.
-        comma :: fn(self &Self) &Self {
-            self.str(Str.of(", "))
-            ret self
-        }
+    --- Appends a newline byte (`'\n'`) and returns `self`.
+    newline :: fn(self &Self) &Self {
+        self.buf.push_char(10 as u8)
+        ret self
+    }
 
-        --- Appends `inner` wrapped in parentheses and returns `self`.
-        paren :: fn(self &Self, inner Str) &Self {
-            self.buf.push_char(40 as u8)
-            self.str(inner)
-            self.buf.push_char(41 as u8)
-            ret self
-        }
+    --- Appends `";\n"` and returns `self`.
+    semi :: fn(self &Self) &Self {
+        self.str(Str.of(";\n"))
+        ret self
+    }
 
-        --- Appends `left`, `inner`, and `right` in sequence and returns `self`.
-        wrap :: fn(self &Self, left Str, inner Str, right Str) &Self {
-            self.str(left)
-            self.str(inner)
-            self.str(right)
-            ret self
-        }
+    --- Appends `", "` and returns `self`.
+    comma :: fn(self &Self) &Self {
+        self.str(Str.of(", "))
+        ret self
+    }
 
-        --- Appends `prefix` followed by decimal `id` and returns `self`.
-        sym :: fn(self &Self, prefix Str, id u32) &Self {
-            self.str(prefix)
-            self.uint32(id)
-            ret self
-        }
+    --- Appends `inner` wrapped in parentheses and returns `self`.
+    paren :: fn(self &Self, inner Str) &Self {
+        self.buf.push_char(40 as u8)
+        self.str(inner)
+        self.buf.push_char(41 as u8)
+        ret self
+    }
 
-        --- Appends `(lhs<op>rhs)` and returns `self`.
-        binary :: fn(self &Self, op Str, lhs Str, rhs Str) &Self {
-            self.buf.push_char(40 as u8)
-            self.str(lhs)
-            self.str(op)
-            self.str(rhs)
-            self.buf.push_char(41 as u8)
-            ret self
-        }
+    --- Appends `left`, `inner`, and `right` in sequence and returns `self`.
+    wrap :: fn(self &Self, left Str, inner Str, right Str) &Self {
+        self.str(left)
+        self.str(inner)
+        self.str(right)
+        ret self
+    }
 
-        --- Appends `level` groups of four spaces and returns `self`.
-        indent :: fn(self &Self, level u32) &Self {
-            i: u32 = 0
-            while i < level {
-                self.str(Str.of("    "))
-                i = i + 1
-            }
-            ret self
-        }
+    --- Appends `prefix` followed by decimal `id` and returns `self`.
+    sym :: fn(self &Self, prefix Str, id u32) &Self {
+        self.str(prefix)
+        self.uint32(id)
+        ret self
+    }
 
-        --- Implements custom formatting by emitting the builder's current text.
-        display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
+    --- Appends `(lhs<op>rhs)` and returns `self`.
+    binary :: fn(self &Self, op Str, lhs Str, rhs Str) &Self {
+        self.buf.push_char(40 as u8)
+        self.str(lhs)
+        self.str(op)
+        self.str(rhs)
+        self.buf.push_char(41 as u8)
+        ret self
+    }
 
-        --- Formats `item` using `std/convert` and appends it, returning `self`.
-        value :: fn(self &Self, item T: type) &Self {
-            convert.render(&self.buf, item, 0, false)
-            self
+    --- Appends `level` groups of four spaces and returns `self`.
+    indent :: fn(self &Self, level u32) &Self {
+        i: u32 = 0
+        while i < level {
+            self.str(Str.of("    "))
+            i = i + 1
         }
+        ret self
+    }
 
-        --- Returns a `Str` view over the accumulated buffer.
-        as_str :: fn(self &Self) Str {
-            self.buf.as_str()
-        }
+    --- Implements custom formatting by emitting the builder's current text.
+    display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
 
-        --- Writes the accumulated buffer directly to the console.
-        print :: fn(self &Self) {
-            write_console(self.buf.as_str())
-        }
+    --- Formats `item` using `std/convert` and appends it, returning `self`.
+    value :: fn(self &Self, item T: type) &Self {
+        convert.render(&self.buf, item, 0, false)
+        self
+    }
+
+    --- Returns a `Str` view over the accumulated buffer.
+    as_str :: fn(self &Self) Str {
+        self.buf.as_str()
+    }
+
+    --- Writes the accumulated buffer directly to the console.
+    print :: fn(self &Self) {
+        write_console(self.buf.as_str())
     }
 }
 
@@ -292,7 +297,7 @@ Part :: struct { text Str, debug bool }
 
 part :: fn(pattern Str, index, count u64) Part {
     arena := Arena.new(256)
-    text := String(Arena).new(&arena)
+    text := String.new(&arena)
     argument: u64 = 0
     i: u64 = 0
     while i < pattern.len {
@@ -334,8 +339,8 @@ fmt_into :: fn(out &S: type, cmpt pattern Str, args T: type) {
     out.push_str(cmpt part(pattern, count, count).text)
 }
 
-fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) String(A) {
-    buffer := String(A).new(alloc)
+fmt :: fn(alloc &A: type, cmpt pattern Str, args T: type) String {
+    buffer := String.new(alloc)
     fmt_into(&buffer, pattern, args)
     buffer
 }

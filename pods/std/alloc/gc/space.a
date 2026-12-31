@@ -17,7 +17,7 @@ Space :: struct {
     --- Head of the active span list for each small-object size class.
     active [layout.CLASS_COUNT]&Span
     --- Map from 4 KiB page number to owning span (or null tombstone for released pages).
-    pages Map(u64, &Span, OsAlloc)
+    pages Map(u64, &Span)
     --- Count of tombstone entries in `pages` awaiting table compaction.
     unused_pages u64
     --- Lowest registered page number across all spans.
@@ -41,6 +41,7 @@ Space :: struct {
         last := span.last_page()
         if self.pages.len == 0 or first < self.first_page { self.first_page = first }
         if last > self.last_page { self.last_page = last }
+        if self.pages.cap == 0 { self.pages.alloc = allocator.os() }
         for page in range(first, last + 1) {
             if not self.pages.insert(page, span) { self.unused_pages -= 1 }
         }

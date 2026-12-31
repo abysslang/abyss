@@ -74,7 +74,7 @@ make :: fn(x i32) Handle {
     .{
         public_val: x
         hidden: .{ value: x * 2 }
-        items: List(secret.Secret).new()
+        items: List(secret.Secret).new(alloc.os_handle())
     }
 }
 
@@ -83,7 +83,7 @@ read :: fn(h Handle) i32 { h.public_val + h.hidden.value }
 leak_ret :: fn() secret.Secret { .{ value: 1 } }
 leak_param :: fn(x &secret.Secret) i32 { x.value }
 leak_maybe :: fn() Maybe(secret.Secret) { Maybe(secret.Secret).none() }
-leak_vec :: fn() List(secret.Secret) { List(secret.Secret).new() }
+leak_vec :: fn() List(secret.Secret) { List(secret.Secret).new(alloc.os_handle()) }
 leak_fn :: fn(cb &fn(secret.Secret) i32) i32 { cb(.{ value: 1 }) }
 leak_tuple :: fn() (i32, secret.Secret) { .(1, .{ value: 2 }) }
 leak_enum :: fn() secret.HiddenEnum { secret.HiddenEnum.a }
@@ -115,7 +115,7 @@ main :: fn() {
     h := pkg.Handle.{
         public_val: 10
         hidden: sec.Secret.{ value: 20 }
-        items: List(sec.Secret).new()
+        items: List(sec.Secret).new(alloc.os_handle())
     }
     .{ public_val, hidden, items } := h
     print(public_val + hidden.value + items.len as i32)

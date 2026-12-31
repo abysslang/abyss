@@ -1,17 +1,18 @@
---! Allocator-parameterized open-addressed hash map with linear probing and backward-shift deletion.
+--! Open-addressed hash map with linear probing, backward-shift deletion, and a stored `Allocator`.
 --!
 --! Keys are hashed and compared by their raw byte representation (`info(K).size` bytes).
 --! Zero-sized key or value types skip allocation of their corresponding backing arrays.
 --!
 --! Example:
 --! ```abyss
---! m := Map(u64, u64, Arena).new(&arena)
+--! m := Map(u64, u64).new(&arena)
 --! m.insert(1, 42)
 --! val := m.get(1)
 --! m.destroy()
 --! ```
 
 allocator :: import("../alloc")
+Allocator :: allocator.Allocator
 mem_set :: import("../mem").mem_set
 
 --- Rounds `initial_cap` up to the next power of two, with a minimum of `16`.
@@ -113,13 +114,13 @@ hm_rehash :: fn(
     count
 }
 
---- Generic hash map from `K` to `V` backed by allocator `A`.
+--- Generic hash map from `K` to `V` backed by a type-erased `Allocator`.
 ---
 --- Table capacity is always a power of two (at least `16` once allocated) and grows when load reaches 50%.
-Map :: fn(K type, V type, A type) type {
+Map :: fn(K type, V type) type {
     struct {
         --- Allocator used for key, value, and occupancy arrays.
-        alloc    &A
+        alloc    Allocator
         --- Array of keys indexed by slot (null when `K` is zero-sized or unallocated).
         keys     &K
         --- Array of values indexed by slot (null when `V` is zero-sized or unallocated).
@@ -137,9 +138,18 @@ Map :: fn(K type, V type, A type) type {
         }
 
         --- Creates a map using `alloc` with default initial capacity (`16`).
-        new :: fn(alloc &A) Self { Self.with_cap(alloc, 16) }
+        new :: fn(alloc &A: type) Self { Self.with_cap_with(allocator.allocator(alloc), 16) }
         --- Creates an empty map bound to `alloc` without allocating storage yet.
-        empty :: fn(alloc &A) Self {
+        empty :: fn(alloc &A: type) Self { Self.empty_with(allocator.allocator(alloc)) }
+        --- Creates a map using `alloc` pre-sized to a power-of-two capacity of at least `initial_cap` (minimum `16`).
+        with_cap :: fn(alloc &A: type, initial_cap u64) Self {
+            Self.with_cap_with(allocator.allocator(alloc), initial_cap)
+        }
+
+        --- Creates a map using a type-erased `Allocator` with default initial capacity (`16`).
+        from_alloc :: fn(alloc Allocator) Self { Self.with_cap_with(alloc, 16) }
+        --- Creates an empty map bound to `alloc` without allocating storage yet.
+        empty_with :: fn(alloc Allocator) Self {
             .{ alloc: alloc, keys: 0 as &K, values: 0 as &V, occupied: 0 as &bool, len: 0, cap: 0 }
         }
         --- Computes the hash of the key stored at `val`.
@@ -150,19 +160,19 @@ Map :: fn(K type, V type, A type) type {
         --- Creates a map using `alloc` pre-sized to a power-of-two capacity of at least `initial_cap` (minimum `16`).
         ---
         --- Traps if backing allocation fails.
-        with_cap :: fn(alloc &A, initial_cap u64) Self {
+        with_cap_with :: fn(alloc Allocator, initial_cap u64) Self {
             cap := next_pow2_min16(initial_cap)
             k_mem := 0 as &K
             if cmpt { info(K).size > 0 } {
-                k_mem = allocator.alloc_typed(K, A, alloc, cap * info(K).size) as &K
+                k_mem = allocator.dyn_alloc_typed(K, alloc, cap * info(K).size) as &K
                 if k_mem == (0 as &K) { trap() }
             }
             v_mem := 0 as &V
             if cmpt { info(V).size > 0 } {
-                v_mem = allocator.alloc_typed(V, A, alloc, cap * info(V).size) as &V
+                v_mem = allocator.dyn_alloc_typed(V, alloc, cap * info(V).size) as &V
                 if v_mem == (0 as &V) { trap() }
             }
-            o_mem := allocator.alloc_atomic_mem(A, alloc, cap * info(bool).size) as &bool
+            o_mem := alloc.vtable.1.alloc(alloc.ptr, cap * info(bool).size) as &bool
             if o_mem == (0 as &bool) { trap() }
             mem_set(o_mem as &u8, 0 as u8, cap * info(bool).size)
             .{ alloc: alloc, keys: k_mem, values: v_mem, occupied: o_mem, len: 0, cap: cap }
@@ -172,12 +182,12 @@ Map :: fn(K type, V type, A type) type {
         destroy :: fn(self &Self) {
             if self.cap != 0 {
                 if cmpt { info(K).size > 0 } {
-                    allocator.free_mem(A, self.alloc, self.keys as &u8)
+                    allocator.dyn_free(self.alloc, self.keys as &u8)
                 }
                 if cmpt { info(V).size > 0 } {
-                    allocator.free_mem(A, self.alloc, self.values as &u8)
+                    allocator.dyn_free(self.alloc, self.values as &u8)
                 }
-                allocator.free_mem(A, self.alloc, self.occupied as &u8)
+                allocator.dyn_free(self.alloc, self.occupied as &u8)
             }
             self.keys = 0 as &K
             self.values = 0 as &V
@@ -250,17 +260,11 @@ Map :: fn(K type, V type, A type) type {
                     cur = (cur + 1) & mask
                 }
             }
-            if cmpt {
-                info(K).size > 0 and not info(K).is_atomic() and
-                    has_method(A, "retire")
-            } {
-                mem_set((self.keys + hole) as &u8, 0, info(K).size)
+            if cmpt { info(K).size > 0 } {
+                allocator.dyn_scrub(K, self.alloc, (self.keys + hole) as &u8, info(K).size)
             }
-            if cmpt {
-                info(V).size > 0 and not info(V).is_atomic() and
-                    has_method(A, "retire")
-            } {
-                mem_set((self.values + hole) as &u8, 0, info(V).size)
+            if cmpt { info(V).size > 0 } {
+                allocator.dyn_scrub(V, self.alloc, (self.values + hole) as &u8, info(V).size)
             }
             self.len = self.len - 1
             true
@@ -270,22 +274,14 @@ Map :: fn(K type, V type, A type) type {
         is_empty :: fn(self &Self) bool { self.len == 0 }
 
         --- Removes all entries while keeping allocated capacity.
-        ---
-        --- Zeroes non-atomic key and value buffers when `A` supports `retire`.
         clear :: fn(self &Self) {
             if self.cap > 0 {
                 mem_set(self.occupied as &u8, 0 as u8, self.cap * info(bool).size)
-                if cmpt {
-                    info(K).size > 0 and not info(K).is_atomic() and
-                        has_method(A, "retire")
-                } {
-                    mem_set(self.keys as &u8, 0, self.cap * info(K).size)
+                if cmpt { info(K).size > 0 } {
+                    allocator.dyn_scrub(K, self.alloc, self.keys as &u8, self.cap * info(K).size)
                 }
-                if cmpt {
-                    info(V).size > 0 and not info(V).is_atomic() and
-                        has_method(A, "retire")
-                } {
-                    mem_set(self.values as &u8, 0, self.cap * info(V).size)
+                if cmpt { info(V).size > 0 } {
+                    allocator.dyn_scrub(V, self.alloc, self.values as &u8, self.cap * info(V).size)
                 }
                 self.len = 0
             }
@@ -302,15 +298,15 @@ Map :: fn(K type, V type, A type) type {
             new_cap := if old_cap == 0 { 16 as u64 } else { old_cap * 2 }
             k_mem := 0 as &K
             if cmpt { info(K).size > 0 } {
-                k_mem = allocator.alloc_typed(K, A, self.alloc, new_cap * info(K).size) as &K
+                k_mem = allocator.dyn_alloc_typed(K, self.alloc, new_cap * info(K).size) as &K
                 if k_mem == (0 as &K) { trap() }
             }
             v_mem := 0 as &V
             if cmpt { info(V).size > 0 } {
-                v_mem = allocator.alloc_typed(V, A, self.alloc, new_cap * info(V).size) as &V
+                v_mem = allocator.dyn_alloc_typed(V, self.alloc, new_cap * info(V).size) as &V
                 if v_mem == (0 as &V) { trap() }
             }
-            o_mem := allocator.alloc_atomic_mem(A, self.alloc, new_cap * info(bool).size) as &bool
+            o_mem := self.alloc.vtable.1.alloc(self.alloc.ptr, new_cap * info(bool).size) as &bool
             if o_mem == (0 as &bool) { trap() }
             mem_set(o_mem as &u8, 0 as u8, new_cap * info(bool).size)
             self.keys = k_mem
@@ -331,20 +327,20 @@ Map :: fn(K type, V type, A type) type {
             )
             if old_cap != 0 {
                 if cmpt { info(K).size > 0 } {
-                    allocator.free_mem(A, self.alloc, old_keys as &u8)
+                    allocator.dyn_free(self.alloc, old_keys as &u8)
                 }
                 if cmpt { info(V).size > 0 } {
-                    allocator.free_mem(A, self.alloc, old_values as &u8)
+                    allocator.dyn_free(self.alloc, old_values as &u8)
                 }
-                allocator.free_mem(A, self.alloc, old_occ as &u8)
+                allocator.dyn_free(self.alloc, old_occ as &u8)
             }
         }
     }
 }
 
---- Convenience constructor inferring allocator type `A` from `alloc`.
-map_in :: fn(K type, V type, alloc &A: type) Map(K, V, A) { Map(K, V, A).new(alloc) }
---- Convenience constructor with initial capacity, inferring allocator type `A` from `alloc`.
-map_with_cap :: fn(K type, V type, alloc &A: type, cap u64) Map(K, V, A) {
-    Map(K, V, A).with_cap(alloc, cap)
+--- Convenience constructor binding `alloc` to a new `Map(K, V)`.
+map_in :: fn(K type, V type, alloc &A: type) Map(K, V) { Map(K, V).new(alloc) }
+--- Convenience constructor with initial capacity binding `alloc` to a new `Map(K, V)`.
+map_with_cap :: fn(K type, V type, alloc &A: type, cap u64) Map(K, V) {
+    Map(K, V).with_cap(alloc, cap)
 }

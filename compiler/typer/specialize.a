@@ -63,7 +63,7 @@ bind_creator_params :: fn(eng &Engine, fn_params_slice Slice(u32), args_slice Sl
 drain_pending_methods :: fn(eng &Engine) {
     db := &eng.nexus
     while db.pending_methods.len > 0 and not db.type_failed {
-        batch := List(u32).new()
+        batch := List(u32).new(alloc.os_handle())
         batch.extend(db.pending_methods.ptr, db.pending_methods.len)
         db.pending_methods.len = 0
         i: u64 = 0
@@ -202,7 +202,7 @@ specialize_nominal_impl :: fn(
         types_list := if is_nom_tuple { tbl.lhs(struct_node) } else { tbl.rhs(struct_node) }
         types_len := db.get_list(types_list).len
 
-        fields_vec := List(u32).new()
+        fields_vec := List(u32).new(alloc.os_handle())
         f_i: u64 = 0
         while f_i < types_len and not db.type_failed {
             f_name_id := db.tuple_field_name(f_i as u32)
@@ -338,7 +338,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
     if curr == k.tuple_type {
         elem_list := tbl.lhs(id)
         elem_count := db.get_list(elem_list).len
-        fields_vec := List(u32).new()
+        fields_vec := List(u32).new(alloc.os_handle())
         i: u64 = 0
         while i < elem_count {
             elem_node := db.get_list(elem_list).get(i)
@@ -353,7 +353,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
         ret res
     }
     if curr == k.function_type {
-        params_vec := List(u32).new()
+        params_vec := List(u32).new(alloc.os_handle())
         params_list := tbl.lhs(id)
         if params_list != hir.hir_none() {
             count := db.get_list(params_list).len
@@ -395,7 +395,7 @@ eval_type_expr :: fn(eng &Engine, id u32) u32 {
                 }
             }
         }
-        sub_concrete := List(u32).new()
+        sub_concrete := List(u32).new(alloc.os_handle())
         if tbl.rhs(id) != hir.hir_none() {
             args := db.get_list(tbl.rhs(id))
             i: u64 = 0
@@ -471,7 +471,7 @@ specialize_nominal_method :: fn(
     has_captures := signatures.prepare(eng, func_node)
 
     m_params_list := tbl.lhs(func_node)
-    m_saved := List(u32).new()
+    m_saved := List(u32).new(alloc.os_handle())
     defer m_saved.destroy()
     if m_params_list != hir.hir_none() {
         count := db.get_list(m_params_list).len
@@ -491,7 +491,7 @@ specialize_nominal_method :: fn(
             mp_i = mp_i + 1
         }
     }
-    concrete_params_vec := List(u32).new()
+    concrete_params_vec := List(u32).new(alloc.os_handle())
     if m_params_list != hir.hir_none() {
         count := db.get_list(m_params_list).len
         mp_i: u64 = 0
@@ -621,7 +621,7 @@ TypeTransform :: struct {
         }
 
         buf: [64]u32
-        heap := if count > 64 { List(u32).with_cap(count) } else { List(u32).empty() }
+        heap := if count > 64 { List(u32).with_cap(alloc.os_handle(), count) } else { List(u32).empty(alloc.os_handle()) }
         out := if count > 64 { heap.ptr } else { &buf[0] }
         index: u64 = 0
         while index < count {
@@ -652,7 +652,7 @@ TypeTransform :: struct {
         creator_fn := db.get_fn_node(creator)
         params := if creator_fn != id_none() { db.hir.lhs(creator_fn) } else { hir.hir_none() }
         count := types.get_nominal_creator_args(orig).len
-        args := List(u32).with_cap(count)
+        args := List(u32).with_cap(alloc.os_handle(), count)
         changed := false
         index: u64 = 0
         while index < count {

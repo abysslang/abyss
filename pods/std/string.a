@@ -1,168 +1,170 @@
---! Allocator-generic growable UTF-8 string builder and string conversion utilities.
+--! Growable UTF-8 string builder backed by a type-erased `Allocator` and string conversion utilities.
 --!
 --! ```abyss
---! s := String(Arena).new(&arena)
+--! s := String.new(&arena)
 --! s.append("hello, ").append("abyss")
 --! print(s.as_str())
+--! s.destroy()
 --! ```
 
 Str :: import("core").string.Str
 allocator :: import("std/alloc")
-Arena :: allocator.Arena
+Allocator :: allocator.Allocator
 convert :: import("std/convert")
 mem_copy :: import("std/mem").mem_copy
 
---- Returns a growable byte buffer backed by allocator type `A`.
-String :: fn(A type) type {
-    struct {
-        --- Allocator used to grow or free the buffer.
-        alloc &A
-        --- Pointer to the backing byte buffer.
-        ptr   &u8
-        --- Current length in bytes.
-        len   u64
-        --- Allocated capacity in bytes.
-        cap   u64
+--- Growable byte buffer backed by a type-erased `Allocator`.
+String :: struct {
+    --- Allocator used to grow or free the buffer.
+    alloc Allocator
+    --- Pointer to the backing byte buffer.
+    ptr   &u8
+    --- Current length in bytes.
+    len   u64
+    --- Allocated capacity in bytes.
+    cap   u64
 
-        --- Implements custom formatting by emitting the string contents.
-        display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
+    --- Implements custom formatting by emitting the string contents.
+    display :: fn(self &Self, F type, f &F) { f.text(self.as_str()) }
 
-        --- Creates an empty string using allocator `a` with no initial allocation.
-        new :: fn(a &A) Self {
-            .{ alloc: a, ptr: 0 as &u8, len: 0, cap: 0 }
+    --- Creates an empty string using allocator `a` with no initial allocation.
+    new :: fn(a &A: type) Self { Self.from_alloc(allocator.allocator(a)) }
+
+    --- Creates an empty string backed by a type-erased `Allocator` handle.
+    from_alloc :: fn(alloc Allocator) Self {
+        .{ alloc: alloc, ptr: 0 as &u8, len: 0, cap: 0 }
+    }
+
+    --- Formats `value` into a new `String` allocated from `a` using `std/convert`.
+    of :: fn(T type, a &A: type, value T) Self {
+        buffer := Self.new(a)
+        convert.render(&buffer, value, 0, false)
+        buffer
+    }
+
+    --- Releases the backing buffer and resets `ptr`, `len`, and `cap` to zero.
+    destroy :: fn(self &Self) {
+        allocator.dyn_free(self.alloc, self.ptr)
+        self.ptr = 0 as &u8
+        self.len = 0
+        self.cap = 0
+    }
+
+    --- Ensures capacity for at least `needed` bytes, returning `false` on allocation failure.
+    try_reserve :: fn(self &Self, needed u64) bool {
+        if needed <= self.cap { ret true }
+        capacity := self.cap
+        if capacity < 64 { capacity = 64 }
+        while capacity < needed {
+            if capacity > (~(0 as u64) >> 1) { capacity = needed, break }
+            capacity = capacity * 2
         }
+        ptr := self.alloc.vtable.1.realloc(self.alloc.ptr, self.ptr, self.cap, capacity)
+        if ptr == null() { ret false }
+        self.ptr = ptr
+        self.cap = capacity
+        true
+    }
 
-        --- Formats `value` into a new `String(A)` using `std/convert`.
-        of :: fn(T type, a &A, value T) Self {
-            buffer := Self.new(a)
-            convert.render(&buffer, value, 0, false)
-            buffer
-        }
+    --- Ensures capacity for at least `needed` bytes, trapping on allocation failure.
+    reserve :: fn(self &Self, needed u64) {
+        if not self.try_reserve(needed) { trap() }
+    }
 
-        --- Releases the backing buffer and resets `ptr`, `len`, and `cap` to zero.
-        destroy :: fn(self &Self) {
-            allocator.free_mem(A, self.alloc, self.ptr)
-            self.ptr = 0 as &u8
-            self.len = 0
-            self.cap = 0
-        }
+    --- Appends a single byte `c`.
+    push_char :: fn(self &Self, c u8) {
+        self.reserve(self.len + 1)
+        *(self.ptr + self.len) = c
+        self.len = self.len + 1
+    }
 
-        --- Ensures capacity for at least `needed` bytes, returning `false` on allocation failure.
-        try_reserve :: fn(self &Self, needed u64) bool {
-            if needed <= self.cap { ret true }
-            capacity := self.cap
-            if capacity < 64 { capacity = 64 }
-            while capacity < needed {
-                if capacity > (~(0 as u64) >> 1) { capacity = needed, break }
-                capacity = capacity * 2
-            }
-            ptr := allocator.realloc_atomic_mem(A, self.alloc, self.ptr, self.cap, capacity)
-            if ptr == null() { ret false }
-            self.ptr = ptr
-            self.cap = capacity
-            true
+    --- Encodes Unicode scalar value `cp` as UTF-8 and appends it.
+    push_codepoint :: fn(self &Self, cp u32) {
+        if cp < 128 {
+            self.push_char(cp as u8)
+        } else if cp < 2048 {
+            self.reserve(self.len + 2)
+            *(self.ptr + self.len) = (192 | (cp >> 6)) as u8
+            *(self.ptr + self.len + 1) = (128 | (cp & 63)) as u8
+            self.len = self.len + 2
+        } else if cp < 65536 {
+            self.reserve(self.len + 3)
+            *(self.ptr + self.len) = (224 | (cp >> 12)) as u8
+            *(self.ptr + self.len + 1) = (128 | ((cp >> 6) & 63)) as u8
+            *(self.ptr + self.len + 2) = (128 | (cp & 63)) as u8
+            self.len = self.len + 3
+        } else {
+            self.reserve(self.len + 4)
+            *(self.ptr + self.len) = (240 | (cp >> 18)) as u8
+            *(self.ptr + self.len + 1) = (128 | ((cp >> 12) & 63)) as u8
+            *(self.ptr + self.len + 2) = (128 | ((cp >> 6) & 63)) as u8
+            *(self.ptr + self.len + 3) = (128 | (cp & 63)) as u8
+            self.len = self.len + 4
         }
+    }
 
-        --- Ensures capacity for at least `needed` bytes, trapping on allocation failure.
-        reserve :: fn(self &Self, needed u64) {
-            if not self.try_reserve(needed) { trap() }
+    --- Appends all bytes from slice `s`.
+    push_str :: fn(self &Self, s Str) {
+        if s.len == 0 {
+            ret
         }
+        self.reserve(self.len + s.len)
+        mem_copy(self.ptr + self.len, s.ptr, s.len)
+        self.len = self.len + s.len
+    }
 
-        --- Appends a single byte `c`.
-        push_char :: fn(self &Self, c u8) {
-            self.reserve(self.len + 1)
-            *(self.ptr + self.len) = c
-            self.len = self.len + 1
-        }
+    --- Returns a borrowed `Str` view over the current bytes.
+    as_str :: fn(self &Self) Str {
+        Str.new(self.ptr, self.len)
+    }
 
-        --- Encodes Unicode scalar value `cp` as UTF-8 and appends it.
-        push_codepoint :: fn(self &Self, cp u32) {
-            if cp < 128 {
-                self.push_char(cp as u8)
-            } else if cp < 2048 {
-                self.reserve(self.len + 2)
-                *(self.ptr + self.len) = (192 | (cp >> 6)) as u8
-                *(self.ptr + self.len + 1) = (128 | (cp & 63)) as u8
-                self.len = self.len + 2
-            } else if cp < 65536 {
-                self.reserve(self.len + 3)
-                *(self.ptr + self.len) = (224 | (cp >> 12)) as u8
-                *(self.ptr + self.len + 1) = (128 | ((cp >> 6) & 63)) as u8
-                *(self.ptr + self.len + 2) = (128 | (cp & 63)) as u8
-                self.len = self.len + 3
-            } else {
-                self.reserve(self.len + 4)
-                *(self.ptr + self.len) = (240 | (cp >> 18)) as u8
-                *(self.ptr + self.len + 1) = (128 | ((cp >> 12) & 63)) as u8
-                *(self.ptr + self.len + 2) = (128 | ((cp >> 6) & 63)) as u8
-                *(self.ptr + self.len + 3) = (128 | (cp & 63)) as u8
-                self.len = self.len + 4
-            }
-        }
+    --- Returns the current length for later rollback with `reset`.
+    mark :: fn(self &Self) u64 {
+        self.len
+    }
 
-        --- Appends all bytes from slice `s`.
-        push_str :: fn(self &Self, s Str) {
-            if s.len == 0 {
-                ret
-            }
-            self.reserve(self.len + s.len)
-            mem_copy(self.ptr + self.len, s.ptr, s.len)
-            self.len = self.len + s.len
-        }
+    --- Truncates the string back to a previously saved `mark`.
+    reset :: fn(self &Self, mark u64) {
+        self.len = mark
+    }
 
-        --- Returns a borrowed `Str` view over the current bytes.
-        as_str :: fn(self &Self) Str {
-            Str.new(self.ptr, self.len)
-        }
+    --- Returns a pointer to the byte at `offset`.
+    ptr_at :: fn(self &Self, offset u64) &u8 {
+        self.ptr + offset
+    }
 
-        --- Returns the current length for later rollback with `reset`.
-        mark :: fn(self &Self) u64 {
-            self.len
-        }
+    --- Appends `val` formatted as base-10 ASCII digits.
+    push_u32 :: fn(self &Self, val u32) {
+        convert.write_unsigned64(self, val as u64)
+    }
 
-        --- Truncates the string back to a previously saved `mark`.
-        reset :: fn(self &Self, mark u64) {
-            self.len = mark
-        }
+    --- Appends slice `value` and returns `self` for chaining.
+    append :: fn(self &Self, value Str) &Self {
+        self.push_str(value)
+        self
+    }
 
-        --- Returns a pointer to the byte at `offset`.
-        ptr_at :: fn(self &Self, offset u64) &u8 {
-            self.ptr + offset
-        }
+    --- Appends `value` in base 10 and returns `self` for chaining.
+    append_u32 :: fn(self &Self, value u32) &Self {
+        self.push_u32(value)
+        self
+    }
 
-        --- Appends `val` formatted as base-10 ASCII digits.
-        push_u32 :: fn(self &Self, val u32) {
-            convert.write_unsigned64(self, val as u64)
-        }
-
-        --- Appends slice `value` and returns `self` for chaining.
-        append :: fn(self &Self, value Str) &Self {
-            self.push_str(value)
-            self
-        }
-
-        --- Appends `value` in base 10 and returns `self` for chaining.
-        append_u32 :: fn(self &Self, value u32) &Self {
-            self.push_u32(value)
-            self
-        }
-
-        --- Appends `value` in base 10 and returns `self` for chaining.
-        append_u64 :: fn(self &Self, value u64) &Self {
-            convert.write_unsigned64(self, value)
-            self
-        }
+    --- Appends `value` in base 10 and returns `self` for chaining.
+    append_u64 :: fn(self &Self, value u64) &Self {
+        convert.write_unsigned64(self, value)
+        self
     }
 }
 
---- Creates an empty `String(A)` using allocator `alloc`.
-string_in :: fn(alloc &A: type) String(A) {
-    String(A).new(alloc)
+--- Creates an empty `String` using allocator `alloc`.
+string_in :: fn(alloc &A: type) String {
+    String.new(alloc)
 }
 
---- Creates a `String(A)` initialized with a copy of `s`.
-string_from :: fn(alloc &A: type, s Str) String(A) {
-    out := String(A).new(alloc)
+--- Creates a `String` initialized with a copy of `s`.
+string_from :: fn(alloc &A: type, s Str) String {
+    out := String.new(alloc)
     out.push_str(s)
     out
 }
@@ -220,7 +222,8 @@ parse_u32 :: fn(s Str) Maybe(u32) {
 
 --- Copies `s` into a null-terminated C string allocated from `alloc`.
 to_cstr :: fn(alloc &A: type, s Str) &u8 {
-    buf := allocator.alloc_atomic_mem(A, alloc, s.len + 1)
+    a := allocator.allocator(alloc)
+    buf := a.vtable.1.alloc(a.ptr, s.len + 1)
     i: u64 = 0
     while i < s.len {
         *(buf + i) = *(s.ptr + i)

@@ -34,27 +34,27 @@ State :: struct {
     scanned_syms   u64
     entries        List(Export)
     exports        List(Export)
-    exported_files Map(u64, u8, OsAlloc)
-    exported_types Map(u64, u8, OsAlloc)
-    safe_types     Map(u64, u32, OsAlloc)
-    safe_methods   Map(u64, u8, OsAlloc)
-    safe_records   Map(u64, u8, OsAlloc)
+    exported_files Map(u64, u8)
+    exported_types Map(u64, u8)
+    safe_types     Map(u64, u32)
+    safe_methods   Map(u64, u8)
+    safe_records   Map(u64, u8)
     type_roots     List(u32)
 
     new :: fn() Self {
         heap := allocator.os_handle()
         .{
-            roots:          List(Root).new()
-            file_roots:     List(u32).new()
+            roots:          List(Root).new(alloc.os_handle())
+            file_roots:     List(u32).new(alloc.os_handle())
             scanned_syms:   0
-            entries:        List(Export).new()
-            exports:        List(Export).new()
-            exported_files: Map(u64, u8, OsAlloc).empty(heap)
-            exported_types: Map(u64, u8, OsAlloc).empty(heap)
-            safe_types:     Map(u64, u32, OsAlloc).empty(heap)
-            safe_methods:   Map(u64, u8, OsAlloc).empty(heap)
-            safe_records:   Map(u64, u8, OsAlloc).empty(heap)
-            type_roots:     List(u32).new()
+            entries:        List(Export).new(alloc.os_handle())
+            exports:        List(Export).new(alloc.os_handle())
+            exported_files: Map(u64, u8).empty(heap)
+            exported_types: Map(u64, u8).empty(heap)
+            safe_types:     Map(u64, u32).empty(heap)
+            safe_methods:   Map(u64, u8).empty(heap)
+            safe_records:   Map(u64, u8).empty(heap)
+            type_roots:     List(u32).new(alloc.os_handle())
         }
     }
 
@@ -628,7 +628,7 @@ private_type_in :: fn(db &Nexus, target_root, ty u32) u32 {
     if is_leaf_public(db.types.kind(ty)) { ret type_defs.ty_id_none() }
     cached := db.visibility.safe_types.get(pair_key(target_root, ty))
     if cached != null() { ret *cached }
-    visited := List(u32).new()
+    visited := List(u32).new(alloc.os_handle())
     bad := private_type_in_seen(db, target_root, ty, Slice(u32).empty(), &visited)
     visited.destroy()
     bad
@@ -643,7 +643,7 @@ private_type_in_with :: fn(db &Nexus, target_root, ty u32, allowed Slice(u32)) u
         cached := db.visibility.safe_types.get(pair_key(target_root, ty))
         if cached != null() { ret *cached }
     }
-    visited := List(u32).new()
+    visited := List(u32).new(alloc.os_handle())
     bad := private_type_in_seen(db, target_root, ty, allowed, &visited)
     visited.destroy()
     bad
@@ -721,7 +721,7 @@ check_method_signature :: fn(
     if cached != null() and *cached == type_defs.ty_id_none() { ret true }
     mkey := pair_key(owner_ty, ty)
     if db.visibility.safe_methods.get(mkey) != null() { ret true }
-    allowed := List(u32).new()
+    allowed := List(u32).new(alloc.os_handle())
     defer allowed.destroy()
     if db.types.kind(owner_ty) == type_defs.TyKind.nominal {
         args := db.types.get_nominal_creator_args(db.types.nominal_origin(owner_ty))

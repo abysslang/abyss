@@ -151,7 +151,7 @@ start :: fn(mode Mode) {
     fresh: Session
     state = fresh
     state.mode = mode
-    state.sources = List(Str).new()
+    state.sources = List(Str).new(alloc.os_handle())
     if mode != Mode.summary {
         state.active = Phase.other
     }
@@ -286,7 +286,7 @@ rank_groups :: fn(rows &List(ReportRow), first, end i32) {
     rank_group(rows, "inference (subset of type)", infer)
 }
 
-report_text :: fn(out &String(Arena), rss, allocated u64) {
+report_text :: fn(out &String, rss, allocated u64) {
     arena := out.alloc
     color := terminal.supports_color(sys.STDERR as i32)
     view.style(out, color, "ABYSS PROFILE\n", "\x1b[1;36m")
@@ -305,7 +305,7 @@ report_text :: fn(out &String(Arena), rss, allocated u64) {
 
     first := Phase.other as i32
     end := Phase.end_ as i32
-    rows := List(ReportRow).new()
+    rows := List(ReportRow).new(alloc.os_handle())
     for index in Range.new(first, end) {
         item := state.samples[index as u64]
         if item.calls == 0 and index != first { cont }
@@ -322,7 +322,8 @@ report_text :: fn(out &String(Arena), rss, allocated u64) {
     for index in Range.new(0, rows.len as i32) {
         item := rows.get(index as u64)
         sample := state.samples[item.phase as u64]
-        calls := fmt.fmt(arena, "{}", .(sample.calls))
+        calls := String.from_alloc(arena)
+        fmt.fmt_into(&calls, "{}", .(sample.calls))
         cells: [6]Str = .[
             item.name
             view.decimal(arena, millis(sample.exclusive), 1000, "")
@@ -355,7 +356,7 @@ report_text :: fn(out &String(Arena), rss, allocated u64) {
     rows.destroy()
 }
 
-report_tsv :: fn(out &String(Arena), rss, allocated u64) {
+report_tsv :: fn(out &String, rss, allocated u64) {
     fmt.fmt_into(
         out
         "abyss-profile\t2\nsummary\t{}\t{}\t{}\t{}\t{}\t{}\n"
@@ -389,7 +390,7 @@ report :: fn(arena &Arena) {
     for index in Range.new(Phase.other as i32, Phase.end_ as i32) {
         allocated = allocated + state.samples[index as u64].allocated
     }
-    out := String(Arena).new(arena)
+    out := String.new(arena)
     if state.mode == Mode.text { report_text(&out, rss, allocated) } else {
         report_tsv(&out, rss, allocated)
     }

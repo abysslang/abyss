@@ -170,7 +170,7 @@ type_start :: fn(kind Token) bool {
 }
 
 parse_named_params :: fn(p &Parser, args, captures &List(u32)) {
-    names := List(u32).new()
+    names := List(u32).new(alloc.os_handle())
     while p.peek() != Token.c_paren and not p.is_eof() {
         reject_ellipsis(p, "expected parameter")
         comptime := p.consume(Token.kw_cmpt)
@@ -244,7 +244,7 @@ parse_callable_signature :: fn(p &Parser, start Span, captures &List(u32)) u32 {
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     saved := p.toplv_sym
     p.toplv_sym = SymbolId.none
-    args := List(u32).new()
+    args := List(u32).new(alloc.os_handle())
     first := p.hir.len()
     parse_type_params(p, &args, captures)
     node := finish_signature(p, hir.hir_kind.function_type, &args, captures, start, first)
@@ -264,8 +264,8 @@ parse_named_signature :: fn(p &Parser) u32 {
     if not p.consume(Token.o_paren) { p.error("expected '(' after 'fn'") }
     sym := p.toplv_sym
     p.toplv_sym = SymbolId.none
-    args := List(u32).new()
-    captures := List(u32).new()
+    args := List(u32).new(alloc.os_handle())
+    captures := List(u32).new(alloc.os_handle())
     first := p.hir.len()
     parse_named_params(p, &args, &captures)
     node := finish_signature(p, hir.hir_kind.function, &args, &captures, start, first)
@@ -443,7 +443,7 @@ parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &List(u32)) u32 {
         "expected ',' or newline between tuple elements"
     }
     p.bump()
-    values := List(u32).new()
+    values := List(u32).new(alloc.os_handle())
     while p.peek() != end and not p.is_eof() {
         value := parse_pattern(p, 0, captures)
         if value == hir.hir_none() { p.error("expected a value") }
@@ -497,7 +497,7 @@ PatternUse :: enum {
     arm
 }
 
-prepare_pattern :: fn(p &Parser, node u32, seen &Set(u32, OsAlloc), use PatternUse) {
+prepare_pattern :: fn(p &Parser, node u32, seen &Set(u32), use PatternUse) {
     if p.failed { ret }
     k := hir.hir_kind
     kind := p.hir.kind(node)
@@ -561,7 +561,7 @@ arm_pattern :: fn(p &Parser, node u32) u32 {
 parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
     rhs := parse_expr(p, 0)
     if rhs == hir.hir_none() { p.error("expected a value to destructure") }
-    seen := Set(u32, OsAlloc).new(allocator.os_handle())
+    seen := Set(u32).new(alloc.os_handle())
     mark := p.db.glob_stack.mark()
     prepare_pattern(p, pattern, &seen, use)
     seen.destroy()
@@ -573,7 +573,7 @@ parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
 }
 
 parse_arguments :: fn(p &Parser, captures &List(u32), start Span) u32 {
-    args := List(u32).new()
+    args := List(u32).new(alloc.os_handle())
     while p.peek() != Token.c_paren {
         if p.is_eof() {
             p.error_at("unclosed call, expected ')'", start)
@@ -617,10 +617,10 @@ parse_struct_body :: fn(p &Parser, sp_start Span) u32 {
     }
     env_mark := p.env.mark()
 
-    names := List(u32).new()
-    types := List(u32).new()
-    methods := List(u32).new()
-    field_names := List(u32).new()
+    names := List(u32).new(alloc.os_handle())
+    types := List(u32).new(alloc.os_handle())
+    methods := List(u32).new(alloc.os_handle())
+    field_names := List(u32).new(alloc.os_handle())
 
     struct_node := id_none()
     struct_toplv := p.toplv_sym
@@ -712,8 +712,8 @@ parse_struct_init :: fn(p &Parser) u32 {
     sp_start := p.previous_span()
     p.bump()
 
-    fields := List(u32).new()
-    values := List(u32).new()
+    fields := List(u32).new(alloc.os_handle())
+    values := List(u32).new(alloc.os_handle())
 
     while p.peek() != t.c_brace and not p.is_eof() {
         f := parse_ident(p)
@@ -828,9 +828,9 @@ parse_enum :: fn(p &Parser) u32 {
     }
     env_mark := p.env.mark()
 
-    names := List(u32).new()
-    vals := List(u32).new()
-    methods := List(u32).new()
+    names := List(u32).new(alloc.os_handle())
+    vals := List(u32).new(alloc.os_handle())
+    methods := List(u32).new(alloc.os_handle())
 
     enum_node := id_none()
     enum_toplv := p.toplv_sym
@@ -865,7 +865,7 @@ parse_enum :: fn(p &Parser) u32 {
     vals.destroy()
 
     methods_id := parse_common.add_methods_id(p, &methods)
-    meta := List(u32).new()
+    meta := List(u32).new(alloc.os_handle())
     meta.push(backing_ty)
     meta.push(methods_id)
     meta_id := parse_common.add_list(p, &meta)

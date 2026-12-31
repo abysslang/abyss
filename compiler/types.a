@@ -89,14 +89,14 @@ TypeStorage :: struct {
     flags                      List(u8)
     payloads, extra_data List(u32)
     next List(TypeId)
-    intern                     Map(u32, TypeId, OsAlloc)
+    intern                     Map(u32, TypeId)
     names                      List(Str)
-    origin_types               Map(u32, TypeId, OsAlloc)
-    nominal_creators           Map(u32, u32, OsAlloc)
+    origin_types               Map(u32, TypeId)
+    nominal_creators           Map(u32, u32)
     nominal_creator_items      List(u32)
-    nominal_struct_node        Map(u32, HirId, OsAlloc)
+    nominal_struct_node        Map(u32, HirId)
     new :: fn() Self {
-        result: Self = .{ kinds: List(TyKind).new(), flags: List(u8).new(), payloads: List(u32).new(), next: List(TypeId).new(), extra_data: List(u32).new(), intern: Map(u32, TypeId, OsAlloc).new(allocator.os_handle()), names: List(Str).new(), origin_types: Map(u32, TypeId, OsAlloc).new(allocator.os_handle()), nominal_creators: Map(u32, u32, OsAlloc).new(allocator.os_handle()), nominal_creator_items: List(u32).new(), nominal_struct_node: Map(u32, HirId, OsAlloc).new(allocator.os_handle()) }
+        result: Self = .{ kinds: List(TyKind).new(alloc.os_handle()), flags: List(u8).new(alloc.os_handle()), payloads: List(u32).new(alloc.os_handle()), next: List(TypeId).new(alloc.os_handle()), extra_data: List(u32).new(alloc.os_handle()), intern: Map(u32, TypeId).new(alloc.os_handle()), names: List(Str).new(alloc.os_handle()), origin_types: Map(u32, TypeId).new(alloc.os_handle()), nominal_creators: Map(u32, u32).new(alloc.os_handle()), nominal_creator_items: List(u32).new(alloc.os_handle()), nominal_struct_node: Map(u32, HirId).new(alloc.os_handle()) }
         primitives: [8]TyKind = .[ TyKind.unknown, TyKind.untyped_int, TyKind.untyped_float, TyKind.bool, TyKind.type_, TyKind.unit, TyKind.never, TyKind.error ]
         primitive_flags: [8]u8 = .[ TY_HAS_INFER, TY_HAS_UNTYPED, TY_HAS_UNTYPED, 0, TY_HAS_PARAM, 0, 0, TY_HAS_INFER ]
         i: u64 = 0
@@ -553,7 +553,7 @@ TypeStorage :: struct {
         right := if self.kind(b) == TyKind.union_ { self.union_members(b) } else { Slice(u32).new(&b, 1) }
         total := left.len + right.len
         buf: [32]u32
-        heap := if total > 32 { List(u32).with_cap(total) } else { List(u32).empty() }
+        heap := if total > 32 { List(u32).with_cap(alloc.os_handle(), total) } else { List(u32).empty(alloc.os_handle()) }
         out := if total > 32 { heap.ptr } else { &buf[0] }
 
         li: u64 = 0
@@ -642,17 +642,17 @@ TypeStorage :: struct {
 
     print_type :: fn(self &Self, id u32) {
         arena := Arena.new(256)
-        out := String(Arena).new(&arena)
+        out := String.new(&arena)
         self.format_type(&out, id, false)
         printf("{}", .( out.as_str() ))
         arena.destroy()
     }
 
-    name_to_buf :: fn(self &Self, s &String(Arena), id u32) {
+    name_to_buf :: fn(self &Self, s &String, id u32) {
         self.format_type(s, id, true)
     }
 
-    format_list :: fn(self &Self, out &String(Arena), ids Slice(u32), separator Str, mangled bool) {
+    format_list :: fn(self &Self, out &String, ids Slice(u32), separator Str, mangled bool) {
         first := true
         for id in ids {
             if not first {
@@ -663,7 +663,7 @@ TypeStorage :: struct {
         }
     }
 
-    format_type :: fn(self &Self, out &String(Arena), id u32, mangled bool) {
+    format_type :: fn(self &Self, out &String, id u32, mangled bool) {
         if id == ty_id_none() {
             out.append("None")
             ,
@@ -863,7 +863,7 @@ TypeStorage :: struct {
         if (self.type_flags(ty_id) & (TY_HAS_INFER | TY_UNSEALED)) == 0 {
             ret false
         }
-        visited := List(u32).new()
+        visited := List(u32).new(alloc.os_handle())
         res := self.has_infer_seen(ty_id, &visited)
         visited.destroy()
         res

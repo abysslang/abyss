@@ -67,15 +67,15 @@ Module :: struct {
     arena            &Arena
     air              Program
     symbols          List(Symbol)
-    scoped           Map(u64, Symbol, OsAlloc)
+    scoped           Map(u64, Symbol)
     strings          List(Symbol)
     literals         List(Lit)
     pending          List(Pending)
     globals          List(GlobalInit)
     statics          List(StaticInit)
-    static_cache     Map(u64, Symbol, OsAlloc)
+    static_cache     Map(u64, Symbol)
     metadata         List(Metadata)
-    reflected        Map(u64, Symbol, OsAlloc)
+    reflected        Map(u64, Symbol)
     layout           LayoutCache
     abi_types        List(u32)
     abi_layouts      List(u8)
@@ -105,26 +105,26 @@ Module :: struct {
             db:               db
             arena:            arena
             air:              Program.new()
-            symbols:          List(Symbol).zeroed(sym_cap)
-            scoped:           Map(u64, Symbol, OsAlloc).new(allocator.os_handle())
-            strings:          List(Symbol).zeroed(str_cap)
-            literals:         List(Lit).zeroed(lit_cap)
-            pending:          List(Pending).new()
-            globals:          List(GlobalInit).new()
-            statics:          List(StaticInit).new()
-            static_cache:     Map(u64, Symbol, OsAlloc).empty(allocator.os_handle())
-            metadata:         List(Metadata).new()
-            reflected:        Map(u64, Symbol, OsAlloc).empty(allocator.os_handle())
+            symbols:          List(Symbol).zeroed(alloc.os_handle(), sym_cap)
+            scoped:           Map(u64, Symbol).new(alloc.os_handle())
+            strings:          List(Symbol).zeroed(alloc.os_handle(), str_cap)
+            literals:         List(Lit).zeroed(alloc.os_handle(), lit_cap)
+            pending:          List(Pending).new(alloc.os_handle())
+            globals:          List(GlobalInit).new(alloc.os_handle())
+            statics:          List(StaticInit).new(alloc.os_handle())
+            static_cache:     Map(u64, Symbol).empty(alloc.os_handle())
+            metadata:         List(Metadata).new(alloc.os_handle())
+            reflected:        Map(u64, Symbol).empty(alloc.os_handle())
             layout:           LayoutCache.new(db.types.kinds.len, arch)
-            abi_types:        List(u32).zeroed(ty_cap)
-            abi_layouts:      List(u8).zeroed(ty_cap)
-            abi_scratch:      List(AbiField).new()
-            locals:           List(Val).zeroed(sym_cap)
-            local_kinds:      List(u8).zeroed(sym_cap)
-            local_dirty:      List(SymbolId).new()
-            init_locals:      List(Val).empty()
-            init_kinds:       List(u8).empty()
-            init_dirty:       List(SymbolId).empty()
+            abi_types:        List(u32).zeroed(alloc.os_handle(), ty_cap)
+            abi_layouts:      List(u8).zeroed(alloc.os_handle(), ty_cap)
+            abi_scratch:      List(AbiField).new(alloc.os_handle())
+            locals:           List(Val).zeroed(alloc.os_handle(), sym_cap)
+            local_kinds:      List(u8).zeroed(alloc.os_handle(), sym_cap)
+            local_dirty:      List(SymbolId).new(alloc.os_handle())
+            init_locals:      List(Val).empty(alloc.os_handle())
+            init_kinds:       List(u8).empty(alloc.os_handle())
+            init_dirty:       List(SymbolId).empty(alloc.os_handle())
             heap:             HeapHooks.find(db)
             sym_ptr_name:     db.interner.intern("ptr")
             sym_len_name:     db.interner.intern("len")
@@ -417,7 +417,7 @@ Context :: struct {
             owner:       Symbol.none
             return_ty:   result
             return_slot: Val.none
-            defers:      List(u32).new()
+            defers:      List(u32).new(alloc.os_handle())
         }
     }
 
@@ -674,7 +674,7 @@ unwind_defers :: fn(ctx &Context, target u64, pop bool) {
         }
         ret
     }
-    batch := List(u32).with_cap(saved_len - target)
+    batch := List(u32).with_cap(alloc.os_handle(), saved_len - target)
     i := saved_len
     while i > target {
         i = i - 1
@@ -1885,7 +1885,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret Val.none
         }
         .destructure {
-            targets := List(Val).new()
+            targets := List(Val).new(alloc.os_handle())
             if right != none() {
                 for target in items(db, right) {
                     targets.push(place(ctx, target))

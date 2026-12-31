@@ -178,9 +178,9 @@ def generic_hover(server, root):
 }
 
 main :: fn() i32 {
-    values := List(i32).new()
-    nested := List(List(i32)).new()
-    flags := List(bool).new()
+    values := List(i32).new(alloc.os_handle())
+    nested := List(List(i32)).new(alloc.os_handle())
+    flags := List(bool).new(alloc.os_handle())
     box: Box(i32, 4096) = .{ value: 0 }
     .(label, .[first, _]) := .("ok", [2]u8.[1, 2])
     Box(i32, 4096).{value} := box

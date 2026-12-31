@@ -1,33 +1,43 @@
---! Allocator-parameterized hash set backed by `Map(T, unit, A)`.
+--! Hash set backed by `Map(T, unit)` with a stored `Allocator`.
 --!
 --! Elements are hashed and compared by their raw byte representation (inherited from `Map`).
 --!
 --! Example:
 --! ```abyss
---! s := Set(i32, Arena).new(&arena)
+--! s := Set(i32).new(&arena)
 --! s.insert(1)
 --! found := s.contains(1)
 --! s.destroy()
 --! ```
 
+Allocator :: import("../alloc").Allocator
 Map :: import("./map").Map
 
---- Generic hash set storing unique elements of type `T` using allocator `A`.
-Set :: fn(T type, A type) type {
+--- Generic hash set storing unique elements of type `T`.
+Set :: fn(T type) type {
     struct {
         --- Underlying map storing set elements as keys with `unit` values.
-        inner Map(T, unit, A)
+        inner Map(T, unit)
 
         --- Formats the set elements into `f`.
         display :: fn(self &Self, F type, f &F) { f.set(&self.inner) }
 
         --- Creates a set using `alloc` with default initial capacity.
-        new :: fn(alloc &A) Self { .{ inner: Map(T, unit, A).new(alloc) } }
+        new :: fn(alloc &A: type) Self { .{ inner: Map(T, unit).new(alloc) } }
         --- Creates a set using `alloc` without allocating backing storage yet.
-        empty :: fn(alloc &A) Self { .{ inner: Map(T, unit, A).empty(alloc) } }
+        empty :: fn(alloc &A: type) Self { .{ inner: Map(T, unit).empty(alloc) } }
         --- Creates a set using `alloc` pre-sized for at least `initial_cap` slots.
-        with_cap :: fn(alloc &A, initial_cap u64) Self {
-            .{ inner: Map(T, unit, A).with_cap(alloc, initial_cap) }
+        with_cap :: fn(alloc &A: type, initial_cap u64) Self {
+            .{ inner: Map(T, unit).with_cap(alloc, initial_cap) }
+        }
+
+        --- Creates a set using a type-erased `Allocator` with default initial capacity.
+        from_alloc :: fn(alloc Allocator) Self { .{ inner: Map(T, unit).from_alloc(alloc) } }
+        --- Creates a set using a type-erased `Allocator` without allocating backing storage yet.
+        empty_with :: fn(alloc Allocator) Self { .{ inner: Map(T, unit).empty_with(alloc) } }
+        --- Creates a set using a type-erased `Allocator` pre-sized for at least `initial_cap` slots.
+        with_cap_with :: fn(alloc Allocator, initial_cap u64) Self {
+            .{ inner: Map(T, unit).with_cap_with(alloc, initial_cap) }
         }
 
         --- Releases the set's backing storage through its allocator.
@@ -47,7 +57,7 @@ Set :: fn(T type, A type) type {
     }
 }
 
---- Convenience constructor inferring allocator type `A` from `alloc`.
-set_in :: fn(T type, alloc &A: type) Set(T, A) { Set(T, A).new(alloc) }
---- Convenience constructor with initial capacity, inferring allocator type `A` from `alloc`.
-set_with_cap :: fn(T type, alloc &A: type, cap u64) Set(T, A) { Set(T, A).with_cap(alloc, cap) }
+--- Convenience constructor binding `alloc` to a new `Set(T)`.
+set_in :: fn(T type, alloc &A: type) Set(T) { Set(T).new(alloc) }
+--- Convenience constructor with initial capacity binding `alloc` to a new `Set(T)`.
+set_with_cap :: fn(T type, alloc &A: type, cap u64) Set(T) { Set(T).with_cap(alloc, cap) }

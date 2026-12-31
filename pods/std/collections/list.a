@@ -1,7 +1,7 @@
 --! Unified growable dynamic array (`List(T)`) backed by a 16-byte dual-vtable `Allocator`.
 --!
---! Defaults to `OsAlloc` (`List(T).new()`, `empty()`, `with_cap(n)`, `zeroed(n)`),
---! or binds any allocator via `List(T).new_in(&arena)`, `List(T).new_in(&gc)`, or `from_alloc(a)`.
+--! Every constructor takes an explicit allocator (`List(T).new(&arena)`, `empty(&gc)`,
+--! `with_cap(alloc.os_handle(), n)`, `zeroed(&arena, n)`, or `from_alloc(a)`).
 --! Pointer-free element types automatically dispatch through the allocator's atomic table at
 --! compile time with zero runtime flag overhead.
 
@@ -51,26 +51,19 @@ List :: fn(T type) type {
         --- Formats the elements as a sequence into `f`.
         display :: fn(self &Self, F type, f &F) { f.sequence(self.ptr, self.len) }
 
-        --- Creates a list using the default `OsAlloc` with initial capacity `4`.
-        new :: fn() Self { Self.with_cap(4) }
-        --- Creates an unallocated list using the default `OsAlloc`.
-        empty :: fn() Self { Self.empty_with(alloc_mod.os()) }
-        --- Creates a list using `OsAlloc` with at least `initial_cap` elements (minimum `4`).
-        with_cap :: fn(initial_cap u64) Self { Self.with_cap_with(alloc_mod.os(), initial_cap) }
-        --- Creates a list using `OsAlloc` pre-populated with `count` zeroed elements.
-        zeroed :: fn(count u64) Self {
-            list := Self.with_cap(count)
+        --- Creates a list bound to allocator `&a` with default initial capacity (`4`).
+        new :: fn(a &A: type) Self { Self.with_cap_with(alloc_mod.allocator(a), 4) }
+        --- Creates an unallocated list bound to allocator `&a`.
+        empty :: fn(a &A: type) Self { Self.empty_with(alloc_mod.allocator(a)) }
+        --- Creates a list bound to allocator `&a` with at least `initial_cap` elements (minimum `4`).
+        with_cap :: fn(a &A: type, initial_cap u64) Self {
+            Self.with_cap_with(alloc_mod.allocator(a), initial_cap)
+        }
+        --- Creates a list bound to allocator `&a` pre-populated with `count` zeroed elements.
+        zeroed :: fn(a &A: type, count u64) Self {
+            list := Self.with_cap(a, count)
             list.grow_zeroed(count)
             list
-        }
-
-        --- Creates a list bound to allocator `&a` with default initial capacity (`4`).
-        new_in :: fn(a &A: type) Self { Self.with_cap_with(alloc_mod.allocator(a), 4) }
-        --- Creates an unallocated list bound to allocator `&a`.
-        empty_in :: fn(a &A: type) Self { Self.empty_with(alloc_mod.allocator(a)) }
-        --- Creates a list bound to allocator `&a` with at least `initial_cap` elements (minimum `4`).
-        with_cap_in :: fn(a &A: type, initial_cap u64) Self {
-            Self.with_cap_with(alloc_mod.allocator(a), initial_cap)
         }
 
         --- Creates a list bound to a type-erased `Allocator` handle with default initial capacity (`4`).
@@ -240,20 +233,9 @@ List :: fn(T type) type {
         --- Returns a by-reference iterator over the list's elements.
         iter_ref :: fn(self &Self) RefIter(T) { .{ ptr: self.ptr, len: self.len, index: 0 } }
 
-        --- Drains `iter` into a new list using `OsAlloc`.
-        collect :: fn(iter Iter(T)) Self {
-            result := Self.new()
-            while true {
-                item := iter.next()
-                if item.is_none() { break }
-                result.push(item.unwrap())
-            }
-            result
-        }
-
         --- Drains `iter` into a new list backed by `a`.
-        collect_in :: fn(a &A: type, iter Iter(T)) Self {
-            result := Self.new_in(a)
+        collect :: fn(a &A: type, iter Iter(T)) Self {
+            result := Self.new(a)
             while true {
                 item := iter.next()
                 if item.is_none() { break }
@@ -265,8 +247,8 @@ List :: fn(T type) type {
 }
 
 --- Convenience constructor binding a new list to allocator `&a`.
-list_in :: fn(T type, a &A: type) List(T) { List(T).new_in(a) }
+list_in :: fn(T type, a &A: type) List(T) { List(T).new(a) }
 --- Convenience constructor returning an unallocated list bound to allocator `&a`.
-list_empty_in :: fn(T type, a &A: type) List(T) { List(T).empty_in(a) }
+list_empty_in :: fn(T type, a &A: type) List(T) { List(T).empty(a) }
 --- Convenience constructor with initial capacity bound to allocator `&a`.
-list_with_cap :: fn(T type, a &A: type, cap u64) List(T) { List(T).with_cap_in(a, cap) }
+list_with_cap :: fn(T type, a &A: type, cap u64) List(T) { List(T).with_cap(a, cap) }

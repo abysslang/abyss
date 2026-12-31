@@ -23,7 +23,7 @@ nil :: Json.null
 field :: fn(value Json, key Str) Json { value.get(key).unwrap_or(nil()) }
 string :: fn(value Json, key Str) Str { value.get_str(key).unwrap_or(Str.empty()) }
 
-copy :: fn(arena &Arena, text Str) Str { String(Arena).of(Str, arena, text).as_str() }
+copy :: fn(arena &Arena, text Str) Str { String.of(Str, arena, text).as_str() }
 
 Document :: struct {
     arena               Arena
@@ -104,14 +104,14 @@ Server :: struct {
             state: 0
             markdown: false
             settings: Arena.new(4096)
-            imports: List(Str).new()
-            maps: List((Str, Str)).new()
+            imports: List(Str).new(alloc.os_handle())
+            maps: List((Str, Str)).new(alloc.os_handle())
             root: Str.empty()
             catalog: catalog.Catalog.new()
             catalog_key: Str.empty()
             catalog_mem: Arena.new(1024)
-            documents: List(Document).new()
-            published: List(Str).new()
+            documents: List(Document).new(alloc.os_handle())
+            published: List(Str).new(alloc.os_handle())
             publication: Arena.new(4096)
             syntax: Syntax.new()
             sources: Sources.new()
@@ -142,7 +142,7 @@ Server :: struct {
     }
 
     overlays :: fn(self &Self) List(SourceOverlay) {
-        files := List(SourceOverlay).with_cap(self.documents.len)
+        files := List(SourceOverlay).with_cap(alloc.os_handle(), self.documents.len)
         for doc in self.documents { files.push(doc.file) }
         files
     }
@@ -154,7 +154,7 @@ Server :: struct {
         files Slice(SourceOverlay)
     ) &analysis.Snapshot {
         if doc.snapshot == null() {
-            discovered := List((Str, Str)).new()
+            discovered := List((Str, Str)).new(alloc.os_handle())
             pods.discover_maps_for_source(
                 arena
                 self.root
@@ -244,7 +244,7 @@ Server :: struct {
     }
 
     publish :: fn(self &Self, arena &Arena, bucket Publication) {
-        response := String(Arena).new(arena)
+        response := String.new(arena)
         response.append(
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
         )
@@ -264,9 +264,9 @@ Server :: struct {
 
     refresh :: fn(self &Self, arena &Arena) {
         files := self.overlays()
-        batches := List(Publication).new()
+        batches := List(Publication).new(alloc.os_handle())
         for doc in self.documents {
-            batches.push(.{ uri: doc.uri, version: doc.version, items: List(Str).new() })
+            batches.push(.{ uri: doc.uri, version: doc.version, items: List(Str).new(alloc.os_handle()) })
         }
         for doc in self.documents.iter_ref() {
             snapshot := self.snapshot(arena, doc, files.as_slice())
@@ -279,7 +279,7 @@ Server :: struct {
                 }
                 if uri.len == 0 { cont }
                 bucket := publication_for(&batches, uri)
-                value := String(Arena).new(arena)
+                value := String.new(arena)
                 analysis.diagnostic(&value, arena, db, item)
                 rendered := value.as_str()
                 if not contains(bucket.items.as_slice(), rendered) { bucket.items.push(rendered) }
@@ -294,7 +294,7 @@ Server :: struct {
             if not present {
                 self.publish(
                     arena
-                    .{ uri: uri, version: Maybe(u64).none(), items: List(Str).new() }
+                    .{ uri: uri, version: Maybe(u64).none(), items: List(Str).new(alloc.os_handle()) }
                 )
             }
         }
@@ -356,7 +356,7 @@ Server :: struct {
         self.refresh(arena)
     }
 
-    query :: fn(self &Self, out &String(Arena), arena &Arena, method Str, params Json) {
+    query :: fn(self &Self, out &String, arena &Arena, method Str, params Json) {
         index := self.document(string(field(params, "textDocument"), "uri"))
         if index.is_none() { out.append("null"), ret }
         doc := self.documents.ptr_at(index.unwrap())
@@ -382,7 +382,7 @@ Server :: struct {
                 doc.completion_end = cursor.last
                 input := doc.file
                 input.source = cursor.probe_text(arena, input.source)
-                discovered := List((Str, Str)).new()
+                discovered := List((Str, Str)).new(alloc.os_handle())
                 pods.discover_maps_for_source(
                     arena
                     self.root
@@ -424,7 +424,7 @@ Server :: struct {
             } else if method.eq("textDocument/definition") {
                 analysis.definition(out, arena, db, snapshot.node_at(offset))
             } else {
-                analysis.hover(out, snapshot, snapshot.node_at(offset), self.markdown)
+                analysis.hover(out, arena, snapshot, snapshot.node_at(offset), self.markdown)
             }
         }
         files.destroy()
@@ -432,7 +432,7 @@ Server :: struct {
 
     complete :: fn(
         self &Self
-        out &String(Arena)
+        out &String
         arena &Arena
         db &Nexus
         fid FileId
@@ -470,7 +470,7 @@ Server :: struct {
                     self.catalog_mem = Arena.new(1024)
                     self.catalog_key = copy(&self.catalog_mem, active_key)
                 }
-                discovered := List((Str, Str)).new()
+                discovered := List((Str, Str)).new(alloc.os_handle())
                 pods.discover_maps_for_source(
                     arena
                     self.root
@@ -551,7 +551,7 @@ Server :: struct {
             }
             ret
         }
-        body := String(Arena).new(arena)
+        body := String.new(arena)
         if method.eq("initialize") and self.state == 0 {
             self.configure(params)
             self.state = 1
@@ -579,7 +579,7 @@ Server :: struct {
     }
 
     reply :: fn(self &Self, arena &Arena, id Json, name, value Str) {
-        response := String(Arena).new(arena)
+        response := String.new(arena)
         response.append("{\"jsonrpc\":\"2.0\",\"id\":")
         match id.kind {
             .num_val { response.push_str(id.str_val) }
@@ -593,7 +593,7 @@ Server :: struct {
     }
 
     error :: fn(self &Self, arena &Arena, id Json, code i32, message Str) {
-        body := String(Arena).new(arena)
+        body := String.new(arena)
         body.append("{\"code\":-").append_u32((-code) as u32).append(",\"message\":")
         json.write_string(&body, message)
         body.push_char('}')
@@ -616,7 +616,7 @@ apply_changes :: fn(arena &Arena, original Str, changes Slice(Json)) Maybe(Str) 
         if first.is_none() or last.is_none() or first.unwrap() > last.unwrap() {
             ret Maybe(Str).none()
         }
-        fixed := String(Arena).new(arena)
+        fixed := String.new(arena)
         fixed.append(text.sub(0, first.unwrap())).append(replacement.unwrap()).append(
             text.sub(last.unwrap(), text.len - last.unwrap())
         )
@@ -644,7 +644,7 @@ publication_for :: fn(batches &List(Publication), uri Str) &Publication {
         if bucket.uri.eq(uri) { ret bucket }
         index = index + 1
     }
-    batches.push(.{ uri: uri, version: Maybe(u64).none(), items: List(Str).new() })
+    batches.push(.{ uri: uri, version: Maybe(u64).none(), items: List(Str).new(alloc.os_handle()) })
     batches.ptr_at(index)
 }
 
@@ -654,7 +654,7 @@ diagnostic_uri :: fn(arena &Arena, db &Nexus, file FileId, docs &List(Document))
     for doc in docs {
         if doc.file.path.eq(path) { ret doc.uri }
     }
-    uri := String(Arena).new(arena)
+    uri := String.new(arena)
     source.file_uri(&uri, path)
     uri.as_str().sub(1, uri.len - 2)
 }

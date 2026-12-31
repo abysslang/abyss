@@ -14,10 +14,10 @@ Source :: struct {
 
 Sources :: struct {
     files List(Source)
-    index Map(u64, u64, OsAlloc)
+    index Map(u64, u64)
 
     new :: fn() Self {
-        .{ files: List(Source).new(), index: Map(u64, u64, OsAlloc).new(allocator.os_handle()) }
+        .{ files: List(Source).new(alloc.os_handle()), index: Map(u64, u64).new(alloc.os_handle()) }
     }
 
     destroy :: fn(self &Self) {
@@ -48,7 +48,7 @@ Sources :: struct {
             self.index.insert(key, self.files.len)
             self.files.push(
                 .{
-                    arena: .{ current: null(), default_chunk_size: 0 }
+                    arena: .{ backing: allocator.os(), current: null(), default_chunk_size: 0 }
                     path: Str.empty()
                     normalized: Str.empty()
                     text: Str.empty()
@@ -61,7 +61,7 @@ Sources :: struct {
         if not file.valid or not file.path.eq(path) {
             if file.valid { file.arena.destroy() }
             file.arena = Arena.new(256)
-            file.path = String(Arena).of(Str, &file.arena, path).as_str()
+            file.path = String.of(Str, &file.arena, path).as_str()
             file.normalized = Path.normalize(&file.arena, file.path)
             file.text = File.read_to_string(&file.arena, file.path).unwrap_or(Str.empty())
             file.valid = true

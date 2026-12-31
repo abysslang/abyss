@@ -35,7 +35,7 @@ Snapshot :: struct {
     engine     compiler.Engine
     inputs     Inputs
     file       FileId
-    parameters Map(SymbolId, u32, OsAlloc)
+    parameters Map(SymbolId, u32)
     names      List(u64)
     ends       List(u32)
     indexed    bool
@@ -58,13 +58,13 @@ Snapshot :: struct {
         result.engine.source_context = &result.inputs as &u8
         result.engine.nexus.scope_probe = probe
         input := file
-        input.source = String(Arena).of(Str, &result.arena, file.source).as_str()
+        input.source = String.of(Str, &result.arena, file.source).as_str()
         result.file = analyze(&result.engine, input, options)
         result.engine.nexus.scope_probe = null()
         result.inputs.overlays = Slice(SourceOverlay).empty()
-        result.parameters = Map(SymbolId, u32, OsAlloc).empty(allocator.os_handle())
-        result.names = List(u64).empty()
-        result.ends = List(u32).empty()
+        result.parameters = Map(SymbolId, u32).empty(alloc.os_handle())
+        result.names = List(u64).empty(alloc.os_handle())
+        result.ends = List(u32).empty(alloc.os_handle())
         result.indexed = false
         result
     }
@@ -148,11 +148,11 @@ analyze :: fn(
 ) FileId {
     engine.nexus.native_output = true
     for path in options.imports {
-        engine.nexus.import_dirs.push(String(Arena).of(Str, engine.arena, path).as_str())
+        engine.nexus.import_dirs.push(String.of(Str, engine.arena, path).as_str())
     }
     for map in options.maps {
-        engine.nexus.map_keys.push(String(Arena).of(Str, engine.arena, map.0).as_str())
-        engine.nexus.map_values.push(String(Arena).of(Str, engine.arena, map.1).as_str())
+        engine.nexus.map_keys.push(String.of(Str, engine.arena, map.0).as_str())
+        engine.nexus.map_values.push(String.of(Str, engine.arena, map.1).as_str())
     }
     cwd := Path.normalize(engine.arena, current_dir(engine.arena))
     entry_path := source.library_path(engine.arena, cwd, file.path)
@@ -180,7 +180,7 @@ has_type :: fn(db &Nexus, node u32) bool {
     kind != types.ty_id_none() and kind != types.ty_id_error()
 }
 
-definition :: fn(out &String(Arena), arena &Arena, db &Nexus, node u32) {
+definition :: fn(out &String, arena &Arena, db &Nexus, node u32) {
     if node != hir.hir_none() {
         symbol := db.resolve_sym(db.get_hir_symbol(name_target(db, node)))
         decl := declaration_name(db, symbol)
@@ -212,7 +212,7 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
     symbol := db.get_hir_symbol(node)
     param := snapshot.parameters.get(symbol)
     if param != null() {
-        text := AString.new(arena)
+        text := String.new(arena)
         if markdown { text.append(name).append(": ") }
         declared := db.hir.rhs(*param)
         if declared != hir.hir_none() and db.types.kind(ty) == types.TyKind.infer and
@@ -237,7 +237,7 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
             } else if node == ident and db.hir.extra(ident) != hir.ident_reference {
                 ty = types.ty_id_none()
             }
-            ret presentation.signature(arena, db, func, ty, name)
+            ret presentation.signature(allocator.allocator(arena), db, func, ty, name)
         }
     }
     is_type := ty == types.ty_id_type()
@@ -245,9 +245,9 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
         concrete := db.get_const_type(node)
         if concrete != types.ty_id_none() and concrete != types.ty_id_error() { ty = concrete }
     }
-    detail := presentation.type_text(arena, db, ty)
+    detail := presentation.type_text(allocator.allocator(arena), db, ty)
     if not markdown or detail.len == 0 or name.eq(detail) { ret detail }
-    text := AString.new(arena)
+    text := String.new(arena)
     text.append(name).append(if is_type { " :: " } else { ": " }).append(detail)
     text.as_str()
 }
@@ -279,12 +279,12 @@ symbol_doc :: fn(arena &Arena, db &Nexus, site u32) Str {
     Str.empty()
 }
 
-hover :: fn(out &String(Arena), snapshot &Snapshot, site u32, markdown bool) {
-    text := hover_text(out.alloc, snapshot, site, markdown)
-    doc := symbol_doc(out.alloc, &snapshot.engine.nexus, site)
+hover :: fn(out &String, arena &Arena, snapshot &Snapshot, site u32, markdown bool) {
+    text := hover_text(arena, snapshot, site, markdown)
+    doc := symbol_doc(arena, &snapshot.engine.nexus, site)
     if text.len == 0 and doc.len == 0 { out.append("null"), ret }
     if markdown {
-        block := AString.new(out.alloc)
+        block := String.from_alloc(out.alloc)
         if text.len > 0 {
             fence: u64 = 3
             run: u64 = 0
@@ -303,7 +303,7 @@ hover :: fn(out &String(Arena), snapshot &Snapshot, site u32, markdown bool) {
         out.append("{\"contents\":{\"kind\":\"markdown\",\"value\":")
         json.write_string(out, block.as_str())
     } else {
-        block := AString.new(out.alloc)
+        block := String.from_alloc(out.alloc)
         if text.len > 0 { block.append(text) }
         if doc.len > 0 {
             if block.len > 0 { block.append("\n\n") }
@@ -315,7 +315,7 @@ hover :: fn(out &String(Arena), snapshot &Snapshot, site u32, markdown bool) {
     out.append("}}")
 }
 
-symbols :: fn(out &String(Arena), db &Nexus, file FileId) {
+symbols :: fn(out &String, db &Nexus, file FileId) {
     out.push_char('[')
     first := true
     text := db.get_file_source(file)
@@ -362,12 +362,12 @@ declaration_name :: fn(db &Nexus, symbol SymbolId) u32 {
     db.get_sym_hir(symbol)
 }
 
-diagnostic :: fn(out &String(Arena), arena &Arena, db &Nexus, item diagnostics.Diagnostic) {
+diagnostic :: fn(out &String, arena &Arena, db &Nexus, item diagnostics.Diagnostic) {
     text := db.get_file_source(item.file)
     out.append("{\"range\":")
     source.range(out, text, item.start, item.end)
     out.append(",\"severity\":1,\"source\":\"abyssc\",\"message\":")
-    message := String(Arena).new(arena)
+    message := String.new(arena)
     diagnostics.format_message(&message, item, &db.types)
     json.write_string(out, message.as_str())
     out.push_char('}')
