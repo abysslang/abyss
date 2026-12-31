@@ -72,8 +72,81 @@ def machine(work):
           ".data\n.type item,@object\nitem: .long 1\n.size item,.-item")
     probe("mov $0,%edx\nmov $0,%ecx\ndivq %rcx\nret", "division")
     probe("jmp *%rax", "decode")
+    probe("sub $8,%rsp\ncall *%rax\nadd $8,%rsp\nret", "call_target")
+    probe("sub $8,%rsp\ncall *%rsp\nadd $8,%rsp\nret", "call_target")
+    probe("sub $8,%rsp\ncall *1(%rsp)\nadd $8,%rsp\nret", "stack_bounds")
     probe("1: jmp 1b", "cfg_exit")
     print("PASS  Symbolic entry, unknown branches, invalid aliases, bounds, ABI and retired flags")
+
+
+def dispatch(work):
+    source = (grove.parent / "dispatch/main.a").read_text()
+    for level in ("-O0", "-O2"):
+        d = verify(work, native(work, source, level))
+        assert [edge["target"] for edge in d["dispatches"]] == ["step", "reset"]
+        main = next(f for f in d["functions"] if f["symbol"] == "main")
+        pinned = {(f["symbol"], f["address"]) for f in main["inline"]}
+        assert all((edge["target"], edge["address"]) in pinned for edge in d["dispatches"])
+    image = native(work, source.replace("self.value += n", "self.value += n + 1"))
+    failure = report(work, seal, "bundle", "prove", image, *library, reject=True)
+    assert failure["obligation"] == "trap" and not failure["program_executed"]
+
+    def table(update="", bad="mov $42,%eax"):
+        assembly = f""".text
+.globl main
+.type main,@function
+main:
+    sub $24,%rsp
+    lea left(%rip),%rax
+    lea right(%rip),%r11
+    test %edi,%edi
+    jz 1f
+    mov %r11,%rax
+1:
+    mov %rax,8(%rsp)
+    {update}
+    call *8(%rsp)
+    add $24,%rsp
+    cmp $42,%eax
+    jne 2f
+    ret
+2:
+    ud2
+.size main,.-main
+.type left,@function
+left: mov $42,%eax
+    ret
+.size left,.-left
+.type right,@function
+right: {bad}
+    ret
+.size right,.-right
+"""
+        (work / "table.S").write_text(assembly)
+        run(work, "gcc", "-no-pie", "table.S", "-o", "table")
+        return work / "table"
+
+    d = verify(work, table())
+    assert {edge["target"] for edge in d["dispatches"]} == {"left", "right"}
+    assert len({edge["pc"] for edge in d["dispatches"]}) == 1
+    d = verify(work, table("mov %r11,8(%rsp)"))
+    assert [edge["target"] for edge in d["dispatches"]] == ["right"]
+    d = report(work, seal, "bundle", "prove", table(bad="mov $43,%eax"), reject=True)
+    assert d["obligation"] == "trap" and d["counterexample"]
+    for change in ("movq $0,8(%rsp)", "add $1,%r11\nmov %r11,8(%rsp)", "mov %rdi,8(%rsp)"):
+        d = report(work, seal, "bundle", "prove", table(change), reject=True)
+        assert d["obligation"] == "call_target" and not d["memory_safety"], d
+    specs = work / "seal/specs"
+    specs.mkdir(parents=True, exist_ok=True)
+    for name in ("left", "right"):
+        (specs / f"{name}.spec.seal").write_text(f"fn {name}() -> u64\nensures result == 42\n")
+    d = verify(work, table())
+    assert {edge["target"] for edge in d["dispatches"]} == {"left", "right"}
+    assert {"left", "right"} <= {row["symbol"] for row in d["functions"] if row["status"] == "proved"}
+    main = next(row for row in d["functions"] if row["symbol"] == "main")
+    assert not main.get("inline") and set(main["callees"]) == {"left", "right"}
+    report(work, seal, "bundle", "prove", table(bad="mov $43,%eax"), *library, reject=True)
+    print("PASS  Dyn narrowing, guarded method sets, table replacement and modular dispatch")
 
 
 def families(work):
@@ -90,14 +163,14 @@ def families(work):
     spec.write_text(src.replace(" instances", ""))
     report(work, seal, "bundle", "prove", image, "--entry", "is_empty", reject=True)
     spec.write_text(src)
-    a = ".text\n.type is_empty,@function\nis_empty: cmpq $0,8(%rdi)\nsete %al\nret\n.size is_empty,.-is_empty\n"
+    a = ".text\n.type is_empty,@function\nis_empty: cmpq $0,24(%rdi)\nsete %al\nret\n.size is_empty,.-is_empty\n"
     b = ".text\n.type is_empty,@function\nis_empty: xor %eax,%eax\nret\n.size is_empty,.-is_empty\n"
     (work / "one.S").write_text(a + ".globl main\nmain: ret\n")
     (work / "two.S").write_text(b)
     run(work, "gcc", "-no-pie", "one.S", "two.S", "-o", "mixed")
     bad = report(work, seal, "bundle", "prove", work / "mixed", "--entry", "is_empty", reject=True)
     assert "witness" in bad["error"].lower() or "ensures" in bad["error"], bad
-    print("PASS  One contract checks all linked vector instances and rejects a bad second body")
+    print("PASS  One contract checks all linked list instances and rejects a bad second body")
 
 
 def scopes(work):
@@ -197,7 +270,7 @@ main :: fn() {
     if q[0]!=31 { trap() }
     mem.free(q)""")))
     verify(work, native(work, """main :: fn() {
-        v := Vec(u64).empty()
+        v := List(u64).empty(alloc.os_handle())
         defer v.destroy()
         if v.try_push(100) and v.pop()!=100 { trap() }
     }"""))
@@ -209,7 +282,7 @@ main :: fn() {
     verify(work, native(work, base.replace("BODY", disjoint)))
     reject(disjoint.replace("q + 15", "p + 15"), "trap")
     reject(disjoint.replace("q + 15", "q + 16"), "trap")
-    print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic Vec")
+    print("PASS  Symbolic allocation failure, resize, initialization, leak, release and generic List")
 
 
 def address_deltas(work):
@@ -346,12 +419,16 @@ ensures fits(result,stride)
 
 
 def modules(work):
-    image = native(work, (grove.parent / "canopy/main.a").read_text())
+    source = (grove.parent / "canopy/main.a").read_text()
+    d = verify(work, native(work, source, "-O0"), "--entry", "allocation_bytes")
+    sizes = next(item for item in d["functions"] if item["symbol"] == "allocation_bytes")
+    assert sizes["provider"] == "std" and len(sizes["instances"]) >= 3
+    image = native(work, source)
     for name in (grove.parent / "canopy/seal/uses").read_text().split():
         d = verify(work, image, "--entry", name)
         row = next(item for item in d["functions"] if item["symbol"] == name)
         assert row["provider"] == "std" and row["status"] == "proved"
-        if name == "allocation_bytes":
+        if name == "next_cap":
             assert len(row["instances"]) >= 3
     spec = work / "limit.spec.seal"
     sizes = (root / "pods/std/seal/specs/class_index.spec.seal").read_text()
@@ -400,9 +477,9 @@ def atlas(work):
     source = """main :: fn() {
     a := Arena.new(2048)
     defer a.destroy()
-    ids := AList(u64).empty(&a)
+    ids := List(u64).empty(&a)
     if not ids.try_push(7) { ret }
-    items := AMap(u64, u64).with_cap(&a, 17)
+    items := Map(u64, u64).with_cap(&a, 17)
     if items.cap != 32 { trap() }
     items.insert(ids.last(), 42)
     p := items.get(7)
@@ -410,7 +487,7 @@ def atlas(work):
 }
 """
     d = verify(work, native(work, source))
-    assert {"next_pow2_min16", "arena_alloc", "vec_next_cap"} <= {
+    assert {"next_pow2_min16", "arena_alloc", "next_cap"} <= {
         f["symbol"] for f in d["functions"] if f["provider"] == "std" and f["status"] == "proved"
     }
     for wrong in ("items.cap != 16", "*p != 43"):
@@ -478,7 +555,7 @@ main :: fn() {
         src = f"""gc := cmpt GC.new()
 
 main :: fn() {{
-    items := List({element}, GC).empty(&gc)
+    items := List({element}).empty(&gc)
     if not items.try_push(21) {{ ret }}
     if not items.try_push(34) {{ trap() }}
     _ := gc.collect()
@@ -488,10 +565,10 @@ main :: fn() {{
         result = verify(work, native(work, src))
         assert not (work / "seal/specs").exists()
         deps = {f["symbol"] for f in result["functions"] if f["provider"] == "std"}
-        assert {"take", "reset_marks", "vec_next_cap"} <= deps
+        assert {"take", "reset_marks", "next_cap"} <= deps
     infallible = native(work, """gc := cmpt GC.new()
 main :: fn() {
-    items := List(i32, GC).new(&gc)
+    items := List(i32).new(&gc)
     items.push(99)
 }
 """)
@@ -505,19 +582,19 @@ main :: fn() {
     paired = """gc := cmpt GC.new()
 
 main :: fn() {
-    items := List(&u64, GC).empty(&gc)
+    items := List(&u64).empty(&gc)
     value := gc.box(27 as u64)
     if value == null() or not items.try_push(value) { ret }
     _ := gc.collect()
     if *items.last() != 27 or not gc.contains(items.last() as &u8) { trap() }
 }
 """
-    same_class = reef.replace("    if not row.try_push(14)", "    if not row.try_reserve(32) { ret false }\n    if not row.try_push(14)")
+    same_class = reef.replace("    if not row.try_push(14)", "    if not row.try_reserve(40) { ret false }\n    if not row.try_push(14)")
     assert same_class != reef
     for source in (same_class, reef, paired):
         d = verify(work, native(work, source))
         assert d["cell_summaries"] > 0 and d["scan_windows"] > 0
-        assert {"take", "gc_mark_once", "vec_next_cap"} <= {
+        assert {"take", "gc_mark_once", "next_cap"} <= {
             f["symbol"] for f in d["functions"] if f["provider"] == "std" and f["status"] == "proved"
         }
     assert not (work / "seal/specs").exists()
@@ -528,7 +605,7 @@ def automatic(work):
     source = """gc := cmpt GC.new()
 
 main :: fn() {
-    row := List(i32, GC).empty(&gc)
+    row := List(i32).empty(&gc)
     if not row.try_push(14) or not row.try_push(28) { ret }
     page := gc.alloc_atomic(1048576)
     if page != null() {
@@ -570,7 +647,7 @@ main :: fn() {
 def missing_edge(work):
     for pod in ("core", "std"):
         shutil.copytree(root / "pods" / pod, work / "pods" / pod, ignore=shutil.ignore_patterns(".abyss"))
-    collector = work / "pods/std/gc.a"
+    collector = work / "pods/std/alloc/gc.a"
     original = collector.read_text()
     edge = "self.mark_words(self.worklist.pop())"
     assert original.count(edge) == 1
@@ -597,7 +674,7 @@ def harbor(work):
         assert not d["program_executed"]
         assert not (work / "seal/specs").exists()
         deps = {f["symbol"] for f in d["functions"] if f["provider"] == "std"}
-        assert {"arena_alloc", "class_index", "mem_zero", "vec_next_cap", "reset_marks", "take"} <= deps, deps
+        assert {"arena_alloc", "class_index", "mem_zero", "next_cap", "reset_marks", "take"} <= deps, deps
     key = work / d["certificate"]
     data = key.read_bytes()
     assert hashlib.sha256(data).hexdigest() == d["cert_digest"]
@@ -607,10 +684,10 @@ def harbor(work):
     uses = work / "seal/uses"
     uses.write_text("missing_contract")
     assert "unreachable" in report(work, sonar, "seal", "check", reject=True)["error"]
-    print("PASS  Harbor ELF, implicit main safety, Vec, Arena, GC, stale evidence and coverage")
+    print("PASS  Harbor ELF, implicit main safety, List, Arena, GC, stale evidence and coverage")
 
 
-for test in (machine, scopes, families, nested_helpers, safety, address_deltas, fill_ranges, retention,
+for test in (machine, dispatch, scopes, families, nested_helpers, safety, address_deltas, fill_ranges, retention,
              induction, strides, modules, atlas, automatic, conservative, missing_edge, reclamation, harbor):
     with tempfile.TemporaryDirectory() as folder:
         test(Path(folder))

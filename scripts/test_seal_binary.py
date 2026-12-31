@@ -774,7 +774,14 @@ def exercise_functions(work):
     arena = results["arena_alloc"]
     assert len(bytes.fromhex(arena["bytes"])) > 192
     assert arena["nodes"] < 20000, arena["nodes"]
-    assert [edge["target"] for edge in arena["calls"]] == ["arena_fits", "new", "malloc", "malloc", "free"]
+    edges = arena["calls"]
+    assert [edge["target"] for edge in edges] == [
+        "arena_fits", "new", "alloc", "malloc", "alloc", "dyn_free", "free", "free"
+    ]
+    assert [e["target"] for e in arena["dispatches"]] == ["alloc", "alloc", "free"]
+    assert edges[2]["address"] == edges[4]["address"]
+    assert edges[6]["address"] != edges[7]["address"]
+    assert [edge["target"] for edge in edges if edge["kind"] == "runtime"] == ["malloc", "free"]
     bad = work / "bad.spec.seal"
 
     def reject(text, error, obligation=None, binary=image):
@@ -806,6 +813,11 @@ def exercise_functions(work):
     chain = results["advance_twice"]["contract"]
     reject(chain[:chain.rindex("requires")] + chain[chain.rindex("ensures eq"):], "S402", "call_pre")
     reject(arena["contract"].replace("runtime(libc)", ""), "S503", "call_target")
+    reject(arena["contract"].replace("slot(ops,0,alloc,malloc)", ""), "S503", "call_target")
+    reject(arena["contract"].replace("slot(ops,16,free,free)", "slot(ops,0,free,free)"), "S503", "layout")
+    reject(arena["contract"].replace("alloc,malloc", "alloc"), "S502")
+    reject(arena["contract"].replace("alloc,malloc", "alloc,absent"), "S502")
+    reject(arena["contract"].replace("requires not null(ops)", ""), "S402", "bounds")
     reject(results["arena_reset"]["contract"].replace("variant tail", "variant 1"), "S503", "variant")
 
     def mutate(name, old, new, error, obligation):
@@ -890,7 +902,7 @@ def certificate_tests(work, image, folder):
         cert = work / f"{name}.vc"
         report = invoke("prove", image, spec, "-o", cert)
         raw = cert.read_bytes()
-        assert report["format"] == "SEALVC05" and report["certificate_bytes"] == len(raw)
+        assert report["format"] == "SEALVC06" and report["certificate_bytes"] == len(raw)
         assert report["events"] > 0 and report["decoded_rules"] > 0 and report["local_lemmas"] >= 17
         for tag in (0x494e5354, 0x4348454b, 0x47415445, 0x4c454d4d):
             index = raw.index(tag.to_bytes(4, "little"), 104) + 4
@@ -898,6 +910,11 @@ def certificate_tests(work, image, folder):
             tampered[index] ^= 1
             invalid = work / "forged.vc"
             invalid.write_bytes(tampered + digest(tampered))
+            invoke("check", image, spec, invalid, expected=1)
+        assert raw[index] == 0
+        for overlong in (b"\x80\x00", b"\xc0\x00\x00", b"\xff" + bytes(4)):
+            forged = raw[:index] + overlong + raw[index + 1:-32]
+            invalid.write_bytes(forged + digest(forged))
             invoke("check", image, spec, invalid, expected=1)
         assert raw[8:40] == digest(image.read_bytes()) and raw[40:72] == digest(spec.read_bytes())
         assert raw[72:104] == digest(report["model"].encode()) and raw[-32:] == digest(raw[:-32])
