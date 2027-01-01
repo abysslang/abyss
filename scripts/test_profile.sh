@@ -34,6 +34,10 @@ rg -q '^Compile: .* ms .* lines/s' "$work/human.txt"
 rg -q 'type checker and comptime' "$work/human.txt"
 rg -q 'checking \(subset of type\)' "$work/human.txt"
 rg -q 'inference \(subset of type\)' "$work/human.txt"
+"$compiler" b --profile=summary "$root/compiler/main.a" "$work/compiler.c" 2>"$work/compiler.tsv"
+"$compiler" b --profile=tsv "$root/compiler/main.a" "$work/sequential.c" 2>"$work/sequential.tsv"
+cmp "$work/compiler.c" "$work/sequential.c"
+
 if "$compiler" b --profile=unknown "$work/main.a" "$work/invalid.c" 2>"$work/invalid.txt"; then
     exit 1
 fi

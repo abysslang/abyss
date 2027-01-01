@@ -109,7 +109,7 @@ reuse_value :: fn(body &ir.Function, inst Inst, block id.Block, entries &ValueEn
         ret body.remove(inst)
     }
     *entry = .{
-        key: .{ left: left, right: right, op: op, ty: ty, extra: extra }
+        key:   .{ left: left, right: right, op: op, ty: ty, extra: extra }
         value: result
         block: block
     }
@@ -177,22 +177,62 @@ optimize_body :: fn(body &ir.Function, pointer_bytes u32, ws &Workspace, do_mem2
     }
 }
 
-run_impl :: fn(program &Program, pointer_bytes u32, level Level) {
+thread :: import("std").thread
+lanes :: 4
+
+Batch :: struct {
+    functions     Slice(ir.Function)
+    filter        &bool
+    pointer_bytes u32
+    first, stride u64
+}
+
+optimize_batch :: fn(batch Batch) {
     ws := Workspace.new()
-    for body in program.functions.iter_ref() {
-        optimize_body(body, pointer_bytes, &ws, true)
+    i := batch.first
+    while i < batch.functions.len {
+        if batch.filter == null() or batch.filter[i] {
+            optimize_body(batch.functions.ptr + i, batch.pointer_bytes, &ws, batch.filter == null())
+        }
+        i += batch.stride
     }
-    inlined := List(bool).new(alloc.os_handle())
-    if level != Level.o1 and inline.run_program(program, &inlined, level == Level.o3) {
-        fi: u64 = 0
-        while fi < program.functions.len {
-            if inlined.get(fi) {
-                optimize_body(program.functions.ptr_at(fi), pointer_bytes, &ws, false)
+    ws.destroy()
+}
+
+optimize_functions :: fn(program &Program, pointer_bytes u32, filter &bool) {
+    functions := program.functions.as_slice()
+    stride: u64 = 1
+    if cmpt thread.supported {
+        if functions.len >= 256 and profile.state.active == Phase.off { stride = lanes }
+    }
+    jobs: [lanes]Batch
+    for first in stride {
+        jobs[first] = .{ functions, filter, pointer_bytes, first, stride }
+    }
+    if cmpt thread.supported {
+        if stride > 1 {
+            started: u64 = 0
+            tasks: [lanes]thread.Thread(thread.Unit)
+            for i in range(1 as u64, stride) {
+                job := thread.spawn_shared_task(optimize_batch, jobs[i])
+                if job.is_error() { optimize_batch(jobs[i]), cont }
+                tasks[started] = job.unwrap()
+                started += 1
             }
-            fi = fi + 1
+            optimize_batch(jobs[0])
+            for i in started { tasks[i].join().unwrap() }
+            ret
         }
     }
+    optimize_batch(jobs[0])
+}
+
+run_impl :: fn(program &Program, pointer_bytes u32, level Level) {
+    optimize_functions(program, pointer_bytes, null())
+    inlined := List(bool).new(alloc.os_handle())
+    if level != Level.o1 and inline.run_program(program, &inlined, level == Level.o3) {
+        optimize_functions(program, pointer_bytes, inlined.ptr)
+    }
     inlined.destroy()
-    ws.destroy()
     dce.prune_program(program)
 }
