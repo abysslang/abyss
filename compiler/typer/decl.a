@@ -76,8 +76,8 @@ bind_associated :: fn(
         ret
     }
     parent := if frame != null() { db.use_body(frame) } else { db.hir.body }
-    if db.unify.get_slot(binding) == SlotId.none { synth_associated(eng, binding) }
-    source := db.unify.get_slot(binding)
+    if db.get_slot(binding) == SlotId.none { synth_associated(eng, binding) }
+    source := db.get_slot(binding)
     annotation := db.get_const_type(binding)
     value := db.hir.extra(binding)
     has_bits := db.has_const_val(value)
@@ -118,7 +118,7 @@ synth_struct :: fn(eng &Engine, id u32) {
     tbl := &db.hir
     types_ptr := &db.types
 
-    slot := db.unify.new_slot(id)
+    slot := db.new_slot(id)
     names_list := tbl.lhs(id)
     types_list := tbl.rhs(id)
 
@@ -416,7 +416,7 @@ synth_member :: fn(eng &Engine, id u32) {
     slot := db.ensure_slot(id)
     lhs_id := tbl.lhs(id)
 
-    if unify_ptr.get_slot(lhs_id) == SlotId.none { tyck.synth_node(eng, lhs_id) }
+    if db.get_slot(lhs_id) == SlotId.none { tyck.synth_node(eng, lhs_id) }
     lhs_ty := db.get_node_type(lhs_id)
     if lhs_ty == type_defs.ty_id_none() {
         if not common.defer_context(db, id) {
@@ -425,11 +425,7 @@ synth_member :: fn(eng &Engine, id u32) {
         ret
     }
     is_type := lhs_ty == type_defs.ty_id_type()
-    deref_depth: u32 = 0
-    lhs_ty = if is_type { db.get_const_type(lhs_id) } else {
-        types_ptr.unwrap_ptr_depth(lhs_ty, &deref_depth)
-    }
-    db.set_auto_deref_depth(id, deref_depth)
+    lhs_ty = if is_type { db.get_const_type(lhs_id) } else { types_ptr.unwrap_ptr(lhs_ty) }
 
     target_fid := db.module_file(lhs_ty)
     if target_fid.is_some() {

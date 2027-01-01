@@ -27,7 +27,7 @@ bind_creator_params :: fn(eng &Engine, fn_params_slice Slice(u32), args_slice Sl
                 db.types.const_arg_value(arg_val)
             }
             if p_ident != hir.hir_none() {
-                type_slot := db.unify.new_slot(p_ident)
+                type_slot := db.new_slot(p_ident)
                 if p_param_ty == type_defs.ty_id_type() {
                     db.bind_type(type_slot, type_defs.ty_id_type())
                     db.set_const_type(p_ident, arg_val)
@@ -72,9 +72,9 @@ drain_pending_methods :: fn(eng &Engine) {
             value := db.hir.extra(method)
             unchecked := if db.hir.kind(value) == hir.hir_kind.function and
                 db.hir.extra(value) != hir.hir_none() {
-                db.unify.get_slot(db.hir.extra(value)) == SlotId.none
+                db.get_slot(db.hir.extra(value)) == SlotId.none
             } else {
-                db.unify.get_slot(method) == SlotId.none
+                db.get_slot(method) == SlotId.none
             }
             if unchecked {
                 prev := db.use_body(null())
@@ -203,7 +203,7 @@ specialize_nominal_impl :: fn(
 
             f_ty_node := db.get_list(types_list).get(f_i)
             f_ty := if has_infer_arg and tbl.kind(f_ty_node) == hir.hir_kind.call {
-                types_ptr.alloc_infer(db.unify.new_slot(f_ty_node))
+                types_ptr.alloc_infer(db.new_slot(f_ty_node))
             } else {
                 eval_type_expr(eng, f_ty_node)
             }
@@ -471,7 +471,7 @@ specialize_nominal_method :: fn(
             m_ty_node := tbl.rhs(m_arg)
             if synth_type_node(eng, m_ty_node) == type_defs.ty_id_type() {
                 m_ident := tbl.lhs(m_arg)
-                m_slot := db.unify.new_slot(m_ident)
+                m_slot := db.new_slot(m_ident)
                 m_infer := types_ptr.alloc_infer(m_slot)
                 bind_method_type(db, m_arg, m_infer)
                 m_saved.push(m_arg)
@@ -610,7 +610,9 @@ TypeTransform :: struct {
         }
 
         buf: [64]u32
-        heap := if count > 64 { List(u32).with_cap(alloc.os_handle(), count) } else { List(u32).empty(alloc.os_handle()) }
+        heap := if count > 64 { List(u32).with_cap(alloc.os_handle(), count) } else {
+            List(u32).empty(alloc.os_handle())
+        }
         out := if count > 64 { heap.ptr } else { &buf[0] }
         index: u64 = 0
         while index < count {
@@ -668,7 +670,12 @@ TypeTransform :: struct {
     }
 }
 
-instantiate_type :: fn(eng &Engine, ty u32, tmpl_slots &List(SlotId), fresh_slots &List(SlotId)) u32 {
+instantiate_type :: fn(
+    eng         &Engine
+    ty          u32
+    tmpl_slots  &List(SlotId)
+    fresh_slots &List(SlotId)
+) u32 {
     transform: TypeTransform = .{
         eng:         eng
         templates:   tmpl_slots.as_slice()

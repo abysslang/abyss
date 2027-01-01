@@ -2,7 +2,6 @@ ids :: import("compiler/nexus/id")
 SlotId :: ids.SlotId
 HirId :: ids.HirId
 TypeId :: ids.TypeId
-SideTable :: import("compiler/nexus/side_table").SideTable
 type_defs :: import("./types")
 hir :: import("./hir")
 TypeStorage :: type_defs.TypeStorage
@@ -35,8 +34,6 @@ UnifyStorage :: struct {
     expected    u32
     actual      u32
     slots       List(Slot)
-    hir_to_slot SideTable(HirId, SlotId)
-    body        &hir.TypedBody
     scratch     List(u32)
     seen_stamp  List(u32)
     seen_epoch  u32
@@ -49,8 +46,6 @@ UnifyStorage :: struct {
             expected:    0
             actual:      0
             slots:       List(Slot).empty(alloc.os_handle())
-            hir_to_slot: SideTable(HirId, SlotId).new()
-            body:        null()
             scratch:     List(u32).empty(alloc.os_handle())
             seen_stamp:  List(u32).new(alloc.os_handle())
             seen_epoch:  0
@@ -62,7 +57,6 @@ UnifyStorage :: struct {
 
     destroy :: fn(self &Self) {
         self.slots.destroy()
-        self.hir_to_slot.destroy()
         self.scratch.destroy()
         self.seen_stamp.destroy()
         self.dirty_nodes.destroy()
@@ -92,19 +86,9 @@ UnifyStorage :: struct {
         next_epoch(&self.dirty_stamp, &self.dirty_epoch, max_hir)
     }
 
-    set_hir_slot :: fn(self &Self, hir_id u32, slot SlotId) {
-        if hir_id == hir.hir_none() {
-            ret
-        }
-        node := self.body.find(hir_id)
-        if node != null() { node.slot = slot, ret }
-        self.hir_to_slot.set(HirId.new(hir_id), slot, SlotId.none)
-    }
-
     new_slot :: fn(self &Self, origin u32) SlotId {
         slot := self.slots.len as SlotId
         self.slots.push(.{ parent: slot, ty: .none, origin: HirId.new(origin), rank: 0 })
-        self.set_hir_slot(origin, slot)
         slot
     }
 
@@ -114,12 +98,6 @@ UnifyStorage :: struct {
 
     tmp_slot :: fn(self &Self) SlotId {
         self.new_slot(hir.hir_none())
-    }
-
-    get_slot :: fn(self &Self, id u32) SlotId {
-        node := self.body.find(id)
-        if node != null() { ret node.slot }
-        self.hir_to_slot.get_or(HirId.new(id), SlotId.none)
     }
 
     type_contains_slot_stamped :: fn(

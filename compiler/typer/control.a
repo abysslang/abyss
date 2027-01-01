@@ -174,7 +174,7 @@ synth_match :: fn(eng &Engine, id u32) {
     slot := db.ensure_slot(id)
     if taken >= 2 {
         chosen := taken - 2
-        chosen_slot := db.unify.get_slot(chosen)
+        chosen_slot := db.get_slot(chosen)
         if chosen_slot != SlotId.none { db.union(slot, chosen_slot) }
         chosen_ty := db.get_node_type(chosen)
         if chosen_ty != type_defs.ty_id_none() { db.bind_type(slot, chosen_ty) }
@@ -407,7 +407,7 @@ synth_for :: fn(eng &Engine, id u32) {
 
 synth_block :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     db := &eng.nexus
-    slot := db.unify.new_slot(id)
+    slot := db.new_slot(id)
     items := db.get_list(tbl.lhs(id))
     if items.len == 0 {
         db.bind_type(slot, type_defs.ty_id_unit())
@@ -422,7 +422,7 @@ synth_block :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
         ret
     }
     last := items.get(items.len - 1)
-    source := db.unify.get_slot(last)
+    source := db.get_slot(last)
     owner := tbl.rhs(id)
     signature := if owner != hir.hir_none() { db.get_const_type(owner) } else {
         type_defs.ty_id_none()
@@ -459,7 +459,7 @@ synth_block :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
 synth_if :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     db := &eng.nexus
     unify_ptr := &db.unify
-    slot := unify_ptr.new_slot(id)
+    slot := db.new_slot(id)
     cond := tbl.lhs(id)
     thenb := tbl.rhs(id)
     elseb := tbl.extra(id)
@@ -471,7 +471,7 @@ synth_if :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
             ret
         }
         chosen := taken - 2
-        chosen_slot := unify_ptr.get_slot(chosen)
+        chosen_slot := db.get_slot(chosen)
         if chosen_slot != SlotId.none { db.union(slot, chosen_slot) }
         chosen_ty := db.get_node_type(chosen)
         if chosen_ty != type_defs.ty_id_none() { db.bind_type(slot, chosen_ty) }
@@ -505,8 +505,8 @@ synth_if :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
         if then_ty != type_defs.ty_id_none() and else_ty != type_defs.ty_id_none() {
             unified := db.merge_types(then_ty, else_ty)
             if unified != type_defs.ty_id_error() and unified != type_defs.ty_id_unit() {
-                db.union(slot, unify_ptr.get_slot(thenb))
-                db.union(slot, unify_ptr.get_slot(elseb))
+                db.union(slot, db.get_slot(thenb))
+                db.union(slot, db.get_slot(elseb))
                 db.bind_type(slot, unified)
             }
         }
@@ -549,7 +549,7 @@ loop_result :: fn(db &Nexus, mixed &bool, slot SlotId, value, site u32) bool {
     }
     ty := db.get_node_type(value)
     if ty == type_defs.ty_id_never() { ret false }
-    src := db.unify.get_slot(value)
+    src := db.get_slot(value)
     if src != SlotId.none {
         current := db.unify.resolve_type(slot)
         if current != type_defs.ty_id_none() and ty != type_defs.ty_id_none() and

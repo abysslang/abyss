@@ -110,9 +110,7 @@ ensure_roots :: fn(db &Nexus, arena &Arena) {
         .{ name: "std", dir: "std/", entry: "std/std.a", key: db.interner.intern("std/std.a") }
     )
 
-    for i in db.map_keys.len {
-        name := db.map_keys.get(i)
-        target := db.map_values.get(i)
+    for .(name, target) in db.mappings {
         dir := Str.empty()
         entry := Str.empty()
         if is_embedded_path(target) {
@@ -181,8 +179,8 @@ request_root :: fn(db &Nexus, arena &Arena, request Str, is_subpath &bool) u32 {
         *is_subpath = true
         ret STD_ROOT
     }
-    for i in db.map_keys.len {
-        key := db.map_keys.get(i)
+    for i, mapping in count(), db.mappings {
+        key := mapping.0
         if logical.eq(key) {
             *is_subpath = false
             ret 2 as u32 + i as u32
@@ -270,7 +268,7 @@ sync_visibility :: fn(db &Nexus) {
         real := db.resolve_sym(sym)
         decl := db.get_sym_hir(real)
         if decl == ids.id_none() { cont }
-        slot := db.unify.get_slot(decl)
+        slot := db.get_slot(decl)
         if slot == ids.SlotId.none { cont }
         ty := db.unify.resolve_type(slot)
         if ty == type_defs.ty_id_none() { cont }
@@ -790,7 +788,7 @@ check_module_member_access :: fn(
     member_name := db.interner.get(name_id)
     target_decl := db.get_sym_hir(target)
     if target_decl != ids.id_none() {
-        slot := db.unify.get_slot(target_decl)
+        slot := db.get_slot(target_decl)
         if slot != ids.SlotId.none {
             target_ty := db.unify.resolve_type(slot)
             mod_fid := db.module_file(target_ty)

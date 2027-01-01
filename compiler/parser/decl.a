@@ -399,19 +399,15 @@ parse_extern :: fn(p &Parser) u32 {
             node
         }
         p.env.reset(mark)
-        if import_module != id_none() {
-            if p.hir.extra(fn_node) != hir.hir_none() {
+        if p.hir.extra(fn_node) != hir.hir_none() {
+            if import_module != id_none() {
                 p.error_at("WebAssembly imports cannot have a function body", start)
             }
-            p.db.extern_modules.insert(fn_node, import_module)
-        }
-        if header != id_none() {
-            if p.hir.extra(fn_node) != hir.hir_none() {
+            if header != id_none() {
                 p.error_at("header imports cannot have a function body", start)
             }
-            p.db.extern_headers.insert(fn_node, header)
         }
-        p.db.set_extern_fn(fn_node, custom_sym)
+        p.db.foreign.insert(fn_node, .{ name: custom_sym, module: import_module, header })
         ret fn_node
     }
     if p.peek() == t.kw_struct {
@@ -426,8 +422,7 @@ parse_extern :: fn(p &Parser) u32 {
             )
         }
         struct_node := parse_struct(p)
-        p.db.set_extern_struct(struct_node, custom_sym)
-        if header != id_none() { p.db.extern_headers.insert(struct_node, header) }
+        p.db.foreign.insert(struct_node, .{ name: custom_sym, module: id_none(), header })
         ret struct_node
     }
     p.error("expected 'fn' or 'struct' after 'extern'")

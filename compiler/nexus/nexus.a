@@ -11,7 +11,6 @@ ir :: import("compiler/hir")
 type_defs :: import("compiler/types")
 unification :: import("compiler/unify")
 ids :: import("./id")
-SideTable :: import("./side_table").SideTable
 
 visibility :: import("compiler/visibility")
 Visibility :: visibility.State
@@ -69,12 +68,6 @@ lookup_instance :: fn(table &Instances, key u64, args Slice(u32)) u32 {
     ids.id_none()
 }
 
-NodeLoc :: struct {
-    file  ids.FileId
-    start u32
-    end   u32
-}
-
 Span :: struct {
     start, end u32
 }
@@ -99,7 +92,12 @@ span_merge :: fn(a Span, b Span) Span {
     .{ start: s, end: e }
 }
 
+Foreign :: struct {
+    name, module, header u32
+}
+
 Symbol :: struct {
+    mono           ids.MonoId
     name           u32
     file           ids.FileId
     tok_start      u32
@@ -124,17 +122,12 @@ Nexus :: struct {
     type_failed               bool
     diagnostics               List(diagnostics.Diagnostic)
     import_dirs               List(Str)
-    map_keys                  List(Str)
-    map_values                List(Str)
+    mappings                  List((Str, Str))
     native_executable         bool
     native_output             bool
     target_os                 target_info.Os
     target_arch               target_info.Arch
     symbols                   List(Symbol)
-    hir_to_symbol             SideTable(ids.HirId, ids.SymbolId)
-    const_types               SideTable(ids.HirId, ids.TypeId)
-    method_owner              Map(u32, u32)
-    module_types              SideTable(ids.FileId, ids.TypeId)
     module_files              Map(u32, ids.FileId)
     module_paths              Map(u64, ids.FileId)
     files_by_path             Map(u32, ids.FileId)
@@ -142,44 +135,29 @@ Nexus :: struct {
     file_symbols              Map(u64, ids.SymbolId)
     core_prelude              ids.FileId
     std_prelude               ids.FileId
-    file_sources              List(Str)
-    file_paths                List(Str)
-    file_keys                 List(u32)
+    files                     List(diagnostics.SourceFile)
     descriptors               Map(u64, u64)
     visibility                Visibility
-    node_locs                 List(NodeLoc)
     scope_probe               &ScopeProbe
     type_specialization_depth u32
     result_site               u32
     active_struct             u32
     unroll_budget             u64
     unrolled                  Map(ids.SlotId, Slice(&ir.TypedBody))
-    branch_owners             Map(u32, u32)
-    taken_branches            SideTable(ids.HirId, u32)
     specialized_results       Map(u64, u32)
     associated_bodies         Map(u64, &ir.TypedBody)
     mono_funcs                List(MonoFunc)
     mono_first_pending        u64
     mono_targets              Map(MonoKey, ids.SymbolId)
-    sym_to_mono               SideTable(ids.SymbolId, ids.MonoId)
     const_funcs               Instances
     constant_values           Map(u32, u32)
-    call_targets              Map(u32, ids.SymbolId)
     mono_nominals             Instances
-    union_coerce              Map(u32, u64)
-    auto_deref_depth          Map(u32, u32)
-    for_sources               Map(u32, u32)
     for_maybes                Map(u32, ForMaybe)
     or_unwraps                Map(u32, OrUnwrap)
-    generated_members              Map(u32, u32)
+    generated_members         Map(u32, u32)
     pending_methods           List(u32)
-    extern_fns                Map(u32, u32)
-    extern_modules            Map(u32, u32)
-    extern_headers            Map(u32, u32)
-    extern_structs            Map(u32, u32)
+    foreign                   Map(u32, Foreign)
     str_type                  u32
-    const_status              SideTable(ids.HirId, u8)
-    const_vals                SideTable(ids.HirId, u64)
     comptime_depth            u32
     comptime_air              &u8
     comptime_arena            Arena
@@ -196,62 +174,42 @@ Nexus :: struct {
             type_failed:               false
             diagnostics:               .new(alloc.os_handle())
             import_dirs:               .new(alloc.os_handle())
-            map_keys:                  .new(alloc.os_handle())
-            map_values:                .new(alloc.os_handle())
+            mappings:                  .new(alloc.os_handle())
             native_executable:         false
             native_output:             false
             target_os:                 target_info.Os.linux
             target_arch:               target_info.Arch.x86_64
             symbols:                   .new(alloc.os_handle())
-            hir_to_symbol:             .new()
-            const_types:               .new()
-            method_owner:              .new(alloc.os_handle())
-            module_types:              .new()
             module_files:              .new(alloc.os_handle())
             module_paths:              .new(alloc.os_handle())
             files_by_path:             .new(alloc.os_handle())
             cwd:                       ""
             file_symbols:              .new(alloc.os_handle())
-            extern_fns:                .new(alloc.os_handle())
-            extern_modules:            .new(alloc.os_handle())
-            extern_headers:            .new(alloc.os_handle())
-            extern_structs:            .new(alloc.os_handle())
+            foreign:                   .new(alloc.os_handle())
             core_prelude:              ids.FileId.none
             std_prelude:               ids.FileId.none
-            file_sources:              .new(alloc.os_handle())
-            file_paths:                .new(alloc.os_handle())
-            file_keys:                 .new(alloc.os_handle())
+            files:                     .new(alloc.os_handle())
             descriptors:               .empty(alloc.os_handle())
             visibility:                .new()
-            node_locs:                 .new(alloc.os_handle())
             scope_probe:               null()
             type_specialization_depth: 0
             result_site:               ids.id_none()
             active_struct:             type_defs.ty_id_none()
             unroll_budget:             1048576
             unrolled:                  .new(alloc.os_handle())
-            branch_owners:             .new(alloc.os_handle())
-            taken_branches:            .new()
             specialized_results:       .new(alloc.os_handle())
             associated_bodies:         .new(alloc.os_handle())
             mono_funcs:                .new(alloc.os_handle())
             mono_first_pending:        0
             mono_targets:              .new(alloc.os_handle())
-            sym_to_mono:               .new()
             const_funcs:               .empty(alloc.os_handle())
             constant_values:           .new(alloc.os_handle())
-            call_targets:              .new(alloc.os_handle())
             mono_nominals:             .empty(alloc.os_handle())
-            union_coerce:              .new(alloc.os_handle())
-            auto_deref_depth:          .new(alloc.os_handle())
-            for_sources:               .new(alloc.os_handle())
             for_maybes:                .new(alloc.os_handle())
             or_unwraps:                .new(alloc.os_handle())
-            generated_members:              .new(alloc.os_handle())
+            generated_members:         .new(alloc.os_handle())
             pending_methods:           .new(alloc.os_handle())
             str_type:                  type_defs.ty_id_none()
-            const_status:              .new()
-            const_vals:                .new()
             comptime_depth:            0
             comptime_air:              null()
             comptime_arena:            .new(65536)
@@ -268,48 +226,28 @@ Nexus :: struct {
         self.unify.destroy()
         self.diagnostics.destroy()
         self.import_dirs.destroy()
-        self.map_keys.destroy()
-        self.map_values.destroy()
+        self.mappings.destroy()
         self.symbols.destroy()
-        self.hir_to_symbol.destroy()
-        self.const_types.destroy()
-        self.method_owner.destroy()
-        self.module_types.destroy()
         self.module_files.destroy()
         self.module_paths.destroy()
         self.files_by_path.destroy()
         self.file_symbols.destroy()
-        self.file_sources.destroy()
-        self.file_paths.destroy()
-        self.file_keys.destroy()
+        self.files.destroy()
         self.descriptors.destroy()
         self.visibility.destroy()
-        self.node_locs.destroy()
         self.specialized_results.destroy()
         self.associated_bodies.destroy()
         self.mono_funcs.destroy()
         self.mono_targets.destroy()
-        self.sym_to_mono.destroy()
         self.const_funcs.destroy()
         self.constant_values.destroy()
-        self.call_targets.destroy()
         self.mono_nominals.destroy()
-        self.union_coerce.destroy()
-        self.auto_deref_depth.destroy()
-        self.for_sources.destroy()
         self.for_maybes.destroy()
         self.or_unwraps.destroy()
         self.generated_members.destroy()
         self.pending_methods.destroy()
-        self.extern_fns.destroy()
-        self.extern_modules.destroy()
-        self.extern_headers.destroy()
-        self.extern_structs.destroy()
-        self.const_status.destroy()
-        self.const_vals.destroy()
+        self.foreign.destroy()
         self.unrolled.destroy()
-        self.branch_owners.destroy()
-        self.taken_branches.destroy()
         self.comptime_arena.destroy()
     }
 
@@ -398,6 +336,7 @@ Nexus :: struct {
         id := self.symbols.len as ids.SymbolId
         self.symbols.push(
             .{
+                mono:           .none
                 name:           name
                 file:           file
                 tok_start:      token
@@ -441,16 +380,14 @@ Nexus :: struct {
     }
 
     module_type :: fn(self &Self, fid ids.FileId) u32 {
-        if self.module_types.contains(fid) {
-            existing := self.module_types.get(fid) as u32
-            if existing != type_defs.ty_id_none() { ret existing }
-        }
+        file := self.files.ptr_at(fid as u64)
+        if file.module != ids.id_none() { ret file.module }
         fields := Slice(u32).empty()
         list := self.add_list(fields)
         origin := self.hir.push(ir.hir_kind.struct_, list, list, ir.hir_none())
         base := self.types.alloc_struct(fields)
         ty := self.types.alloc_nominal(base, self.get_file_path(fid), origin)
-        self.module_types.set(fid, ty as ids.TypeId, ids.TypeId.none)
+        file.module = ty
         self.module_files.insert(ty, fid)
         ty
     }
@@ -529,7 +466,7 @@ Nexus :: struct {
     resolve_sym :: fn(self &Self, sym_id ids.SymbolId) ids.SymbolId {
         sym := sym_id
         while sym as u64 < self.symbols.len {
-            target := self.symbols.get(sym as u64).target
+            target := self.symbols.ptr[sym as u64].target
             if target.is_none() or target == sym { break }
             sym = target
         }
@@ -572,21 +509,14 @@ Nexus :: struct {
     }
 
     set_sym_hir :: fn(self &Self, sym_id ids.SymbolId, hir_id u32) {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret
-        }
+        if sym_id as u64 >= self.symbols.len { ret }
         p := self.symbols.ptr_at(sym_id as u64)
         p.node = ids.HirId.new(hir_id)
     }
 
     get_sym_hir :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        if sym_id.is_none() {
-            ret ids.id_none()
-        }
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.id_none()
-        }
-        self.symbols.get(sym_id as u64).node.value()
+        if sym_id as u64 >= self.symbols.len { ret ids.id_none() }
+        self.symbols.ptr[sym_id as u64].node.value()
     }
 
     sym_count :: fn(self &Self) u32 {
@@ -594,184 +524,98 @@ Nexus :: struct {
     }
 
     sym_name :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.id_none()
-        }
-        self.symbols.get(sym_id as u64).name
+        if sym_id as u64 >= self.symbols.len { ret ids.id_none() }
+        self.symbols.ptr[sym_id as u64].name
     }
 
     sym_file :: fn(self &Self, sym_id ids.SymbolId) ids.FileId {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.FileId.none
-        }
-        self.symbols.get(sym_id as u64).file
+        if sym_id as u64 >= self.symbols.len { ret ids.FileId.none }
+        self.symbols.ptr[sym_id as u64].file
     }
 
     sym_tok_start :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.id_none()
-        }
-        self.symbols.get(sym_id as u64).tok_start
+        if sym_id as u64 >= self.symbols.len { ret ids.id_none() }
+        self.symbols.ptr[sym_id as u64].tok_start
     }
 
     sym_hir_start :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.id_none()
-        }
-        self.symbols.get(sym_id as u64).hir_start.value()
+        if sym_id as u64 >= self.symbols.len { ret ids.id_none() }
+        self.symbols.ptr[sym_id as u64].hir_start.value()
     }
 
     sym_hir_end :: fn(self &Self, sym_id ids.SymbolId) u32 {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret ids.id_none()
-        }
-        self.symbols.get(sym_id as u64).hir_end.value()
+        if sym_id as u64 >= self.symbols.len { ret ids.id_none() }
+        self.symbols.ptr[sym_id as u64].hir_end.value()
     }
 
     set_sym_hir_range :: fn(self &Self, sym_id ids.SymbolId, start u32, end u32) {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret
-        }
+        if sym_id as u64 >= self.symbols.len { ret }
         p := self.symbols.ptr_at(sym_id as u64)
         p.hir_start = ids.HirId.new(start)
         p.hir_end = ids.HirId.new(end)
     }
 
     set_sym_resolving :: fn(self &Self, sym_id ids.SymbolId, resolving bool) {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret
-        }
+        if sym_id as u64 >= self.symbols.len { ret }
         self.symbols.ptr_at(sym_id as u64).resolving = resolving
     }
 
     set_sym_mono_resolving :: fn(self &Self, sym_id ids.SymbolId, resolving bool) {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret
-        }
+        if sym_id as u64 >= self.symbols.len { ret }
         self.symbols.ptr_at(sym_id as u64).mono_resolving = resolving
     }
 
-    set_hir_symbol :: fn(self &Self, hir_id u32, sym_id ids.SymbolId) {
-        node := self.hir.body.find(hir_id)
-        if node != null() { node.symbol = sym_id, ret }
-        self.hir_to_symbol.set(hir_id as ids.HirId, sym_id, ids.SymbolId.none)
+    set_hir_symbol :: fn(self &Self, id u32, sym ids.SymbolId) { self.hir.facts(id).symbol = sym }
+    get_hir_symbol :: fn(self &Self, id u32) ids.SymbolId { self.hir.facts(id).symbol }
+
+    set_taken_branch :: fn(self &Self, id, value u32) { self.hir.facts(id).taken = value }
+    taken_branch :: fn(self &Self, id u32) u32 { self.hir.facts(id).taken }
+
+    set_const_type :: fn(self &Self, id, ty u32) {
+        self.hir.facts(id).const_type = ids.TypeId.new(ty)
+        if self.types.needs_final(ty) { self.unify.mark_dirty_node(id) }
     }
 
-    get_hir_symbol :: fn(self &Self, hir_id u32) ids.SymbolId {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.symbol }
-        self.hir_to_symbol.get_or(ids.HirId.new(hir_id), ids.SymbolId.none)
+    get_const_type :: fn(self &Self, id u32) u32 { self.hir.facts(id).const_type.value() }
+
+    is_extern_fn :: fn(self &Self, node u32) bool {
+        self.foreign.contains_key(node) and self.hir.kind(node) == ir.hir_kind.function
     }
 
-    set_branch_owner :: fn(self &Self, cond, owner u32) {
-        self.branch_owners.insert(cond, owner)
-    }
-
-    branch_owner :: fn(self &Self, cond u32) u32 {
-        found := self.branch_owners.get(cond)
-        if found == null() { ret ir.hir_none() }
-        *found
-    }
-
-    set_taken_branch :: fn(self &Self, hir_id, value u32) {
-        node := self.hir.body.find(hir_id)
-        if node != null() {
-            node.taken = value
-        } else if self.taken_branches.contains(hir_id as ids.HirId) or value != 0 {
-            self.taken_branches.set(hir_id as ids.HirId, value, 0)
-        }
-    }
-
-    taken_branch :: fn(self &Self, hir_id u32) u32 {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.taken }
-        self.taken_branches.get_or(ids.HirId.new(hir_id), 0)
-    }
-
-    set_const_type :: fn(self &Self, hir_id u32, ty_id u32) {
-        node := self.hir.body.find(hir_id)
-        if node != null() {
-            node.const_type = ids.TypeId.new(ty_id)
-        } else if self.const_types.contains(hir_id as ids.HirId) or
-            ty_id != type_defs.ty_id_none() {
-            self.const_types.set(hir_id as ids.HirId, ty_id as ids.TypeId, ids.TypeId.none)
-        }
-        if ty_id != type_defs.ty_id_none() and self.types.needs_final(ty_id) {
-            self.unify.mark_dirty_node(hir_id)
-        }
-    }
-
-    get_const_type :: fn(self &Self, hir_id u32) u32 {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.const_type.value() }
-        self.const_types.get_or(ids.HirId.new(hir_id), ids.TypeId.none).value()
-    }
-
-    set_extern_fn :: fn(self &Self, hir_id u32, custom_name_id u32) {
-        self.extern_fns.insert(hir_id, custom_name_id)
-    }
-
-    is_extern_fn :: fn(self &Self, hir_id u32) bool {
-        self.extern_fns.contains_key(hir_id)
-    }
-
-    extern_module :: fn(self &Self, hir_id u32) Str {
-        module := self.extern_modules.get(hir_id)
-        if module == null() { ret Str.empty() }
-        self.interner.get(*module)
+    is_extern_struct :: fn(self &Self, node u32) bool {
+        self.foreign.contains_key(node) and self.hir.kind(node) == ir.hir_kind.struct_
     }
 
     extern_link_name :: fn(self &Self, sym ids.SymbolId, node u32) u32 {
-        name := self.get_extern_fn_custom(node)
-        if name != ids.id_none() {
-            ret name
-        }
+        binding := self.foreign.get(node)
+        if binding != null() and binding.name != ids.id_none() { ret binding.name }
         self.sym_name(sym)
     }
 
-    get_extern_fn_custom :: fn(self &Self, hir_id u32) u32 {
-        p := self.extern_fns.get(hir_id)
-        if p == null() {
-            ret ids.id_none()
-        }
-        *p
-    }
-
-    set_extern_struct :: fn(self &Self, hir_id, native_name u32) {
-        self.extern_structs.insert(hir_id, native_name)
-    }
-
-    is_extern_struct :: fn(self &Self, hir_id u32) bool {
-        self.extern_structs.contains_key(hir_id)
-    }
-
-    extern_header :: fn(self &Self, node u32) Str {
-        header := self.extern_headers.get(node)
-        if header == null() { ret Str.empty() }
-        self.interner.get(*header)
-    }
-
     native_type_node :: fn(self &Self, ty u32) u32 {
-        current := ty
-        while self.types.kind(current) == type_defs.TyKind.ptr {
-            current = self.types.payload(current)
-        }
-        if self.types.kind(current) == type_defs.TyKind.nominal {
-            node := self.types.nominal_origin(current)
-            if self.extern_headers.contains_key(node) and self.is_extern_struct(node) { ret node }
-        }
+        base := self.types.unwrap_ptr(ty)
+        if self.types.kind(base) != type_defs.TyKind.nominal { ret ids.id_none() }
+        node := self.types.nominal_origin(base)
+        binding := self.foreign.get(node)
+        if binding != null() and binding.header != ids.id_none() { ret node }
         ids.id_none()
     }
 
     native_type_name :: fn(self &Self, node u32) Str {
-        self.interner.get(*self.extern_structs.get(node))
+        self.interner.get(self.foreign.get(node).name)
+    }
+
+    extern_header :: fn(self &Self, node u32) Str {
+        binding := self.foreign.get(node)
+        if binding == null() or binding.header == ids.id_none() { ret Str.empty() }
+        self.interner.get(binding.header)
     }
 
     get_node_type :: fn(self &Self, id u32) u32 {
         if id == ir.hir_none() {
             ret type_defs.ty_id_none()
         }
-        slot := (&self.unify).get_slot(id)
+        slot := self.get_slot(id)
         if slot == ids.SlotId.none {
             ret type_defs.ty_id_none()
         }
@@ -781,8 +625,10 @@ Nexus :: struct {
     loop_can_finish :: fn(self &Self, header u32) bool {
         if self.hir.kind(header) == ir.hir_kind.k_for { ret true }
         condition := self.hir.lhs(header)
-        not (self.is_const(condition) and self.has_const_val(condition) and
-            self.get_const_val(condition) != 0) and
+        not (
+            self.is_const(condition) and self.has_const_val(condition) and
+                self.get_const_val(condition) != 0
+        ) and
             self.get_node_type(condition) != type_defs.ty_id_never()
     }
 
@@ -832,10 +678,18 @@ Nexus :: struct {
         }
     }
 
+    get_slot :: fn(self &Self, id u32) ids.SlotId { self.hir.facts(id).slot }
+
+    new_slot :: fn(self &Self, id u32) ids.SlotId {
+        slot := self.unify.new_slot(id)
+        if id != ir.hir_none() { self.hir.facts(id).slot = slot }
+        slot
+    }
+
     ensure_slot :: fn(self &Self, id u32) ids.SlotId {
-        s := self.unify.get_slot(id)
+        s := self.get_slot(id)
         if s == ids.SlotId.none {
-            s = self.unify.new_slot(id)
+            s = self.new_slot(id)
         }
         s
     }
@@ -876,8 +730,7 @@ Nexus :: struct {
     print_diagnostics :: fn(self &Self) {
         diagnostics.render(
             self.diagnostics.as_slice()
-            self.file_paths.as_slice()
-            self.file_sources.as_slice()
+            self.files.as_slice()
             &self.types
         )
     }
@@ -885,31 +738,20 @@ Nexus :: struct {
     print_diagnostics_verbose :: fn(self &Self) {
         diagnostics.render_verbose(
             self.diagnostics.as_slice()
-            self.file_paths.as_slice()
-            self.file_sources.as_slice()
+            self.files.as_slice()
             &self.types
         )
     }
 
     poison :: fn(self &Self, node u32) {
         if node == ir.hir_none() { ret }
-        slot := self.unify.new_slot(node)
+        slot := self.new_slot(node)
         self.unify.store_type(slot, type_defs.ty_id_error())
         self.set_const_type(node, type_defs.ty_id_error())
         self.set_is_const(node, false)
     }
 
-    set_method_owner :: fn(self &Self, hir_id u32, struct_id u32) {
-        self.method_owner.insert(hir_id, struct_id)
-    }
-
-    get_method_owner :: fn(self &Self, hir_id u32) u32 {
-        p := self.method_owner.get(hir_id)
-        if p == null() {
-            ret ids.id_none()
-        }
-        *p
-    }
+    get_method_owner :: fn(self &Self, id u32) u32 { self.hir.nodes.ptr[id].method }
 
     func_has_self :: fn(self &Self, func u32) bool {
         if func == ir.hir_none() { ret false }
@@ -936,141 +778,89 @@ Nexus :: struct {
     }
 
     is_sym_resolving :: fn(self &Self, sym_id ids.SymbolId) bool {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret false
-        }
-        self.symbols.get(sym_id as u64).resolving
+        if sym_id as u64 >= self.symbols.len { ret false }
+        self.symbols.ptr[sym_id as u64].resolving
     }
 
     is_sym_mono_resolving :: fn(self &Self, sym_id ids.SymbolId) bool {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret false
-        }
-        self.symbols.get(sym_id as u64).mono_resolving
+        if sym_id as u64 >= self.symbols.len { ret false }
+        self.symbols.ptr[sym_id as u64].mono_resolving
     }
 
-    set_is_const :: fn(self &Self, hir_id u32, is_c bool) {
-        node := self.hir.body.find(hir_id)
-        if node != null() {
-            if not is_c { node.const_state = 0 } else if node.const_state == 0 {
-                node.const_state = 1
-            }
-            ret
+    set_is_const :: fn(self &Self, id u32, constant bool) {
+        node := self.hir.facts(id)
+        if not constant { node.const_state = 0 } else if node.const_state == 0 {
+            node.const_state = 1
         }
-        if not is_c {
-            self.const_status.set(hir_id as ids.HirId, 0, 0)
-            ret
-        }
-        if self.has_const_val(hir_id) {
-            ret
-        }
-        self.const_status.set(hir_id as ids.HirId, 1, 0)
     }
 
-    is_const :: fn(self &Self, hir_id u32) bool {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.const_state != 0 }
-        self.const_status.get_or(ids.HirId.new(hir_id), 0) != 0
-    }
+    is_const :: fn(self &Self, id u32) bool { self.hir.facts(id).const_state != 0 }
 
     set_sym_is_const :: fn(self &Self, sym_id ids.SymbolId, is_c bool) {
-        if sym_id as u64 >= (self.symbols.len) {
-            ret
-        }
+        if sym_id as u64 >= self.symbols.len { ret }
         self.symbols.ptr_at(sym_id as u64).constant = is_c
     }
 
     is_sym_const :: fn(self &Self, sym_id ids.SymbolId) bool {
         real_s := self.resolve_sym(sym_id)
         if real_s as u64 >= self.symbols.len { ret false }
-        self.symbols.get(real_s as u64).constant
+        self.symbols.ptr[real_s as u64].constant
     }
 
-    set_const_val :: fn(self &Self, hir_id u32, val u64) {
-        node := self.hir.body.find(hir_id)
-        if node != null() { node.bits = val, node.const_state = 2, ret }
-        self.const_vals.set(hir_id as ids.HirId, val, 0)
-        self.const_status.set(hir_id as ids.HirId, 2, 0)
+    set_const_val :: fn(self &Self, id u32, val u64) {
+        node := self.hir.facts(id)
+        node.bits = val
+        node.const_state = 2
     }
 
-    has_const_val :: fn(self &Self, hir_id u32) bool {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.const_state == 2 }
-        self.const_status.get_or(ids.HirId.new(hir_id), 0) == 2
+    has_const_val :: fn(self &Self, id u32) bool { self.hir.facts(id).const_state == 2 }
+    get_const_val :: fn(self &Self, id u32) u64 { self.hir.facts(id).bits }
+
+    set_node_loc :: fn(self &Self, id u32, file ids.FileId, start, end u32) {
+        self.hir.nodes.ptr[id].loc = .{ file, start, end }
     }
 
-    get_const_val :: fn(self &Self, hir_id u32) u64 {
-        node := self.hir.body.find(hir_id)
-        if node != null() { ret node.bits }
-        self.const_vals.get_or(ids.HirId.new(hir_id), 0)
+    get_hir_file :: fn(self &Self, id u32) ids.FileId {
+        if id >= self.hir.len() { ret ids.FileId.none }
+        self.hir.nodes.ptr[id].loc.file
     }
 
-    set_node_loc :: fn(self &Self, hir_id u32, file_id ids.FileId, start u32, end u32) {
-        idx := hir_id as u64
-        while self.node_locs.len <= idx {
-            self.node_locs.push(.{ file: ids.FileId.none, start: 0, end: 0 })
-        }
-        p := self.node_locs.ptr_at(idx)
-        p.file = file_id
-        p.start = start
-        p.end = end
-    }
-
-    get_hir_file :: fn(self &Self, hir_id u32) ids.FileId {
-        idx := hir_id as u64
-        if idx >= self.node_locs.len {
-            ret ids.FileId.none
-        }
-        self.node_locs.get(idx).file
-    }
-
-    get_hir_span :: fn(self &Self, hir_id u32) Span {
-        idx := hir_id as u64
-        if idx >= self.node_locs.len {
-            ret .{ start: 0, end: 0 }
-        }
-        loc := self.node_locs.get(idx)
+    get_hir_span :: fn(self &Self, id u32) Span {
+        if id >= self.hir.len() { ret .{ start: 0, end: 0 } }
+        loc := self.hir.nodes.ptr[id].loc
         .{ start: loc.start, end: loc.end }
     }
 
     add_file :: fn(self &Self, path, source Str, key u32) ids.FileId {
-        id := self.file_sources.len as ids.FileId
+        id := self.files.len as ids.FileId
         self.files_by_path.insert(key, id)
-        self.file_paths.push(path)
-        self.file_sources.push(source)
-        self.file_keys.push(key)
+        self.files.push(.{ path, source, key, module: ids.id_none() })
         id
     }
 
-    get_file_key :: fn(self &Self, file_id ids.FileId) u32 {
-        if (file_id as u64) >= self.file_keys.len {
-            ret ids.id_none()
-        }
-        self.file_keys.get(file_id as u64)
+    get_file_key :: fn(self &Self, id ids.FileId) u32 {
+        if id as u64 >= self.files.len { ret ids.id_none() }
+        self.files.ptr[id as u64].key
     }
 
-    get_file_path :: fn(self &Self, file_id ids.FileId) Str {
-        if (file_id as u64) >= self.file_paths.len {
-            ret "unknown"
-        }
-        self.file_paths.get(file_id as u64)
+    get_file_path :: fn(self &Self, id ids.FileId) Str {
+        if id as u64 >= self.files.len { ret "unknown" }
+        self.files.ptr[id as u64].path
     }
 
-    get_file_source :: fn(self &Self, file_id ids.FileId) Str {
-        if (file_id as u64) >= self.file_sources.len {
-            ret ""
-        }
-        self.file_sources.get(file_id as u64)
+    get_file_source :: fn(self &Self, id ids.FileId) Str {
+        if id as u64 >= self.files.len { ret "" }
+        self.files.ptr[id as u64].source
     }
 
     get_pos :: fn(self &Self, hir_id u32) diagnostics.Pos {
         fid := self.get_hir_file(hir_id)
         span := self.get_hir_span(hir_id)
 
-        if fid.is_none() or ((fid as u64) >= self.file_sources.len) {
+        if fid.is_none() or ((fid as u64) >= self.files.len) {
             ret .{ line: 1, col: 1 }
         }
-        src := self.file_sources.get(fid as u64)
+        src := self.get_file_source(fid)
         diagnostics.calc_pos(src, span.start)
     }
 
@@ -1170,7 +960,7 @@ Nexus :: struct {
             ids.id_none()
             ir.hir_none()
         )
-        self.sym_to_mono.set(sym, self.mono_funcs.len as ids.MonoId, ids.MonoId.none)
+        self.symbols.ptr[sym as u64].mono = self.mono_funcs.len as ids.MonoId
         self.mono_funcs.push(.{ key: key, mono_sym: sym, body: null(), failed: false })
         self.mono_targets.insert(key, sym)
         self.set_call_target(site, sym)
@@ -1181,7 +971,7 @@ Nexus :: struct {
         if idx.is_none() {
             ret ids.SymbolId.none
         }
-        self.mono_funcs.get(idx as u64).key.orig_sym
+        self.mono_funcs.ptr[idx as u64].key.orig_sym
     }
 
     get_mono_type :: fn(self &Self, sym ids.SymbolId) u32 {
@@ -1189,17 +979,17 @@ Nexus :: struct {
         if idx.is_none() {
             ret type_defs.ty_id_none()
         }
-        self.mono_funcs.get(idx as u64).key.mono_ty.value()
+        self.mono_funcs.ptr[idx as u64].key.mono_ty.value()
     }
 
     mono_template :: fn(self &Self, sym ids.SymbolId) u32 {
         idx := self.mono_index(sym)
         if idx.is_none() { ret type_defs.ty_id_none() }
-        self.mono_funcs.get(idx as u64).key.template.value()
+        self.mono_funcs.ptr[idx as u64].key.template.value()
     }
 
     mono_context :: fn(self &Self, sym ids.SymbolId) u32 {
-        f := self.mono_funcs.get(self.sym_to_mono.get(sym) as u64).key
+        f := self.mono_funcs.ptr[self.mono_index(sym) as u64].key
         if f.owner.is_some() { ret f.owner.value() }
         result := self.types.unwrap_ptr(self.types.func_return(f.mono_ty.value()))
         if self.returns_self(f.orig_sym) and self.types.kind(result) == type_defs.TyKind.nominal {
@@ -1236,21 +1026,13 @@ Nexus :: struct {
     }
 
     set_call_target :: fn(self &Self, id u32, sym ids.SymbolId) {
-        node := self.hir.body.find(id)
-        if node != null() { node.call_target = sym, ret }
-        self.call_targets.insert(id, sym)
+        self.hir.facts(id).call_target = sym
     }
-
-    call_target :: fn(self &Self, id u32) ids.SymbolId {
-        node := self.hir.body.find(id)
-        if node != null() { ret node.call_target }
-        entry := self.call_targets.get(id)
-        if entry == null() { ret ids.SymbolId.none }
-        *entry
-    }
+    call_target :: fn(self &Self, id u32) ids.SymbolId { self.hir.facts(id).call_target }
 
     mono_index :: fn(self &Self, sym ids.SymbolId) ids.MonoId {
-        self.sym_to_mono.get_or(sym, ids.MonoId.none)
+        if sym.is_none() { ret ids.MonoId.none }
+        self.symbols.ptr[sym as u64].mono
     }
 
     is_mono_sym :: fn(self &Self, sym ids.SymbolId) bool {
@@ -1259,7 +1041,7 @@ Nexus :: struct {
 
     mono_failed :: fn(self &Self, sym ids.SymbolId) bool {
         index := self.mono_index(sym)
-        index.is_some() and self.mono_funcs.get(index as u64).failed
+        index.is_some() and self.mono_funcs.ptr[index as u64].failed
     }
 
     fail_mono :: fn(self &Self, sym ids.SymbolId) {
@@ -1275,26 +1057,14 @@ Nexus :: struct {
     }
 
     set_union_coerce :: fn(self &Self, expr, ty, idx u32) {
-        node := self.hir.body.find(expr)
-        val := if ty == type_defs.ty_id_none() { 0 as u64 } else {
+        node := self.hir.facts(expr)
+        node.coercion = if ty == type_defs.ty_id_none() { 0 as u64 } else {
             ((ty as u64) << 32) | idx as u64
         }
-        if node != null() {
-            node.coercion = val
-        } else if val == 0 {
-            self.union_coerce.remove(expr)
-        } else {
-            self.union_coerce.insert(expr, val)
-        }
-        if val != 0 { self.unify.mark_dirty_node(expr) }
+        if node.coercion != 0 { self.unify.mark_dirty_node(expr) }
     }
 
-    coercion :: fn(self &Self, expr u32) u64 {
-        node := self.hir.body.find(expr)
-        if node != null() { ret node.coercion }
-        entry := self.union_coerce.get(expr)
-        if entry == null() { 0 } else { *entry }
-    }
+    coercion :: fn(self &Self, id u32) u64 { self.hir.facts(id).coercion }
 
     has_union_coerce :: fn(self &Self, expr u32) bool {
         self.coercion(expr) != 0
@@ -1309,31 +1079,8 @@ Nexus :: struct {
         self.coercion(expr) as u32
     }
 
-    set_auto_deref_depth :: fn(self &Self, expr, depth u32) {
-        node := self.hir.body.find(expr)
-        if node != null() { node.deref = depth, ret }
-        self.auto_deref_depth.insert(expr, depth)
-    }
-
-    get_auto_deref_depth :: fn(self &Self, expr u32) u32 {
-        node := self.hir.body.find(expr)
-        if node != null() { ret node.deref }
-        entry := self.auto_deref_depth.get(expr)
-        if entry == null() { 0 } else { *entry }
-    }
-
-    get_for_sources :: fn(self &Self, id u32) u32 {
-        node := self.hir.body.find(id)
-        if node != null() { ret node.for_sources }
-        entry := self.for_sources.get(id)
-        if entry == null() { ir.hir_none() } else { *entry }
-    }
-
-    set_for_sources :: fn(self &Self, id, sources u32) {
-        node := self.hir.body.find(id)
-        if node != null() { node.for_sources = sources, ret }
-        self.for_sources.insert(id, sources)
-    }
+    get_for_sources :: fn(self &Self, id u32) u32 { self.hir.facts(id).for_sources }
+    set_for_sources :: fn(self &Self, id, sources u32) { self.hir.facts(id).for_sources = sources }
 
     get_for_maybe :: fn(self &Self, id u32) ForMaybe {
         entry := self.for_maybes.get(id)
@@ -1493,7 +1240,6 @@ Nexus :: struct {
     use_body :: fn(self &Self, body &ir.TypedBody) &ir.TypedBody {
         previous := self.hir.body
         self.hir.body = body
-        self.unify.body = body
         previous
     }
 
@@ -1504,29 +1250,16 @@ Nexus :: struct {
     ) &ir.TypedBody {
         count := end - first
         data := self.comptime_arena.alloc((count as u64) * info(ir.TypedNode).size) as &ir.TypedNode
-        index: u32 = 0
-        while index < count {
-            id := first + index
-            none := ir.hir_none()
-            symbol := self.hir_to_symbol.get_or(ids.HirId.new(id), ids.SymbolId.none)
-            annotation := if id < signature { self.get_const_type(id) } else {
-                type_defs.ty_id_none()
-            }
-            data[index] = .{
-                slot:        ids.SlotId.none
-                symbol:      symbol
-                const_type:  ids.TypeId.new(annotation)
-                const_state: 0
-                taken:       0
-                rhs:         self.hir.rhs(id)
-                extra:       self.hir.extra(id)
-                deref:       0
-                for_sources: none
-                call_target: ids.SymbolId.none
-                bits:        0
-                coercion:    0
-            }
-            index = index + 1
+        for i in count as u64 {
+            id := first + i as u32
+            source := self.hir.facts(id)
+            ty := if id < signature { source.const_type } else { ids.TypeId.none }
+            data[i] = ir.TypedNode.new(
+                source.rhs
+                source.extra
+                self.hir.nodes.ptr[id].facts.symbol
+                ty
+            )
         }
         body := self.comptime_arena.alloc(info(ir.TypedBody).size) as &ir.TypedBody
         *body = .{
@@ -1542,7 +1275,7 @@ Nexus :: struct {
     mono_body :: fn(self &Self, sym ids.SymbolId) &ir.TypedBody {
         index := self.mono_index(sym)
         if index.is_none() { ret null() }
-        self.mono_funcs.get(index as u64).body
+        self.mono_funcs.ptr[index as u64].body
     }
 
     finish_mono :: fn(self &Self, sym ids.SymbolId, body &ir.TypedBody) {
@@ -1551,6 +1284,6 @@ Nexus :: struct {
     }
 
     mono_parent :: fn(self &Self, sym ids.SymbolId) &ir.TypedBody {
-        self.mono_funcs.get(self.mono_index(sym) as u64).key.parent
+        self.mono_funcs.ptr[self.mono_index(sym) as u64].key.parent
     }
 }

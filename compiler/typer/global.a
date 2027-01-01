@@ -12,7 +12,7 @@ static_address :: fn(db &Nexus, id u32) bool {
     }
     lhs := tbl.lhs(id)
     if tbl.kind(id) == hir.hir_kind.member {
-        ret db.get_auto_deref_depth(id) == 0 and static_address(db, lhs)
+        ret db.types.kind(db.get_node_type(lhs)) != type_defs.TyKind.ptr and static_address(db, lhs)
     }
     if tbl.kind(id) == hir.hir_kind.index {
         ret db.types.kind(db.get_node_type(lhs)) == type_defs.TyKind.array and
@@ -40,7 +40,8 @@ global_initializer_is_const :: fn(db &Nexus, id u32) bool {
             }
             if kind == hir.hir_kind.member and not db.is_const(id) {
                 lhs := tbl.lhs(id)
-                ret db.get_auto_deref_depth(id) == 0 and global_initializer_is_const(db, lhs)
+                ret db.types.kind(db.get_node_type(lhs)) != type_defs.TyKind.ptr and
+                    global_initializer_is_const(db, lhs)
             }
             ret db.is_const(id)
         }
@@ -141,7 +142,7 @@ check_global_var :: fn(eng &Engine, node u32) {
     db := &eng.nexus
     ident := db.hir.lhs(node)
     init := db.hir.extra(node)
-    slot := db.unify.get_slot(ident)
+    slot := db.get_slot(ident)
     ty := resolve_ty_id(eng, db.get_node_type(ident))
     kind := db.types.kind(ty)
     if kind == type_defs.TyKind.unit or kind == type_defs.TyKind.type_ or

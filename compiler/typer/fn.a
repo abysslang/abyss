@@ -174,9 +174,9 @@ register_call_mono_sym :: fn(db &Nexus, id u32, callee u32, mono_func_ty u32) {
 
 unify_call_arg :: fn(eng &Engine, arg_node, expected_ty u32) {
     db := &eng.nexus
-    if db.unify.get_slot(arg_node) == SlotId.none {
+    if db.get_slot(arg_node) == SlotId.none {
         synth_node(eng, arg_node)
-        if db.unify.get_slot(arg_node) == SlotId.none {
+        if db.get_slot(arg_node) == SlotId.none {
             db.type_error(arg_node, "cannot resolve argument")
         }
     }
@@ -232,7 +232,7 @@ synth_type_func_call :: fn(
         while i < args.len {
             arg_node := args.ptr[i]
             arg_ty := synth_type_node(eng, arg_node)
-            arg_slot := unify_ptr.get_slot(arg_node)
+            arg_slot := db.get_slot(arg_node)
             expected_p_ty := types.ty_id_none()
             if i < params.len {
                 expected_p_ty = params.ptr[i]
@@ -252,7 +252,7 @@ synth_type_func_call :: fn(
                 if (arg_slot == SlotId.none) or
                     (unify_ptr.resolve_type(arg_slot) == types.ty_id_none()) {
                     synth_node(eng, arg_node)
-                    arg_slot = unify_ptr.get_slot(arg_node)
+                    arg_slot = db.get_slot(arg_node)
                 }
                 if (expected_p_ty != types.ty_id_none()) and (arg_slot != SlotId.none) {
                     check_value(eng, arg_node, expected_p_ty)
@@ -385,7 +385,7 @@ synth_generic_call :: fn(
         arg_node := args.get(p_i)
         if param_ty == types.ty_id_type() {
             arg_val := db.get_const_type(arg_node)
-            type_slot := unify_ptr.get_slot(arg_node)
+            type_slot := db.get_slot(arg_node)
             if arg_val == types.ty_id_none() or type_slot == SlotId.none or
                 unify_ptr.resolve_type(type_slot) != types.ty_id_type() {
                 db.type_error(arg_node, "generic type argument must be a type")
@@ -398,7 +398,7 @@ synth_generic_call :: fn(
                 hir.hir_none()
             }
             inst_param := if has_captures and signatures.has_value_capture(db, pattern) {
-                if unify_ptr.get_slot(arg_node) == SlotId.none { synth_node(eng, arg_node) }
+                if db.get_slot(arg_node) == SlotId.none { synth_node(eng, arg_node) }
                 actual := db.get_node_type(arg_node)
                 if not matcher.shape(pattern, actual) {
                     db.type_error(
@@ -538,7 +538,7 @@ synth_generic_call :: fn(
             } else {
                 db.set_union_coerce(arg_node, types.ty_id_none(), 0)
             }
-            arg_slot := unify_ptr.get_slot(arg_node)
+            arg_slot := db.get_slot(arg_node)
             arg_root := unify_ptr.find(arg_slot)
             unify_ptr.set_slot_type(types_ptr, arg_slot, arg_root, target_ty)
         }
@@ -562,10 +562,10 @@ synth_call_impl :: fn(eng &Engine, id u32) {
     types_ptr := &db.types
     slot := db.ensure_slot(id)
     callee := tbl.lhs(id)
-    callee_slot := unify_ptr.get_slot(callee)
+    callee_slot := db.get_slot(callee)
     if callee_slot == SlotId.none {
         synth_node(eng, callee)
-        callee_slot = unify_ptr.get_slot(callee)
+        callee_slot = db.get_slot(callee)
     }
     if db.type_failed { ret }
     if callee_slot == SlotId.none {

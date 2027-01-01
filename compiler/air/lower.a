@@ -304,7 +304,10 @@ Module :: struct {
         )
         decl := self.air.declarations.ptr_at(key as u64 - 1)
         decl.exported = db.is_extern_fn(func) and not external
-        decl.foreign_module = db.extern_module(func)
+        binding := db.foreign.get(func)
+        if binding != null() and binding.module != none() {
+            decl.foreign_module = db.interner.get(binding.module)
+        }
         decl.header = db.extern_header(func)
         if decl.header.len != 0 {
             if self.interpreted { db.type_error(node, "C headers require a hosted native target") }
@@ -326,7 +329,7 @@ HeapHooks :: struct {
     find :: fn(db &Nexus) Self {
         hooks: Self = .{ source: FileId.none, malloc: SymbolId.none, realloc: SymbolId.none }
         driver := FileId.none
-        for index in Range.new(0, db.file_paths.len as i32) {
+        for index in Range.new(0, db.files.len as i32) {
             path := db.get_file_path(index as FileId)
             if path.eq("std/mem.a") { hooks.source = index as FileId }
             if path.eq("compiler/driver.a") or path.ends_with("/compiler/driver.a") {
@@ -1843,7 +1846,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
             ret call(ctx, node, dest)
         }
         .unroll {
-            for frame in *db.unrolled.get(db.unify.get_slot(node)) {
+            for frame in *db.unrolled.get(db.get_slot(node)) {
                 previous := db.use_body(frame)
                 expr(ctx, extra)
                 db.use_body(previous)
@@ -2149,7 +2152,7 @@ mark_addressed :: fn(ctx &Context, node u32) {
             for arg in items(db, db.call_args(node)) { mark_addressed(ctx, arg) }
         }
         .unroll {
-            frames := db.unrolled.get(db.unify.get_slot(node))
+            frames := db.unrolled.get(db.get_slot(node))
             if frames == null() { ret }
             for frame in *frames {
                 previous := db.use_body(frame)
@@ -2305,7 +2308,8 @@ lower_initializers :: fn(module &Module, lowered, index, prepared, static_index 
     while not module.db.type_failed and
         (
             *index < module.globals.len or *prepared < module.metadata.len or
-                *static_index < module.statics.len or *lowered < module.pending.len
+                *static_index < module.statics.len or
+                *lowered < module.pending.len
         ) {
         if *lowered < module.pending.len {
             lower_body(module, module.pending.get(*lowered))

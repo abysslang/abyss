@@ -86,8 +86,8 @@ synth_cmpt :: fn(eng &Engine, id u32) {
     unify_ptr := &db.unify
 
     child := tbl.lhs(id)
-    slot := unify_ptr.new_slot(id)
-    child_slot := unify_ptr.get_slot(child)
+    slot := db.new_slot(id)
+    child_slot := db.get_slot(child)
     if child_slot != SlotId.none {
         db.union(slot, child_slot)
     }
@@ -143,7 +143,7 @@ type_check :: fn(eng &Engine, start u32, len u32) {
 finish_pending :: fn(eng &Engine, slot SlotId) {
     db := &eng.nexus
     node := db.unify.origin(slot)
-    if db.unify.get_slot(node) != slot { ret }
+    if db.get_slot(node) != slot { ret }
     tbl := &db.hir
     match tbl.kind(node) {
         .context {
@@ -369,7 +369,7 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
             }
         }
         if not db.type_failed {
-            owner := db.branch_owner(i)
+            owner := tbl.nodes.ptr[i].branch
             if owner != hir.hir_none() and owner < len {
                 owner_kind := tbl.kind(owner)
                 pruned := if owner_kind == k.k_if {
@@ -433,7 +433,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
             cont
         }
         db.unify.dirty_stamp.set(node as u64, epoch)
-        slot := db.unify.get_slot(node)
+        slot := db.get_slot(node)
         if slot != SlotId.none {
             ty := db.unify.resolve_type(slot)
             if (ty != type_defs.ty_id_none()) and (not db.types.func_has_type_param(ty)) {

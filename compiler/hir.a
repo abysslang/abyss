@@ -125,157 +125,33 @@ is_pattern :: fn(kind HirExprKind) bool {
         kind == hir_kind.array_pattern
 }
 
-hir_kind_name :: fn(kind HirExprKind) Str {
-    match kind {
-        .empty { "Empty" }
-        .lit_int { "LitInt" }
-        .lit_float { "LitFloat" }
-        .lit_str { "LitStr" }
-        .lit_char { "LitChar" }
-        .lit_cstr { "LitCStr" }
-        .ident { "Ident" }
-        .binary_assign {
-            "="
-        }
-        .binary_assign_add {
-            "+="
-        }
-        .binary_assign_sub {
-            "-="
-        }
-        .binary_assign_mul {
-            "*="
-        }
-        .binary_assign_div {
-            "/="
-        }
-        .binary_assign_mod {
-            "%="
-        }
-        .binary_assign_bit_and {
-            "&="
-        }
-        .binary_assign_bit_or {
-            "|="
-        }
-        .binary_assign_bit_xor {
-            "^="
-        }
-        .binary_assign_shl {
-            "<<="
-        }
-        .binary_assign_shr {
-            ">>="
-        }
-        .binary_add {
-            "+"
-        }
-        .binary_sub {
-            "-"
-        }
-        .binary_mul {
-            "*"
-        }
-        .binary_div {
-            "/"
-        }
-        .binary_mod {
-            "%"
-        }
-        .binary_eq_eq {
-            "=="
-        }
-        .binary_neq {
-            "!="
-        }
-        .binary_lt {
-            "<"
-        }
-        .binary_gt {
-            ">"
-        }
-        .binary_lt_eq {
-            "<="
-        }
-        .binary_gt_eq {
-            ">="
-        }
-        .binary_and { "and" }
-        .binary_or { "or" }
-        .binary_bit_and {
-            "&"
-        }
-        .binary_bit_or {
-            "|"
-        }
-        .binary_bit_xor {
-            "^"
-        }
-        .binary_shl {
-            "<<"
-        }
-        .binary_shr {
-            ">>"
-        }
-        .binary_colon {
-            ":"
-        }
-        .unary_neg { "UnaryNeg" }
-        .unary_not { "UnaryNot" }
-        .unary_bit_not { "UnaryBitNot" }
-        .unary_deref { "UnaryDeref" }
-        .unary_addr_of { "UnaryAddrOf" }
-        .arg { "Arg" }
-        .function_type { "FunctionType" }
-        .function { "Function" }
-        .call { "Call" }
-        .binding { "Binding" }
-        .var { "Var" }
-        .k_ret { "Ret" }
-        .k_defer { "Defer" }
-        .block { "Block" }
-        .k_if { "If" }
-        .k_while { "While" }
-        .k_loop { "Loop" }
-        .k_match { "Match" }
-        .match_arm { "MatchArm" }
-        .match_binding { "MatchBinding" }
-        .k_for { "For" }
-        .unroll { "Unroll" }
-        .for_iter { "ForIter" }
-        .k_break { "Break" }
-        .k_cont { "Cont" }
-        .cast { "Cast" }
-        .struct_ { "Struct" }
-        .struct_init { "StructInit" }
-        .tuple_init { "TupleInit" }
-        .context { "Context" }
-        .array { "Array" }
-        .array_init { "ArrayInit" }
-        .index { "Index" }
-        .member { "Member" }
-        .wildcard { "Wildcard" }
-        .error { "Error" }
-        .marker_fn_start { "MarkerFnStart" }
-        .enum_ { "Enum" }
-        .k_cmpt { "Cmpt" }
-        .destructure { "Destructure" }
-        .tuple_pattern { "TuplePattern" }
-        .struct_pattern { "StructPattern" }
-        .array_pattern { "ArrayPattern" }
-        .tuple_type, .nominal_tuple { "TupleType" }
-    }
-}
+hir_kind_name :: fn(kind HirExprKind) Str { info(HirExprKind).fields[kind as u64].name }
 
 TypedNode :: struct {
-    slot SlotId
-    symbol SymbolId
-    const_type TypeId
-    const_state u32
-    taken u32
-    rhs, extra, deref, for_sources u32
-    call_target SymbolId
-    bits, coercion u64
+    slot                    SlotId
+    symbol                  SymbolId
+    const_type              TypeId
+    const_state             u32
+    taken                   u32
+    rhs, extra, for_sources u32
+    call_target             SymbolId
+    bits, coercion          u64
+
+    new :: fn(rhs, extra u32, symbol SymbolId, annotation TypeId) Self {
+        .{
+            slot: .none
+            symbol
+            const_type:  annotation
+            const_state: 0
+            taken:       0
+            rhs
+            extra
+            for_sources: hir_none()
+            call_target: .none
+            bits:        0
+            coercion:    0
+        }
+    }
 }
 
 TypedBody :: struct {
@@ -299,16 +175,30 @@ TypedBody :: struct {
     }
 }
 
+NodeLoc :: struct {
+    file       import("compiler/nexus/id").FileId
+    start, end u32
+}
+
 Node :: struct {
-    kind            HirExprKind
-    lhs, rhs, extra u32
+    kind                HirExprKind
+    lhs, method, branch u32
+    loc                 NodeLoc
+    facts               TypedNode
 }
 
 HirTable :: struct {
-    nodes List(Node)
-    body  &TypedBody
+    nodes   List(Node)
+    body    &TypedBody
+    missing TypedNode
 
-    new :: fn() Self { .{ nodes: List(Node).empty(alloc.os_handle()), body: null() } }
+    new :: fn() Self {
+        .{
+            nodes:   .empty(alloc.os_handle())
+            body:    null()
+            missing: .new(hir_none(), hir_none(), .none, .none)
+        }
+    }
 
     destroy :: fn(self &Self) { self.nodes.destroy() }
 
@@ -316,8 +206,24 @@ HirTable :: struct {
 
     push :: fn(self &Self, kind HirExprKind, lhs, rhs, extra u32) u32 {
         id := self.len()
-        self.nodes.push(.{ kind: kind, lhs: lhs, rhs: rhs, extra: extra })
+        self.nodes.push(
+            .{
+                kind
+                lhs
+                method: hir_none()
+                branch: hir_none()
+                loc:    .{ file: .none, start: 0, end: 0 }
+                facts:  .new(rhs, extra, .none, .none)
+            }
+        )
         id
+    }
+
+    facts :: fn(self &Self, id u32) &TypedNode {
+        node := self.body.find(id)
+        if node != null() { ret node }
+        if id >= self.len() { ret &self.missing }
+        &self.nodes.ptr[id].facts
     }
 
     push_int :: fn(self &Self, value u64) u32 {
@@ -325,7 +231,7 @@ HirTable :: struct {
     }
 
     int_value :: fn(self &Self, id u32) u64 {
-        (self.lhs(id) as u64) | ((self.nodes.ptr[id].rhs as u64) << 32)
+        (self.lhs(id) as u64) | ((self.nodes.ptr[id].facts.rhs as u64) << 32)
     }
 
     kind :: fn(self &Self, id u32) HirExprKind {
@@ -336,33 +242,12 @@ HirTable :: struct {
         self.nodes.ptr[id].lhs
     }
 
-    rhs :: fn(self &Self, id u32) u32 {
-        node := self.body.find(id)
-        if node != null() { ret node.rhs }
-        self.nodes.ptr[id].rhs
-    }
+    rhs :: fn(self &Self, id u32) u32 { self.facts(id).rhs }
+    extra :: fn(self &Self, id u32) u32 { self.facts(id).extra }
 
-    extra :: fn(self &Self, id u32) u32 {
-        node := self.body.find(id)
-        if node != null() { ret node.extra }
-        self.nodes.ptr[id].extra
-    }
-
-    set_lhs :: fn(self &Self, id u32, val u32) {
-        self.nodes.ptr[id].lhs = val
-    }
-
-    set_rhs :: fn(self &Self, id u32, val u32) {
-        node := self.body.find(id)
-        if node != null() { node.rhs = val, ret }
-        self.nodes.ptr[id].rhs = val
-    }
-
-    set_extra :: fn(self &Self, id u32, val u32) {
-        node := self.body.find(id)
-        if node != null() { node.extra = val, ret }
-        self.nodes.ptr[id].extra = val
-    }
+    set_lhs :: fn(self &Self, id, val u32) { self.nodes.ptr[id].lhs = val }
+    set_rhs :: fn(self &Self, id, val u32) { self.facts(id).rhs = val }
+    set_extra :: fn(self &Self, id, val u32) { self.facts(id).extra = val }
 
     set_kind :: fn(self &Self, id u32, k HirExprKind) {
         self.nodes.ptr[id].kind = k
