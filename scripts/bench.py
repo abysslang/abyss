@@ -102,6 +102,16 @@ def link_object(obj, executable):
     return timed(["bash", str(LINK_OBJECT), str(obj), "-o", str(executable)])[1]
 
 
+def compiler_footprint(compiler):
+    files = list((ROOT / "compiler").rglob("*.a"))
+    lines = size = 0
+    for path in files:
+        source = path.read_bytes()
+        lines += source.count(b"\n") + int(bool(source) and not source.endswith(b"\n"))
+        size += len(source)
+    return {"files": len(files), "lines": lines, "source_bytes": size, "executable_bytes": compiler.stat().st_size}
+
+
 def sample(compiler, flags, source, output, detailed=False, executable=None):
     mode = "tsv" if detailed else "summary"
     command = [str(compiler), "b", *flags, f"--profile={mode}", str(source), str(output)]
@@ -109,6 +119,7 @@ def sample(compiler, flags, source, output, detailed=False, executable=None):
     measurement = parse_profile(result.stderr, detailed)
     measurement["process_ns"] = elapsed
     measurement["output_bytes"] = output.stat().st_size
+    measurement["output_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
     if executable is not None:
         measurement["link_ns"] = link_object(output, executable)
     return measurement
@@ -258,6 +269,9 @@ def display(record):
                styles={(0, 1): "1;36"})
     print(f"\nThroughput: {totals['lines_per_second']['mean']:,.0f} lines/s mean | "
           f"{record['lines']:,} lines in {record['files']} files | {record['output_bytes']:,} output bytes")
+    footprint = record["compiler_footprint"]
+    print(f"Workspace compiler/: {footprint['lines']:,} lines in {footprint['files']} files | "
+          f"{footprint['source_bytes']:,} bytes | measured executable {footprint['executable_bytes']:,} bytes")
     rss = totals["peak_rss_bytes"]
     print(f"Peak RSS: {rss['max']/BYTES_PER_MIB:.2f} MiB max | {rss['mean']/BYTES_PER_MIB:.2f} MiB mean"
           if rss["max"] else "Peak RSS: unavailable on this compiler host")
@@ -281,7 +295,7 @@ def display(record):
         term.table(("UTC date", "Best ms", "Current run"), rows, left=(0, 2), styles=styles)
     if record["phases"]:
         term.section("DETAILED PROFILE  /  SLOWEST FIRST")
-        print(f"  {record['profile_runs']} separate runs | "
+        print(f"  {record['profile_runs']} separate runs with serial optimization | "
               f"{totals['profiled_ns']['mean']/NS_PER_MS:.3f} ms mean, "
               f"{totals['profiled_ns']['mean']/compile_stats['mean']:.2f}x baseline")
         allocated = totals.get("allocated_bytes")
@@ -363,7 +377,7 @@ def main():
             sample(compiler, flags, source, output, executable=executable)
         runs = [sample(compiler, flags, source, output, executable=executable) for _ in range(args.runs)]
         detailed = [sample(compiler, flags, source, output, detailed=True) for _ in range(args.profile_runs)]
-        for name in ("lines", "files", "source_bytes", "output_bytes"):
+        for name in ("lines", "files", "source_bytes", "output_bytes", "output_sha256"):
             if len({run[name] for run in runs + detailed}) != 1:
                 raise RuntimeError(f"{name} changed between benchmark runs")
         totals, phases, groups = aggregate(runs, detailed)
@@ -374,6 +388,7 @@ def main():
             "started_at": started_at,
             "revision": revision.stdout.strip() or None,
             "compiler_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+            "compiler_footprint": compiler_footprint(compiler),
             "workload": {
                 "source": str(identity),
                 "producer": "ELF-built" if args.elf else "standard",

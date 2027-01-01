@@ -200,6 +200,10 @@ for day in daily:
     assert best["run_id"] == min(scores, key=lambda row: row["statistics"]["compile_ns"]["mean"])["run_id"]
     assert (records / best["archive"]).is_file()
 assert all(len(row["samples"]) == 2 and len(row["profile_samples"]) == 1 for row in runs)
+assert "Workspace compiler/" in display and "serial optimization" in display
+assert all(value > 0 for row in runs for value in row["compiler_footprint"].values())
+for row in runs:
+    assert len({sample["output_sha256"] for sample in row["samples"] + row["profile_samples"]}) == 1
 assert all(row["statistics"]["allocated_bytes"]["mean"] > 0 for row in runs)
 assert sum(len(row["comparisons"]) for row in runs) == (1 if len(daily) == 1 else 0)
 
