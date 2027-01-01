@@ -1,5 +1,7 @@
-SymbolId :: import("compiler/nexus/id").SymbolId
-FileId :: import("compiler/nexus/id").FileId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SymbolId :: ids.SymbolId
+FileId :: ids.FileId
 allocator :: import("std").alloc
 OsAlloc :: allocator.OsAlloc
 Arena :: allocator.Arena
@@ -41,12 +43,12 @@ Snapshot :: struct {
     indexed    bool
 
     new :: fn(
-        syntax &Syntax
+        syntax  &Syntax
         sources &Sources
-        files Slice(SourceOverlay)
-        file SourceOverlay
+        files   Slice(SourceOverlay)
+        file    SourceOverlay
         options Options
-        probe &ScopeProbe
+        probe   &ScopeProbe
     ) &Self {
         result := mem.malloc(info(Self).size) as &Self
         result.arena = Arena.new(65536)
@@ -124,8 +126,8 @@ Snapshot :: struct {
             if self.names.get(mid) >> 32 <= offset { left = mid + 1 } else { right = mid }
         }
         db := &self.engine.nexus
-        best := hir.hir_none()
-        length := hir.hir_none()
+        best := no_id
+        length := no_id
         while left != 0 {
             left = left - 1
             if self.ends.get(left) as u64 <= offset { break }
@@ -142,8 +144,8 @@ Snapshot :: struct {
 }
 
 analyze :: fn(
-    engine &compiler.Engine
-    file SourceOverlay
+    engine  &compiler.Engine
+    file    SourceOverlay
     options Options
 ) FileId {
     engine.nexus.native_output = true
@@ -151,7 +153,12 @@ analyze :: fn(
         engine.nexus.import_dirs.push(String.of(Str, engine.arena, path).as_str())
     }
     for map in options.maps {
-        engine.nexus.mappings.push(.(String.of(Str, engine.arena, map.0).as_str(), String.of(Str, engine.arena, map.1).as_str()))
+        engine.nexus.mappings.push(
+            .(
+                String.of(Str, engine.arena, map.0).as_str()
+                String.of(Str, engine.arena, map.1).as_str()
+            )
+        )
     }
     cwd := Path.normalize(engine.arena, current_dir(engine.arena))
     entry_path := source.library_path(engine.arena, cwd, file.path)
@@ -162,7 +169,7 @@ analyze :: fn(
 }
 
 name_target :: fn(db &Nexus, node u32) u32 {
-    if db.hir.kind(node) == hir.hir_kind.call and db.hir.lhs(node) != hir.hir_none() {
+    if db.hir.kind(node) == hir.hir_kind.call and db.hir.lhs(node) != no_id {
         ret db.hir.lhs(node)
     }
     node
@@ -176,11 +183,11 @@ name_span :: fn(db &Nexus, site u32) import("../../compiler/nexus/nexus").Span {
 
 has_type :: fn(db &Nexus, node u32) bool {
     kind := db.get_node_type(node)
-    kind != types.ty_id_none() and kind != types.ty_id_error()
+    kind != no_id and kind != types.ty_error
 }
 
 definition :: fn(out &String, arena &Arena, db &Nexus, node u32) {
-    if node != hir.hir_none() {
+    if node != no_id {
         symbol := db.resolve_sym(db.get_hir_symbol(name_target(db, node)))
         decl := declaration_name(db, symbol)
         target_file := db.get_hir_file(decl)
@@ -203,7 +210,7 @@ definition :: fn(out &String, arena &Arena, db &Nexus, node u32) {
 
 hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str {
     db := &snapshot.engine.nexus
-    if site == hir.hir_none() { ret Str.empty() }
+    if site == no_id { ret Str.empty() }
     node := name_target(db, site)
     ident := if db.hir.kind(node) == hir.hir_kind.member { db.hir.rhs(node) } else { node }
     name := presentation.identifier(db, ident)
@@ -214,7 +221,7 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
         text := String.new(arena)
         if markdown { text.append(name).append(": ") }
         declared := db.hir.rhs(*param)
-        if declared != hir.hir_none() and db.types.kind(ty) == types.TyKind.infer and
+        if declared != no_id and db.types.kind(ty) == types.TyKind.infer and
             db.hir.kind(declared) == hir.hir_kind.ident {
             text.append(presentation.identifier(db, declared))
         } else {
@@ -222,27 +229,25 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
         }
         ret text.as_str()
     }
-    if db.types.kind(ty) == types.TyKind.func or ty == types.ty_id_none() or
-        ty == types.ty_id_error() {
+    if db.types.kind(ty) == types.TyKind.func or ty == no_id or ty == types.ty_error {
         func := db.get_fn_node(symbol)
-        if func != hir.hir_none() {
+        if func != no_id {
             if site != node {
                 specialized := db.get_mono_type(db.call_target(site))
-                if specialized == types.ty_id_none() and
-                    db.get_node_type(site) != types.ty_id_type() {
+                if specialized == no_id and db.get_node_type(site) != types.ty_type {
                     specialized = db.get_const_type(site)
                 }
                 if db.types.kind(specialized) == types.TyKind.func { ty = specialized }
             } else if node == ident and db.hir.extra(ident) != hir.ident_reference {
-                ty = types.ty_id_none()
+                ty = no_id
             }
             ret presentation.signature(allocator.allocator(arena), db, func, ty, name)
         }
     }
-    is_type := ty == types.ty_id_type()
+    is_type := ty == types.ty_type
     if is_type {
         concrete := db.get_const_type(node)
-        if concrete != types.ty_id_none() and concrete != types.ty_id_error() { ty = concrete }
+        if concrete != no_id and concrete != types.ty_error { ty = concrete }
     }
     detail := presentation.type_text(allocator.allocator(arena), db, ty)
     if not markdown or detail.len == 0 or name.eq(detail) { ret detail }
@@ -252,7 +257,7 @@ hover_text :: fn(arena &Arena, snapshot &Snapshot, site u32, markdown bool) Str 
 }
 
 symbol_doc :: fn(arena &Arena, db &Nexus, site u32) Str {
-    if site == hir.hir_none() { ret Str.empty() }
+    if site == no_id { ret Str.empty() }
     node := name_target(db, site)
     raw := db.get_hir_symbol(node)
     if raw.is_some() {
@@ -322,14 +327,14 @@ symbols :: fn(out &String, db &Nexus, file FileId) {
     while symbol < db.sym_count() {
         current := symbol as SymbolId
         symbol = symbol + 1
-        if db.sym_file(current) != file or db.sym_tok_start(current) == hir.hir_none() { cont }
+        if db.sym_file(current) != file or db.sym_tok_start(current) == no_id { cont }
         node := db.get_sym_hir(current)
-        if node == hir.hir_none() or db.hir.kind(node) == hir.hir_kind.error { cont }
+        if node == no_id or db.hir.kind(node) == hir.hir_kind.error { cont }
         last := db.sym_hir_end(current)
-        if last == hir.hir_none() or last == 0 { cont }
+        if last == no_id or last == 0 { cont }
         name_span := db.get_hir_span(declaration_name(db, current))
         full := db.get_hir_span(last - 1)
-        symbol_kind: u32 = if db.get_fn_node(current) != hir.hir_none() { 12 } else {
+        symbol_kind: u32 = if db.get_fn_node(current) != no_id { 12 } else {
             type_id := db.get_const_type(node)
             match db.types.kind(type_id) {
                 .nominal { 23 }
@@ -357,7 +362,7 @@ symbols :: fn(out &String, db &Nexus, file FileId) {
 
 declaration_name :: fn(db &Nexus, symbol SymbolId) u32 {
     start := db.sym_hir_start(symbol)
-    if start != hir.hir_none() and db.hir.kind(start) == hir.hir_kind.ident { ret start }
+    if start != no_id and db.hir.kind(start) == hir.hir_kind.ident { ret start }
     db.get_sym_hir(symbol)
 }
 

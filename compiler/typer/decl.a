@@ -1,13 +1,14 @@
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 expressions :: import("./expr")
-SlotId :: import("compiler/nexus/id").SlotId
-SymbolId :: import("compiler/nexus/id").SymbolId
+SlotId :: ids.SlotId
+SymbolId :: ids.SymbolId
 fmt :: import("std").fmt.fmt
 
 Engine :: import("compiler/engine").Engine
 hir :: import("compiler/hir")
 eval_const :: import("compiler/air/eval").eval_const
 Nexus :: import("compiler/nexus/nexus").Nexus
-id_none :: import("compiler/nexus/id").id_none
 storage :: import("compiler/air/layout")
 specialize :: import("compiler/typer/specialize")
 tyck :: import("compiler/typer/tyck")
@@ -43,7 +44,7 @@ associated_body :: fn(eng &Engine, ty, origin u32, creator SymbolId, binding u32
     frame := db.associated_body(ty, binding)
     if frame != null() { ret frame }
     func := db.get_fn_node(creator)
-    if func == hir.hir_none() { ret null() }
+    if func == no_id { ret null() }
     start := db.signature_start(func)
     frame = db.new_body(start, start, binding + 1, db.hir.body)
     db.associated_bodies.insert(db.associated_key(ty, binding), frame)
@@ -101,8 +102,8 @@ process_methods :: fn(eng &Engine, methods u32) {
         value := tbl.extra(method)
         ret_node := if tbl.kind(value) == hir.hir_kind.function {
             tbl.rhs(value)
-        } else { hir.hir_none() }
-        is_type_fn := ret_node != hir.hir_none() and tbl.kind(ret_node) == hir.hir_kind.ident and
+        } else { no_id }
+        is_type_fn := ret_node != no_id and tbl.kind(ret_node) == hir.hir_kind.ident and
             db.interner.get(tbl.lhs(ret_node)).eq("type")
         if db.type_specialization_depth > 0 and tbl.kind(value) == hir.hir_kind.function and
             not is_type_fn {
@@ -128,14 +129,14 @@ record_layout :: fn(eng &Engine, id u32, generic, pending bool) u32 {
         } else if generic {
             specialize.eval_type_expr(eng, node)
         } else { synth_type_node(eng, node) }
-        if generic and (ty == type_defs.ty_id_none() or ty == type_defs.ty_id_type()) {
+        if generic and (ty == no_id or ty == type_defs.ty_type) {
             db.type_error(node, "generic struct field requires a runtime value type")
         } else if tuple {
             common.check_tuple_element(db, node, ty)
-        } else if ty == type_defs.ty_id_none() {
+        } else if ty == no_id {
             db.type_error(node, "struct field requires a resolved type")
         }
-        if db.type_failed { ret type_defs.ty_id_error() }
+        if db.type_failed { ret type_defs.ty_error }
         fields.push(name)
         fields.push(ty)
     }
@@ -149,26 +150,26 @@ synth_struct :: fn(eng &Engine, id u32) {
     tbl := &db.hir
     sym_id := db.get_hir_symbol(id)
     named := db.get_const_type(id)
-    if sym_id.is_some() and named == type_defs.ty_id_none() {
+    if sym_id.is_some() and named == no_id {
         named = db.types.alloc_nominal(
-            type_defs.ty_id_none()
+            no_id
             db.interner.get(db.sym_name(sym_id))
             id
         )
         db.set_const_type(id, named)
         decl := db.get_sym_hir(sym_id)
-        if decl != id_none() {
+        if decl != no_id {
             db.set_const_type(decl, named)
-            db.bind_type(db.ensure_slot(decl), type_defs.ty_id_type())
+            db.bind_type(db.ensure_slot(decl), type_defs.ty_type)
         }
     }
     ty := record_layout(eng, id, false, false)
     if sym_id.is_some() { db.types.set_nominal_base(named, ty) } else { db.set_const_type(id, ty) }
-    db.bind_type(db.new_slot(id), type_defs.ty_id_type())
+    db.bind_type(db.new_slot(id), type_defs.ty_type)
     db.set_is_const(id, true)
 
     methods_id := tbl.extra(id)
-    if methods_id != hir.hir_none() {
+    if methods_id != no_id {
         if sym_id.is_none() {
             db.type_error(id, "methods require a named struct binding")
         }
@@ -188,7 +189,7 @@ synth_tuple :: fn(eng &Engine, id u32) {
                 ret
             }
             named = db.types.alloc_nominal(
-                type_defs.ty_id_none()
+                no_id
                 db.interner.get(db.sym_name(sym))
                 id
             )
@@ -197,7 +198,7 @@ synth_tuple :: fn(eng &Engine, id u32) {
         ty = named
     }
     db.set_const_type(id, ty)
-    db.bind_type(db.ensure_slot(id), type_defs.ty_id_type())
+    db.bind_type(db.ensure_slot(id), type_defs.ty_type)
     db.set_is_const(id, true)
 }
 
@@ -215,10 +216,10 @@ synth_enum :: fn(eng &Engine, id u32) {
     backing_node := meta.ptr[0]
     methods_list_id := meta.ptr[1]
 
-    backing_ty := type_defs.ty_id_none()
-    if backing_node != hir.hir_none() {
+    backing_ty := no_id
+    if backing_node != no_id {
         backing_ty = synth_type_node(eng, backing_node)
-        if backing_ty == type_defs.ty_id_none() {
+        if backing_ty == no_id {
             db.type_error(backing_node, "enum backing type is invalid")
             ret
         }
@@ -228,7 +229,7 @@ synth_enum :: fn(eng &Engine, id u32) {
     backing_kind := types_ptr.kind(backing_ty)
     if backing_kind != type_defs.TyKind.int and backing_kind != type_defs.TyKind.uint {
         db.type_error(
-            if backing_node != hir.hir_none() { backing_node } else { id }
+            if backing_node != no_id { backing_node } else { id }
             "enum backing type must be an integer"
         )
         ret
@@ -248,7 +249,7 @@ synth_enum :: fn(eng &Engine, id u32) {
         name_id := tbl.lhs(name_node)
         val_node := vals.ptr[i]
 
-        if val_node != hir.hir_none() {
+        if val_node != no_id {
             tyck.synth_node(eng, val_node)
             if db.type_failed {
                 variants.destroy()
@@ -317,18 +318,18 @@ synth_enum :: fn(eng &Engine, id u32) {
     variants.destroy()
 
     db.set_const_type(id, enum_ty)
-    db.bind_type(slot, type_defs.ty_id_type())
+    db.bind_type(slot, type_defs.ty_type)
     db.set_is_const(id, true)
 
-    if methods_list_id != hir.hir_none() { process_methods(eng, methods_list_id) }
+    if methods_list_id != no_id { process_methods(eng, methods_list_id) }
 }
 
 synth_literal :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
     owner := tbl.extra(id)
-    if owner != hir.hir_none() {
-        if db.get_node_type(owner) != type_defs.ty_id_type() {
+    if owner != no_id {
+        if db.get_node_type(owner) != type_defs.ty_type {
             db.type_error(owner, "literal receiver must be a type")
             ret
         }
@@ -378,13 +379,13 @@ synth_member :: fn(eng &Engine, id u32) {
 
     if db.get_slot(lhs_id) == SlotId.none { tyck.synth_node(eng, lhs_id) }
     lhs_ty := db.get_node_type(lhs_id)
-    if lhs_ty == type_defs.ty_id_none() {
+    if lhs_ty == no_id {
         if not common.defer_context(db, id) {
             db.type_error(lhs_id, "cannot resolve member receiver")
         }
         ret
     }
-    is_type := lhs_ty == type_defs.ty_id_type()
+    is_type := lhs_ty == type_defs.ty_type
     lhs_ty = if is_type { db.get_const_type(lhs_id) } else { types_ptr.unwrap_ptr(lhs_ty) }
 
     target_fid := db.module_file(lhs_ty)
@@ -402,7 +403,7 @@ synth_member :: fn(eng &Engine, id u32) {
             )
             ret
         }
-        if db.global_var(target) != hir.hir_none() and db.is_sym_resolving(target) {
+        if db.global_var(target) != no_id and db.is_sym_resolving(target) {
             db.type_error(id, "circular reference in mutable global declaration")
             ret
         }
@@ -410,8 +411,7 @@ synth_member :: fn(eng &Engine, id u32) {
             db.forward_binding(tbl.extra(id) as SymbolId, target)
         }
         target_slot := eng.slot_of(target)
-        if target_slot != SlotId.none and
-            db.unify.resolve_type(target_slot) == type_defs.ty_id_error() {
+        if target_slot != SlotId.none and db.unify.resolve_type(target_slot) == type_defs.ty_error {
             db.type_failed = true
             ret
         }
@@ -419,8 +419,7 @@ synth_member :: fn(eng &Engine, id u32) {
         db.set_hir_symbol(id, target)
         if target_slot == SlotId.none or
             (
-                db.is_sym_resolving(target) and
-                    db.unify.resolve_type(target_slot) == type_defs.ty_id_none()
+                db.is_sym_resolving(target) and db.unify.resolve_type(target_slot) == no_id
             ) {
             db.type_error(id, "circular reference in module binding")
             ret
@@ -470,25 +469,24 @@ synth_member :: fn(eng &Engine, id u32) {
         field := types_ptr.field_type(lhs_ty, name_id)
         descriptor := if db.get_node_type(lhs_id) == eng.info_type {
             db.descriptor_call(lhs_id)
-        } else { id_none() }
-        if descriptor != id_none() {
+        } else { no_id }
+        if descriptor != no_id {
             target := db.described_type(descriptor)
             name := db.interner.get(name_id)
             if name.eq("type") {
-                db.bind_type(slot, type_defs.ty_id_type())
+                db.bind_type(slot, type_defs.ty_type)
                 db.set_const_type(id, target)
                 db.set_is_const(id, true)
                 ret
             }
             if name.eq("size") {
                 db.set_is_const(id, true)
-            } else if field != type_defs.ty_id_none() and
-                types_ptr.kind(field) != type_defs.TyKind.ptr {
+            } else if field != no_id and types_ptr.kind(field) != type_defs.TyKind.ptr {
                 data := storage.reflection_value(db, descriptor, lhs_ty)
                 db.set_const_val(id, storage.reflection_read(db, data, lhs_ty, name))
             }
         }
-        if field != type_defs.ty_id_none() {
+        if field != no_id {
             if not visibility.check_field_access(
                 db
                 id
@@ -529,7 +527,7 @@ resolve_associated :: fn(eng &Engine, id, lhs_ty, name_id u32, is_type bool) boo
         }
         db.set_hir_symbol(id, db.get_hir_symbol(binding))
         origin := types_ptr.nominal_origin(lhs_ty)
-        creator := if db.get_method_owner(binding) == id_none() { SymbolId.none } else {
+        creator := if db.get_method_owner(binding) == no_id { SymbolId.none } else {
             types_ptr.get_nominal_creator_sym(origin)
         }
         if is_function and creator.is_some() {
@@ -543,7 +541,7 @@ resolve_associated :: fn(eng &Engine, id, lhs_ty, name_id u32, is_type bool) boo
             db.set_const_type(id, ty)
             db.bind_type(slot, ty)
             if not types_ptr.has_infer(ty) and not types_ptr.func_has_type_param(ty) and
-                types_ptr.func_return(ty) != type_defs.ty_id_type() {
+                types_ptr.func_return(ty) != type_defs.ty_type {
                 if not visibility.check_method_signature(
                     db
                     id

@@ -1,6 +1,8 @@
-SlotId :: import("compiler/nexus/id").SlotId
-SymbolId :: import("compiler/nexus/id").SymbolId
-FileId :: import("compiler/nexus/id").FileId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SlotId :: ids.SlotId
+SymbolId :: ids.SymbolId
+FileId :: ids.FileId
 profile :: import("pods/keel/profile")
 Phase :: profile.Phase
 Os :: import("core").target.Os
@@ -17,7 +19,6 @@ modules :: import("./modules")
 lex :: import("./lexer").lex
 Nexus :: import("./nexus/nexus").Nexus
 Span :: import("./nexus/nexus").Span
-id_none :: import("./nexus/id").id_none
 Parser :: import("./parser/core").Parser
 parse_file :: import("./parser/parser").parse_file
 TokenStream :: import("./token").TokenStream
@@ -55,7 +56,7 @@ Engine :: struct {
             arena:          arena
             tokens:         TokenStream.new()
             pending:        List(SlotId).new(alloc.os_handle())
-            info_type:      type_defs.ty_id_none()
+            info_type:      no_id
             load_source:    modules.load_disk_source
             source_context: null()
             tokenize:       tokenize_source
@@ -131,8 +132,8 @@ Engine :: struct {
     bind_host :: fn(self &Self, file FileId, name Str, ty u32) {
         db := &self.nexus
         key := db.interner.intern(name)
-        sym := db.alloc_symbol(file, key, id_none())
-        node := db.hir.push(.ident, key, id_none(), 0)
+        sym := db.alloc_symbol(file, key, no_id)
+        node := db.hir.push(.ident, key, no_id, 0)
         db.set_sym_hir(sym, node)
         db.set_hir_symbol(node, sym)
         db.set_sym_is_const(sym, true)
@@ -197,7 +198,7 @@ Engine :: struct {
             root := hir_end - 1
             if db.hir.kind(root) == hir.hir_kind.binding and
                 db.hir.kind(db.hir.extra(root)) == hir.hir_kind.struct_ and
-                db.hir.extra(db.hir.extra(root)) != hir.hir_none() {
+                db.hir.extra(db.hir.extra(root)) != no_id {
                 value_node := db.hir.extra(root)
                 tyck.synth_node(self, value_node)
                 if not db.type_failed {
@@ -212,13 +213,13 @@ Engine :: struct {
         }
         tyck.type_check(self, hir_start, hir_end)
         global := self.nexus.global_var(sym_id)
-        if global != hir.hir_none() and not db.type_failed {
+        if global != no_id and not db.type_failed {
             timing := profile.enter(Phase.type_check_globals)
             check_global_var(self, global)
             profile.leave(timing)
         }
         fn_node := self.nexus.get_fn_node(sym_id)
-        if fn_node != id_none() and not db.type_failed {
+        if fn_node != no_id and not db.type_failed {
             tyck.finalize_inferred_types_range(self, fn_node, dirty_mark)
         }
         self.nexus.unify.truncate_dirty(dirty_mark)
@@ -232,11 +233,11 @@ Engine :: struct {
     predeclare_nominal :: fn(self &Self, sym_id SymbolId) {
         db := &self.nexus
         decl_hir := db.get_sym_hir(sym_id)
-        if decl_hir == id_none() {
+        if decl_hir == no_id {
             ret
         }
         hir_end := db.sym_hir_end(sym_id)
-        if (hir_end == id_none()) or (hir_end == 0) {
+        if (hir_end == no_id) or (hir_end == 0) {
             ret
         }
         root := hir_end - 1
@@ -249,12 +250,12 @@ Engine :: struct {
             ret
         }
         existing := db.get_const_type(decl_hir)
-        if existing != type_defs.ty_id_none() {
+        if existing != no_id {
             ret
         }
         name_id := db.sym_name(sym_id)
         name := db.interner.get(name_id)
-        named := db.types.alloc_nominal(type_defs.ty_id_none(), name, value_node)
+        named := db.types.alloc_nominal(no_id, name, value_node)
 
         db.set_const_type(value_node, named)
         db.set_const_type(decl_hir, named)
@@ -265,7 +266,7 @@ Engine :: struct {
         if slot == SlotId.none {
             slot = db.new_slot(decl_hir)
         }
-        (&db.unify).bind_type(&db.types, slot, type_defs.ty_id_type())
+        (&db.unify).bind_type(&db.types, slot, type_defs.ty_type)
     }
 
     ensure_resolved :: fn(self &Self, sym_id SymbolId) {
@@ -277,15 +278,15 @@ Engine :: struct {
         real_sym := db.resolve_sym(sym_id)
 
         tok_start := db.sym_tok_start(real_sym)
-        if tok_start == id_none() {
+        if tok_start == no_id {
             ret
         }
         decl_hir := db.get_sym_hir(real_sym)
-        if decl_hir != id_none() {
+        if decl_hir != no_id {
             s := db.get_slot(decl_hir)
             if s != SlotId.none {
                 ty := (&db.unify).resolve_type(s)
-                if ty != type_defs.ty_id_none() {
+                if ty != no_id {
                     ret
                 }
             }
@@ -294,7 +295,7 @@ Engine :: struct {
             ret
         }
         timing := profile.enter(Phase.type_resolve)
-        if decl_hir != id_none() {
+        if decl_hir != no_id {
             s := db.get_slot(decl_hir)
             if s == SlotId.none {
                 db.new_slot(decl_hir)
@@ -317,16 +318,16 @@ Engine :: struct {
         real_sym := db.resolve_sym(sym_id)
 
         tok_start := db.sym_tok_start(real_sym)
-        if tok_start == id_none() {
+        if tok_start == no_id {
             decl_hir := db.get_sym_hir(real_sym)
-            if decl_hir == id_none() {
+            if decl_hir == no_id {
                 ret SlotId.none
             }
             ret db.get_slot(decl_hir)
         }
         self.ensure_resolved(real_sym)
         decl_hir := db.get_sym_hir(real_sym)
-        if decl_hir == id_none() {
+        if decl_hir == no_id {
             ret SlotId.none
         }
         db.get_slot(decl_hir)
@@ -335,7 +336,7 @@ Engine :: struct {
     type_of :: fn(self &Self, sym_id SymbolId) u32 {
         slot := self.slot_of(sym_id)
         if slot == SlotId.none {
-            ret type_defs.ty_id_none()
+            ret no_id
         }
         (&self.nexus.unify).resolve_type(slot)
     }
@@ -350,7 +351,7 @@ Engine :: struct {
 
     get_str_type :: fn(self &Self) u32 {
         db := &self.nexus
-        if db.str_type == type_defs.ty_id_none() {
+        if db.str_type == no_id {
             db.str_type = db.get_const_type(db.get_sym_hir(self.core_symbol("Str")))
         }
         db.str_type
@@ -361,7 +362,7 @@ Engine :: struct {
         db := &self.nexus
         node := db.get_sym_hir(sym_id)
         types := &db.types
-        if ty == type_defs.ty_id_error() { ret }
+        if ty == type_defs.ty_error { ret }
         if types.kind(ty) != type_defs.TyKind.func {
             db.type_error(node, "main must be a function")
             ret
@@ -399,7 +400,7 @@ Engine :: struct {
                 )
             } else {
                 global := db.global_var(symbol)
-                if global != hir.hir_none() {
+                if global != no_id {
                     db.type_error(global, "main must be a function declaration")
                 } else {
                     self.ensure_resolved(symbol)
@@ -420,18 +421,18 @@ Engine :: struct {
             }
             i := index as SymbolId
             index = index + 1
-            if self.nexus.sym_tok_start(i) == id_none() or self.nexus.resolve_sym(i) != i {
+            if self.nexus.sym_tok_start(i) == no_id or self.nexus.resolve_sym(i) != i {
                 cont
             }
             node := self.nexus.get_fn_node(i)
-            exported := node != id_none() and self.nexus.is_extern_fn(node) and
-                self.nexus.hir.extra(node) != hir.hir_none()
-            if db.sym_file(i) != fid and db.global_var(i) == hir.hir_none() and not exported {
+            exported := node != no_id and self.nexus.is_extern_fn(node) and
+                self.nexus.hir.extra(node) != no_id
+            if db.sym_file(i) != fid and db.global_var(i) == no_id and not exported {
                 cont
             }
             self.ensure_resolved(i)
-            if node == id_none() or not self.nexus.is_extern_fn(node) or
-                self.nexus.hir.extra(node) == hir.hir_none() {
+            if node == no_id or not self.nexus.is_extern_fn(node) or
+                self.nexus.hir.extra(node) == no_id {
                 cont
             }
             name := self.nexus.extern_link_name(i, node)

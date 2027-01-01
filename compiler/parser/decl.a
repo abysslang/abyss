@@ -1,13 +1,14 @@
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 allocator :: import("std").alloc
 OsAlloc :: allocator.OsAlloc
-SymbolId :: import("compiler/nexus/id").SymbolId
+SymbolId :: ids.SymbolId
 parse_integer :: import("std").io.parse_integer
 
 hir :: import("compiler/hir")
 nexus :: import("compiler/nexus/nexus")
 Span :: nexus.Span
 span_merge :: nexus.span_merge
-id_none :: import("compiler/nexus/id").id_none
 Parser :: import("compiler/parser/core").Parser
 parser :: import("./parser")
 parse_expr :: parser.parse_expr
@@ -37,7 +38,7 @@ parse_binding :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     name := p.hir.lhs(lhs)
     sym_id := p.toplv_sym
     tok := p.db.sym_tok_start(sym_id)
-    if tok != id_none() and p.file_scope and p.tokens.start(tok) == sp_lhs.start {
+    if tok != no_id and p.file_scope and p.tokens.start(tok) == sp_lhs.start {
         p.db.set_sym_hir(sym_id, lhs)
         p.db.set_hir_symbol(lhs, sym_id)
     } else {
@@ -46,17 +47,17 @@ parse_binding :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     }
     saved_toplv := p.toplv_sym
     p.toplv_sym = sym_id
-    if tok != id_none() and p.at_line_break() and p.begins_declaration() {
+    if tok != no_id and p.at_line_break() and p.begins_declaration() {
         p.error_at("expected a declaration after '::'", p.previous_span())
     }
     rhs := parse_expr(p, right_bp)
     p.toplv_sym = saved_toplv
-    if rhs == hir.hir_none() {
+    if rhs == no_id {
         p.error("expected a declaration after '::'")
     }
     sp_rhs := parse_common.span_of_hir(p, rhs)
 
-    binding_id := p.hir.push(k.binding, lhs, hir.hir_none(), rhs)
+    binding_id := p.hir.push(k.binding, lhs, no_id, rhs)
     parse_common.set_span(p, binding_id, span_merge(sp_lhs, sp_rhs))
 
     if sym_id.is_some() {
@@ -80,7 +81,7 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
     name_id := p.hir.lhs(lhs)
     sym_id := p.toplv_sym
     tok_start := p.db.sym_tok_start(sym_id)
-    if p.file_scope and tok_start != id_none() and sp_lhs.start == p.tokens.start(tok_start) {
+    if p.file_scope and tok_start != no_id and sp_lhs.start == p.tokens.start(tok_start) {
         p.db.set_sym_hir(sym_id, lhs)
         p.db.set_hir_symbol(lhs, sym_id)
     } else {
@@ -90,14 +91,14 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
 
     saved_toplv := p.toplv_sym
     p.toplv_sym = SymbolId.none
-    ty := hir.hir_none()
-    val := hir.hir_none()
+    ty := no_id
+    val := no_id
     kind := k.var
     has_init := false
     sp_end := sp_lhs
     if p.consume(t.eq) {
         has_init = true
-        if tok_start != id_none() and p.at_line_break() and p.begins_declaration() {
+        if tok_start != no_id and p.at_line_break() and p.begins_declaration() {
             p.error_at(
                 "expected an initializer after declaration operator"
                 p.previous_span()
@@ -106,7 +107,7 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
         val = parse_expr(p, 0)
     } else {
         ty = parser.parse_type(p, null())
-        if ty == hir.hir_none() {
+        if ty == no_id {
             p.error("expected a type after ':'")
         }
         sp_end = parse_common.span_of_hir(p, ty)
@@ -119,7 +120,7 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
             val = parse_expr(p, 0)
         }
     }
-    if val != hir.hir_none() {
+    if val != no_id {
         sp_end = parse_common.span_of_hir(p, val)
     } else if has_init {
         p.error("expected an initializer after declaration operator")
@@ -132,9 +133,9 @@ parse_var_decl :: fn(p &Parser, lhs u32) u32 {
 }
 
 push_arg :: fn(p &Parser, name, ty u32) u32 {
-    arg := p.hir.push(hir.hir_kind.arg, name, ty, hir.hir_none())
+    arg := p.hir.push(hir.hir_kind.arg, name, ty, no_id)
     span := parse_common.span_of_hir(p, ty)
-    if name != hir.hir_none() {
+    if name != no_id {
         name_id := p.hir.lhs(name)
         sym := p.db.alloc_local_symbol(p.file_id, name_id, name)
         p.env.define(name_id, sym)
@@ -206,7 +207,7 @@ parse_type_params :: fn(p &Parser, args, captures &List(u32)) {
     while p.peek() != Token.c_paren and not p.is_eof() {
         reject_ellipsis(p, "expected parameter type")
         ty := parser.parse_type(p, captures)
-        args.push(push_arg(p, hir.hir_none(), ty))
+        args.push(push_arg(p, no_id, ty))
         p.separator(
             Token.c_paren
             "expected ',' or newline after parameter type"
@@ -222,7 +223,7 @@ finish_signature :: fn(
     first          u32
 ) u32 {
     if not p.consume(Token.c_paren) { p.error("expected ')' after parameters") }
-    ret_ty := hir.hir_none()
+    ret_ty := no_id
     end := p.previous_span()
     if type_start(p.peek()) and not p.at_line_break() {
         ret_ty = parser.parse_type(p, captures)
@@ -235,7 +236,7 @@ finish_signature :: fn(
     bindings := if kind == hir.hir_kind.function { captures.as_slice() } else { Slice(u32).empty() }
     params := p.db.add_signature(args.as_slice(), bindings, first)
     args.destroy()
-    node := p.hir.push(kind, params, ret_ty, hir.hir_none())
+    node := p.hir.push(kind, params, ret_ty, no_id)
     parse_common.set_span(p, node, span_merge(start, end))
 }
 
@@ -338,7 +339,7 @@ parse_extern :: fn(p &Parser) u32 {
         p.error_at("core modules cannot declare extern", start)
     }
     p.bump()
-    header := id_none()
+    header := no_id
     if p.consume(t.o_bracket) {
         span := p.span()
         path := extern_string(p)
@@ -348,13 +349,13 @@ parse_extern :: fn(p &Parser) u32 {
         header = p.db.interner.intern(path)
         p.consume(t.c_bracket)
     }
-    custom_sym := id_none()
-    import_module := id_none()
+    custom_sym := no_id
+    import_module := no_id
     name := Str.empty()
     name_span := p.span()
     if p.peek() == t.lit_str {
         name = extern_string(p)
-        if header == id_none() and p.peek() == t.lit_str {
+        if header == no_id and p.peek() == t.lit_str {
             if not parse_common.is_c_identifier(name) {
                 p.error_at(
                     "expected a C identifier for the external symbol"
@@ -365,7 +366,7 @@ parse_extern :: fn(p &Parser) u32 {
             name_span = p.span()
             name = extern_string(p)
         }
-        native_type := header != id_none() and p.peek() == t.kw_struct
+        native_type := header != no_id and p.peek() == t.kw_struct
         if not (
             if native_type { parse_common.is_c_type_name(name) } else {
                 parse_common.is_c_identifier(name)
@@ -380,7 +381,7 @@ parse_extern :: fn(p &Parser) u32 {
     }
     if p.peek() == t.kw_fn or p.peek() == t.amp {
         sym := p.toplv_sym
-        if sym.is_none() or p.db.sym_tok_start(sym) == id_none() {
+        if sym.is_none() or p.db.sym_tok_start(sym) == no_id {
             p.error_at("external functions require a top-level binding", start)
         }
         mark := p.env.mark()
@@ -399,11 +400,11 @@ parse_extern :: fn(p &Parser) u32 {
             node
         }
         p.env.reset(mark)
-        if p.hir.extra(fn_node) != hir.hir_none() {
-            if import_module != id_none() {
+        if p.hir.extra(fn_node) != no_id {
+            if import_module != no_id {
                 p.error_at("WebAssembly imports cannot have a function body", start)
             }
-            if header != id_none() {
+            if header != no_id {
                 p.error_at("header imports cannot have a function body", start)
             }
         }
@@ -411,10 +412,10 @@ parse_extern :: fn(p &Parser) u32 {
         ret fn_node
     }
     if p.peek() == t.kw_struct {
-        if header != id_none() and
+        if header != no_id and
             (
-                custom_sym == id_none() or p.toplv_sym.is_none() or
-                    p.db.sym_tok_start(p.toplv_sym) == id_none()
+                custom_sym == no_id or p.toplv_sym.is_none() or
+                    p.db.sym_tok_start(p.toplv_sym) == no_id
             ) {
             p.error_at(
                 "header types require a native name and a top-level binding"
@@ -422,11 +423,11 @@ parse_extern :: fn(p &Parser) u32 {
             )
         }
         struct_node := parse_struct(p)
-        p.db.foreign.insert(struct_node, .{ name: custom_sym, module: id_none(), header })
+        p.db.foreign.insert(struct_node, .{ name: custom_sym, module: no_id, header })
         ret struct_node
     }
     p.error("expected 'fn' or 'struct' after 'extern'")
-    hir.hir_none()
+    no_id
 }
 
 parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &List(u32)) u32 {
@@ -441,7 +442,7 @@ parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &List(u32)) u32 {
     values := List(u32).new(alloc.os_handle())
     while p.peek() != end and not p.is_eof() {
         value := parse_pattern(p, 0, captures)
-        if value == hir.hir_none() { p.error("expected a value") }
+        if value == no_id { p.error("expected a value") }
         if kind == k.tuple_type and values.len == 0 and p.consume(end) {
             values.destroy()
             ret parse_common.set_span(p, value, span_merge(start, p.previous_span()))
@@ -459,9 +460,9 @@ parse_sequence :: fn(p &Parser, kind hir.HirExprKind, captures &List(u32)) u32 {
     }
     list := parse_common.add_list(p, &values)
     node := if array or kind == k.tuple_init {
-        p.hir.push(kind, hir.hir_none(), list, hir.hir_none())
+        p.hir.push(kind, no_id, list, no_id)
     } else {
-        p.hir.push(kind, list, hir.hir_none(), hir.hir_none())
+        p.hir.push(kind, list, no_id, no_id)
     }
     values.destroy()
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
@@ -555,13 +556,13 @@ arm_pattern :: fn(p &Parser, node u32) u32 {
 
 parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
     rhs := parse_expr(p, 0)
-    if rhs == hir.hir_none() { p.error("expected a value to destructure") }
+    if rhs == no_id { p.error("expected a value to destructure") }
     seen := Set(u32).new(alloc.os_handle())
     mark := p.db.glob_stack.mark()
     prepare_pattern(p, pattern, &seen, use)
     seen.destroy()
     list := if use == PatternUse.assign { parse_common.finish_list(p, mark) } else {
-        hir.hir_none()
+        no_id
     }
     node := p.hir.push(hir.hir_kind.destructure, pattern, list, rhs)
     parse_common.set_span(p, node, span_merge(p.db.get_hir_span(pattern), p.previous_span()))
@@ -575,7 +576,7 @@ parse_arguments :: fn(p &Parser, captures &List(u32), start Span) u32 {
             break
         }
         arg := parse_pattern(p, 0, captures)
-        if arg == hir.hir_none() {
+        if arg == no_id {
             p.error("expected call argument")
             break
         }
@@ -592,7 +593,7 @@ parse_call :: fn(p &Parser, lhs u32, captures &List(u32)) u32 {
 
     args_list := parse_arguments(p, captures, sp_lhs)
     sp_end := p.previous_span()
-    node := p.hir.push(k.call, lhs, args_list, hir.hir_none())
+    node := p.hir.push(k.call, lhs, args_list, no_id)
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_end))
 }
 
@@ -615,7 +616,7 @@ parse_struct_body :: fn(p &Parser, sp_start Span) u32 {
     methods := List(u32).new(alloc.os_handle())
     field_names := List(u32).new(alloc.os_handle())
 
-    struct_node := id_none()
+    struct_node := no_id
     struct_toplv := p.toplv_sym
     p.toplv_sym = SymbolId.none
 
@@ -644,7 +645,7 @@ parse_struct_body :: fn(p &Parser, sp_start Span) u32 {
             p.error("struct fields use 'name Type' without ':'")
         }
         ty := parser.parse_type(p, null())
-        if ty == hir.hir_none() {
+        if ty == no_id {
             p.error("expected a field type")
         }
         f_i: u64 = 0
@@ -721,7 +722,7 @@ parse_struct_init :: fn(p &Parser) u32 {
             p.hir.set_extra(f, hir.ident_reference)
             f
         }
-        if v == hir.hir_none() {
+        if v == no_id {
             p.error("expected a struct field value")
         }
         fields.push(f)
@@ -741,7 +742,7 @@ parse_struct_init :: fn(p &Parser) u32 {
     fields.destroy()
     values.destroy()
 
-    node := p.hir.push(k.struct_init, fids, vids, hir.hir_none())
+    node := p.hir.push(k.struct_init, fids, vids, no_id)
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
@@ -749,9 +750,9 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
     k := hir.hir_kind
     sp_lhs := parse_common.span_of_hir(p, lhs)
     rhs := parse_expr(p, right_bp)
-    if rhs == hir.hir_none() {
+    if rhs == no_id {
         p.error("expected a member name after '.'")
-        ret hir.hir_none()
+        ret no_id
     }
     sp_rhs := parse_common.span_of_hir(p, rhs)
 
@@ -759,10 +760,10 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         idx := p.hir.int_value(rhs)
         if idx >> 32 != 0 {
             p.error_at("tuple index exceeds 32 bits", sp_rhs)
-            ret hir.hir_none()
+            ret no_id
         }
         f_name_id := p.db.tuple_field_name(idx as u32)
-        rhs = p.hir.push(k.ident, f_name_id, hir.hir_none(), hir.hir_none())
+        rhs = p.hir.push(k.ident, f_name_id, no_id, no_id)
         parse_common.set_span(p, rhs, sp_rhs)
     } else if p.hir.kind(rhs) == k.lit_float {
         name_id := p.hir.lhs(rhs)
@@ -773,7 +774,7 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         }
         if dot_pos >= text.len {
             p.error_at("member name must be an identifier", sp_rhs)
-            ret hir.hir_none()
+            ret no_id
         }
         part1 := text.sub(0, dot_pos)
         part2 := text.sub(dot_pos + 1, text.len - dot_pos - 1)
@@ -781,28 +782,28 @@ parse_member :: fn(p &Parser, lhs u32, right_bp u8) u32 {
         p2 := parse_integer(u32, u64, part2)
         if not is(p1, u32) or not is(p2, u32) {
             p.error_at("member name must be an identifier", sp_rhs)
-            ret hir.hir_none()
+            ret no_id
         }
         idx1 := p1 as u32
         idx2 := p2 as u32
         f1_id := p.db.tuple_field_name(idx1)
-        f1 := p.hir.push(k.ident, f1_id, hir.hir_none(), hir.hir_none())
+        f1 := p.hir.push(k.ident, f1_id, no_id, no_id)
         parse_common.set_span(p, f1, sp_rhs)
-        inner := p.hir.push(k.member, lhs, f1, hir.hir_none())
+        inner := p.hir.push(k.member, lhs, f1, no_id)
         parse_common.set_span(p, inner, sp_rhs)
         f2_id := p.db.tuple_field_name(idx2)
-        f2 := p.hir.push(k.ident, f2_id, hir.hir_none(), hir.hir_none())
+        f2 := p.hir.push(k.ident, f2_id, no_id, no_id)
         parse_common.set_span(p, f2, sp_rhs)
-        node := p.hir.push(k.member, inner, f2, hir.hir_none())
+        node := p.hir.push(k.member, inner, f2, no_id)
         parse_common.set_span(p, node, span_merge(sp_lhs, sp_rhs))
         ret node
     } else if p.hir.kind(rhs) != k.ident {
         p.error_at("member name must be an identifier", sp_rhs)
     } else {
-        p.hir.set_extra(rhs, hir.hir_none())
+        p.hir.set_extra(rhs, no_id)
         p.db.set_hir_symbol(rhs, SymbolId.none)
     }
-    node := p.hir.push(k.member, lhs, rhs, hir.hir_none())
+    node := p.hir.push(k.member, lhs, rhs, no_id)
     parse_common.set_span(p, node, span_merge(sp_lhs, sp_rhs))
 }
 
@@ -812,7 +813,7 @@ parse_enum :: fn(p &Parser) u32 {
     sp_start := p.span()
     p.bump()
 
-    backing_ty := hir.hir_none()
+    backing_ty := no_id
     if p.peek() != t.o_brace {
         backing_ty = parser.parse_type(p, null())
     }
@@ -825,7 +826,7 @@ parse_enum :: fn(p &Parser) u32 {
     vals := List(u32).new(alloc.os_handle())
     methods := List(u32).new(alloc.os_handle())
 
-    enum_node := id_none()
+    enum_node := no_id
     enum_toplv := p.toplv_sym
     p.toplv_sym = SymbolId.none
 
@@ -836,7 +837,7 @@ parse_enum :: fn(p &Parser) u32 {
             parse_common.parse_method(p, name, &methods)
             cont
         }
-        val_expr := hir.hir_none()
+        val_expr := no_id
         if p.consume(t.eq) {
             val_expr = parse_expr(p, Precedence.above_assignment as u8)
         }

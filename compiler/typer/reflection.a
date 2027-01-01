@@ -1,3 +1,4 @@
+no_id :: import("compiler/nexus/id").no_id
 Engine :: import("compiler/engine").Engine
 hir :: import("compiler/hir")
 eval_const :: import("compiler/air/eval").eval_const
@@ -10,17 +11,16 @@ expressions :: import("./expr")
 
 lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
     db := &eng.nexus
-    none := type_defs.ty_id_none()
     key_ty := db.get_node_type(key)
-    name := hir.hir_none()
-    if key_ty == db.str_type and key_ty != none {
+    name := no_id
+    if key_ty == db.str_type and key_ty != no_id {
         text := expressions.constant_string(eng, key, "field name must be a compile-time Str")
-        if db.type_failed { ret .(name, none) }
+        if db.type_failed { ret .(name, no_id) }
         name = db.interner.intern(text)
     } else {
         if not db.is_const(key) {
             db.type_error(key, "reflection field index must be a compile-time constant")
-            ret .(name, none)
+            ret .(name, no_id)
         }
         match db.types.kind(key_ty) {
             .int, .uint, .untyped_int {
@@ -31,12 +31,12 @@ lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
             }
             else {
                 db.type_error(key, "reflection field index must be an integer or compile-time Str")
-                ret .(name, none)
+                ret .(name, no_id)
             }
         }
     }
     field := db.types.field_type(target, name)
-    if field == none { db.type_error(key, "reflection field does not exist") } else {
+    if field == no_id { db.type_error(key, "reflection field does not exist") } else {
         visibility.check_field_access(db, site, db.get_hir_file(site), target, field, name)
     }
     .(name, field)
@@ -45,13 +45,12 @@ lookup_field :: fn(eng &Engine, site, target, key u32) (u32, u32) {
 reflection_target :: fn(eng &Engine, node u32) u32 {
     db := &eng.nexus
     ty := db.get_node_type(node)
-    if ty == type_defs.ty_id_type() {
+    if ty == type_defs.ty_type {
         ty = synth_type_node(eng, node)
     }
-    if ty == type_defs.ty_id_none() or db.types.has_infer(ty) or
-        db.types.kind(ty) == type_defs.TyKind.service {
+    if ty == no_id or db.types.has_infer(ty) or db.types.kind(ty) == type_defs.TyKind.service {
         db.type_error(node, "reflection requires a fully resolved type")
-        ret type_defs.ty_id_error()
+        ret type_defs.ty_error
     }
     ty
 }

@@ -1,4 +1,6 @@
-FileId :: import("compiler/nexus/id").FileId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+FileId :: ids.FileId
 Arena :: import("std").alloc.Arena
 String :: import("std").string.String
 Path :: import("std").path.Path
@@ -7,7 +9,6 @@ Sources :: import("./sources").Sources
 nexus :: import("../../compiler/nexus/nexus")
 Nexus :: nexus.Nexus
 ScopeProbe :: nexus.ScopeProbe
-hir_none :: import("../../compiler/hir").hir_none
 hir :: import("../../compiler/hir")
 SourceOverlay :: import("./inputs").SourceOverlay
 analysis :: import("./analysis")
@@ -41,15 +42,15 @@ Document :: struct {
         name := copy(&arena, uri)
         file: SourceOverlay = .{ path: copy(&arena, path), source: copy(&arena, text) }
         .{
-            arena: arena
-            uri: name
-            file: file
-            version: source.number(version)
-            snapshot: null()
+            arena:               arena
+            uri:                 name
+            file:                file
+            version:             source.number(version)
+            snapshot:            null()
             completion_snapshot: null()
-            completion_end: 0
-            probe: .{ offset: 0, node: hir_none(), scope: 0 }
-            exports: catalog.Catalog.new()
+            completion_end:      0
+            probe:               .{ offset: 0, node: no_id, scope: 0 }
+            exports:             catalog.Catalog.new()
         }
     }
 
@@ -100,21 +101,21 @@ Server :: struct {
 
     new :: fn(fd i32) Self {
         .{
-            fd: fd
-            state: 0
-            markdown: false
-            settings: Arena.new(4096)
-            imports: List(Str).new(alloc.os_handle())
-            maps: List((Str, Str)).new(alloc.os_handle())
-            root: Str.empty()
-            catalog: catalog.Catalog.new()
+            fd:          fd
+            state:       0
+            markdown:    false
+            settings:    Arena.new(4096)
+            imports:     List(Str).new(alloc.os_handle())
+            maps:        List((Str, Str)).new(alloc.os_handle())
+            root:        Str.empty()
+            catalog:     catalog.Catalog.new()
             catalog_key: Str.empty()
             catalog_mem: Arena.new(1024)
-            documents: List(Document).new(alloc.os_handle())
-            published: List(Str).new(alloc.os_handle())
+            documents:   List(Document).new(alloc.os_handle())
+            published:   List(Str).new(alloc.os_handle())
             publication: Arena.new(4096)
-            syntax: Syntax.new()
-            sources: Sources.new()
+            syntax:      Syntax.new()
+            sources:     Sources.new()
         }
     }
 
@@ -148,9 +149,9 @@ Server :: struct {
     }
 
     snapshot :: fn(
-        self &Self
+        self  &Self
         arena &Arena
-        doc &Document
+        doc   &Document
         files Slice(SourceOverlay)
     ) &analysis.Snapshot {
         if doc.snapshot == null() {
@@ -165,7 +166,7 @@ Server :: struct {
             )
             options: analysis.Options = .{
                 imports: self.imports.as_slice()
-                maps: discovered.as_slice()
+                maps:    discovered.as_slice()
             }
             doc.snapshot = analysis.Snapshot.new(
                 &self.syntax
@@ -266,7 +267,9 @@ Server :: struct {
         files := self.overlays()
         batches := List(Publication).new(alloc.os_handle())
         for doc in self.documents {
-            batches.push(.{ uri: doc.uri, version: doc.version, items: List(Str).new(alloc.os_handle()) })
+            batches.push(
+                .{ uri: doc.uri, version: doc.version, items: List(Str).new(alloc.os_handle()) }
+            )
         }
         for doc in self.documents.iter_ref() {
             snapshot := self.snapshot(arena, doc, files.as_slice())
@@ -294,7 +297,11 @@ Server :: struct {
             if not present {
                 self.publish(
                     arena
-                    .{ uri: uri, version: Maybe(u64).none(), items: List(Str).new(alloc.os_handle()) }
+                    .{
+                        uri:     uri
+                        version: Maybe(u64).none()
+                        items:   List(Str).new(alloc.os_handle())
+                    }
                 )
             }
         }
@@ -378,7 +385,7 @@ Server :: struct {
             if doc.completion_snapshot == null() or doc.probe.offset != cursor.first as u32 or
                 doc.completion_end != cursor.last {
                 doc.invalidate_completion()
-                doc.probe = .{ offset: cursor.first as u32, node: hir_none(), scope: 0 }
+                doc.probe = .{ offset: cursor.first as u32, node: no_id, scope: 0 }
                 doc.completion_end = cursor.last
                 input := doc.file
                 input.source = cursor.probe_text(arena, input.source)
@@ -393,7 +400,7 @@ Server :: struct {
                 )
                 options: analysis.Options = .{
                     imports: self.imports.as_slice()
-                    maps: discovered.as_slice()
+                    maps:    discovered.as_slice()
                 }
                 doc.completion_snapshot = analysis.Snapshot.new(
                     &self.syntax
@@ -431,26 +438,26 @@ Server :: struct {
     }
 
     complete :: fn(
-        self &Self
-        out &String
-        arena &Arena
-        db &Nexus
-        fid FileId
-        doc Document
+        self   &Self
+        out    &String
+        arena  &Arena
+        db     &Nexus
+        fid    FileId
+        doc    Document
         cursor completion.Cursor
-        probe ScopeProbe
-        files Slice(SourceOverlay)
+        probe  ScopeProbe
+        files  Slice(SourceOverlay)
     ) {
         out.append("{\"isIncomplete\":").append(
             if cursor.member { "false" } else { "true" }
         ).append(",\"items\":")
         items := completion.Items.start(out, doc.file.source, cursor)
-        if probe.node != hir_none() {
+        if probe.node != no_id {
             namespace := Str.empty()
             if cursor.member {
                 node := completion.receiver(db, fid, probe.node)
                 completion.members(&items, db, fid, node)
-                if node != hir_none() and db.hir.kind(node) == hir.hir_kind.ident and
+                if node != no_id and db.hir.kind(node) == hir.hir_kind.ident and
                     db.get_hir_symbol(node).is_none() {
                     name := db.hir.lhs(node)
                     if db.find_symbol(fid, name).is_none() {

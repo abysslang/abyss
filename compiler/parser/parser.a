@@ -1,6 +1,6 @@
+no_id :: import("compiler/nexus/id").no_id
 hir :: import("compiler/hir")
 span_merge :: import("compiler/nexus/nexus").span_merge
-id_none :: import("compiler/nexus/id").id_none
 Token :: import("compiler/token").Token
 parse_common :: import("./common")
 Parser :: import("./core").Parser
@@ -58,7 +58,7 @@ parse_file :: fn(parser &Parser) {
         root := parse_expr(parser, 0)
         parser.separator(Token.eof, "expected ',' or newline between top-level declarations")
         if parser.failed {
-            node := db.hir.push(hir.hir_kind.error, hir.hir_none(), hir.hir_none(), hir.hir_none())
+            node := db.hir.push(hir.hir_kind.error, no_id, no_id, no_id)
             parse_common.set_span(parser, node, parser.token_span(token_start))
             db.set_sym_hir(sym, node)
             db.set_sym_hir_range(sym, node, node + 1)
@@ -118,7 +118,7 @@ parse_operand :: fn(parser &Parser, min_bp u8, captures &List(u32), literals boo
 dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &List(u32), literals bool) u32 {
     kind := parser.peek()
     match kind {
-        .eof { hir.hir_none() }
+        .eof { no_id }
         .lit_int { expressions.parse_lit_int(parser) }
         .lit_float { expressions.parse_literal(parser, .lit_float) }
         .lit_str { expressions.parse_literal(parser, .lit_str) }
@@ -151,7 +151,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &List(u32), literals b
         }
         .dot {
             parser.bump()
-            parse_dot(parser, hir.hir_none())
+            parse_dot(parser, no_id)
         }
         .kw_cmpt { parse_cmpt(parser, min_bp, literals) }
         .minus, .kw_not, .tilde, .star { expressions.parse_unary(parser, kind, captures, literals) }
@@ -161,7 +161,7 @@ dispatch_prefix :: fn(parser &Parser, min_bp u8, captures &List(u32), literals b
 
 unexpected_prefix :: fn(parser &Parser) u32 {
     parser.error("unexpected token in expression")
-    hir.hir_none()
+    no_id
 }
 
 comptime_bp :: fn(min_bp u8) u8 {
@@ -174,7 +174,7 @@ parse_cmpt :: fn(parser &Parser, min_bp u8, literals bool) u32 {
     parser.bump()
     first := parser.hir.len()
     body := parse_operand(parser, comptime_bp(min_bp), null(), literals)
-    node := parser.hir.push(hir.hir_kind.k_cmpt, body, hir.hir_none(), first)
+    node := parser.hir.push(hir.hir_kind.k_cmpt, body, no_id, first)
     parse_common.set_span(parser, node, span_merge(start, parse_common.span_of_hir(parser, body)))
 }
 
@@ -203,16 +203,16 @@ dispatch_infix :: fn(
 }
 
 parse_dot :: fn(p &Parser, owner u32) u32 {
-    start := if owner == hir.hir_none() { p.previous_span() } else { p.db.get_hir_span(owner) }
+    start := if owner == no_id { p.previous_span() } else { p.db.get_hir_span(owner) }
     k := hir.hir_kind
     node := match p.peek() {
         .o_paren { decl.parse_sequence(p, k.tuple_init, null()) }
         .o_brace { decl.parse_struct_init(p) }
         .o_bracket { decl.parse_sequence(p, k.array_init, null()) }
         else {
-            if owner == hir.hir_none() {
+            if owner == no_id {
                 if p.peek() != Token.ident { ret unexpected_prefix(p) }
-                owner = p.hir.push(k.context, hir.hir_none(), hir.hir_none(), hir.hir_none())
+                owner = p.hir.push(k.context, no_id, no_id, no_id)
                 parse_common.set_span(p, owner, start)
             }
             ret decl.parse_member(p, owner, (Precedence.member as u8) + 1)

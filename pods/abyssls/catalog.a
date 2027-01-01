@@ -1,4 +1,6 @@
-SymbolId :: import("compiler/nexus/id").SymbolId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SymbolId :: ids.SymbolId
 Arena :: import("std").alloc.Arena
 Ascii :: import("std").ascii.Ascii
 Env :: import("std").env.Env
@@ -41,11 +43,11 @@ Catalog :: struct {
     }
 
     index :: fn(
-        self &Self
-        syntax &Syntax
+        self      &Self
+        syntax    &Syntax
         root, cwd Str
-        imports Slice(Str)
-        maps Slice((Str, Str))
+        imports   Slice(Str)
+        maps      Slice((Str, Str))
     ) {
         if self.ready { ret }
         self.ready = true
@@ -114,13 +116,13 @@ Catalog :: struct {
         engine.parse_module(fid)
         for index in Range.new(first as i32, db.sym_count() as i32) {
             id := index as SymbolId
-            if db.sym_tok_start(id) == hir.hir_none() { cont }
+            if db.sym_tok_start(id) == no_id { cont }
             binding := db.sym_hir_end(id)
-            if binding == hir.hir_none() or binding == 0 { cont }
+            if binding == no_id or binding == 0 { cont }
             node := binding - 1
             if db.hir.kind(node) == hir.hir_kind.error { cont }
             value := db.hir.extra(node)
-            if value == hir.hir_none() or value >= db.hir.len() { cont }
+            if value == no_id or value >= db.hir.len() { cont }
             kind: u32 = match db.hir.kind(value) {
                 .function { 3 }
                 .struct_, .nominal_tuple { 22 }
@@ -131,10 +133,10 @@ Catalog :: struct {
             if name.eq("main") or not identifier(name) { cont }
             self.items.push(
                 .{
-                    name: owned(&self.memory, name)
-                    path: path
-                    file: file
-                    kind: kind
+                    name:    owned(&self.memory, name)
+                    path:    path
+                    file:    file
+                    kind:    kind
                     library: library
                 }
             )
@@ -210,10 +212,10 @@ skip :: fn(file, current Str, overlays Slice(SourceOverlay)) bool {
 }
 
 offer :: fn(
-    items &completion.Items
-    arena &Arena
-    candidates Slice(Candidate)
-    overlays Slice(SourceOverlay)
+    items              &completion.Items
+    arena              &Arena
+    candidates         Slice(Candidate)
+    overlays           Slice(SourceOverlay)
     current, namespace Str
 ) {
     for item in candidates {
@@ -266,10 +268,12 @@ open_file :: fn(result &Catalog, syntax &Syntax, file SourceOverlay, root Str) {
         pods_mod :: import("./pods")
         info := pods_mod.enclosing_pod(&scratch, file.path)
         if info.found and
-            (info.entry.len == 0 or
-                not Path.normalize(&scratch, file.path).eq(
-                    Path.ensure_ext(&scratch, info.entry, ".a")
-                )) {
+            (
+                info.entry.len == 0 or
+                    not Path.normalize(&scratch, file.path).eq(
+                        Path.ensure_ext(&scratch, info.entry, ".a")
+                    )
+            ) {
             scratch.destroy()
             ret
         }

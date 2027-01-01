@@ -1,3 +1,4 @@
+no_id :: import("compiler/nexus/id").no_id
 keel :: import("pods/keel")
 abi :: import("pods/keel/abi_types")
 types :: import("compiler/types")
@@ -11,50 +12,38 @@ require_headers :: fn(db &Nexus, node u32) {
     }
 }
 
-dependent :: fn(db &Nexus, cache &List(u8), ty u32) bool {
+dependent :: fn(db &Nexus, cache &storage.LayoutCache, ty u32) bool {
     if not storage.aggregate(db, ty) { ret false }
-    cache.grow_zeroed(ty as u64 + 1)
-    cached := cache.get(ty as u64)
-    if cached != 0 { ret cached == 2 }
-    cache.set(ty as u64, 1)
+    entry := cache.get(ty)
+    if entry.native != 0 { ret entry.native == 2 }
+    entry.native = 1
     table := &db.types
-    result := storage.native(db, ty) != storage.hir_none()
+    result := storage.native(db, ty) != no_id
     if not result {
-        match table.kind(ty) {
-            .array { result = dependent(db, cache, table.get_array_type(ty)), {} }
-            .union_ {
-                for item in table.union_members(ty) {
-                    if dependent(db, cache, item) { result = true, break }
-                }
-            }
-            else {
-                for pair in table.get_struct_fields(ty).chunks(2) {
-                    if dependent(db, cache, pair.get(1)) { result = true, break }
-                }
-            }
+        for child in table.children(ty) {
+            if dependent(db, cache, child) { result = true, break }
         }
     }
-    cache.set(ty as u64, if result { 2 as u8 } else { 1 as u8 })
+    if result { entry.native = 2 }
     result
 }
 
 lower :: fn(module &import("./lower").Module, ty, node u32) u32 {
     db := module.db
     air := &module.air
-    cache := &module.abi_types
+    entry := module.layout.get(ty)
     scratch := &module.abi_scratch
     interpreted := module.interpreted
-    cache.grow_zeroed(ty as u64 + 1)
-    found := cache.get(ty as u64)
+    found := entry.abi_type
     if found != 0 { ret found }
     key := (air.abi_types.len + 1) as u32
-    cache.set(ty as u64, key)
+    entry.abi_type = key
     value := abi.Type.new(abi.Kind.scalar)
     air.abi_types.push(value)
     table := &db.types
     start_mark := scratch.len
     native := storage.native(db, ty)
-    if native != storage.hir_none() {
+    if native != no_id {
         if interpreted { db.type_error(node, "C headers require a hosted native target") }
         require_headers(db, node)
         value.kind = abi.Kind.header
@@ -75,48 +64,26 @@ lower :: fn(module &import("./lower").Module, ty, node u32) u32 {
                 }
             }
             .union_ {
-                dep_cache := List(u8).new(alloc.os_handle())
-                is_native := dependent(db, &dep_cache, ty)
-                dep_cache.destroy()
-                if is_native {
-                    value.kind = abi.Kind.union_
-                    value.scalar = storage.Ty.u32_
-                    for item in table.union_members(ty) {
-                        scratch.push(
-                            .{
-                                ty:   lower(module, item, node)
-                                name: Str.empty()
-                            }
-                        )
-                    }
-                } else {
+                dynamic := module.native_layout(ty)
+                value.kind = abi.Kind.union_
+                value.scalar = storage.Ty.u32_
+                if not dynamic {
                     plan := module.union_plan(ty, node)
                     if plan.kind == storage.UnionKind.tag_only {
                         value.kind = abi.Kind.scalar
                         value.scalar = plan.tag_ty()
-                        value.start = 0
-                        value.count = 0
-                        air.abi_types.set(key as u64 - 1, value)
+                    } else if plan.kind == storage.UnionKind.niche {
+                        inner := lower(module, plan.payload_ty, node)
+                        air.abi_types.set(key as u64 - 1, air.abi_type(inner))
                         air.abi_order.push(key)
                         ret key
-                    }
-                    if plan.kind == storage.UnionKind.niche {
-                        inner_key := lower(module, plan.payload_ty, node)
-                        inner_val := air.abi_type(inner_key)
-                        air.abi_types.set(key as u64 - 1, inner_val)
-                        air.abi_order.push(key)
-                        ret key
-                    }
-                    value.kind = abi.Kind.union_
-                    value.scalar = plan.tag_ty()
+                    } else { value.scalar = plan.tag_ty() }
+                }
+                if value.kind == abi.Kind.union_ {
                     for item in table.union_members(ty) {
-                        if module.shape(item, node).size == 0 { cont }
-                        scratch.push(
-                            .{
-                                ty:   lower(module, item, node)
-                                name: Str.empty()
-                            }
-                        )
+                        if not dynamic and module.shape(item, node).size == 0 { cont }
+                        child := lower(module, item, node)
+                        scratch.push(.{ ty: child, name: Str.empty() })
                     }
                 }
             }
@@ -130,7 +97,7 @@ lower :: fn(module &import("./lower").Module, ty, node u32) u32 {
                 value.kind = abi.Kind.function
                 value.inner = lower(module, table.func_return(ty), node)
                 for param in table.func_params(ty) {
-                    if param == types.ty_id_type() or param == types.ty_id_unit() { cont }
+                    if param == types.ty_type or param == types.ty_unit { cont }
                     child := lower(module, param, node)
                     if child == 0 { cont }
                     scratch.push(.{ ty: child, name: Str.empty() })

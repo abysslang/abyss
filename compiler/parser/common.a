@@ -1,8 +1,9 @@
-SymbolId :: import("compiler/nexus/id").SymbolId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SymbolId :: ids.SymbolId
 Ascii :: import("std").ascii.Ascii
 hir :: import("compiler/hir")
 nexus :: import("compiler/nexus/nexus")
-id_none :: import("compiler/nexus/id").id_none
 Parser :: import("compiler/parser/core").Parser
 parse_expr :: import("compiler/parser/parser").parse_expr
 Precedence :: import("compiler/parser/prec").Precedence
@@ -50,17 +51,17 @@ parse_method :: fn(p &Parser, name u32, methods &List(u32)) {
     p.toplv_sym = method_sym
     func := parse_expr(p, Precedence.const_def as u8)
     p.toplv_sym = SymbolId.none
-    if func == hir.hir_none() {
+    if func == no_id {
         p.error("expected a declaration after '::'")
     }
     if p.hir.kind(func) == k.function {
-        if p.hir.extra(func) == hir.hir_none() {
+        if p.hir.extra(func) == no_id {
             p.error_at("method requires a body", span_of_hir(p, func))
         }
     }
     p.db.set_hir_symbol(name, method_sym)
     if p.hir.kind(func) == k.function { p.db.set_hir_symbol(func, method_sym) }
-    method := p.hir.push(k.binding, name, hir.hir_none(), func)
+    method := p.hir.push(k.binding, name, no_id, func)
     p.db.set_sym_hir(method_sym, method)
     set_span(p, method, nexus.span_merge(span_of_hir(p, name), span_of_hir(p, func)))
     p.db.set_hir_symbol(method, method_sym)
@@ -70,7 +71,7 @@ parse_method :: fn(p &Parser, name u32, methods &List(u32)) {
 
 add_methods_id :: fn(p &Parser, methods &List(u32)) u32 {
     if methods.len == 0 {
-        ret hir.hir_none()
+        ret no_id
     }
     add_list(p, methods)
 }
@@ -90,8 +91,8 @@ bind_method_owners :: fn(p &Parser, owner u32, methods &List(u32)) {
 }
 
 ensure_type_node :: fn(p &Parser, node &u32, kind hir.HirExprKind, toplv SymbolId) {
-    if *node == id_none() {
-        *node = p.hir.push(kind, hir.hir_none(), hir.hir_none(), hir.hir_none())
+    if *node == no_id {
+        *node = p.hir.push(kind, no_id, no_id, no_id)
         if toplv.is_some() {
             p.db.set_hir_symbol(*node, toplv)
         }
@@ -99,17 +100,17 @@ ensure_type_node :: fn(p &Parser, node &u32, kind hir.HirExprKind, toplv SymbolI
 }
 
 finish_type_node :: fn(
-    p &Parser
-    node &u32
-    kind hir.HirExprKind
-    lhs u32
-    rhs u32
-    extra u32
-    toplv SymbolId
+    p       &Parser
+    node    &u32
+    kind    hir.HirExprKind
+    lhs     u32
+    rhs     u32
+    extra   u32
+    toplv   SymbolId
     methods &List(u32)
-    sp nexus.Span
+    sp      nexus.Span
 ) u32 {
-    if *node == id_none() {
+    if *node == no_id {
         *node = p.hir.push(kind, lhs, rhs, extra)
         if toplv.is_some() {
             p.db.set_hir_symbol(*node, toplv)

@@ -1,3 +1,4 @@
+no_id :: import("compiler/nexus/id").no_id
 lower :: import("./lower")
 interp :: import("pods/keel/target/interp")
 host :: import("pods/keel/host")
@@ -10,7 +11,6 @@ Ty :: import("pods/keel/ops").Ty
 types :: import("compiler/types")
 Phase :: profile.Phase
 hir :: import("compiler/hir")
-id_none :: hir.hir_none
 decode_char_lit :: import("compiler/lexer").decode_char_lit
 
 eval_const :: fn(db &Nexus, id u32) u64 {
@@ -21,7 +21,7 @@ eval_const :: fn(db &Nexus, id u32) u64 {
 }
 
 eval_const_impl :: fn(db &Nexus, id u32) u64 {
-    if db.type_failed or id == hir.hir_none() {
+    if db.type_failed or id == no_id {
         ret 0
     }
     if db.has_const_val(id) {
@@ -34,16 +34,16 @@ eval_const_impl :: fn(db &Nexus, id u32) u64 {
 
 constant :: fn(db &Nexus, id u32) u64 {
     table := &db.hir
-    if db.get_node_type(id) == types.ty_id_type() {
+    if db.get_node_type(id) == types.ty_type {
         target := db.get_const_type(id)
-        if target != types.ty_id_none() { ret target as u64 }
+        if target != no_id { ret target as u64 }
     }
     match table.kind(id) {
         .k_cmpt { ret eval_const(db, table.lhs(id)) }
         .index {
             base := table.lhs(id)
             if table.kind(base) == k.ident { base = db.binding_value(db.get_hir_symbol(base)) }
-            if base != id_none() and table.kind(base) == k.array_init {
+            if base != no_id and table.kind(base) == k.array_init {
                 elems := db.get_list(table.rhs(base))
                 index := eval_const(db, table.rhs(id))
                 if index < elems.len { ret eval_const(db, elems.get(index)) }
@@ -52,15 +52,15 @@ constant :: fn(db &Nexus, id u32) u64 {
         .ident {
             sym := db.resolve_sym(db.get_hir_symbol(id))
             decl := db.get_sym_hir(sym)
-            if decl != id_none() and decl != id {
+            if decl != no_id and decl != id {
                 if db.has_const_val(decl) { ret db.get_const_val(decl) }
-                if db.get_node_type(id) == types.ty_id_type() {
+                if db.get_node_type(id) == types.ty_type {
                     ty := db.get_const_type(decl)
-                    if ty != types.ty_id_none() { ret ty as u64 }
+                    if ty != no_id { ret ty as u64 }
                 }
             }
             init := db.binding_value(sym)
-            if init != id_none() and init != id { ret eval_const(db, init) }
+            if init != no_id and init != id { ret eval_const(db, init) }
         }
         else {}
     }
@@ -73,7 +73,7 @@ fold :: import("pods/keel/opt/fold")
 k :: hir.hir_kind
 
 fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
-    if depth == 0 or node == id_none() { ret Maybe(u64).none() }
+    if depth == 0 or node == no_id { ret Maybe(u64).none() }
     if db.has_const_val(node) { ret Maybe(u64).some(db.get_const_val(node)) }
     table := &db.hir
     kind := table.kind(node)
@@ -82,9 +82,9 @@ fold_hir :: fn(db &Nexus, node, depth u32) Maybe(u64) {
     if kind == k.lit_int { ret Maybe(u64).some(table.int_value(node)) }
     if kind == k.lit_char { ret Maybe(u64).some(decode_char_lit(db.interner.get(left)) as u64) }
     if kind == k.member {
-        if db.get_node_type(left) == types.ty_id_type() {
+        if db.get_node_type(left) == types.ty_type {
             enum_ty := db.get_const_type(left)
-            if enum_ty != types.ty_id_none() and db.types.kind(enum_ty) == types.TyKind.enum_ {
+            if enum_ty != no_id and db.types.kind(enum_ty) == types.TyKind.enum_ {
                 ret db.types.variant_value(enum_ty, table.lhs(right))
             }
         }

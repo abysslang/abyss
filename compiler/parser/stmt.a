@@ -1,6 +1,6 @@
+no_id :: import("compiler/nexus/id").no_id
 hir :: import("compiler/hir")
 span_merge :: import("compiler/nexus/nexus").span_merge
-id_none :: import("compiler/nexus/id").id_none
 Parser :: import("compiler/parser/core").Parser
 LoopScope :: import("./core").LoopScope
 parse_expr :: import("compiler/parser/parser").parse_expr
@@ -19,25 +19,25 @@ parse_arm :: fn(p &Parser) u32 {
     }
     if empty {
         p.error("expected a control flow body")
-        ret hir.hir_none()
+        ret no_id
     }
     mark := p.env.mark()
     body := parse_expr(p, 0)
     p.env.reset(mark)
-    if body == hir.hir_none() { p.error("expected a control flow body") }
+    if body == no_id { p.error("expected a control flow body") }
     body
 }
 
 parse_body :: fn(p &Parser, message Str) u32 {
     if p.peek() != Token.o_brace {
         p.error(message)
-        ret hir.hir_none()
+        ret no_id
     }
     parse_block(p)
 }
 
 parse_else :: fn(p &Parser) u32 {
-    if p.consume(Token.kw_else) { parse_arm(p) } else { hir.hir_none() }
+    if p.consume(Token.kw_else) { parse_arm(p) } else { no_id }
 }
 
 parse_if :: fn(p &Parser) u32 {
@@ -47,7 +47,7 @@ parse_if :: fn(p &Parser) u32 {
     body := parse_body(p, "expected '{' after if condition")
     fallback := parse_else(p)
     node := p.hir.push(hir.hir_kind.k_if, cond, body, fallback)
-    if cond != hir.hir_none() { p.hir.nodes.ptr[cond].branch = node }
+    if cond != no_id { p.hir.nodes.ptr[cond].branch = node }
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
@@ -55,12 +55,12 @@ parse_while :: fn(p &Parser) u32 {
     start := p.span()
     p.bump()
     saved := p.loop
-    scope: LoopScope = .{ header: id_none(), last_break: hir.hir_none() }
+    scope: LoopScope = .{ header: no_id, last_break: no_id }
     p.loop = &scope
     mark := p.env.mark()
     cond := parse_expr(p, 0)
     p.env.reset(mark)
-    header := p.hir.push(hir.hir_kind.k_while, cond, hir.hir_none(), hir.hir_none())
+    header := p.hir.push(hir.hir_kind.k_while, cond, no_id, no_id)
     scope.header = header
     parse_common.set_span(p, header, span_merge(start, p.previous_span()))
     body := parse_body(p, "expected '{' after while condition")
@@ -120,7 +120,7 @@ parse_for :: fn(p &Parser) u32 {
             p.error_at("for cmpt expects a single pattern", sp_start)
         } else if p.hir.kind(variable) == k.wildcard {
             p.db.set_sym_is_const(p.db.get_hir_symbol(variable), true)
-        } else if p.hir.kind(variable) == k.tuple_pattern and p.hir.extra(variable) == id_none() and
+        } else if p.hir.kind(variable) == k.tuple_pattern and p.hir.extra(variable) == no_id and
             p.db.get_list(p.hir.rhs(variable)).len == 2 {
             for part in p.db.get_list(p.hir.rhs(variable)) {
                 if p.hir.kind(part) != k.wildcard {
@@ -146,11 +146,11 @@ parse_for :: fn(p &Parser) u32 {
         ret parse_common.set_span(p, owner, span_merge(sp_start, p.previous_span()))
     }
 
-    header := p.hir.push(k.k_for, vars_id, iters_id, hir.hir_none())
+    header := p.hir.push(k.k_for, vars_id, iters_id, no_id)
     parse_common.set_span(p, header, span_merge(sp_start, p.previous_span()))
 
     saved := p.loop
-    scope: LoopScope = .{ header: header, last_break: hir.hir_none() }
+    scope: LoopScope = .{ header: header, last_break: no_id }
     p.loop = &scope
     body := parse_body(p, "expected '{' after for header")
     p.loop = saved
@@ -204,14 +204,14 @@ parse_block :: fn(p &Parser) u32 {
     p.env.reset(env_mark)
     p.file_scope = saved_file
 
-    node := p.hir.push(k.block, list_id, hir.hir_none(), hir.hir_none())
+    node := p.hir.push(k.block, list_id, no_id, no_id)
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }
 
 parse_jump :: fn(p &Parser, kind hir.HirExprKind) u32 {
     start := p.span()
     p.bump()
-    value := hir.hir_none()
+    value := no_id
     ends := match p.peek() {
         .comma, .c_brace, .c_paren, .c_bracket, .eof, .kw_else { true }
         else { false }
@@ -219,7 +219,7 @@ parse_jump :: fn(p &Parser, kind hir.HirExprKind) u32 {
     if not ends and not p.at_line_break() {
         value = parse_expr(p, 0)
     }
-    node := p.hir.push(kind, value, hir.hir_none(), hir.hir_none())
+    node := p.hir.push(kind, value, no_id, no_id)
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
@@ -237,7 +237,7 @@ parse_defer :: fn(p &Parser) u32 {
     if p.file_scope {
         p.error("'defer' is only allowed inside a block or function")
         p.bump()
-        ret hir.hir_none()
+        ret no_id
     }
     p.bump()
     ends := match p.peek() {
@@ -246,7 +246,7 @@ parse_defer :: fn(p &Parser) u32 {
     }
     if ends or p.at_line_break() {
         p.error("expected expression after 'defer'")
-        ret hir.hir_none()
+        ret no_id
     }
     saved_loop := p.loop
     p.loop = null()
@@ -254,7 +254,7 @@ parse_defer :: fn(p &Parser) u32 {
     body := parse_expr(p, 0)
     p.defer_depth = p.defer_depth - 1
     p.loop = saved_loop
-    node := p.hir.push(hir.hir_kind.k_defer, body, hir.hir_none(), hir.hir_none())
+    node := p.hir.push(hir.hir_kind.k_defer, body, no_id, no_id)
     parse_common.set_span(p, node, span_merge(start, p.previous_span()))
 }
 
@@ -266,7 +266,7 @@ parse_break :: fn(p &Parser) u32 {
             "'break' requires an enclosing loop"
         }
         p.error(msg)
-        ret hir.hir_none()
+        ret no_id
     }
     node := parse_jump(p, hir.hir_kind.k_break)
     p.hir.set_rhs(node, p.loop.last_break)
@@ -282,12 +282,12 @@ parse_cont :: fn(p &Parser) u32 {
             "'cont' requires an enclosing loop"
         }
         p.error(msg)
-        ret hir.hir_none()
+        ret no_id
     }
     k := hir.hir_kind
     sp := p.span()
     p.bump()
-    node := p.hir.push(k.k_cont, hir.hir_none(), hir.hir_none(), hir.hir_none())
+    node := p.hir.push(k.k_cont, no_id, no_id, no_id)
     parse_common.set_span(p, node, sp)
 }
 
@@ -299,7 +299,7 @@ parse_match :: fn(p &Parser) u32 {
 
     first := parse_expr(p, 0 as u8)
     value := first
-    binder := hir.hir_none()
+    binder := no_id
     if p.consume(t.kw_in) {
         value = parse_expr(p, 0)
         seen := Set(u32).new(alloc.os_handle())
@@ -334,8 +334,8 @@ parse_match :: fn(p &Parser) u32 {
         patterns_id := parse_common.add_list(p, &patterns)
         patterns.destroy()
         arm_env_mark := p.env.mark()
-        binding := hir.hir_none()
-        if binder != hir.hir_none() and (not is_else or p.hir.kind(binder) == k.wildcard) {
+        binding := no_id
+        if binder != no_id and (not is_else or p.hir.kind(binder) == k.wildcard) {
             pattern := decl.arm_pattern(p, binder)
             binding = p.hir.push(k.match_binding, pattern, value, patterns_id)
             parse_common.set_span(p, binding, p.db.get_hir_span(binder))
@@ -357,6 +357,6 @@ parse_match :: fn(p &Parser) u32 {
     arms_id := parse_common.add_list(p, &arms)
     arms.destroy()
     node := p.hir.push(k.k_match, value, arms_id, binder)
-    if value != hir.hir_none() { p.hir.nodes.ptr[value].branch = node }
+    if value != no_id { p.hir.nodes.ptr[value].branch = node }
     parse_common.set_span(p, node, span_merge(sp_start, sp_end))
 }

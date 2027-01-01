@@ -1,4 +1,5 @@
 ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 SlotId :: ids.SlotId
 SymbolId :: ids.SymbolId
 TypeId :: ids.TypeId
@@ -40,39 +41,20 @@ ty_kind_name :: fn(k TyKind) Str {
     names[k as u64]
 }
 
-ty_id_none :: ids.id_none
-ty_id_unknown :: fn() u32 {
-    0
-}
-ty_id_untyped_int :: fn() u32 {
-    1
-}
-ty_id_untyped_float :: fn() u32 {
-    2
-}
-ty_id_bool :: fn() u32 {
-    3
-}
-ty_id_type :: fn() u32 {
-    4
-}
-ty_id_unit :: fn() u32 {
-    5
-}
-ty_id_never :: fn() u32 {
-    6
-}
-ty_id_error :: fn() u32 {
-    7
-}
+ty_unknown :: 0 as u32
+ty_untyped_int :: 1 as u32
+ty_untyped_float :: 2 as u32
+ty_bool :: 3 as u32
+ty_type :: 4 as u32
+ty_unit :: 5 as u32
+ty_never :: 6 as u32
+ty_error :: 7 as u32
 ty_untyped_i64 :: 8 as u32
 ty_untyped_u64 :: 9 as u32
-ty_primitive_count :: fn() u32 {
-    10
-}
+ty_primitive_count :: 10 as u32
 
 literal_type :: fn(value u64) u32 {
-    if value <= 2147483647 { ret ty_id_untyped_int() }
+    if value <= 2147483647 { ret ty_untyped_int }
     if value >> 63 == 0 { ty_untyped_i64 } else { ty_untyped_u64 }
 }
 
@@ -89,6 +71,24 @@ Type :: struct {
     flags u8
     payload u32
     next TypeId
+}
+
+Children :: struct {
+    words Slice(u32)
+    stride u64
+    last u32
+
+    next :: fn(self &Self) Maybe(u32) {
+        if self.words.len > 0 {
+            child := self.words.get(self.stride - 1)
+            self.words = self.words.sub(self.stride, self.words.len - self.stride)
+            ret Maybe(u32).some(child)
+        }
+        if self.last == no_id { ret Maybe(u32).none() }
+        child := self.last
+        self.last = no_id
+        Maybe(u32).some(child)
+    }
 }
 
 TypeStorage :: struct {
@@ -145,11 +145,11 @@ TypeStorage :: struct {
     }
 
     kind :: fn(self &Self, id u32) TyKind {
-        if id == ty_id_none() { TyKind.unknown } else { self.records.ptr[id].kind }
+        if id == no_id { TyKind.unknown } else { self.records.ptr[id].kind }
     }
 
     type_flags :: fn(self &Self, id u32) u8 {
-        if id == ty_id_none() { 0 } else { self.records.ptr[id].flags }
+        if id == no_id { 0 } else { self.records.ptr[id].flags }
     }
 
     needs_final :: fn(self &Self, id u32) bool {
@@ -197,12 +197,12 @@ TypeStorage :: struct {
         h := hash.hash_words(items, hash.hash_words(header, hash.hash_combine(2166136261, kind as u32)))
         bucket := self.intern.get(h)
         first := if bucket == null() {
-            ty_id_none()
+            no_id
         } else {
             (*bucket).value()
         }
         id := first
-        while id != ty_id_none() {
+        while id != no_id {
             if self.kind(id) == kind {
                 stored := if inline {
                     Slice(u32).new(&self.records.ptr[id].payload, 1)
@@ -269,7 +269,7 @@ TypeStorage :: struct {
         f := self.type_flags(ret_ty) & TY_PROP_MASK
         for p in params {
             f = f | (self.type_flags(p) & TY_PROP_MASK)
-            if p == ty_id_type() { f = f | TY_FUNC_PARAM }
+            if p == ty_type { f = f | TY_FUNC_PARAM }
         }
         header: [2]u32 = .[ ((params.len as u32) << 16) | (is_extern as u32), ret_ty ]
         self.intern_type_flagged(TyKind.func, f, Slice(u32).new(&header[0], 2), params)
@@ -277,7 +277,7 @@ TypeStorage :: struct {
 
     new_instance :: fn(self &Self, name Str, creator SymbolId, args Slice(u32)) u32 {
         origin := self.len() | 2147483648
-        id := self.alloc_nominal(ty_id_none(), name, origin)
+        id := self.alloc_nominal(no_id, name, origin)
         self.record_nominal_creator(origin, creator, args)
         self.mark_nominal_creator(id, args)
         id
@@ -291,7 +291,7 @@ TypeStorage :: struct {
                 ret (*existing).value()
             }
         }
-        f := if base == ty_id_none() { TY_UNSEALED } else { self.type_flags(base) & TY_PROP_MASK }
+        f := if base == no_id { TY_UNSEALED } else { self.type_flags(base) & TY_PROP_MASK }
         header: [3]u32 = .[ base, self.names.len as u32, origin ]
         self.names.push(name)
         payload := self.append_record(Slice(u32).new(&header[0], 3), Slice(u32).empty())
@@ -308,7 +308,7 @@ TypeStorage :: struct {
 
     set_nominal_base :: fn(self &Self, id u32, base u32) {
         self.extra_data.set(self.payload(id) as u64, base)
-        if base != ty_id_none() {
+        if base != no_id {
             existing := self.records.ptr[id].flags & ~TY_UNSEALED
             self.records.ptr[id].flags = existing | (self.type_flags(base) & TY_PROP_MASK)
         }
@@ -377,19 +377,19 @@ TypeStorage :: struct {
 
     get_nominal_struct_node :: fn(self &Self, origin u32) u32 {
         if (origin & 2147483648) == 0 {
-            ret ty_id_none()
+            ret no_id
         }
         origin = origin & 2147483647
         node := self.nominal_struct_node.get(origin)
         if node == null() {
-            ret ty_id_none()
+            ret no_id
         }
         (*node).value()
     }
 
     alloc_record :: fn(self &Self, fields Slice(u32), flags u32) u32 {
         if fields.len == 0 and flags != 1 {
-            ret ty_id_unit()
+            ret ty_unit
         }
         if flags == 0 {
             sorting.sort_chunks(u32, fields, 2)
@@ -431,10 +431,10 @@ TypeStorage :: struct {
     }
 
     is_empty_record :: fn(self &Self, id u32) bool {
-        if id == ty_id_unit() {
+        if id == ty_unit {
             ret true
         }
-        self.kind(id) == TyKind.nominal and self.nominal_base(id) == ty_id_unit()
+        self.kind(id) == TyKind.nominal and self.nominal_base(id) == ty_unit
     }
 
     alloc_enum :: fn(self &Self, backing_ty u32, name Str, origin u32, variants Slice(u32)) u32 {
@@ -498,7 +498,7 @@ TypeStorage :: struct {
             if fields.ptr[i] == name { ret fields.ptr[i + 1] }
             i += 2
         }
-        ty_id_none()
+        no_id
     }
 
     alloc_union :: fn(self &Self, members Slice(u32)) u32 {
@@ -616,7 +616,7 @@ TypeStorage :: struct {
     }
 
     get_struct_fields_len :: fn(self &Self, id u32) u32 {
-        if id == ty_id_none() {
+        if id == no_id {
             ret 0
         }
         if self.kind(id) == TyKind.nominal {
@@ -630,7 +630,7 @@ TypeStorage :: struct {
 
 
     get_struct_fields :: fn(self &Self, id u32) Slice(u32) {
-        if id == ty_id_none() {
+        if id == no_id {
             ret Slice(u32).empty()
         }
         if self.kind(id) == TyKind.nominal {
@@ -666,7 +666,7 @@ TypeStorage :: struct {
     }
 
     format_type :: fn(self &Self, out &String, id u32, mangled bool) {
-        if id == ty_id_none() {
+        if id == no_id {
             out.append("None")
             ,
             ret
@@ -795,68 +795,33 @@ TypeStorage :: struct {
         }
     }
 
-    has_infer_seen :: fn(self &Self, ty_id u32, visited &List(u32)) bool {
-        if ty_id == ty_id_none() {
-            ret false
+    children :: fn(self &Self, ty u32) Children {
+        empty := Slice(u32).empty()
+        match self.kind(ty) {
+            .ptr { Children.{ words: empty, stride: 1, last: self.payload(ty) } }
+            .array { Children.{ words: empty, stride: 1, last: self.get_array_type(ty) } }
+            .struct_, .nominal { Children.{ words: self.get_struct_fields(ty), stride: 2, last: no_id } }
+            .func { Children.{ words: self.func_params(ty), stride: 1, last: self.func_return(ty) } }
+            .union_ { Children.{ words: self.union_members(ty), stride: 1, last: no_id } }
+            else { Children.{ words: empty, stride: 1, last: no_id } }
         }
-        if (self.type_flags(ty_id) & (TY_HAS_INFER | TY_UNSEALED)) == 0 {
-            ret false
-        }
-        k: u64 = 0
-        while k < visited.len {
-            if visited.ptr[k] == ty_id { ret false }
-            k = k + 1
-        }
-        visited.push(ty_id)
-        kind := self.kind(ty_id)
-        if (kind == TyKind.infer) or (kind == TyKind.unknown) or (kind == TyKind.error) {
-            ret true
-        }
-        if (kind == TyKind.struct_) or (kind == TyKind.nominal) {
-            if kind == TyKind.nominal {
-                origin := self.nominal_origin(ty_id)
-                creator_args := self.get_nominal_creator_args(origin)
-                i: u64 = 0
-                while i < creator_args.len {
-                    if self.has_infer_seen(creator_args.ptr[i], visited) {
-                        ret true
-                    }
-                    i = i + 1
+    }
+
+    has_infer_seen :: fn(self &Self, ty u32, visited &List(u32)) bool {
+        if ty == no_id or not self.has_infer_slot_flag(ty) { ret false }
+        for seen in *visited { if seen == ty { ret false } }
+        visited.push(ty)
+        match self.kind(ty) {
+            .infer, .unknown, .error { ret true }
+            .nominal {
+                for arg in self.get_nominal_creator_args(self.nominal_origin(ty)) {
+                    if self.has_infer_seen(arg, visited) { ret true }
                 }
             }
-            fields := self.get_struct_fields(ty_id)
-            i: u64 = 0
-            while i < fields.len / 2 {
-                if self.has_infer_seen(fields.ptr[i * 2 + 1], visited) {
-                    ret true
-                }
-                i = i + 1
-            }
-        } else if kind == TyKind.ptr {
-            ret self.has_infer_seen(self.payload(ty_id), visited)
-        } else if kind == TyKind.array {
-            ret self.has_infer_seen(self.get_array_type(ty_id), visited)
-        } else if kind == TyKind.func {
-            if self.has_infer_seen(self.func_return(ty_id), visited) {
-                ret true
-            }
-            params := self.func_params(ty_id)
-            i: u64 = 0
-            while i < params.len {
-                if self.has_infer_seen(params.ptr[i], visited) {
-                    ret true
-                }
-                i = i + 1
-            }
-        } else if kind == TyKind.union_ {
-            members := self.union_members(ty_id)
-            i: u64 = 0
-            while i < members.len {
-                if self.has_infer_seen(members.ptr[i], visited) {
-                    ret true
-                }
-                i = i + 1
-            }
+            else {}
+        }
+        for child in self.children(ty) {
+            if self.has_infer_seen(child, visited) { ret true }
         }
         false
     }

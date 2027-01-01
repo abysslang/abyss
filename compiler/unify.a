@@ -1,4 +1,5 @@
 ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 SlotId :: ids.SlotId
 HirId :: ids.HirId
 TypeId :: ids.TypeId
@@ -72,7 +73,7 @@ UnifyStorage :: struct {
     }
 
     mark_dirty_node :: fn(self &Self, node u32) {
-        if node == hir.hir_none() {
+        if node == no_id {
             ret
         }
         count := self.dirty_nodes.len
@@ -97,7 +98,7 @@ UnifyStorage :: struct {
     }
 
     tmp_slot :: fn(self &Self) SlotId {
-        self.new_slot(hir.hir_none())
+        self.new_slot(no_id)
     }
 
     type_contains_slot_stamped :: fn(
@@ -107,7 +108,7 @@ UnifyStorage :: struct {
         target SlotId
         epoch  u32
     ) bool {
-        if ty == type_defs.ty_id_none() or not types.has_infer_slot_flag(ty) {
+        if ty == no_id or not types.has_infer_slot_flag(ty) {
             ret false
         }
         if (ty as u64) < self.seen_stamp.len {
@@ -129,53 +130,8 @@ UnifyStorage :: struct {
                 epoch
             )
         }
-        if kind == type_defs.TyKind.ptr {
-            ret self.type_contains_slot_stamped(types, types.payload(ty), target, epoch)
-        }
-        if kind == type_defs.TyKind.array {
-            ret self.type_contains_slot_stamped(types, types.get_array_type(ty), target, epoch)
-        }
-        if (kind == type_defs.TyKind.struct_) or (kind == type_defs.TyKind.nominal) {
-            if (kind == type_defs.TyKind.nominal) and
-                (types.nominal_base(ty) == type_defs.ty_id_none()) {
-                ret false
-            }
-            fields := types.get_struct_fields(ty)
-            i: u64 = 0
-            while i < fields.len / 2 {
-                if self.type_contains_slot_stamped(
-                    types
-                    fields.ptr[i * 2 + 1]
-                    target
-                    epoch
-                ) {
-                    ret true
-                }
-                i = i + 1
-            }
-        }
-        if kind == type_defs.TyKind.func {
-            if self.type_contains_slot_stamped(types, types.func_return(ty), target, epoch) {
-                ret true
-            }
-            params := types.func_params(ty)
-            i: u64 = 0
-            while i < params.len {
-                if self.type_contains_slot_stamped(types, params.ptr[i], target, epoch) {
-                    ret true
-                }
-                i = i + 1
-            }
-        }
-        if kind == type_defs.TyKind.union_ {
-            members := types.union_members(ty)
-            i: u64 = 0
-            while i < members.len {
-                if self.type_contains_slot_stamped(types, members.ptr[i], target, epoch) {
-                    ret true
-                }
-                i = i + 1
-            }
+        for child in types.children(ty) {
+            if self.type_contains_slot_stamped(types, child, target, epoch) { ret true }
         }
         false
     }
@@ -212,13 +168,12 @@ UnifyStorage :: struct {
         type_a := self.slots.ptr[root_a as u64].ty.value()
         type_b := self.slots.ptr[root_b as u64].ty.value()
 
-        if type_a == type_defs.ty_id_never() or type_b == type_defs.ty_id_never() {
+        if type_a == type_defs.ty_never or type_b == type_defs.ty_never {
             ret root_a
         }
-        final_type := if type_a == type_defs.ty_id_none() { type_b } else if type_b ==
-            type_defs.ty_id_none() { type_a } else {
+        final_type := if type_a == no_id { type_b } else if type_b == no_id { type_a } else {
             merged := self.unify_types(types, type_a, type_b)
-            if merged == type_defs.ty_id_error() {
+            if merged == type_defs.ty_error {
                 self.record_mismatch(type_a, type_b)
                 ret SlotId.none
             }
@@ -235,10 +190,10 @@ UnifyStorage :: struct {
 
         self.slots.ptr[old_root as u64].parent = new_root
 
-        if final_type != type_defs.ty_id_none() {
+        if final_type != no_id {
             self.slots.ptr[new_root as u64].ty = TypeId.new(final_type)
         }
-        if final_type == type_defs.ty_id_none() or types.needs_final(final_type) {
+        if final_type == no_id or types.needs_final(final_type) {
             self.mark_dirty_node(self.origin(a))
             self.mark_dirty_node(self.origin(b))
         }
@@ -251,7 +206,7 @@ UnifyStorage :: struct {
 
     set_slot_type :: fn(self &Self, types &TypeStorage, slot, root SlotId, ty u32) {
         self.store_type(root, ty)
-        if ty != type_defs.ty_id_none() and types.needs_final(ty) {
+        if ty != no_id and types.needs_final(ty) {
             self.mark_dirty_node(self.origin(slot))
             self.mark_dirty_node(self.origin(root))
         }
@@ -273,14 +228,14 @@ UnifyStorage :: struct {
         }
         if recursive {
             self.failure = UnifyFailure.recursive
-            ret type_defs.ty_id_error()
+            ret type_defs.ty_error
         }
         unified := ty
-        if existing != type_defs.ty_id_none() {
+        if existing != no_id {
             unified = self.unify_types(types, existing, ty)
-            if unified == type_defs.ty_id_error() {
+            if unified == type_defs.ty_error {
                 self.record_mismatch(existing, ty)
-                ret type_defs.ty_id_error()
+                ret type_defs.ty_error
             }
         }
         self.set_slot_type(types, slot, root, unified)
@@ -288,10 +243,9 @@ UnifyStorage :: struct {
     }
 
     unify_types :: fn(self &Self, types &TypeStorage, a u32, b u32) u32 {
-        if (a == type_defs.ty_id_none()) or (b == type_defs.ty_id_none()) or
-            (a == type_defs.ty_id_unknown()) or
-            (b == type_defs.ty_id_unknown()) {
-            ret type_defs.ty_id_error()
+        if (a == no_id) or (b == no_id) or (a == type_defs.ty_unknown) or
+            (b == type_defs.ty_unknown) {
+            ret type_defs.ty_error
         }
         if a == b {
             ret a
@@ -303,18 +257,18 @@ UnifyStorage :: struct {
             slot_a := types.infer_slot(a)
             slot_b := types.infer_slot(b)
             new_slot := self.union(types, slot_a, slot_b)
-            if new_slot == SlotId.none { ret type_defs.ty_id_error() }
+            if new_slot == SlotId.none { ret type_defs.ty_error }
             ret types.alloc_infer(new_slot)
         } else if kind_a == type_defs.TyKind.infer {
             slot_a := types.infer_slot(a)
-            if self.bind_type(types, slot_a, b) == type_defs.ty_id_error() {
-                ret type_defs.ty_id_error()
+            if self.bind_type(types, slot_a, b) == type_defs.ty_error {
+                ret type_defs.ty_error
             }
             ret b
         } else if kind_b == type_defs.TyKind.infer {
             slot_b := types.infer_slot(b)
-            if self.bind_type(types, slot_b, a) == type_defs.ty_id_error() {
-                ret type_defs.ty_id_error()
+            if self.bind_type(types, slot_b, a) == type_defs.ty_error {
+                ret type_defs.ty_error
             }
             ret a
         }
@@ -349,8 +303,8 @@ UnifyStorage :: struct {
             inner_a := types.payload(a)
             inner_b := types.payload(b)
             unified_inner := self.unify_types(types, inner_a, inner_b)
-            if unified_inner == type_defs.ty_id_error() {
-                ret type_defs.ty_id_error()
+            if unified_inner == type_defs.ty_error {
+                ret type_defs.ty_error
             }
             ret types.alloc_ptr(unified_inner)
         }
@@ -358,13 +312,13 @@ UnifyStorage :: struct {
             len_a := types.get_array_len(a)
             len_b := types.get_array_len(b)
             if len_a != len_b {
-                ret type_defs.ty_id_error()
+                ret type_defs.ty_error
             }
             inner_a := types.get_array_type(a)
             inner_b := types.get_array_type(b)
             unified_inner := self.unify_types(types, inner_a, inner_b)
-            if unified_inner == type_defs.ty_id_error() {
-                ret type_defs.ty_id_error()
+            if unified_inner == type_defs.ty_error {
+                ret type_defs.ty_error
             }
             ret types.alloc_array(unified_inner, len_a)
         }
@@ -389,7 +343,7 @@ UnifyStorage :: struct {
                     i: u64 = 0
                     while i < args_a.len {
                         u_arg := self.unify_types(types, args_a.ptr[i], args_b.ptr[i])
-                        if u_arg == type_defs.ty_id_error() {
+                        if u_arg == type_defs.ty_error {
                             has_err = true
                             break
                         }
@@ -412,7 +366,7 @@ UnifyStorage :: struct {
                     }
                 }
             }
-            ret type_defs.ty_id_error()
+            ret type_defs.ty_error
         }
         if (kind_a == type_defs.TyKind.enum_) and (kind_b == type_defs.TyKind.enum_) {
             orig_a := types.enum_origin(a)
@@ -420,9 +374,9 @@ UnifyStorage :: struct {
             if orig_a == orig_b {
                 ret a
             }
-            ret type_defs.ty_id_error()
+            ret type_defs.ty_error
         }
-        type_defs.ty_id_error()
+        type_defs.ty_error
     }
 
     unify_signature :: fn(self &Self, types &TypeStorage, left, right u32, record bool) u32 {
@@ -432,18 +386,18 @@ UnifyStorage :: struct {
         other := if record { types.get_struct_fields_len(right) } else {
             types.func_params_len(right)
         }
-        if count != other { ret type_defs.ty_id_error() }
+        if count != other { ret type_defs.ty_error }
 
-        result_ty := type_defs.ty_id_none()
+        result_ty := no_id
         width: u64 = 1
         offset: u64 = 2
         if record {
-            if types.record_flags(left) != types.record_flags(right) { ret type_defs.ty_id_error() }
+            if types.record_flags(left) != types.record_flags(right) { ret type_defs.ty_error }
             width = 2
             offset = 1
         } else {
             result_ty = self.unify_types(types, types.func_return(left), types.func_return(right))
-            if result_ty == type_defs.ty_id_error() { ret result_ty }
+            if result_ty == type_defs.ty_error { ret result_ty }
         }
 
         mark := self.scratch.mark()
@@ -455,10 +409,10 @@ UnifyStorage :: struct {
             rhs := types.extra(right, offset + index)
             name := record and (index & 1) == 0
             item := if name { lhs } else { self.unify_types(types, lhs, rhs) }
-            failed := if name { lhs != rhs } else { item == type_defs.ty_id_error() }
+            failed := if name { lhs != rhs } else { item == type_defs.ty_error }
             if failed {
                 self.scratch.reset(mark)
-                ret type_defs.ty_id_error()
+                ret type_defs.ty_error
             }
             self.scratch.push(item)
             index = index + 1
@@ -481,8 +435,8 @@ UnifyStorage :: struct {
 
     resolve_type_deep :: fn(self &Self, types &TypeStorage, slot SlotId) u32 {
         tyid := self.resolve_type(slot)
-        if tyid == type_defs.ty_id_none() {
-            ret type_defs.ty_id_none()
+        if tyid == no_id {
+            ret no_id
         }
         if not types.has_infer_slot_flag(tyid) {
             ret tyid
@@ -492,7 +446,7 @@ UnifyStorage :: struct {
         if kind == type_defs.TyKind.infer {
             inner_slot := types.infer_slot(tyid)
             resolved := self.resolve_type_deep(types, inner_slot)
-            if resolved == type_defs.ty_id_none() {
+            if resolved == no_id {
                 ret tyid
             }
             ret resolved
@@ -507,11 +461,11 @@ UnifyStorage :: struct {
         }
         if kind == type_defs.TyKind.union_ {
             count := types.union_members(tyid).len
-            result := type_defs.ty_id_none()
+            result := no_id
             i: u64 = 0
             while i < count {
                 member := self.resolve_infer_member(types, types.extra(tyid, i + 1))
-                if result == type_defs.ty_id_none() {
+                if result == no_id {
                     result = member
                 } else {
                     result = types.make_union_2(result, member)
@@ -550,6 +504,6 @@ UnifyStorage :: struct {
     resolve_infer_member :: fn(self &Self, types &TypeStorage, member u32) u32 {
         if types.kind(member) != type_defs.TyKind.infer { ret member }
         resolved := self.resolve_type_deep(types, types.infer_slot(member))
-        if resolved == type_defs.ty_id_none() { member } else { resolved }
+        if resolved == no_id { member } else { resolved }
     }
 }

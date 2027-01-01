@@ -1,8 +1,8 @@
+no_id :: import("compiler/nexus/id").no_id
 Engine :: import("compiler/engine").Engine
 Nexus :: import("compiler/nexus/nexus").Nexus
 types :: import("compiler/types")
 Kind :: types.TyKind
-none :: types.ty_id_none
 eval :: import("compiler/air/eval")
 read :: import("compiler/air/layout").reflection_read
 read_string :: import("./expr").read_string
@@ -11,7 +11,9 @@ synth_type_node :: import("./var").synth_type_node
 runtime_type :: fn(db &Nexus, ty u32) bool {
     if ty >= db.types.len() or db.types.has_infer(ty) { ret false }
     match db.types.kind(ty) {
-        .unknown, .infer, .untyped_int, .untyped_float, .type_, .error, .never, .const_arg, .service { false }
+        .unknown, .infer, .untyped_int, .untyped_float, .type_, .error, .never, .const_arg, .service {
+            false
+        }
         else true
     }
 }
@@ -19,13 +21,14 @@ runtime_type :: fn(db &Nexus, ty u32) bool {
 build :: fn(eng &Engine, arg u32, args Slice(u32)) u32 {
     db := &eng.nexus
     ts := &db.types
-    template := none()
+    template := no_id
     if args.len == 2 {
         site := args.get(1)
         template = synth_type_node(eng, site)
-        if ts.kind(template) != Kind.nominal or ts.get_nominal_creator_sym(ts.nominal_origin(template)).is_none() {
+        if ts.kind(template) != Kind.nominal or
+            ts.get_nominal_creator_sym(ts.nominal_origin(template)).is_none() {
             db.type_error(site, "struct template must be a struct returned by a type function")
-            ret none()
+            ret no_id
         }
     }
     ty := db.get_node_type(arg)
@@ -35,7 +38,7 @@ build :: fn(eng &Engine, arg u32, args Slice(u32)) u32 {
         ts.get_nominal_creator_args(ts.nominal_origin(ty)).get(0)
     } else {
         db.type_error(arg, "struct_type expects a compile-time array or slice of field descriptors")
-        ret none()
+        ret no_id
     }
     path := ts.field_type(item, db.interner.intern("target"))
     methods := ts.kind(path) == Kind.array and ts.get_array_type(path) == eng.get_str_type() and
@@ -43,29 +46,29 @@ build :: fn(eng &Engine, arg u32, args Slice(u32)) u32 {
     if ts.field_type(item, db.interner.intern("name")) != eng.get_str_type() or
         (not methods and ts.field_type(item, db.interner.intern("type_id")) != ts.alloc_uint(32)) {
         db.type_error(arg, "field descriptor requires name Str and type_id u32")
-        ret none()
+        ret no_id
     }
     raw := eval.eval_const(db, arg)
-    if db.type_failed { ret none() }
+    if db.type_failed { ret no_id }
     count := if array { ts.get_array_len(ty) as u64 } else { read(db, raw, ty, "len") }
     rows := if array { raw } else { read(db, raw, ty, "ptr") }
     if count > 0 and rows == 0 {
         db.type_error(arg, "null field descriptor storage")
-        ret none()
+        ret no_id
     }
     bindings := List(u32).new(alloc.os_handle())
     defer bindings.destroy()
     inherited := db.type_members(template)
     bindings.extend(inherited.ptr, inherited.len)
-    if methods and template == none() {
+    if methods and template == no_id {
         db.type_error(arg, "forwarding requires a struct template")
-        ret none()
+        ret no_id
     }
     fields := List(u32).new(alloc.os_handle())
     defer fields.destroy()
     base := ts.get_struct_fields(template)
     fields.extend(base.ptr, base.len)
-    owner := if methods { derive(db, template, ts.nominal_base(template)) } else { none() }
+    owner := if methods { derive(db, template, ts.nominal_base(template)) } else { no_id }
     for i in count {
         row := if array { (rows as &u64)[i] } else {
             module := &(db.comptime_air as &eval.Session).module
@@ -74,33 +77,40 @@ build :: fn(eng &Engine, arg u32, args Slice(u32)) u32 {
         name := read_string(db, read(db, row, item, "name"))
         if name.len == 0 {
             db.type_error(arg, "invalid field name or type id in struct_type")
-            ret none()
+            ret no_id
         }
         key := db.interner.intern(name)
         for pair in fields.as_slice().chunks(2) {
             if pair.get(0) == key {
                 db.type_error(arg, "duplicate field in struct_type")
-                ret none()
+                ret no_id
             }
         }
         for binding in bindings.as_slice() {
             if db.hir.lhs(db.hir.lhs(binding)) == key {
                 db.type_error(arg, "duplicate associated member in struct_type")
-                ret none()
+                ret no_id
             }
         }
         if methods {
             target := read(db, row, item, "target") as &u64
             receiver := read_string(db, read(db, row, item, "receiver"))
-            binding := forward(eng, arg, owner, key, receiver, Slice(u64).new(target, ts.get_array_len(path) as u64))
-            if db.type_failed { ret none() }
+            binding := forward(
+                eng
+                arg
+                owner
+                key
+                receiver
+                Slice(u64).new(target, ts.get_array_len(path) as u64)
+            )
+            if db.type_failed { ret no_id }
             bindings.push(binding)
             cont
         }
         field := read(db, row, item, "type_id") as u32
         if not runtime_type(db, field) {
             db.type_error(arg, "invalid field type id in struct_type")
-            ret none()
+            ret no_id
         }
         fields.push(key)
         fields.push(field)
@@ -110,7 +120,7 @@ build :: fn(eng &Engine, arg u32, args Slice(u32)) u32 {
         ret owner
     }
     layout := ts.alloc_struct(fields.as_slice())
-    if template == none() { ret layout }
+    if template == no_id { ret layout }
     derive(db, template, layout)
 }
 
@@ -128,7 +138,7 @@ hir :: import("compiler/hir")
 k :: hir.hir_kind
 
 identifier :: fn(db &Nexus, key, ty, site u32) u32 {
-    node := db.hir.push(k.ident, key, none(), hir.ident_reference)
+    node := db.hir.push(k.ident, key, no_id, hir.ident_reference)
     db.alloc_local_symbol(db.get_hir_file(site), key, node)
     db.bind_type(db.ensure_slot(node), ty)
     node
@@ -137,8 +147,8 @@ identifier :: fn(db &Nexus, key, ty, site u32) u32 {
 project :: fn(eng &Engine, site, base u32, name Str) u32 {
     db := &eng.nexus
     key := db.interner.intern(name)
-    rhs := db.hir.push(k.ident, key, none(), hir.ident_reference)
-    node := db.hir.push(k.member, base, rhs, none())
+    rhs := db.hir.push(k.ident, key, no_id, hir.ident_reference)
+    node := db.hir.push(k.member, base, rhs, no_id)
     span := db.get_hir_span(site)
     db.set_node_loc(node, db.get_hir_file(site), span.start, span.end)
     import("./decl").synth_member(eng, node)
@@ -155,16 +165,16 @@ forward :: fn(eng &Engine, site, owner, key u32, receiver Str, path Slice(u64)) 
         name := read_string(db, part)
         if name.len == 0 { cont }
         target = project(eng, site, target, name)
-        if db.type_failed { ret none() }
+        if db.type_failed { ret no_id }
     }
     ty := db.get_node_type(target)
     if ts.kind(ty) != Kind.func or ts.func_params_len(ty) == 0 or ts.func_has_type_param(ty) or
         db.get_hir_symbol(target).is_some() {
         db.type_error(site, "forward target must be a function field with a receiver")
-        ret none()
+        ret no_id
     }
     input := project(eng, site, self, receiver)
-    if db.type_failed { ret none() }
+    if db.type_failed { ret no_id }
     params := ts.func_params(ty)
     args := List(u32).with_cap(alloc.os_handle(), params.len)
     values := List(u32).with_cap(alloc.os_handle(), params.len)
@@ -178,15 +188,15 @@ forward :: fn(eng &Engine, site, owner, key u32, receiver Str, path Slice(u64)) 
         values.push(if i == 0 { input } else { param })
         signature.push(db.get_node_type(param))
     }
-    call := tbl.push(k.call, target, db.add_list(values.as_slice()), none())
+    call := tbl.push(k.call, target, db.add_list(values.as_slice()), no_id)
     span := db.get_hir_span(site)
     db.set_node_loc(call, db.get_hir_file(site), span.start, span.end)
     import("./fn").synth_call(eng, call)
-    if db.type_failed { ret none() }
-    func := tbl.push(k.function, db.add_list(args.as_slice()), none(), call)
+    if db.type_failed { ret no_id }
+    func := tbl.push(k.function, db.add_list(args.as_slice()), no_id, call)
     result := ts.alloc_func(signature.as_slice(), ts.func_return(ty), false)
-    name := tbl.push(k.ident, key, none(), hir.ident_reference)
-    binding := tbl.push(k.binding, name, none(), func)
+    name := tbl.push(k.ident, key, no_id, hir.ident_reference)
+    binding := tbl.push(k.binding, name, no_id, func)
     sym := db.alloc_local_symbol(db.get_hir_file(site), key, binding)
     db.set_sym_is_const(sym, true)
     db.set_hir_symbol(func, sym)

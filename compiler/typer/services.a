@@ -1,6 +1,7 @@
 Service :: import("core").compiler.Service
 Engine :: import("compiler/engine").Engine
 ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 hir :: import("compiler/hir")
 types :: import("compiler/types")
 storage :: import("compiler/air/layout")
@@ -32,8 +33,8 @@ apply :: fn(eng &Engine, id u32, op Service) {
         ret
     }
     slot := db.ensure_slot(id)
-    arg := if args.len == 0 { ids.id_none() } else { args.get(0) }
-    if arg != ids.id_none() and db.get_slot(arg).is_none() { tyck.synth_node(eng, arg) }
+    arg := if args.len == 0 { no_id } else { args.get(0) }
+    if arg != no_id and db.get_slot(arg).is_none() { tyck.synth_node(eng, arg) }
     if db.type_failed { ret }
     match op {
         .load {
@@ -59,7 +60,7 @@ apply :: fn(eng &Engine, id u32, op Service) {
         }
         .reject {
             message := expr.constant_string(eng, arg, "diagnostic requires a compile-time Str")
-            site := if db.result_site == ids.id_none() { id } else { db.result_site }
+            site := if db.result_site == no_id { id } else { db.result_site }
             if not db.type_failed { db.type_error(site, message) }
         }
         .describe, .method, .lookup {
@@ -89,15 +90,15 @@ apply :: fn(eng &Engine, id u32, op Service) {
                     found = tbl.kind(value) == hir.hir_kind.function and db.func_has_self(value)
                     break
                 }
-                db.bind_type(slot, types.ty_id_bool())
+                db.bind_type(slot, types.ty_bool)
                 db.set_const_val(id, found as u64)
                 ret
             }
-            if eng.info_type == types.ty_id_none() {
+            if eng.info_type == no_id {
                 eng.get_str_type()
                 sym := eng.core_symbol("TypeInfo")
                 ty := specialize.specialize_nominal_from_creator(eng, sym, Slice(u32).empty())
-                if ty == types.ty_id_none() { db.type_error(id, "cannot resolve TypeInfo"), ret }
+                if ty == no_id { db.type_error(id, "cannot resolve TypeInfo"), ret }
                 eng.info_type = db.types.alloc_ptr(ty)
             }
             db.bind_type(slot, eng.info_type)
@@ -144,8 +145,8 @@ apply :: fn(eng &Engine, id u32, op Service) {
                     }
                 }
             }
-            if ty == types.ty_id_none() { db.type_error(arg, "cannot determine type"), ret }
-            db.bind_type(slot, types.ty_id_type())
+            if ty == no_id { db.type_error(arg, "cannot determine type"), ret }
+            db.bind_type(slot, types.ty_type)
             db.set_const_type(id, ty)
             db.set_is_const(id, true)
         }
@@ -165,10 +166,10 @@ apply :: fn(eng &Engine, id u32, op Service) {
             }
             db.bind_type(slot, ty)
         }
-        .halt { db.bind_type(slot, types.ty_id_never()) }
+        .halt { db.bind_type(slot, types.ty_never) }
         .static_cell {
             val_ty := db.get_node_type(arg)
-            if val_ty == types.ty_id_none() {
+            if val_ty == no_id {
                 db.type_error(arg, "cannot determine static value type")
                 ret
             }
@@ -177,7 +178,7 @@ apply :: fn(eng &Engine, id u32, op Service) {
         .make_struct {
             ty := import("./records").build(eng, arg, args)
             if db.type_failed { ret }
-            db.bind_type(slot, types.ty_id_type())
+            db.bind_type(slot, types.ty_type)
             db.set_const_type(id, ty)
             db.set_is_const(id, true)
         }
@@ -186,15 +187,15 @@ apply :: fn(eng &Engine, id u32, op Service) {
             common.check_value(eng, arg, bytes)
             common.check_value(eng, args.get(1), bytes)
             common.check_value(eng, args.get(2), db.types.alloc_uint(64))
-            db.bind_type(slot, types.ty_id_unit())
+            db.bind_type(slot, types.ty_unit)
         }
         .active {
             target := synth_type_node(eng, args.get(1))
-            if target == types.ty_id_none() or db.get_node_type(args.get(1)) != types.ty_id_type() {
+            if target == no_id or db.get_node_type(args.get(1)) != types.ty_type {
                 db.type_error(args.get(1), "expected a type")
                 ret
             }
-            db.bind_type(slot, types.ty_id_bool())
+            db.bind_type(slot, types.ty_bool)
             db.set_const_type(id, target)
         }
         .discriminant { db.bind_type(slot, db.types.alloc_uint(32)) }

@@ -1,5 +1,7 @@
-SymbolId :: import("compiler/nexus/id").SymbolId
-FileId :: import("compiler/nexus/id").FileId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SymbolId :: ids.SymbolId
+FileId :: ids.FileId
 profile :: import("pods/keel/profile")
 Phase :: profile.Phase
 HirExprKind :: hir.HirExprKind
@@ -28,7 +30,6 @@ Op :: keel.Op
 Val :: keel.Val
 Block :: keel.Block
 Symbol :: keel.Symbol
-none :: import("compiler/hir").hir_none
 
 Pending :: struct {
     source SymbolId
@@ -82,8 +83,6 @@ Module :: struct {
     metadata            List(Metadata)
     reflected           Map(u64, Symbol)
     layout              LayoutCache
-    abi_types           List(u32)
-    abi_layouts         List(u8)
     abi_scratch         List(AbiField)
     locals, init_locals List(Local)
     heap                HeapHooks
@@ -95,7 +94,6 @@ Module :: struct {
     sym_params_name     u32
     new :: fn(db &Nexus, arena &Arena, arch Arch) Self {
         sym_cap := db.sym_count() as u64 + 16
-        ty_cap := db.types.len() as u64 + 16
         str_cap := db.interner.strings.len + 64
         lit_cap := (db.interner.strings.len + 16) * 2
         .{
@@ -115,9 +113,7 @@ Module :: struct {
             static_cache:     Map(u64, Symbol).empty(alloc.os_handle())
             metadata:         List(Metadata).new(alloc.os_handle())
             reflected:        Map(u64, Symbol).empty(alloc.os_handle())
-            layout:           LayoutCache.new(db.types.len() as u64, arch)
-            abi_types:        List(u32).zeroed(alloc.os_handle(), ty_cap)
-            abi_layouts:      List(u8).zeroed(alloc.os_handle(), ty_cap)
+            layout:           LayoutCache.new(arena, arch)
             abi_scratch:      List(AbiField).new(alloc.os_handle())
             locals:           List(Local).zeroed(alloc.os_handle(), sym_cap)
             init_locals:      List(Local).empty(alloc.os_handle())
@@ -143,8 +139,6 @@ Module :: struct {
         self.metadata.destroy()
         self.reflected.destroy()
         self.layout.destroy()
-        self.abi_types.destroy()
-        self.abi_layouts.destroy()
         self.abi_scratch.destroy()
         self.locals.destroy()
         self.init_locals.destroy()
@@ -165,7 +159,7 @@ Module :: struct {
     }
 
     native_layout :: fn(self &Self, ty u32) bool {
-        abi.dependent(self.db, &self.abi_layouts, ty)
+        abi.dependent(self.db, &self.layout, ty)
     }
 
     shape :: fn(self &Self, ty, node u32) Shape {
@@ -185,7 +179,9 @@ Module :: struct {
     }
 
     is_packed :: fn(self &Self, ty, node u32) bool {
-        self.layout.is_packed(self.db, ty, node, self.native_layout(ty))
+        if self.native_layout(ty) { ret false }
+        self.shape(ty, node)
+        self.layout.get(ty).packed
     }
 
     function_address :: fn(self &Self, sym SymbolId, node u32) Symbol {
@@ -232,7 +228,7 @@ Module :: struct {
             ret key
         }
         global := db.global_var(real)
-        if global != none() {
+        if global != no_id {
             if self.comptime {
                 db.type_error(node, "mutable global cannot be accessed at compile time")
             }
@@ -245,18 +241,18 @@ Module :: struct {
                 self.air.global(name, shape.size, shape.align)
             }
             self.symbols.set(real as u64, key)
-            if db.hir.extra(global) != none() {
+            if db.hir.extra(global) != no_id {
                 self.globals.push(.{ source: global, target: key })
             }
             ret key
         }
-        if func == none() { storage.error(db, node, "unresolved function or global") }
+        if func == no_id { storage.error(db, node, "unresolved function or global") }
         signature := func_type(db, real, func)
         if db.types.kind(signature) != Kind.func {
             storage.error(db, func, "function has no resolved signature")
         }
         result := db.types.func_return(signature)
-        external := db.is_extern_fn(func) and db.hir.extra(func) == none()
+        external := db.is_extern_fn(func) and db.hir.extra(func) == no_id
         args := db.types.func_params(signature)
         template := template_params(db, real)
         need := args.len + (if storage.aggregate(db, result) { 1 as u64 } else { 0 as u64 })
@@ -289,7 +285,7 @@ Module :: struct {
         decl := self.air.declarations.ptr_at(key as u64 - 1)
         decl.exported = db.is_extern_fn(func) and not external
         binding := db.foreign.get(func)
-        if binding != null() and binding.module != none() {
+        if binding != null() and binding.module != no_id {
             decl.foreign_module = db.interner.get(binding.module)
         }
         decl.header = db.extern_header(func)
@@ -344,7 +340,7 @@ func_type :: fn(db &Nexus, sym SymbolId, func u32) u32 {
 }
 
 items :: fn(db &Nexus, list u32) Slice(u32) {
-    if list == none() { ret Slice(u32).empty() }
+    if list == no_id { ret Slice(u32).empty() }
     db.get_list(list)
 }
 
@@ -356,14 +352,14 @@ template_params :: fn(db &Nexus, sym SymbolId) Slice(u32) {
 }
 
 runtime_arg :: fn(db &Nexus, template Slice(u32), func u32, position u64, ty u32) bool {
-    if ty == types.ty_id_type() or ty == types.ty_id_unit() { ret false }
-    if position < template.len and template.get(position) == types.ty_id_type() { ret false }
-    if func == none() { ret true }
+    if ty == types.ty_type or ty == types.ty_unit { ret false }
+    if position < template.len and template.get(position) == types.ty_type { ret false }
+    if func == no_id { ret true }
     args := items(db, db.hir.lhs(func))
     if position >= args.len { ret true }
     arg := args.get(position)
     annotation := db.hir.rhs(arg)
-    db.hir.extra(arg) != 1 and db.get_const_type(annotation) != types.ty_id_type()
+    db.hir.extra(arg) != 1 and db.get_const_type(annotation) != types.ty_type
 }
 
 Context :: struct {
@@ -539,9 +535,9 @@ Context :: struct {
         if self.return_slot != Val.none {
             self.write(self.return_ty, node, self.return_slot, value)
             self.out.ret_void()
-        } else if self.return_ty == types.ty_id_unit() {
+        } else if self.return_ty == types.ty_unit {
             self.out.ret_void()
-        } else if self.return_ty == types.ty_id_never() {
+        } else if self.return_ty == types.ty_never {
             self.out.trap()
         } else {
             if value == Val.none { storage.error(self.db, node, "missing return value") }
@@ -581,7 +577,7 @@ into :: fn(ctx &Context, node, want_ty u32, dest Val) {
 }
 
 quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
-    if node == none() { ret false }
+    if node == no_id { ret false }
     db := ctx.db
     table := &db.hir
     match table.kind(node) {
@@ -633,8 +629,7 @@ finish_scope :: fn(ctx &Context, mark u64, node, ty u32, value, dest Val) Val {
     if ctx.defers.len <= mark { ret value }
     result := value
     if ctx.open() {
-        if ty != types.ty_id_none() and ty != types.ty_id_unit() and
-            storage.aggregate(ctx.db, ty) and
+        if ty != no_id and ty != types.ty_unit and storage.aggregate(ctx.db, ty) and
             result != Val.none {
             target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
             if result != target { ctx.copy(ty, node, target, result) }
@@ -652,16 +647,16 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
     if taken == 1 { ret Val.none }
     if taken >= 2 {
         chosen := taken - 2
-        if extra == none() {
+        if extra == no_id {
             mark := ctx.defers.len
             expr(ctx, chosen)
-            finish_scope(ctx, mark, chosen, types.ty_id_none(), Val.none, Val.none)
+            finish_scope(ctx, mark, chosen, no_id, Val.none, Val.none)
             ret Val.none
         }
         ret expr_into(ctx, chosen, dest)
     }
     result_ty := ctx.db.get_node_type(node)
-    has_else := extra != none() and result_ty != types.ty_id_none()
+    has_else := extra != no_id and result_ty != no_id
     is_agg := has_else and storage.aggregate(ctx.db, result_ty)
     agg_dest := if is_agg {
         if dest != Val.none { dest } else { ctx.slot(result_ty, node) }
@@ -684,7 +679,7 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
         ctx
         yes_mark
         right
-        if is_agg { result_ty } else { types.ty_id_none() }
+        if is_agg { result_ty } else { no_id }
         on_yes
         agg_dest
     )
@@ -700,7 +695,7 @@ conditional :: fn(ctx &Context, node, left, right, extra u32, dest Val) Val {
         ctx
         no_mark
         extra
-        if is_agg { result_ty } else { types.ty_id_none() }
+        if is_agg { result_ty } else { no_id }
         on_no
         agg_dest
     )
@@ -732,7 +727,7 @@ or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
     pass := ctx.out.block()
     fail := ctx.out.block()
     end := join(ctx, scalar_ty)
-    if info.item != none() {
+    if info.item != no_id {
         item_ty := db.get_node_type(info.item)
         item_slot := ctx.slot(item_ty, info.item)
         source_val := expr_into(ctx, info.source, item_slot)
@@ -762,7 +757,7 @@ or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
             ctx
             fail_mark
             right
-            if is_agg { result_ty } else { types.ty_id_none() }
+            if is_agg { result_ty } else { no_id }
             fb_val
             agg_dest
         )
@@ -799,7 +794,7 @@ or_unwrap :: fn(ctx &Context, node, right u32, dest Val) Val {
         ctx
         fail_mark
         right
-        if is_agg { result_ty } else { types.ty_id_none() }
+        if is_agg { result_ty } else { no_id }
         fb_val
         agg_dest
     )
@@ -895,7 +890,7 @@ while_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     fallback := table.extra(node)
     head := ctx.out.block()
     can_finish := ctx.db.loop_can_finish(header)
-    exit := loop_exit(ctx, node, result_type, dest, head, can_finish and fallback != none())
+    exit := loop_exit(ctx, node, result_type, dest, head, can_finish and fallback != no_id)
     saved := ctx.loop
     ctx.loop = &exit
     ctx.out.jump(head)
@@ -958,7 +953,7 @@ emit_binary :: fn(ctx &Context, node, left u32, op Op, lhs, rhs Val) Val {
     if ty != rhs_ty and
         (
             db.types.kind(db.get_node_type(left)) == Kind.untyped_int or
-                db.get_node_type(left) == types.ty_id_untyped_float()
+                db.get_node_type(left) == types.ty_untyped_float
         ) {
         lhs = ctx.out.cast(rhs_ty, lhs)
         ty = rhs_ty
@@ -982,7 +977,7 @@ find_address :: fn(ctx &Context, sym SymbolId, node u32) Val {
     if sym.is_none() { ret Val.none }
     local := ctx.find_local(sym)
     if local != Val.none { ret local }
-    if ctx.db.global_var(sym) != none() {
+    if ctx.db.global_var(sym) != no_id {
         ret ctx.out.address(ctx.module.register(sym, node))
     }
     Val.none
@@ -992,7 +987,7 @@ record_field :: fn(ctx &Context, address Val, ty, name, node u32) Val {
     field := ctx.field(ty, name, node)
     if ctx.module.native_layout(ty) {
         native := ctx.module.abi_type(ty, node)
-        offset := if storage.native(ctx.db, ty) != none() {
+        offset := if storage.native(ctx.db, ty) != no_id {
             text := ctx.module.air.text(ctx.db.interner.get(name))
             ctx.out.field_offset(native, text, 0)
         } else {
@@ -1008,11 +1003,11 @@ addressable :: fn(ctx &Context, node u32) bool {
     match db.hir.kind(node) {
         .ident {
             sym := db.get_hir_symbol(node)
-            ret ctx.find_local(sym) != Val.none or db.global_var(sym) != none()
+            ret ctx.find_local(sym) != Val.none or db.global_var(sym) != no_id
         }
         .member {
             base := db.hir.lhs(node)
-            ret db.global_var(db.get_hir_symbol(node)) != none() or
+            ret db.global_var(db.get_hir_symbol(node)) != no_id or
                 db.types.kind(db.get_node_type(base)) == Kind.ptr or
                 addressable(ctx, base)
         }
@@ -1102,7 +1097,7 @@ place :: fn(ctx &Context, node u32) Val {
             base := record_base(ctx, left)
             if not ctx.open() { ret Val.none }
             source := db.get_node_type(left)
-            if table.extra(node) != none() {
+            if table.extra(node) != no_id {
                 ret record_field(ctx, base, source, table.extra(node), node)
             }
             if db.types.kind(source) == Kind.nominal or db.types.kind(source) == Kind.struct_ {
@@ -1126,7 +1121,7 @@ resolve_call :: fn(db &Nexus, node, callee u32) SymbolId {
     if specialized.is_some() { ret specialized }
     if node != callee and db.service(callee, .lookup) { ret resolve_call(db, callee, callee) }
     sym := db.resolve_sym(db.get_hir_symbol(callee))
-    if sym.is_none() or db.global_var(sym) != none() or db.get_fn_node(sym) == none() {
+    if sym.is_none() or db.global_var(sym) != no_id or db.get_fn_node(sym) == no_id {
         ret SymbolId.none
     }
     sym
@@ -1205,7 +1200,7 @@ literal_text :: fn(ctx &Context, node u32, c_string bool, dest Val) Val {
 }
 
 record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
-    if ty == types.ty_id_unit() { ret Val.none }
+    if ty == types.ty_unit { ret Val.none }
     db := ctx.db
     target := if dest != Val.none { dest } else { ctx.slot(ty, node) }
     if db.hir.kind(node) == k.array_init {
@@ -1225,7 +1220,7 @@ record_init :: fn(ctx &Context, node, ty u32, dest Val) Val {
     values := items(db, db.hir.rhs(node))
     decl_fields := db.types.get_struct_fields(ty)
     full := values.len * 2 == decl_fields.len and ctx.module.is_packed(ty, node)
-    if full and db.hir.lhs(node) != none() {
+    if full and db.hir.lhs(node) != no_id {
         for pos in values.len {
             if db.record_name(node, pos) != decl_fields.get(pos * 2) {
                 full = false
@@ -1271,7 +1266,7 @@ unpack :: fn(ctx &Context, pattern, ty u32, value Val, targets &Slice(Val)) {
     }
     for i, item in count(), items(db, db.hir.rhs(pattern)) {
         if db.hir.kind(item) == k.wildcard and db.get_hir_symbol(item).is_none() { cont }
-        child_ty := types.ty_id_none()
+        child_ty := no_id
         addr := if kind == k.array_pattern {
             child_ty = db.types.get_array_type(ty)
             ctx.element(value, ctx.out.constant(Ty.u32_, i as u64), child_ty, item)
@@ -1292,7 +1287,7 @@ constant_value :: fn(ctx &Context, node, ty u32, bits u64, dest Val) Val {
 }
 
 convert_constant :: fn(ctx &Context, node, source, ty u32, bits u64, dest Val) Val {
-    if ty == types.ty_id_unit() { ret Val.none }
+    if ty == types.ty_unit { ret Val.none }
     db := ctx.db
     if ty == db.str_type {
         if bits == 0 { ret string_value(ctx, Str.empty(), false, node, dest) }
@@ -1379,17 +1374,17 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     sym := db.resolve_sym(db.get_hir_symbol(node))
     if sym.is_some() and table.kind(node) == k.member {
         base := table.lhs(node)
-        if db.get_node_type(base) != types.ty_id_type() and not db.is_const(base) {
+        if db.get_node_type(base) != types.ty_type and not db.is_const(base) {
             expr(ctx, base)
             if not ctx.open() { ret Val.none }
         }
     }
-    if ty == types.ty_id_unit() { ret Val.none }
+    if ty == types.ty_unit { ret Val.none }
     direct := ctx.find_val(sym)
     if direct != Val.none { ret ctx.out.cast(storage.scalar(db, ty, node), direct) }
     address := find_address(ctx, sym, node)
     if address != Val.none { ret ctx.read(ty, node, address, dest) }
-    if db.types.kind(ty) == Kind.func and db.get_fn_node(sym) != none() {
+    if db.types.kind(ty) == Kind.func and db.get_fn_node(sym) != no_id {
         chosen := resolve_call(db, node, node)
         ret ctx.out.address(ctx.module.function_address(chosen, node))
     }
@@ -1400,7 +1395,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
         lhs := table.lhs(node)
         if db.is_const(node) and db.interner.get(table.lhs(table.rhs(node))).eq("size") {
             call_id := db.descriptor_call(lhs)
-            if call_id != none() {
+            if call_id != no_id {
                 ret ctx.out.cast(
                     storage.scalar(db, ty, node)
                     ctx.size(db.described_type(call_id), node)
@@ -1408,7 +1403,7 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
             }
         }
         lhs_type := db.get_node_type(lhs)
-        if lhs_type != types.ty_id_type() and db.module_receiver(lhs).is_none() {
+        if lhs_type != types.ty_type and db.module_receiver(lhs).is_none() {
             address = place(ctx, node)
             if not ctx.open() { ret Val.none }
             ret ctx.read(ty, node, address, dest)
@@ -1416,11 +1411,11 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
     }
     if db.is_sym_const(sym) {
         declaration := db.get_sym_hir(sym)
-        if declaration != none() and db.has_const_val(declaration) {
+        if declaration != no_id and db.has_const_val(declaration) {
             ret constant_value(ctx, node, ty, db.get_const_val(declaration), dest)
         }
         init := db.binding_value(sym)
-        if init != none() {
+        if init != no_id {
             parent := table.body
             if table.kind(node) == k.member {
                 frame := db.associated_body(db.get_const_type(table.lhs(node)), declaration)
@@ -1448,7 +1443,7 @@ emit_service :: fn(ctx &Context, node, ty u32, dest Val, op Service) Val {
     if op == Service.describe { ret reflection_address(ctx, node) }
     if op == Service.lookup {
         sym := resolve_call(db, node, node)
-        if sym.is_some() and db.get_fn_node(sym) != none() {
+        if sym.is_some() and db.get_fn_node(sym) != no_id {
             ret ctx.out.address(ctx.module.function_address(sym, node))
         }
         ret name_value(ctx, node, ty, dest)
@@ -1516,13 +1511,13 @@ expr :: fn(ctx &Context, node u32) Val {
 }
 
 expr_into :: fn(ctx &Context, node u32, dest Val) Val {
-    if node == none() or not ctx.open() { ret Val.none }
+    if node == no_id or not ctx.open() { ret Val.none }
     db := ctx.db
     ty := db.get_node_type(node)
-    if ty == types.ty_id_type() {
+    if ty == types.ty_type {
         if not ctx.module.comptime { ret Val.none }
         target := db.get_const_type(node)
-        if target != types.ty_id_none() and db.hir.kind(node) != k.call {
+        if target != no_id and db.hir.kind(node) != k.call {
             ret ctx.out.constant(Ty.u32_, target as u64)
         }
     }
@@ -1662,7 +1657,7 @@ returning :: fn(ctx &Context, node u32) {
     if not ctx.open() { ret }
     db := ctx.db
     table := &db.hir
-    if node != none() and not db.has_union_coerce(node) {
+    if node != no_id and not db.has_union_coerce(node) {
         kind := table.kind(node)
         if kind == k.block {
             xs := items(db, table.lhs(node))
@@ -1690,7 +1685,7 @@ returning :: fn(ctx &Context, node u32) {
                 ret
             }
             if taken >= 2 {
-                if table.extra(node) == none() {
+                if table.extra(node) == no_id {
                     expr(ctx, taken - 2)
                     if ctx.open() {
                         unwind_defers(ctx, 0, false)
@@ -1701,7 +1696,7 @@ returning :: fn(ctx &Context, node u32) {
                 }
                 ret
             }
-            if table.extra(node) != none() {
+            if table.extra(node) != no_id {
                 test := expr(ctx, table.lhs(node))
                 if not ctx.open() { ret }
                 yes := ctx.out.block()
@@ -1811,7 +1806,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
         }
         .var {
             decl_ty := db.get_node_type(left)
-            if decl_ty == types.ty_id_type() or db.types.func_has_type_param(decl_ty) {
+            if decl_ty == types.ty_type or db.types.func_has_type_param(decl_ty) {
                 ret Val.none
             }
             local_sym := db.get_hir_symbol(left)
@@ -1827,7 +1822,7 @@ raw_expr :: fn(ctx &Context, node, ty u32, dest Val) Val {
         }
         .destructure {
             targets := List(Val).new(alloc.os_handle())
-            if right != none() {
+            if right != no_id {
                 for target in items(db, right) {
                     targets.push(place(ctx, target))
                     if not ctx.open() { break }
@@ -2075,7 +2070,7 @@ lower_body_impl :: fn(module &Module, pending Pending) {
         ty := params.get(pos)
         if runtime_arg(db, template, node, pos, ty) {
             name := db.hir.lhs(arg)
-            if name != none() { ctx.local(name, ty, ctx.out.parameter(entry, index)) }
+            if name != no_id { ctx.local(name, ty, ctx.out.parameter(entry, index)) }
             index = index + 1
         }
         pos = pos + 1
@@ -2104,7 +2099,7 @@ lower_initializers :: fn(module &Module, lowered, index, prepared, static_index 
     if *index == module.globals.len and *prepared == module.metadata.len and
         *static_index == module.statics.len { ret Symbol.none }
     target := module.air.declare("$init", Slice(Ty).empty(), Ty.void_, false)
-    ctx := Context.new(module, types.ty_id_unit(), target, &module.init_locals)
+    ctx := Context.new(module, types.ty_unit, target, &module.init_locals)
     ctx.out.begin(ctx.out.block())
     while not module.db.type_failed and
         (
@@ -2187,21 +2182,21 @@ lower_impl :: fn(
         while index < db.sym_count() {
             sym := index as SymbolId
             index = index + 1
-            if db.sym_tok_start(sym) == none() or db.resolve_sym(sym) != sym { cont }
+            if db.sym_tok_start(sym) == no_id or db.resolve_sym(sym) != sym { cont }
             global := db.global_var(sym)
-            if global != none() {
+            if global != no_id {
                 module.register(sym, global)
                 cont
             }
             node := db.get_fn_node(sym)
-            if node == none() { cont }
+            if node == no_id { cont }
             if db.native_output {
-                if not db.is_extern_fn(node) or db.hir.extra(node) == none() { cont }
+                if not db.is_extern_fn(node) or db.hir.extra(node) == no_id { cont }
             } else if db.sym_file(sym) != file and not db.is_extern_fn(node) { cont }
             ty := db.get_node_type(node)
             if db.types.kind(ty) != Kind.func or db.types.func_has_type_param(ty) or
-                db.types.func_return(ty) == types.ty_id_type() { cont }
-            if db.hir.extra(node) != none() or db.is_extern_fn(node) { module.register(sym, node) }
+                db.types.func_return(ty) == types.ty_type { cont }
+            if db.hir.extra(node) != no_id or db.is_extern_fn(node) { module.register(sym, node) }
         }
     }
     index: u64 = 0
@@ -2222,7 +2217,7 @@ lower_impl :: fn(
 }
 
 iterator_is_ref :: fn(db &Nexus, ty_id u32) bool {
-    if ty_id == types.ty_id_none() or db.types.kind(ty_id) != Kind.nominal {
+    if ty_id == no_id or db.types.kind(ty_id) != Kind.nominal {
         ret false
     }
     name_id := db.interner.intern("RefIterator")
@@ -2272,7 +2267,7 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
     }
     head := ctx.out.block()
     fallback := table.extra(node)
-    exit := loop_exit(ctx, node, result_type, dest, head, fallback != none())
+    exit := loop_exit(ctx, node, result_type, dest, head, fallback != no_id)
     ctx.out.jump(head)
     ctx.out.begin(head)
     ptr_name := ctx.module.sym_ptr_name
@@ -2330,7 +2325,7 @@ for_loop :: fn(ctx &Context, node, header, result_type u32, dest Val) Val {
 }
 
 match_value :: fn(ctx &Context, node, ty u32) Val {
-    if ty == types.ty_id_type() {
+    if ty == types.ty_type {
         ret ctx.out.constant(Ty.u32_, ctx.db.get_const_type(node) as u64)
     }
     expr(ctx, node)
@@ -2352,7 +2347,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
     if not ctx.open() { ret Val.none }
     union := db.types.kind(ty) == Kind.union_
     tag := if union { load_union_tag(ctx, value, ty, node) } else { value }
-    is_agg := result_ty != types.ty_id_none() and storage.aggregate(db, result_ty)
+    is_agg := result_ty != no_id and storage.aggregate(db, result_ty)
     agg_dest := if is_agg {
         if dest != Val.none { dest } else { ctx.slot(result_ty, node) }
     } else {
@@ -2385,7 +2380,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
                     test := expr(ctx, eq_call)
                     if not ctx.open() { ret Val.none }
                     ctx.out.branch(test, pass, next)
-                } else if ty == types.ty_id_unit() {
+                } else if ty == types.ty_unit {
                     ctx.out.jump(pass)
                 } else {
                     test := ctx.out.binary(Op.eq, tag, ctx.out.cast(ctx.out.value_type(tag), other))
@@ -2398,7 +2393,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
             ctx.out.begin(pass)
         }
         binder := table.extra(arm)
-        if binder != none() {
+        if binder != no_id {
             item_ty := db.get_node_type(binder)
             item := value
             if union and patterns.len != 0 {
@@ -2415,7 +2410,7 @@ match_expr :: fn(ctx &Context, node, result_ty u32, dest Val) Val {
             ctx
             arm_mark
             table.rhs(arm)
-            if is_agg { result_ty } else { types.ty_id_none() }
+            if is_agg { result_ty } else { no_id }
             item
             agg_dest
         )
@@ -2471,10 +2466,10 @@ call :: fn(ctx &Context, node u32, dest Val) Val {
     }
     for index, arg in count(), raw_args {
         ty := db.get_node_type(arg)
-        if ty != types.ty_id_unit() and not runtime_arg(db, template, func, index, ty) { cont }
+        if ty != types.ty_unit and not runtime_arg(db, template, func, index, ty) { cont }
         value := expr(ctx, arg)
         if not ctx.open() { ret Val.none }
-        if ty == types.ty_id_unit() { cont }
+        if ty == types.ty_unit { cont }
         if target != Symbol.none {
             decl := ctx.module.air.get(target)
             if arg_count < decl.count as u64 {
@@ -2492,7 +2487,7 @@ call :: fn(ctx &Context, node u32, dest Val) Val {
     } else {
         ctx.out.call(target, ty, args_slice)
     }
-    if result == types.ty_id_never() {
+    if result == types.ty_never {
         ctx.out.trap()
         ret Val.none
     }

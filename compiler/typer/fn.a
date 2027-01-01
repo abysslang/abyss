@@ -1,5 +1,6 @@
 SlotId :: import("compiler/nexus/id").SlotId
 ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 SymbolId :: ids.SymbolId
 profile :: import("pods/keel/profile")
 Phase :: profile.Phase
@@ -9,7 +10,6 @@ Engine :: import("compiler/engine").Engine
 hir :: import("compiler/hir")
 eval_const :: import("compiler/air/eval").eval_const
 Nexus :: import("compiler/nexus/nexus").Nexus
-id_none :: import("compiler/nexus/id").id_none
 storage :: import("compiler/air/layout")
 specialize :: import("compiler/typer/specialize")
 signatures :: import("./signatures")
@@ -26,7 +26,7 @@ synth_func :: fn(eng &Engine, id u32) {
     unify_ptr := &db.unify
     types_ptr := &db.types
 
-    if db.get_const_type(id) != types.ty_id_none() {
+    if db.get_const_type(id) != no_id {
         ret
     }
     slot := db.ensure_slot(id)
@@ -46,18 +46,18 @@ synth_func :: fn(eng &Engine, id u32) {
     for arg_id in db.get_list(params_list_id) {
         arg_ident := tbl.lhs(arg_id)
         param_ty := synth_type_node(eng, tbl.rhs(arg_id))
-        if param_ty == types.ty_id_none() and arg_ident != id_none() {
+        if param_ty == no_id and arg_ident != no_id {
             param_ty = db.get_node_type(arg_ident)
         }
-        if param_ty == types.ty_id_none() {
+        if param_ty == no_id {
             db.type_error(arg_id, "unresolved parameter type")
             ret
         }
-        if is_extern and param_ty == types.ty_id_unit() {
+        if is_extern and param_ty == types.ty_unit {
             db.type_error(arg_id, "void parameters have no runtime representation")
             ret
         }
-        if is_extern and param_ty == types.ty_id_type() {
+        if is_extern and param_ty == types.ty_type {
             db.type_error(arg_id, "external functions cannot be generic")
             ret
         }
@@ -79,19 +79,19 @@ synth_func :: fn(eng &Engine, id u32) {
             }
         }
         formal := param_ty
-        if param_ty == types.ty_id_type() {
+        if param_ty == types.ty_type {
             formal = types_ptr.alloc_infer(db.ensure_slot(arg_ident))
-        } else if arg_ident != id_none() {
+        } else if arg_ident != no_id {
             db.bind_type(db.ensure_slot(arg_ident), param_ty)
         }
-        if arg_ident != id_none() { db.set_const_type(arg_ident, formal) }
+        if arg_ident != no_id { db.set_const_type(arg_ident, formal) }
         db.set_const_type(arg_id, formal)
         params_vec.push(param_ty)
     }
-    ret_ty := types.ty_id_unit()
-    if ret_hir_id != hir.hir_none() and not signatures.deferred_result(tbl, ret_hir_id) {
+    ret_ty := types.ty_unit
+    if ret_hir_id != no_id and not signatures.deferred_result(tbl, ret_hir_id) {
         val := synth_type_node(eng, ret_hir_id)
-        if val == types.ty_id_none() {
+        if val == no_id {
             db.type_error(ret_hir_id, "unresolved return type")
             ret
         }
@@ -103,15 +103,15 @@ synth_func :: fn(eng &Engine, id u32) {
         db.type_error(ret_hir_id, "inferred result requires a generic or compile-time parameter")
         ret
     }
-    if is_extern and ret_ty == types.ty_id_type() {
+    if is_extern and ret_ty == types.ty_type {
         db.type_error(ret_hir_id, "external functions cannot be generic")
         ret
     }
-    if dependent or signatures.length_parameter(db, id) != id_none() {
+    if dependent or signatures.length_parameter(db, id) != no_id {
         func_ty = signatures.dependent(db, func_ty)
     }
     if tbl.kind(id) == hir.hir_kind.function_type {
-        db.unify.bind_type(&db.types, slot, types.ty_id_type())
+        db.unify.bind_type(&db.types, slot, types.ty_type)
     } else {
         db.unify.bind_type(&db.types, slot, func_ty)
     }
@@ -120,7 +120,7 @@ synth_func :: fn(eng &Engine, id u32) {
     sym_id := db.get_hir_symbol(id)
     if sym_id.is_some() {
         sym_hir := db.get_sym_hir(sym_id)
-        if (sym_hir != id_none()) and (sym_hir != id) {
+        if (sym_hir != no_id) and (sym_hir != id) {
             db.union(db.ensure_slot(sym_hir), slot)
             db.set_const_type(sym_hir, func_ty)
         }
@@ -130,16 +130,16 @@ synth_func :: fn(eng &Engine, id u32) {
 
 synth_return :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     db := &eng.nexus
-    db.bind_type(db.ensure_slot(id), types.ty_id_never())
+    db.bind_type(db.ensure_slot(id), types.ty_never)
     owner := tbl.rhs(id)
-    if owner == hir.hir_none() { ret }
+    if owner == no_id { ret }
     signature := db.get_const_type(owner)
-    if signature == types.ty_id_none() { ret }
+    if signature == no_id { ret }
     expected := db.types.func_return(signature)
     value := tbl.lhs(id)
-    if value != hir.hir_none() {
+    if value != no_id {
         check_value(eng, value, expected)
-    } else if expected != types.ty_id_unit() {
+    } else if expected != types.ty_unit {
         db.type_error(id, "return with no value in function returning a value")
     }
 }
@@ -185,19 +185,19 @@ unify_call_arg :: fn(eng &Engine, arg_node, expected_ty u32) {
 
 implicit_receiver :: fn(db &Nexus, callee u32) u32 {
     tbl := &db.hir
-    if tbl.kind(callee) != hir.hir_kind.member { ret hir.hir_none() }
+    if tbl.kind(callee) != hir.hir_kind.member { ret no_id }
     base := tbl.lhs(callee)
-    if db.get_node_type(base) != types.ty_id_type() and db.module_receiver(base).is_none() and
+    if db.get_node_type(base) != types.ty_type and db.module_receiver(base).is_none() and
         db.func_has_self(db.get_fn_node(db.get_hir_symbol(callee))) {
         ret base
     }
-    hir.hir_none()
+    no_id
 }
 
 call_arguments :: fn(db &Nexus, call, receiver, signature u32) u32 {
     tbl := &db.hir
     original := tbl.rhs(call)
-    if receiver == hir.hir_none() { ret original }
+    if receiver == no_id { ret original }
     depth: u32 = 0
     db.types.unwrap_ptr_depth(db.types.func_params(signature).get(0), &depth)
     arg := import("./common").adjust_pointer_depth(db, receiver, db.get_node_type(receiver), depth)
@@ -233,28 +233,27 @@ synth_type_func_call :: fn(
             arg_node := args.ptr[i]
             arg_ty := synth_type_node(eng, arg_node)
             arg_slot := db.get_slot(arg_node)
-            expected_p_ty := types.ty_id_none()
+            expected_p_ty := no_id
             if i < params.len {
                 expected_p_ty = params.ptr[i]
             }
-            if expected_p_ty == types.ty_id_type() {
-                if (arg_ty == types.ty_id_none()) or (arg_slot == SlotId.none) {
+            if expected_p_ty == types.ty_type {
+                if (arg_ty == no_id) or (arg_slot == SlotId.none) {
                     db.type_error(arg_node, "type function argument must be a type")
                     ret
                 }
-                if (unify_ptr.resolve_type(arg_slot) != types.ty_id_type()) and
+                if (unify_ptr.resolve_type(arg_slot) != types.ty_type) and
                     (types_ptr.kind(arg_ty) != types.TyKind.infer) {
                     db.type_error(arg_node, "type function argument must be a type")
                     ret
                 }
                 concrete_args.push(arg_ty)
             } else {
-                if (arg_slot == SlotId.none) or
-                    (unify_ptr.resolve_type(arg_slot) == types.ty_id_none()) {
+                if (arg_slot == SlotId.none) or (unify_ptr.resolve_type(arg_slot) == no_id) {
                     synth_node(eng, arg_node)
                     arg_slot = db.get_slot(arg_node)
                 }
-                if (expected_p_ty != types.ty_id_none()) and (arg_slot != SlotId.none) {
+                if (expected_p_ty != no_id) and (arg_slot != SlotId.none) {
                     check_value(eng, arg_node, expected_p_ty)
                 }
                 if db.is_const(arg_node) {
@@ -276,12 +275,12 @@ synth_type_func_call :: fn(
         ret
     }
     spec_ty := specialize.specialize_nominal_from_creator(eng, callee_sym, concrete_args.as_slice())
-    if spec_ty == types.ty_id_none() {
+    if spec_ty == no_id {
         db.type_error(id, "type function did not produce a type")
         ret
     }
     db.set_const_type(id, spec_ty)
-    db.bind_type(slot, types.ty_id_type())
+    db.bind_type(slot, types.ty_type)
     db.set_is_const(id, true)
 }
 
@@ -301,7 +300,7 @@ check_call_visibility :: fn(db &Nexus, id, callee, ty u32) bool {
                 ty
             )
         }
-        owner_ty := if db.get_node_type(owner) == types.ty_id_type() {
+        owner_ty := if db.get_node_type(owner) == types.ty_type {
             db.get_const_type(owner)
         } else {
             db.types.unwrap_ptr(db.get_node_type(owner))
@@ -342,12 +341,12 @@ synth_generic_call :: fn(
     defer tmpl_slots.destroy()
     fresh_slots := List(SlotId).new(alloc.os_handle())
     defer fresh_slots.destroy()
-    fn_args_slice := if func_node == id_none() { Slice(u32).empty() } else {
+    fn_args_slice := if func_node == no_id { Slice(u32).empty() } else {
         db.get_list(tbl.lhs(func_node))
     }
     tp_i: u64 = 0
     while tp_i < params.len {
-        if params.ptr[tp_i] == types.ty_id_type() {
+        if params.ptr[tp_i] == types.ty_type {
             if tp_i >= fn_args_slice.len {
                 db.type_error(callee, "generic call requires a known function declaration")
                 ret
@@ -383,11 +382,11 @@ synth_generic_call :: fn(
     while p_i < params.len {
         param_ty := params.ptr[p_i]
         arg_node := args.get(p_i)
-        if param_ty == types.ty_id_type() {
+        if param_ty == types.ty_type {
             arg_val := db.get_const_type(arg_node)
             type_slot := db.get_slot(arg_node)
-            if arg_val == types.ty_id_none() or type_slot == SlotId.none or
-                unify_ptr.resolve_type(type_slot) != types.ty_id_type() {
+            if arg_val == no_id or type_slot == SlotId.none or
+                unify_ptr.resolve_type(type_slot) != types.ty_type {
                 db.type_error(arg_node, "generic type argument must be a type")
                 ret
             }
@@ -395,7 +394,7 @@ synth_generic_call :: fn(
             tp_seen = tp_seen + 1
         } else {
             pattern := if p_i < fn_args_slice.len { tbl.rhs(fn_args_slice.get(p_i)) } else {
-                hir.hir_none()
+                no_id
             }
             inst_param := if has_captures and signatures.has_value_capture(db, pattern) {
                 if db.get_slot(arg_node) == SlotId.none { synth_node(eng, arg_node) }
@@ -421,7 +420,7 @@ synth_generic_call :: fn(
         if types_ptr.kind(r_ty) == types.TyKind.untyped_int {
             r_ty = types_ptr.default_int(r_ty)
             db.bind_type(f_s, r_ty)
-        } else if r_ty == types.ty_id_untyped_float() {
+        } else if r_ty == types.ty_untyped_float {
             r_ty = types_ptr.alloc_float(64)
             db.bind_type(f_s, r_ty)
         }
@@ -432,17 +431,17 @@ synth_generic_call :: fn(
     tp_seen = 0 as u64
     p_i = 0
     while p_i < params.len {
-        if params.ptr[p_i] == types.ty_id_type() {
+        if params.ptr[p_i] == types.ty_type {
             param_slot := fresh_slots.get(tp_seen)
             param_ty := unify_ptr.resolve_type_deep(types_ptr, param_slot)
-            if param_ty == types.ty_id_none() {
+            if param_ty == no_id {
                 param_ty = types_ptr.alloc_infer(param_slot)
             }
             mono_p_vec.push(param_ty)
             tp_seen = tp_seen + 1
         } else {
             pattern := if p_i < fn_args_slice.len { tbl.rhs(fn_args_slice.get(p_i)) } else {
-                hir.hir_none()
+                no_id
             }
             p_inst := if has_captures and signatures.has_value_capture(db, pattern) {
                 db.get_node_type(args.get(p_i))
@@ -453,8 +452,8 @@ synth_generic_call :: fn(
         }
         p_i = p_i + 1
     }
-    ret_hir_id := id_none()
-    if func_node != id_none() {
+    ret_hir_id := no_id
+    if func_node != no_id {
         ret_hir_id = tbl.rhs(func_node)
     }
     inst_ret := if has_captures and signatures.has_value_capture(db, ret_hir_id) {
@@ -469,7 +468,7 @@ synth_generic_call :: fn(
     }
     final_ret := specialize.resolve_ty_id(eng, inst_ret)
     length := signatures.length_parameter(db, func_node)
-    if length != id_none() {
+    if length != no_id {
         arg := args.get(length as u64)
         if not db.is_const(arg) {
             db.type_error(arg, "expected compile-time constant argument")
@@ -536,7 +535,7 @@ synth_generic_call :: fn(
                 target_idx := types_ptr.union_member_index(target_ty, source_ty)
                 db.set_union_coerce(arg_node, target_ty, target_idx)
             } else {
-                db.set_union_coerce(arg_node, types.ty_id_none(), 0)
+                db.set_union_coerce(arg_node, no_id, 0)
             }
             arg_slot := db.get_slot(arg_node)
             arg_root := unify_ptr.find(arg_slot)
@@ -573,7 +572,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         ret
     }
     callee_ty := unify_ptr.resolve_type_deep(types_ptr, callee_slot)
-    if callee_ty == types.ty_id_none() {
+    if callee_ty == no_id {
         if common.defer_context(db, id) { ret }
         callee_ty = db.get_const_type(callee)
     }
@@ -592,11 +591,11 @@ synth_call_impl :: fn(eng &Engine, id u32) {
         ret
     }
     receiver := implicit_receiver(db, callee)
-    implicit := receiver != hir.hir_none()
+    implicit := receiver != no_id
     ret_ty := types_ptr.func_return(callee_ty)
     param_count := types_ptr.func_params(callee_ty).len
     raw := tbl.rhs(id)
-    count := if raw == hir.hir_none() { 0 } else { db.get_list(raw).len }
+    count := if raw == no_id { 0 } else { db.get_list(raw).len }
     if param_count != count + (if implicit { 1 } else { 0 }) {
         report_arg_count_error(
             db
@@ -605,12 +604,12 @@ synth_call_impl :: fn(eng &Engine, id u32) {
             param_count
             count
             implicit
-            ret_ty == types.ty_id_type()
+            ret_ty == types.ty_type
         )
         ret
     }
     list := call_arguments(db, id, receiver, callee_ty)
-    if ret_ty != types.ty_id_type() and not types_ptr.func_has_type_param(callee_ty) {
+    if ret_ty != types.ty_type and not types_ptr.func_has_type_param(callee_ty) {
         db.bind_type(slot, ret_ty)
         index: u64 = 0
         while index < param_count {
@@ -630,7 +629,7 @@ synth_call_impl :: fn(eng &Engine, id u32) {
     input := types_ptr.func_params(callee_ty)
     params.extend(input.ptr, input.len)
     args := db.get_list(list)
-    if ret_ty == types.ty_id_type() {
+    if ret_ty == types.ty_type {
         synth_type_func_call(eng, id, callee, callee_ty, slot, args, params.as_slice())
     } else {
         synth_generic_call(eng, id, callee, callee_ty, slot, args, params.as_slice())

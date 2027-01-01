@@ -1,10 +1,11 @@
+no_id :: import("compiler/nexus/id").no_id
 Nexus :: import("../../compiler/nexus/nexus").Nexus
 hir :: import("../../compiler/hir")
 types :: import("../../compiler/types")
 convert :: import("std").convert
 
 is_name :: fn(db &Nexus, node u32) bool {
-    if node == hir.hir_none() { ret false }
+    if node == no_id { ret false }
     kind := db.hir.kind(node)
     kind == hir.hir_kind.ident or
         (kind == hir.hir_kind.wildcard and db.get_hir_symbol(node).is_some())
@@ -16,7 +17,7 @@ identifier :: fn(db &Nexus, node u32) Str {
 }
 
 type_text :: fn(alloc Allocator, db &Nexus, ty u32) Str {
-    if ty == types.ty_id_none() or ty == types.ty_id_error() { ret Str.empty() }
+    if ty == no_id or ty == types.ty_error { ret Str.empty() }
     out := String.from_alloc(alloc)
     write_type(&out, db, ty, 0)
     out.as_str()
@@ -34,7 +35,7 @@ write_list :: fn(out &String, db &Nexus, items Slice(u32), separator Str, depth 
 write_argument :: fn(out &String, db &Nexus, owner, arg u32, index u64) {
     store := &db.types
     func := db.get_fn_node(store.get_nominal_creator_sym(store.nominal_origin(owner)))
-    if func == hir.hir_none() or db.hir.lhs(func) == hir.hir_none() { out.push_char('_'), ret }
+    if func == no_id or db.hir.lhs(func) == no_id { out.push_char('_'), ret }
     params := db.get_list(db.hir.lhs(func))
     if index >= params.len { out.push_char('_'), ret }
     ty := db.get_const_type(db.hir.rhs(params.get(index)))
@@ -55,12 +56,12 @@ write_type :: fn(out &String, db &Nexus, ty, depth u32) {
             slot := store.infer_slot(ty)
             if slot as u64 < db.unify.slots.len {
                 origin := db.unify.origin(slot)
-                if origin != hir.hir_none() and db.hir.kind(origin) == hir.hir_kind.ident {
+                if origin != no_id and db.hir.kind(origin) == hir.hir_kind.ident {
                     out.push_str(identifier(db, origin))
                     ret
                 }
                 resolved := db.unify.resolve_type(slot)
-                if resolved != ty and resolved != types.ty_id_none() {
+                if resolved != ty and resolved != no_id {
                     write_type(out, db, resolved, depth + 1)
                     ret
                 }
@@ -108,7 +109,7 @@ write_type :: fn(out &String, db &Nexus, ty, depth u32) {
             write_list(out, db, store.func_params(ty), ", ", depth)
             out.push_str(")")
             result := store.func_return(ty)
-            if result != types.ty_id_unit() {
+            if result != types.ty_unit {
                 out.push_str(" ")
                 write_type(out, db, result, depth + 1)
             }
@@ -133,8 +134,7 @@ write_type :: fn(out &String, db &Nexus, ty, depth u32) {
 }
 
 annotation :: fn(out &String, db &Nexus, node, ty u32) {
-    if ty != types.ty_id_none() and ty != types.ty_id_error() and
-        db.types.kind(ty) != types.TyKind.infer {
+    if ty != no_id and ty != types.ty_error and db.types.kind(ty) != types.TyKind.infer {
         write_type(out, db, ty, 0)
         ret
     }
@@ -159,9 +159,9 @@ signature :: fn(alloc Allocator, db &Nexus, func, ty u32, name Str) Str {
     if db.is_extern_fn(func) { out.append("extern ") }
     out.append("fn(")
     list := db.hir.lhs(func)
-    params := if list == hir.hir_none() { Slice(u32).empty() } else { db.get_list(list) }
+    params := if list == no_id { Slice(u32).empty() } else { db.get_list(list) }
     actual := Slice(u32).empty()
-    result := types.ty_id_none()
+    result := no_id
     if db.types.kind(ty) == types.TyKind.func {
         actual = db.types.func_params(ty)
         result = db.types.func_return(ty)
@@ -173,15 +173,15 @@ signature :: fn(alloc Allocator, db &Nexus, func, ty u32, name Str) Str {
         label := identifier(db, db.hir.lhs(param))
         if label.len != 0 { out.append(label).append(" ") }
         declared := db.hir.rhs(param)
-        arg := if index < actual.len { actual.get(index) } else { types.ty_id_none() }
-        if db.get_const_type(declared) == types.ty_id_type() {
-            arg = types.ty_id_type()
+        arg := if index < actual.len { actual.get(index) } else { no_id }
+        if db.get_const_type(declared) == types.ty_type {
+            arg = types.ty_type
         }
         annotation(&out, db, declared, arg)
         index += 1
     }
     out.append(")")
-    if db.hir.rhs(func) != hir.hir_none() {
+    if db.hir.rhs(func) != no_id {
         out.append(" ")
         annotation(&out, db, db.hir.rhs(func), result)
     }

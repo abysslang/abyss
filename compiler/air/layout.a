@@ -1,3 +1,5 @@
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 mem :: import("std").mem
 keel :: import("pods/keel")
 types :: import("compiler/types")
@@ -25,57 +27,47 @@ Field :: struct {
 }
 
 RecordField :: struct {
-    name, offset, ty, index u32
+    name  u32
+    field Field
 }
 
-Record :: struct {
-    field_start, field_count u32
-    packed                   bool
+Layout :: struct {
+    shape            Shape
+    fields           Slice(RecordField)
+    plan             &UnionPlan
+    niche            &Niche
+    abi_type         u32
+    native           u8
+    visiting, packed bool
 }
+
+Arena :: import("std").alloc.Arena
 
 LayoutCache :: struct {
     pointer_bytes u32
-    shapes        List(Shape)
-    union_plans   List(UnionPlan)
-    niches        List(Niche)
-    niche_done    List(u8)
-    records       List(u32)
-    record_pool   List(Record)
-    record_fields List(RecordField)
+    arena         &Arena
+    entries       List(&Layout)
 
-    new :: fn(type_count u64, arch Arch) Self {
-        cap := type_count + 16
+    new :: fn(arena &Arena, arch Arch) Self {
         .{
             pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
-            shapes:        List(Shape).zeroed(alloc.os_handle(), cap)
-            union_plans:   List(UnionPlan).zeroed(alloc.os_handle(), cap)
-            niches:        List(Niche).zeroed(alloc.os_handle(), cap)
-            niche_done:    List(u8).zeroed(alloc.os_handle(), cap)
-            records:       List(u32).zeroed(alloc.os_handle(), cap)
-            record_pool:   List(Record).new(alloc.os_handle())
-            record_fields: List(RecordField).new(alloc.os_handle())
+            arena
+            entries: .empty(alloc.os_handle())
         }
     }
 
-    destroy :: fn(self &Self) {
-        self.shapes.destroy()
-        self.union_plans.destroy()
-        self.niches.destroy()
-        self.niche_done.destroy()
-        self.records.destroy()
-        self.record_pool.destroy()
-        self.record_fields.destroy()
-    }
+    destroy :: fn(self &Self) { self.entries.destroy() }
 
-    ensure_ty :: fn(self &Self, ty u32) {
-        idx := ty as u64
-        if idx < self.shapes.len { ret }
-        new_len := idx + 16
-        self.shapes.grow_zeroed(new_len)
-        self.union_plans.grow_zeroed(new_len)
-        self.niches.grow_zeroed(new_len)
-        self.niche_done.grow_zeroed(new_len)
-        self.records.grow_zeroed(new_len)
+    get :: fn(self &Self, ty u32) &Layout {
+        if ty == no_id { trap() }
+        self.entries.grow_zeroed(ty as u64 + 1)
+        entry := self.entries.ptr[ty]
+        if entry == null() {
+            entry = self.arena.alloc(info(Layout).size) as &Layout
+            mem.mem_set(entry as &u8, 0, info(Layout).size)
+            self.entries.ptr[ty] = entry
+        }
+        entry
     }
 
     shape :: fn(self &Self, db &Nexus, ty, node u32) Shape {
@@ -83,77 +75,59 @@ LayoutCache :: struct {
     }
 
     shape_at :: fn(self &Self, db &Nexus, ty, node, depth u32) Shape {
-        self.ensure_ty(ty)
-        cached := self.shapes.get(ty as u64)
-        if cached.align != 0 { ret cached }
+        entry := self.get(ty)
+        if entry.shape.align != 0 { ret entry.shape }
         table := &db.types
-        if cached.size != 0 {
+        if entry.visiting {
             site := db.member_site(ty)
             message := fmt(&db.comptime_arena, "recursive value type has infinite size: '", .())
             table.format_type(&message, ty, false)
             db.type_error(
-                if site == hir_none() { node } else { site }
+                if site == no_id { node } else { site }
                 message.append("'; use a pointer for the recursive field").as_str()
             )
             ret Shape.new(0, 1)
         }
-        self.shapes.ptr[ty].size = 1
+        entry.visiting = true
         res := match table.kind(ty) {
             .nominal {
-                if db.native_type_node(ty) != hir_none() {
+                if db.native_type_node(ty) != no_id {
                     error(db, node, "AIR cannot determine the layout of a C header type")
                 }
-                self.shape_at(db, table.nominal_base(ty), node, depth + 1)
+                base := table.nominal_base(ty)
+                value := self.shape_at(db, base, node, depth + 1)
+                inner := self.get(base)
+                entry.fields = inner.fields
+                entry.packed = inner.packed
+                value
             }
             .array {
                 item := self.shape_at(db, table.get_array_type(ty), node, depth + 1)
                 size := item.size as u64 * table.get_array_len(ty) as u64
                 if size > 4294967295 as u64 {
                     db.type_error(node, "object size exceeds 4 GiB")
-                    ret Shape.new(0, 1)
-                }
-                Shape.new(size as u32, item.align)
+                    Shape.new(0, 1)
+                } else { Shape.new(size as u32, item.align) }
             }
-            .struct_ {
-                fields := table.get_struct_fields(ty)
-                offset: u32 = 0
-                alignment: u32 = 1
-                i: u64 = 1
-                while i < fields.len {
-                    item := self.shape_at(db, fields.get(i), node, depth + 1)
-                    offset = align_up(offset, item.align) + item.size
-                    if alignment < item.align { alignment = item.align }
-                    i = i + 2
-                }
-                Shape.new(align_up(offset, alignment), alignment)
-            }
+            .struct_ { self.build_record(db, ty, node, depth, entry) }
             .union_ {
                 plan := self.union_plan_at(db, ty, node, depth + 1)
                 Shape.new(plan.size, plan.align)
             }
             else {
-                size := match scalar(db, ty, node) {
-                    .void_ { 0 as u32 }
-                    .i1, .i8_, .u8_ { 1 as u32 }
-                    .i16_, .u16_ { 2 as u32 }
-                    .i32_, .u32_, .f32_ { 4 as u32 }
-                    .i64_, .u64_, .f64_ { 8 as u32 }
-                    .i128_, .u128_ { 16 as u32 }
-                    .ptr { self.pointer_bytes }
-                }
+                size := import("pods/keel/ops").bytes(scalar(db, ty, node), self.pointer_bytes)
                 Shape.new(size, if size == 0 { 1 as u32 } else { size })
             }
         }
-        self.shapes.set(ty as u64, res)
+        entry.shape = res
+        entry.visiting = false
         res
     }
 
     find_niche :: fn(self &Self, db &Nexus, ty, node, depth u32) Niche {
         if depth >= 64 { ret ul.no_niche() }
-        self.ensure_ty(ty)
-        if self.niche_done.get(ty as u64) != 0 {
-            ret self.niches.get(ty as u64)
-        }
+        entry := self.get(ty)
+        if entry.niche != null() { ret *entry.niche }
         table := &db.types
         res: Niche = match table.kind(ty) {
             .bool {
@@ -193,7 +167,7 @@ LayoutCache :: struct {
                 }
             }
             .nominal {
-                if db.native_type_node(ty) != hir_none() {
+                if db.native_type_node(ty) != no_id {
                     ul.no_niche()
                 } else {
                     sh := self.shape_at(db, ty, node, depth + 1)
@@ -206,29 +180,16 @@ LayoutCache :: struct {
                 }
             }
             .struct_ {
-                fields := table.get_struct_fields(ty)
-                offset: u32 = 0
+                self.shape_at(db, ty, node, depth + 1)
                 best := ul.no_niche()
-                i: u64 = 0
-                while i < fields.len {
-                    fty := fields.get(i + 1)
-                    item := self.shape_at(db, fty, node, depth + 1)
-                    aligned := align_up(offset, item.align)
-                    if item.size > 0 {
-                        fniche := self.find_niche(db, fty, node, depth + 1)
-                        if fniche.valid {
-                            shifted: Niche = .{
-                                valid:  true
-                                offset: aligned + fniche.offset
-                                width:  fniche.width
-                                start:  fniche.start
-                                count:  fniche.count
-                            }
-                            if ul.better_niche(best, shifted) { best = shifted }
-                        }
+                for item in entry.fields {
+                    field := item.field
+                    if self.get(field.ty).shape.size == 0 { cont }
+                    candidate := self.find_niche(db, field.ty, node, depth + 1)
+                    if candidate.valid {
+                        candidate.offset += field.offset
+                        if ul.better_niche(best, candidate) { best = candidate }
                     }
-                    offset = aligned + item.size
-                    i = i + 2
                 }
                 best
             }
@@ -247,8 +208,8 @@ LayoutCache :: struct {
             }
             else { ul.no_niche() }
         }
-        self.niches.set(ty as u64, res)
-        self.niche_done.set(ty as u64, 1)
+        entry.niche = self.arena.alloc(info(Niche).size) as &Niche
+        *entry.niche = res
         res
     }
 
@@ -257,13 +218,12 @@ LayoutCache :: struct {
     }
 
     union_plan_at :: fn(self &Self, db &Nexus, ty, node, depth u32) UnionPlan {
-        self.ensure_ty(ty)
-        cached := self.union_plans.get(ty as u64)
-        if cached.align != 0 { ret cached }
+        entry := self.get(ty)
+        if entry.plan != null() { ret *entry.plan }
         members := db.types.union_members(ty)
         sizes := List(u32).with_cap(alloc.os_handle(), members.len)
         aligns := List(u32).with_cap(alloc.os_handle(), members.len)
-        sole_ty := types.ty_id_none()
+        sole_ty := no_id
         non_zst: u32 = 0
         for member in members {
             item := self.shape_at(db, member, node, depth + 1)
@@ -282,59 +242,51 @@ LayoutCache :: struct {
         plan := ul.union_plan_with_sizes(db, ty, sizes.as_slice(), aligns.as_slice(), niche)
         sizes.destroy()
         aligns.destroy()
-        self.union_plans.set(ty as u64, plan)
-        self.shapes.set(ty as u64, .{ size: plan.size, align: plan.align })
+        entry.plan = self.arena.alloc(info(UnionPlan).size) as &UnionPlan
+        *entry.plan = plan
+        entry.shape = Shape.new(plan.size, plan.align)
         plan
     }
 
-    ensure_record :: fn(self &Self, db &Nexus, ty, node u32, dynamic bool) u32 {
-        self.ensure_ty(ty)
-        cached := self.records.get(ty as u64)
-        if cached != 0 { ret cached }
+    build_record :: fn(self &Self, db &Nexus, ty, node, depth u32, entry &Layout) Shape {
         fields := db.types.get_struct_fields(ty)
-        start := self.record_fields.len as u32
-        pos: u32 = 0
-        contiguous := true
-        i: u64 = 0
-        idx: u32 = 0
-        while i < fields.len {
-            fname := fields.get(i)
-            fty := fields.get(i + 1)
-            off: u32 = 0
-            if not dynamic {
-                item := self.shape(db, fty, node)
-                off = align_up(pos, item.align)
-                if off != pos { contiguous = false }
-                pos = off + item.size
+        count := fields.len / 2
+        data := self.arena.alloc(count * info(RecordField).size) as &RecordField
+        offset: u32 = 0
+        alignment: u32 = 1
+        packed := true
+        for i in count {
+            fty := fields.get(i * 2 + 1)
+            item := self.shape_at(db, fty, node, depth + 1)
+            start := align_up(offset, item.align)
+            if start != offset { packed = false }
+            data[i] = .{
+                name:  fields.get(i * 2)
+                field: .{ offset: start, ty: fty, index: i as u32 }
             }
-            self.record_fields.push(.{ name: fname, offset: off, ty: fty, index: idx })
-            i = i + 2
-            idx = idx + 1
+            offset = start + item.size
+            if alignment < item.align { alignment = item.align }
         }
-        total_size := if not dynamic { self.shape(db, ty, node).size } else { 0 as u32 }
-        packed := not dynamic and contiguous and pos == total_size
-        self.record_pool.push(.{ field_start: start, field_count: idx, packed: packed })
-        rec_id := self.record_pool.len as u32
-        self.records.set(ty as u64, rec_id)
-        rec_id
-    }
-
-    is_packed :: fn(self &Self, db &Nexus, ty, node u32, dynamic bool) bool {
-        rec_id := self.ensure_record(db, ty, node, dynamic)
-        self.record_pool.get(rec_id as u64 - 1).packed
+        size := align_up(offset, alignment)
+        entry.fields = Slice(RecordField).new(data, count)
+        entry.packed = packed and size == offset
+        Shape.new(size, alignment)
     }
 
     field :: fn(self &Self, db &Nexus, ty, name, node u32, dynamic bool) Field {
-        rec_id := self.ensure_record(db, ty, node, dynamic)
-        rec := self.record_pool.get(rec_id as u64 - 1)
-        i: u32 = 0
-        while i < rec.field_count {
-            rf := self.record_fields.ptr_at((rec.field_start + i) as u64)
-            if rf.name == name { ret .{ offset: rf.offset, ty: rf.ty, index: rf.index } }
-            i = i + 1
+        if dynamic {
+            fields := db.types.get_struct_fields(ty)
+            for i in (fields.len / 2) {
+                if fields.get(i * 2) == name {
+                    ret .{ offset: 0, ty: fields.get(i * 2 + 1), index: i as u32 }
+                }
+            }
+        } else {
+            self.shape(db, ty, node)
+            for item in self.get(ty).fields { if item.name == name { ret item.field } }
         }
         error(db, node, "field has no runtime offset")
-        .{ offset: 0, ty: types.ty_id_none(), index: 0 }
+        .{ offset: 0, ty: no_id, index: 0 }
     }
 }
 
@@ -351,7 +303,7 @@ aggregate :: fn(db &Nexus, ty u32) bool {
 }
 
 native :: fn(db &Nexus, ty u32) u32 {
-    if db.types.kind(ty) != Kind.nominal { ret hir_none() }
+    if db.types.kind(ty) != Kind.nominal { ret no_id }
     db.native_type_node(ty)
 }
 
@@ -403,8 +355,6 @@ align_up :: fn(size, align u32) u32 {
     (size + align - 1) & ~(align - 1)
 }
 
-hir_none :: import("compiler/hir").hir_none
-
 reflection_alloc :: fn(db &Nexus, ty u32) &u8 {
     size := (db.types.get_struct_fields_len(ty) as u64) * 8
     ptr := db.comptime_arena.alloc(size)
@@ -445,7 +395,7 @@ reflection_kind :: fn(db &Nexus, ty u32) u64 {
     if ty == db.str_type {
         reflected_kind = TypeKind.string as u64
     }
-    if kind == Kind.nominal and db.native_type_node(ty) != hir_none() {
+    if kind == Kind.nominal and db.native_type_node(ty) != no_id {
         reflected_kind = TypeKind.c_type as u64
     }
     reflected_kind
@@ -453,7 +403,7 @@ reflection_kind :: fn(db &Nexus, ty u32) u64 {
 
 Reflection :: struct {
     db          &Nexus
-    file        import("compiler/nexus/id").FileId
+    file        ids.FileId
     info, field u32
 
     build :: fn(self &Self, ty u32) u64 {
@@ -486,7 +436,7 @@ Reflection :: struct {
                 if fields.len / 2 < db.types.get_struct_fields_len(ty) as u64 {
                     reflection_set(db, ptr, self.info, "has_private_fields", 1)
                 }
-                self.fields(ptr, fields.as_slice(), types.ty_id_none())
+                self.fields(ptr, fields.as_slice(), no_id)
                 fields.destroy()
             }
             .enum_ {
@@ -510,7 +460,7 @@ Reflection :: struct {
         if fields.len == 0 { ret }
         items := db.comptime_arena.alloc(fields.len / 2 * info(&u8).size) as &&u8
         count := 0 as u64
-        variant := backing != types.ty_id_none()
+        variant := backing != no_id
         for pair in fields.chunks(2) {
             value := pair.get(1)
             item := reflection_alloc(db, self.field)

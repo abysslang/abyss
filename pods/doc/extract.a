@@ -1,5 +1,7 @@
-FileId :: import("compiler/nexus/id").FileId
-SymbolId :: import("compiler/nexus/id").SymbolId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+FileId :: ids.FileId
+SymbolId :: ids.SymbolId
 allocator :: import("std").alloc
 Arena :: allocator.Arena
 Path :: import("std").path.Path
@@ -33,7 +35,7 @@ copy :: fn(arena &Arena, value Str) Str {
 
 declaration_name :: fn(db &Nexus, symbol SymbolId) u32 {
     start := db.sym_hir_start(symbol)
-    if start != hir.hir_none() and db.hir.kind(start) == hir.hir_kind.ident { ret start }
+    if start != no_id and db.hir.kind(start) == hir.hir_kind.ident { ret start }
     db.get_sym_hir(symbol)
 }
 
@@ -61,7 +63,7 @@ symbol_doc :: fn(arena &Arena, db &Nexus, symbol SymbolId) Str {
 
 find_field_offset :: fn(db &Nexus, ty u32, name_id u32) (FileId, u32) {
     site := db.member_site(ty)
-    if site == hir.hir_none() { ret .(FileId.none, 0 as u32) }
+    if site == no_id { ret .(FileId.none, 0 as u32) }
     fid := db.get_hir_file(site)
     if fid.is_none() { ret .(FileId.none, 0 as u32) }
     span := db.get_hir_span(site)
@@ -87,11 +89,11 @@ find_field_offset :: fn(db &Nexus, ty u32, name_id u32) (FileId, u32) {
 }
 
 extract_struct_details :: fn(
-    arena &Arena
-    db &Nexus
+    arena      &Arena
+    db         &Nexus
     caller_fid FileId
-    ty u32
-    item &DocItem
+    ty         u32
+    item       &DocItem
 ) {
     kind := db.types.kind(ty)
     if kind == types.TyKind.struct_ or kind == types.TyKind.nominal {
@@ -125,7 +127,7 @@ extract_struct_details :: fn(
         }
     }
     same_root := visibility.same_type_root(db, caller_fid, ty)
-    owner_root := if same_root { visibility.ids.id_none() } else { visibility.type_root(db, ty) }
+    owner_root := if same_root { no_id } else { visibility.type_root(db, ty) }
     allowed := if not same_root and kind == types.TyKind.nominal {
         db.types.get_nominal_creator_args(db.types.nominal_origin(ty))
     } else {
@@ -136,21 +138,22 @@ extract_struct_details :: fn(
         is_method := db.hir.kind(value) == hir.hir_kind.function
         if not same_root {
             member_ty := db.get_node_type(value)
-            if member_ty != types.ty_id_none() and member_ty != types.ty_id_error() and
+            if member_ty != no_id and member_ty != types.ty_error and
                 not db.types.has_infer(member_ty) and
-                visibility.private_type_in_with(db, owner_root, member_ty, allowed) !=
-                    types.ty_id_none() {
+                visibility.private_type_in_with(db, owner_root, member_ty, allowed) != no_id {
                 cont
             }
         }
         name_node := db.hir.lhs(binding)
         name := copy(arena, db.interner.get(db.hir.lhs(name_node)))
         sig := if is_method {
-            presentation.signature(allocator.allocator(arena), db, value, types.ty_id_none(), name)
+            presentation.signature(allocator.allocator(arena), db, value, no_id, name)
         } else {
             val_ty := db.get_node_type(value)
             out := String.new(arena)
-            out.append(name).append(" :: ").append(presentation.type_text(allocator.allocator(arena), db, val_ty))
+            out.append(name).append(" :: ").append(
+                presentation.type_text(allocator.allocator(arena), db, val_ty)
+            )
             out.as_str()
         }
         file := db.get_hir_file(binding)
@@ -172,10 +175,10 @@ build_module_doc :: fn(arena &Arena, db &Nexus, fid FileId, title Str) DocModule
     while symbol < db.sym_count() {
         current := symbol as SymbolId
         symbol = symbol + 1
-        if db.sym_file(current) != fid or db.sym_tok_start(current) == hir.hir_none() { cont }
+        if db.sym_file(current) != fid or db.sym_tok_start(current) == no_id { cont }
         target := db.resolve_sym(current)
         node := db.get_sym_hir(target)
-        if node == hir.hir_none() or db.hir.kind(node) == hir.hir_kind.error { cont }
+        if node == no_id or db.hir.kind(node) == hir.hir_kind.error { cont }
         name := copy(arena, db.interner.get(db.sym_name(current)))
         if name.len == 0 or name.eq("main") { cont }
         doc := symbol_doc(arena, db, current)
@@ -184,17 +187,19 @@ build_module_doc :: fn(arena &Arena, db &Nexus, fid FileId, title Str) DocModule
         const_ty := db.get_const_type(node)
         mod_fid := db.module_file(ty)
         if mod_fid.is_none() { mod_fid = db.module_file(const_ty) }
-        if func != hir.hir_none() {
-            sig := presentation.signature(allocator.allocator(arena), db, func, types.ty_id_none(), name)
+        if func != no_id {
+            sig := presentation.signature(allocator.allocator(arena), db, func, no_id, name)
             mod.items.push(DocItem.new(DocKind.function, name, sig, doc))
         } else if mod_fid.is_some() {
             out := String.new(arena)
             out.append(name).append(" :: module")
             mod.items.push(DocItem.new(DocKind.module_, name, out.as_str(), doc))
-        } else if const_ty != types.ty_id_none() and const_ty != types.ty_id_error() and
-            (ty == types.ty_id_type() or db.types.kind(const_ty) == types.TyKind.nominal or
-                db.types.kind(const_ty) == types.TyKind.struct_ or
-                db.types.kind(const_ty) == types.TyKind.enum_) {
+        } else if const_ty != no_id and const_ty != types.ty_error and
+            (
+                ty == types.ty_type or db.types.kind(const_ty) == types.TyKind.nominal or
+                    db.types.kind(const_ty) == types.TyKind.struct_ or
+                    db.types.kind(const_ty) == types.TyKind.enum_
+            ) {
             tk := db.types.kind(const_ty)
             dk := if tk == types.TyKind.enum_ { DocKind.enum_ } else { DocKind.struct_ }
             sig := String.new(arena)
@@ -205,13 +210,16 @@ build_module_doc :: fn(arena &Arena, db &Nexus, fid FileId, title Str) DocModule
                 }
             )
             item := DocItem.new(dk, name, sig.as_str(), doc)
-            if tk == types.TyKind.nominal or tk == types.TyKind.struct_ or tk == types.TyKind.enum_ {
+            if tk == types.TyKind.nominal or tk == types.TyKind.struct_ or
+                tk == types.TyKind.enum_ {
                 extract_struct_details(arena, db, fid, const_ty, &item)
             }
             mod.items.push(item)
         } else {
             sig := String.new(arena)
-            sig.append(name).append(" :: ").append(presentation.type_text(allocator.allocator(arena), db, ty))
+            sig.append(name).append(" :: ").append(
+                presentation.type_text(allocator.allocator(arena), db, ty)
+            )
             mod.items.push(DocItem.new(DocKind.constant, name, sig.as_str(), doc))
         }
     }
@@ -272,16 +280,16 @@ resolve_file_symbols :: fn(engine &compiler.Engine, fid FileId) {
     while symbol < count {
         sym := symbol as SymbolId
         symbol = symbol + 1
-        if db.sym_file(sym) == fid and db.sym_tok_start(sym) != hir.hir_none() {
+        if db.sym_file(sym) == fid and db.sym_tok_start(sym) != no_id {
             engine.ensure_resolved(sym)
         }
     }
 }
 
 extract_file :: fn(
-    arena &Arena
+    arena     &Arena
     file_path Str
-    options ExtractOptions
+    options   ExtractOptions
 ) Maybe(DocModule) {
     abs := Path.normalize(arena, file_path)
     source_opt := fs.File.read_to_string(arena, abs)
@@ -302,7 +310,9 @@ extract_file :: fn(
         &discovered
     )
     for mapping in discovered {
-        engine.nexus.mappings.push(.(copy(&engine_arena, mapping.0), copy(&engine_arena, mapping.1)))
+        engine.nexus.mappings.push(
+            .(copy(&engine_arena, mapping.0), copy(&engine_arena, mapping.1))
+        )
     }
     discovered.destroy()
     logical := logical_entry_path(abs)
@@ -324,9 +334,9 @@ has_file_id :: fn(seen &List(FileId), fid FileId) bool {
 }
 
 extract_package :: fn(
-    arena &Arena
+    arena      &Arena
     input_path Str
-    options ExtractOptions
+    options    ExtractOptions
 ) Maybe(DocPackage) {
     resolved := resolve_input(arena, input_path)
     abs := resolved.0
@@ -348,7 +358,9 @@ extract_package :: fn(
         &discovered
     )
     for mapping in discovered {
-        engine.nexus.mappings.push(.(copy(&engine_arena, mapping.0), copy(&engine_arena, mapping.1)))
+        engine.nexus.mappings.push(
+            .(copy(&engine_arena, mapping.0), copy(&engine_arena, mapping.1))
+        )
     }
     discovered.destroy()
     logical := logical_entry_path(abs)
@@ -369,10 +381,10 @@ extract_package :: fn(
     while symbol < total_syms {
         current := symbol as SymbolId
         symbol = symbol + 1
-        if db.sym_file(current) != fid or db.sym_tok_start(current) == hir.hir_none() { cont }
+        if db.sym_file(current) != fid or db.sym_tok_start(current) == no_id { cont }
         target := db.resolve_sym(current)
         node := db.get_sym_hir(target)
-        if node == hir.hir_none() { cont }
+        if node == no_id { cont }
         ty := db.get_node_type(node)
         const_ty := db.get_const_type(node)
         mod_fid := db.module_file(ty)

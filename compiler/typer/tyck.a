@@ -1,5 +1,7 @@
-SlotId :: import("compiler/nexus/id").SlotId
-SymbolId :: import("compiler/nexus/id").SymbolId
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
+SlotId :: ids.SlotId
+SymbolId :: ids.SymbolId
 profile :: import("pods/keel/profile")
 specialize :: import("./specialize")
 Phase :: profile.Phase
@@ -8,7 +10,6 @@ Engine :: import("compiler/engine").Engine
 Nexus :: import("compiler/nexus/nexus").Nexus
 hir :: import("compiler/hir")
 eval_const :: import("compiler/air/eval").eval_const
-id_none :: import("compiler/nexus/id").id_none
 type_defs :: import("compiler/types")
 common :: import("./common")
 control :: import("./control")
@@ -49,8 +50,8 @@ synth_kind :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
         .unary_not { expr.synth_unary_not(db, tbl, id) }
         .unary_addr_of { expr.synth_unary_addr_of(db, tbl, id) }
         .unary_deref { expr.synth_unary_deref(db, tbl, id) }
-        .k_break, .k_cont { db.bind_type(db.ensure_slot(id), type_defs.ty_id_never()) }
-        .k_defer { db.bind_type(db.ensure_slot(id), type_defs.ty_id_unit()) }
+        .k_break, .k_cont { db.bind_type(db.ensure_slot(id), type_defs.ty_never) }
+        .k_defer { db.bind_type(db.ensure_slot(id), type_defs.ty_unit) }
         .k_if { control.synth_if(eng, tbl, id) }
         .k_while { control.synth_while(eng, tbl, id) }
         .k_for { control.synth_for(eng, id) }
@@ -92,17 +93,16 @@ synth_cmpt :: fn(eng &Engine, id u32) {
         db.union(slot, child_slot)
     }
     child_ty := db.get_node_type(child)
-    if child_ty == type_defs.ty_id_none() or db.types.has_infer(child_ty) {
+    if child_ty == no_id or db.types.has_infer(child_ty) {
         eng.pending.push(slot)
         ret
     }
     db.set_is_const(id, true)
 
     child_ty_val := db.get_const_type(child)
-    if (child_ty_val != type_defs.ty_id_none()) and
-        (db.get_node_type(child) == type_defs.ty_id_type()) {
+    if (child_ty_val != no_id) and (db.get_node_type(child) == type_defs.ty_type) {
         db.set_const_type(id, child_ty_val)
-        db.bind_type(slot, type_defs.ty_id_type())
+        db.bind_type(slot, type_defs.ty_type)
         db.set_const_val(id, child_ty_val as u64)
         ret
     }
@@ -123,7 +123,7 @@ synth_cmpt :: fn(eng &Engine, id u32) {
     val := eval_const(db, child)
     db.set_const_val(id, val)
     resolved_ty := unify_ptr.resolve_type(slot)
-    if resolved_ty == type_defs.ty_id_type() {
+    if resolved_ty == type_defs.ty_type {
         db.set_const_type(id, val as u32)
     }
 }
@@ -147,17 +147,17 @@ finish_pending :: fn(eng &Engine, slot SlotId) {
     tbl := &db.hir
     match tbl.kind(node) {
         .context {
-            if db.get_const_type(node) != type_defs.ty_id_none() { ret }
+            if db.get_const_type(node) != no_id { ret }
             root := tbl.rhs(node)
             common.resolve_context(eng, root, db.get_node_type(root))
-            if db.get_const_type(node) == type_defs.ty_id_none() {
+            if db.get_const_type(node) == no_id {
                 db.type_error(node, "cannot infer the type before '.'")
             }
         }
         .k_cmpt {
             if db.is_const(node) { ret }
             ty := db.get_node_type(node)
-            if ty == type_defs.ty_id_none() or db.types.has_infer(ty) {
+            if ty == no_id or db.types.has_infer(ty) {
                 db.type_error(node, "cannot infer the type of the compile-time expression")
             } else {
                 common.check_value(eng, node, ty)
@@ -166,8 +166,7 @@ finish_pending :: fn(eng &Engine, slot SlotId) {
         .k_loop { db.type_error(node, "loop exits have incompatible result types") }
         .k_match { db.type_error(node, "match arms have incompatible result types") }
         .binary_or {
-            if db.has_or_unwrap(node) and
-                db.get_or_unwrap(node).target_ty == type_defs.ty_id_none() {
+            if db.has_or_unwrap(node) and db.get_or_unwrap(node).target_ty == no_id {
                 db.type_error(
                     node
                     "cannot infer target type from union in 'or'; add a type annotation or use 'as T'"
@@ -183,7 +182,7 @@ try_prune_if :: fn(eng &Engine, cond, owner u32) bool {
     db := &eng.nexus
     tbl := &db.hir
     if db.type_failed or not db.is_const(cond) { ret false }
-    if db.get_node_type(cond) != type_defs.ty_id_bool() { ret false }
+    if db.get_node_type(cond) != type_defs.ty_bool { ret false }
     if db.taken_branch(owner) != 0 { ret false }
     val := eval_const(db, cond)
     if db.type_failed { ret false }
@@ -192,7 +191,7 @@ try_prune_if :: fn(eng &Engine, cond, owner u32) bool {
     if val != 0 {
         db.set_taken_branch(owner, thenb + 2)
         synth_range(eng, cond + 1, thenb + 1)
-    } else if elseb != hir.hir_none() {
+    } else if elseb != no_id {
         db.set_taken_branch(owner, elseb + 2)
         synth_range(eng, thenb + 1, elseb + 1)
     } else {
@@ -208,10 +207,10 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
     db := &eng.nexus
     tbl := &db.hir
     if db.type_failed or not db.is_const(value) { ret false }
-    if tbl.extra(owner) != hir.hir_none() { ret false }
+    if tbl.extra(owner) != no_id { ret false }
     if db.taken_branch(owner) != 0 { ret false }
     ty := db.get_node_type(value)
-    if ty == type_defs.ty_id_none() { ret false }
+    if ty == no_id { ret false }
     tk := db.types.kind(ty)
     if tk != type_defs.TyKind.bool and tk != type_defs.TyKind.int and
         tk != type_defs.TyKind.uint and
@@ -227,7 +226,7 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
     }
     if db.type_failed { ret false }
     arms := db.get_list(tbl.rhs(owner))
-    taken_body := hir.hir_none()
+    taken_body := no_id
     arm_start := value + 1
     for index in arms.len {
         arm := arms.get(index)
@@ -245,7 +244,7 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
                     common.check_value(eng, pat, ty)
                 }
                 if db.type_failed { ret true }
-                if taken_body == hir.hir_none() {
+                if taken_body == no_id {
                     pval := if tk == type_defs.TyKind.type_ {
                         db.get_const_type(pat) as u64
                     } else {
@@ -256,7 +255,7 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
                 }
             }
         }
-        if matched and taken_body == hir.hir_none() {
+        if matched and taken_body == no_id {
             taken_body = tbl.rhs(arm)
             body_start := if patterns.len == 0 { arm_start } else {
                 patterns.get(patterns.len - 1) + 1
@@ -266,7 +265,7 @@ try_prune_match :: fn(eng &Engine, value, owner u32) bool {
         }
         arm_start = arm + 1
     }
-    if taken_body != hir.hir_none() {
+    if taken_body != no_id {
         db.set_taken_branch(owner, taken_body + 2)
     }
     control.synth_match(eng, owner)
@@ -285,7 +284,7 @@ unroll :: fn(eng &Engine, count, owner u32) bool {
     if pair {
         target := db.get_const_type(count)
         kind := db.types.kind(target)
-        if db.get_node_type(count) != type_defs.ty_id_type() or
+        if db.get_node_type(count) != type_defs.ty_type or
             (
                 kind != type_defs.TyKind.struct_ and kind != type_defs.TyKind.nominal and
                     kind != type_defs.TyKind.unit
@@ -315,7 +314,7 @@ unroll :: fn(eng &Engine, count, owner u32) bool {
     }
     db.unroll_budget -= n * ((end - first) as u64)
     slot := db.ensure_slot(owner)
-    db.bind_type(slot, type_defs.ty_id_unit())
+    db.bind_type(slot, type_defs.ty_unit)
     frames := db.comptime_arena.alloc(n * info(&hir.TypedBody).size) as &&hir.TypedBody
     parent := tbl.body
     for i in n {
@@ -328,7 +327,7 @@ unroll :: fn(eng &Engine, count, owner u32) bool {
             name := db.interner.get(fields.get(2 * i))
             db.bind_type(db.ensure_slot(first), db.str_type)
             db.set_const_val(first, import("compiler/air/layout").reflection_string(db, name))
-            db.bind_type(db.ensure_slot(ty), type_defs.ty_id_type())
+            db.bind_type(db.ensure_slot(ty), type_defs.ty_type)
             db.set_const_type(ty, fields.get(2 * i + 1))
             db.set_is_const(ty, true)
         } else {
@@ -356,13 +355,13 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
         synth_kind(eng, i, curr)
         if curr == k.function {
             func_ty := db.get_const_type(i)
-            if (func_ty != type_defs.ty_id_none()) and
+            if (func_ty != no_id) and
                 (
                     db.types.func_has_type_param(func_ty) or
-                        (db.types.func_return(func_ty) == type_defs.ty_id_type())
+                        (db.types.func_return(func_ty) == type_defs.ty_type)
                 ) {
                 body := tbl.extra(i)
-                if (body != hir.hir_none()) and (body >= i) {
+                if (body != no_id) and (body >= i) {
                     i = body + 1
                     cont
                 }
@@ -370,7 +369,7 @@ synth_range :: fn(eng &Engine, start u32, len u32) {
         }
         if not db.type_failed {
             owner := tbl.nodes.ptr[i].branch
-            if owner != hir.hir_none() and owner < len {
+            if owner != no_id and owner < len {
                 owner_kind := tbl.kind(owner)
                 pruned := if owner_kind == k.k_if {
                     try_prune_if(eng, i, owner)
@@ -400,7 +399,7 @@ finalize_inferred_types_range :: fn(eng &Engine, func_id u32, dirty_mark u64) {
 finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
     db := &eng.nexus
     tbl := &db.hir
-    if body == hir.hir_none() or dirty_mark >= db.unify.dirty_mark() { ret }
+    if body == no_id or dirty_mark >= db.unify.dirty_mark() { ret }
     timing := profile.enter(Phase.type_infer)
     defer profile.leave(timing)
     epoch := db.unify.next_dirty_epoch(tbl.len() as u64)
@@ -410,7 +409,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
         if tbl.kind(scan) == hir.hir_kind.function and
             db.types.func_has_type_param(db.get_const_type(scan)) {
             end := tbl.extra(scan)
-            if end != hir.hir_none() and end <= body {
+            if end != no_id and end <= body {
                 for n in range(db.signature_start(scan), end + 1) {
                     db.unify.dirty_stamp.set(n as u64, epoch)
                 }
@@ -436,7 +435,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
         slot := db.get_slot(node)
         if slot != SlotId.none {
             ty := db.unify.resolve_type(slot)
-            if (ty != type_defs.ty_id_none()) and (not db.types.func_has_type_param(ty)) {
+            if (ty != no_id) and (not db.types.func_has_type_param(ty)) {
                 resolved := resolve_ty_id(eng, ty)
                 if db.types.has_infer(resolved) {
                     db.type_error(
@@ -449,7 +448,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
             }
         }
         value_ty := db.get_const_type(node)
-        if (value_ty != type_defs.ty_id_none()) and (not db.types.func_has_type_param(value_ty)) {
+        if (value_ty != no_id) and (not db.types.func_has_type_param(value_ty)) {
             resolved := resolve_ty_id(eng, value_ty)
             if db.types.has_infer(resolved) {
                 db.type_error(
@@ -461,7 +460,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
         }
         if db.has_or_unwrap(node) {
             info := db.get_or_unwrap(node)
-            if info.target_ty != type_defs.ty_id_none() {
+            if info.target_ty != no_id {
                 info.target_ty = resolve_ty_id(eng, info.target_ty)
                 db.set_or_unwrap(node, info)
             }
@@ -477,7 +476,7 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
                 idx_u := db.types.union_member_index(resolved_target, resolved_member)
                 db.set_union_coerce(node, resolved_target, idx_u)
             } else {
-                db.set_union_coerce(node, type_defs.ty_id_none(), 0)
+                db.set_union_coerce(node, no_id, 0)
             }
             profile.leave(coercion)
         }
@@ -487,10 +486,10 @@ finalize_range :: fn(eng &Engine, first, body u32, dirty_mark u64) {
 
 restore_creator_params :: fn(eng &Engine, struct_ty u32) {
     db := &eng.nexus
-    if struct_ty == type_defs.ty_id_none() { ret }
+    if struct_ty == no_id { ret }
     origin := db.types.nominal_origin(struct_ty)
     creator := db.get_fn_node(db.types.get_nominal_creator_sym(origin))
-    if creator == id_none() { ret }
+    if creator == no_id { ret }
     specialize.bind_creator_params(
         eng
         db.get_list(db.hir.lhs(creator))
@@ -507,15 +506,15 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
     }
     real_sym := db.resolve_sym(db.get_mono_orig_sym(sym_id))
     struct_ty := db.mono_context(sym_id)
-    if db.is_sym_mono_resolving(real_sym) and struct_ty != type_defs.ty_id_none() { ret }
+    if db.is_sym_mono_resolving(real_sym) and struct_ty != no_id { ret }
     func_id := db.get_fn_node(real_sym)
-    if func_id == id_none() { ret }
+    if func_id == no_id { ret }
     mono_func_ty := db.get_mono_type(sym_id)
-    if mono_func_ty == type_defs.ty_id_none() { ret }
+    if mono_func_ty == no_id { ret }
     mono_func_ty = resolve_ty_id(eng, mono_func_ty)
     if db.types.has_infer(mono_func_ty) { ret }
     if db.types.kind(struct_ty) == type_defs.TyKind.nominal and
-        db.types.nominal_base(struct_ty) == type_defs.ty_id_none() { ret }
+        db.types.nominal_base(struct_ty) == no_id { ret }
     outer_failed := db.type_failed
     db.type_failed = false
     db.set_mono_type(sym_id, mono_func_ty)
@@ -529,23 +528,23 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
         mono_func_ty
     }
     body_id := tbl.extra(func_id)
-    end := if body_id == hir.hir_none() { func_id + 1 } else { body_id + 1 }
+    end := if body_id == no_id { func_id + 1 } else { body_id + 1 }
     frame := db.new_body(db.signature_start(func_id), func_id, end, parent)
     db.use_body(frame)
     saved_struct := db.active_struct
-    if struct_ty != type_defs.ty_id_none() {
+    if struct_ty != no_id {
         db.active_struct = struct_ty
         s_origin := db.types.nominal_origin(struct_ty)
         struct_node := db.types.get_nominal_struct_node(s_origin)
-        if struct_node != id_none() { db.set_const_type(struct_node, struct_ty) }
+        if struct_node != no_id { db.set_const_type(struct_node, struct_ty) }
         restore_creator_params(eng, struct_ty)
     }
     dirty_mark := db.unify.dirty_mark()
     signatures :: import("./signatures")
     signatures.bind_parameters(db, func_id, template, mono_func_ty)
-    if body_id != hir.hir_none() {
+    if body_id != no_id {
         length := signatures.length_parameter(db, func_id)
-        if length != id_none() {
+        if length != no_id {
             size := db.types.get_array_len(db.types.func_return(mono_func_ty))
             arg := db.get_list(tbl.lhs(func_id)).get(length as u64)
             db.set_const_val(tbl.lhs(arg), size as u64)
@@ -558,7 +557,7 @@ tyck_mono_function :: fn(eng &Engine, sym_id SymbolId) {
 
     if db.type_failed { db.fail_mono(sym_id) } else { db.finish_mono(sym_id, frame) }
     db.use_body(previous)
-    if struct_ty != type_defs.ty_id_none() {
+    if struct_ty != no_id {
         db.active_struct = saved_struct
         if saved_struct != struct_ty { restore_creator_params(eng, saved_struct) }
     }

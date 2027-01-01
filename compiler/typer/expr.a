@@ -1,12 +1,13 @@
+ids :: import("compiler/nexus/id")
+no_id :: ids.no_id
 UnifyFailure :: import("compiler/unify").UnifyFailure
-SlotId :: import("compiler/nexus/id").SlotId
+SlotId :: ids.SlotId
 
 Engine :: import("compiler/engine").Engine
 hir :: import("compiler/hir")
 decode_char_lit :: import("compiler/lexer").decode_char_lit
 eval_const :: import("compiler/air/eval").eval_const
 Nexus :: import("compiler/nexus/nexus").Nexus
-id_none :: import("compiler/nexus/id").id_none
 storage :: import("compiler/air/layout")
 resolve_ty_id :: import("compiler/typer/specialize").resolve_ty_id
 tyck :: import("compiler/typer/tyck")
@@ -24,20 +25,20 @@ synth_literal :: fn(eng &Engine, id u32, kind hir.HirExprKind) {
             db.set_const_val(id, value)
             type_defs.literal_type(value)
         }
-        .lit_float { type_defs.ty_id_untyped_float() }
+        .lit_float { type_defs.ty_untyped_float }
         .lit_char {
             text := db.interner.get(db.hir.lhs(id))
             db.set_const_val(id, decode_char_lit(text) as u64)
-            type_defs.ty_id_untyped_int()
+            type_defs.ty_untyped_int
         }
         .lit_str {
-            if db.str_type == type_defs.ty_id_none() and is_plain_import_lit(db, id) { ret }
+            if db.str_type == no_id and is_plain_import_lit(db, id) { ret }
             eng.get_str_type()
         }
         .lit_cstr { db.types.alloc_ptr(db.types.alloc_uint(8)) }
         else { trap(), ret }
     }
-    if ty == type_defs.ty_id_none() { ret }
+    if ty == no_id { ret }
     db.bind_type(slot, ty)
     if kind == hir.hir_kind.lit_str or kind == hir.hir_kind.lit_cstr { db.set_const_type(id, ty) }
 }
@@ -88,16 +89,16 @@ synth_unary_not :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     child := tbl.lhs(id)
     child_slot := db.get_slot(child)
     if child_slot != SlotId.none {
-        db.bind_type(child_slot, type_defs.ty_id_bool())
+        db.bind_type(child_slot, type_defs.ty_bool)
     }
-    db.bind_type(slot, type_defs.ty_id_bool())
+    db.bind_type(slot, type_defs.ty_bool)
     if db.is_const(child) {
         db.set_is_const(id, true)
     }
 }
 
 synth_unary_addr_of :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
-    if db.get_const_type(id) != type_defs.ty_id_none() {
+    if db.get_const_type(id) != no_id {
         ret
     }
     slot := db.get_slot(id)
@@ -108,26 +109,26 @@ synth_unary_addr_of :: fn(db &Nexus, tbl &hir.HirTable, id u32) {
     child_slot := db.get_slot(child)
 
     child_const := db.get_const_type(child)
-    if child_const != type_defs.ty_id_none() {
+    if child_const != no_id {
         if db.types.kind(child_const) == type_defs.TyKind.infer {
             ptr_val := db.types.alloc_ptr(child_const)
             db.set_const_type(id, ptr_val)
-            db.bind_type(slot, type_defs.ty_id_type())
+            db.bind_type(slot, type_defs.ty_type)
             ret
         }
     }
     if child_slot != SlotId.none {
         child_ty := db.unify.resolve_type_deep(&db.types, child_slot)
         if db.types.kind(child_ty) == type_defs.TyKind.type_ {
-            db.bind_type(slot, type_defs.ty_id_type())
+            db.bind_type(slot, type_defs.ty_type)
             val := db.get_const_type(child)
-            if val != type_defs.ty_id_none() {
+            if val != no_id {
                 ptr_val := db.types.alloc_ptr(val)
                 db.set_const_type(id, ptr_val)
             }
             ret
         }
-        if child_ty != type_defs.ty_id_none() {
+        if child_ty != no_id {
             db.require_address(child)
             ptr_ty := db.types.alloc_ptr(child_ty)
             db.bind_type(slot, ptr_ty)
@@ -187,9 +188,9 @@ synth_binary :: fn(db &Nexus, tbl &hir.HirTable, id u32, op hir.HirExprKind, com
         if not compound and op == hir.hir_kind.binary_bit_or {
             lhs_val := db.get_const_type(lhs)
             rhs_val := db.get_const_type(rhs)
-            if (lhs_val != type_defs.ty_id_none()) and (rhs_val != type_defs.ty_id_none()) {
+            if (lhs_val != no_id) and (rhs_val != no_id) {
                 union_ty := db.types.make_union_2(lhs_val, rhs_val)
-                db.bind_type(slot, type_defs.ty_id_type())
+                db.bind_type(slot, type_defs.ty_type)
                 db.set_const_type(id, union_ty)
                 db.set_is_const(id, true)
                 ret
@@ -247,14 +248,14 @@ writable_place :: fn(db &Nexus, tbl &hir.HirTable, node u32) bool {
         }
         .unary_deref { ret true }
         .member, .index {
-            if kind == hir.hir_kind.member and db.global_var(db.get_hir_symbol(node)) != id_none() {
+            if kind == hir.hir_kind.member and db.global_var(db.get_hir_symbol(node)) != no_id {
                 ret true
             }
             base := tbl.lhs(node)
             base_kind := db.types.kind(db.get_node_type(base))
             ret base_kind == type_defs.TyKind.ptr or
                 (
-                    kind == hir.hir_kind.index and tbl.extra(node) == id_none() and
+                    kind == hir.hir_kind.index and tbl.extra(node) == no_id and
                         (
                             base_kind == type_defs.TyKind.struct_ or
                                 base_kind == type_defs.TyKind.nominal
@@ -299,13 +300,13 @@ synth_assign :: fn(eng &Engine, tbl &hir.HirTable, id u32, kind hir.HirExprKind)
 
     if (lhs_slot != SlotId.none) and (rhs_slot != SlotId.none) {
         lhs_ty := db.unify.resolve_type(lhs_slot)
-        if lhs_ty != type_defs.ty_id_none() {
+        if lhs_ty != no_id {
             type_common.check_value(eng, rhs, lhs_ty)
         }
         rhs_slot = db.get_slot(rhs)
         db.union(lhs_slot, rhs_slot)
         rhs_ty := db.unify.resolve_type_deep(&db.types, lhs_slot)
-        if rhs_ty != type_defs.ty_id_none() {
+        if rhs_ty != no_id {
             db.bind_type(slot, rhs_ty)
         }
     }
@@ -316,10 +317,10 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     slot := db.new_slot(id)
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
-    if db.get_node_type(lhs) == type_defs.ty_id_none() {
+    if db.get_node_type(lhs) == no_id {
         type_common.check_value(eng, lhs, db.get_node_type(rhs))
     }
-    if db.get_node_type(rhs) == type_defs.ty_id_none() {
+    if db.get_node_type(rhs) == no_id {
         type_common.check_value(eng, rhs, db.get_node_type(lhs))
     }
     left := db.get_slot(lhs)
@@ -347,7 +348,7 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
         db.type_error(id, "invalid comparison operands")
         ret
     }
-    db.bind_type(slot, type_defs.ty_id_bool())
+    db.bind_type(slot, type_defs.ty_bool)
     if db.is_const(lhs) and db.is_const(rhs) {
         db.set_is_const(id, true)
         narrow := kind == k.untyped_int or kind == k.bool or kind == k.enum_ or
@@ -361,7 +362,7 @@ synth_binary_comp :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
 
 has_optional_methods :: fn(db &Nexus, ty u32) bool {
     base := db.types.unwrap_ptr(ty)
-    if base == type_defs.ty_id_none() { ret false }
+    if base == no_id { ret false }
     k := db.types.kind(base)
     if k != type_defs.TyKind.nominal and k != type_defs.TyKind.struct_ { ret false }
     is_some_id := db.interner.intern("is_some")
@@ -371,14 +372,14 @@ has_optional_methods :: fn(db &Nexus, ty u32) bool {
 
 has_as_union_method :: fn(db &Nexus, ty u32) bool {
     base := db.types.unwrap_ptr(ty)
-    if base == type_defs.ty_id_none() { ret false }
+    if base == no_id { ret false }
     k := db.types.kind(base)
     if k != type_defs.TyKind.nominal and k != type_defs.TyKind.struct_ { ret false }
     type_common.has_member(db, base, db.interner.intern("as_union"))
 }
 
 has_unwrap_protocol :: fn(db &Nexus, ty u32) bool {
-    if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_error() { ret false }
+    if ty == no_id or ty == type_defs.ty_error { ret false }
     if db.types.kind(ty) == type_defs.TyKind.union_ { ret true }
     has_as_union_method(db, ty) or has_optional_methods(db, ty)
 }
@@ -388,11 +389,11 @@ make_or_method_call :: fn(eng &Engine, source u32, name Str) u32 {
     tbl := &db.hir
     k := hir.hir_kind
     name_id := db.interner.intern(name)
-    rhs := tbl.push(k.ident, name_id, hir.hir_none(), hir.hir_none())
-    member := tbl.push(k.member, source, rhs, hir.hir_none())
+    rhs := tbl.push(k.ident, name_id, no_id, no_id)
+    member := tbl.push(k.member, source, rhs, no_id)
     empty: Slice(u32) = .{ ptr: null(), len: 0 }
     args := db.add_list(empty)
-    call := tbl.push(k.call, member, args, hir.hir_none())
+    call := tbl.push(k.call, member, args, no_id)
     file_id := db.get_hir_file(source)
     span := db.get_hir_span(source)
     db.set_node_loc(rhs, file_id, span.start, span.end)
@@ -411,25 +412,25 @@ adapt_or_source :: fn(eng &Engine, source u32) u32 {
     depth: u32 = 0
     while depth < 16 {
         ty := db.get_node_type(cur)
-        if ty == type_defs.ty_id_none() or ty == type_defs.ty_id_error() { ret hir.hir_none() }
+        if ty == no_id or ty == type_defs.ty_error { ret no_id }
         if db.types.kind(ty) == type_defs.TyKind.union_ { ret cur }
         if not has_as_union_method(db, ty) { ret cur }
         file := db.get_hir_file(cur)
         span := db.get_hir_span(cur)
         arg := type_common.adjust_pointer_depth(db, cur, ty, 1)
         name := db.interner.intern("or_step")
-        callee := tbl.push(k.ident, name, hir.hir_none(), hir.ident_reference)
+        callee := tbl.push(k.ident, name, no_id, hir.ident_reference)
         db.set_hir_symbol(callee, db.find_local_symbol(db.core_prelude, name))
         db.set_node_loc(callee, file, span.start, span.end)
-        call := tbl.push(k.call, callee, db.add_list(Slice(u32).new(&arg, 1)), hir.hir_none())
+        call := tbl.push(k.call, callee, db.add_list(Slice(u32).new(&arg, 1)), no_id)
         db.set_node_loc(call, file, span.start, span.end)
         tyck.synth_node(eng, call)
-        if db.type_failed { ret hir.hir_none() }
+        if db.type_failed { ret no_id }
         cur = call
         depth = depth + 1
     }
     db.type_error(source, "recursive as_union() exceeded depth limit in 'or'")
-    hir.hir_none()
+    no_id
 }
 
 make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
@@ -438,7 +439,7 @@ make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
     file_id := db.get_hir_file(adapted)
     span := db.get_hir_span(adapted)
     item_name := db.interner.intern("$or_item")
-    item_node := tbl.push(hir.hir_kind.ident, item_name, hir.hir_none(), hir.ident_reference)
+    item_node := tbl.push(hir.hir_kind.ident, item_name, no_id, hir.ident_reference)
     db.alloc_local_symbol(file_id, item_name, item_node)
     db.set_node_loc(item_node, file_id, span.start, span.end)
     db.bind_type(db.ensure_slot(item_node), db.get_node_type(adapted))
@@ -446,16 +447,16 @@ make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
     unwrap_call := make_or_method_call(eng, item_node, "unwrap")
     if db.type_failed { ret }
     check_ty := db.get_node_type(check_call)
-    if check_ty != type_defs.ty_id_bool() {
+    if check_ty != type_defs.ty_bool {
         db.type_error(adapted, "is_some() must return bool for 'or'")
         ret
     }
     target_ty := db.get_node_type(unwrap_call)
-    if target_ty == type_defs.ty_id_none() or target_ty == type_defs.ty_id_error() {
+    if target_ty == no_id or target_ty == type_defs.ty_error {
         db.type_error(adapted, "unwrap() return type is unresolved")
         ret
     }
-    if expected != type_defs.ty_id_none() and expected != target_ty {
+    if expected != no_id and expected != target_ty {
         db.type_error(id, "unwrapped type does not match cast target in 'or'")
         ret
     }
@@ -470,7 +471,7 @@ make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
         }
     )
     rhs_ty := db.get_node_type(rhs)
-    if rhs_ty != type_defs.ty_id_never() {
+    if rhs_ty != type_defs.ty_never {
         type_common.check_value(eng, rhs, target_ty)
     }
     db.bind_type(db.ensure_slot(id), target_ty)
@@ -478,14 +479,13 @@ make_or_optional :: fn(eng &Engine, id, adapted, rhs u32, expected u32) {
 
 pick_union_member_from_rhs :: fn(db &Nexus, union_ty, rhs u32) u32 {
     rhs_ty := db.get_node_type(rhs)
-    if rhs_ty == type_defs.ty_id_none() or rhs_ty == type_defs.ty_id_never() or
-        rhs_ty == type_defs.ty_id_error() {
-        ret type_defs.ty_id_none()
+    if rhs_ty == no_id or rhs_ty == type_defs.ty_never or rhs_ty == type_defs.ty_error {
+        ret no_id
     }
     if db.types.union_contains(union_ty, rhs_ty) { ret rhs_ty }
     k := type_defs.TyKind
     rk := db.types.kind(rhs_ty)
-    match_ty := type_defs.ty_id_none()
+    match_ty := no_id
     ambiguous := false
     for candidate in db.types.union_members(union_ty) {
         ck := db.types.kind(candidate)
@@ -493,14 +493,14 @@ pick_union_member_from_rhs :: fn(db &Nexus, union_ty, rhs u32) u32 {
             (rk == k.untyped_float and ck == k.float) or
             type_common.literal_fits(db, rhs, candidate)
         if fits {
-            if match_ty != type_defs.ty_id_none() {
+            if match_ty != no_id {
                 ambiguous = true
             } else {
                 match_ty = candidate
             }
         }
     }
-    if ambiguous { ret type_defs.ty_id_none() }
+    if ambiguous { ret no_id }
     match_ty
 }
 
@@ -515,14 +515,14 @@ bind_or_union :: fn(eng &Engine, id, adapted, rhs, target_ty u32) {
         id
         .{
             source:    adapted
-            item:      hir.hir_none()
-            check:     hir.hir_none()
-            unwrap:    hir.hir_none()
+            item:      no_id
+            check:     no_id
+            unwrap:    no_id
             target_ty: target_ty
         }
     )
     rhs_ty := db.get_node_type(rhs)
-    if rhs_ty != type_defs.ty_id_never() {
+    if rhs_ty != type_defs.ty_never {
         type_common.check_value(eng, rhs, target_ty)
     }
     db.bind_type(db.ensure_slot(id), target_ty)
@@ -530,9 +530,9 @@ bind_or_union :: fn(eng &Engine, id, adapted, rhs, target_ty u32) {
 
 check_or_unwrap :: fn(eng &Engine, id, expected u32) {
     db := &eng.nexus
-    if expected == type_defs.ty_id_none() or expected == type_defs.ty_id_error() { ret }
+    if expected == no_id or expected == type_defs.ty_error { ret }
     info := db.get_or_unwrap(id)
-    if info.target_ty != type_defs.ty_id_none() { ret }
+    if info.target_ty != no_id { ret }
     union_ty := db.get_node_type(info.source)
     if db.types.kind(union_ty) != type_defs.TyKind.union_ { ret }
     if db.types.kind(expected) == type_defs.TyKind.union_ and
@@ -549,7 +549,7 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     lhs := tbl.lhs(id)
     rhs := tbl.rhs(id)
     if tbl.kind(id) == hir.hir_kind.binary_or {
-        explicit_target := type_defs.ty_id_none()
+        explicit_target := no_id
         source := lhs
         is_unwrap := false
         if tbl.kind(lhs) == hir.hir_kind.cast {
@@ -562,21 +562,20 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
             }
         } else {
             lhs_ty := db.get_node_type(lhs)
-            if lhs_ty != type_defs.ty_id_none() and lhs_ty != type_defs.ty_id_bool() and
-                has_unwrap_protocol(db, lhs_ty) {
+            if lhs_ty != no_id and lhs_ty != type_defs.ty_bool and has_unwrap_protocol(db, lhs_ty) {
                 is_unwrap = true
             }
         }
         if is_unwrap {
             adapted := adapt_or_source(eng, source)
-            if db.type_failed or adapted == hir.hir_none() { ret }
+            if db.type_failed or adapted == no_id { ret }
             adapted_ty := db.get_node_type(adapted)
             if db.types.kind(adapted_ty) == type_defs.TyKind.union_ {
                 target := explicit_target
-                if target == type_defs.ty_id_none() and not type_common.needs_context(db, rhs) {
+                if target == no_id and not type_common.needs_context(db, rhs) {
                     target = pick_union_member_from_rhs(db, adapted_ty, rhs)
                 }
-                if target != type_defs.ty_id_none() {
+                if target != no_id {
                     bind_or_union(eng, id, adapted, rhs, target)
                     ret
                 }
@@ -584,10 +583,10 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
                     id
                     .{
                         source:    adapted
-                        item:      hir.hir_none()
-                        check:     hir.hir_none()
-                        unwrap:    hir.hir_none()
-                        target_ty: type_defs.ty_id_none()
+                        item:      no_id
+                        check:     no_id
+                        unwrap:    no_id
+                        target_ty: no_id
                     }
                 )
                 eng.pending.push(slot)
@@ -606,7 +605,7 @@ synth_logic_and_or :: fn(eng &Engine, tbl &hir.HirTable, id u32) {
     }
     type_common.check_bool_operand(eng, lhs, c"logical operator operand")
     type_common.check_bool_operand(eng, rhs, c"logical operator operand")
-    db.bind_type(slot, type_defs.ty_id_bool())
+    db.bind_type(slot, type_defs.ty_bool)
     if db.is_const(lhs) and db.is_const(rhs) {
         db.set_is_const(id, true)
     }
@@ -642,21 +641,21 @@ synth_cast :: fn(eng &Engine, id u32) {
         db.set_is_const(id, true)
     }
     rhs_type := db.get_const_type(rhs)
-    if rhs_type == type_defs.ty_id_none() {
+    if rhs_type == no_id {
         rhs_type = synth_type_node(eng, rhs)
     }
-    if (rhs_type == type_defs.ty_id_none()) and db.is_const(rhs) {
+    if (rhs_type == no_id) and db.is_const(rhs) {
         rhs_type = eval_const(db, rhs) as u32
-        if rhs_type != type_defs.ty_id_none() {
+        if rhs_type != no_id {
             db.set_const_type(rhs, rhs_type)
         }
     }
-    if rhs_type != type_defs.ty_id_none() {
-        if db.get_node_type(lhs) == type_defs.ty_id_none() {
+    if rhs_type != no_id {
+        if db.get_node_type(lhs) == no_id {
             type_common.check_value(eng, lhs, rhs_type)
         }
         lhs_slot := db.get_slot(lhs)
-        lhs_type := type_defs.ty_id_none()
+        lhs_type := no_id
         if lhs_slot != SlotId.none {
             lhs_type = db.unify.resolve_type_deep(&db.types, lhs_slot)
             original := db.unify.resolve_type(lhs_slot)
@@ -690,7 +689,7 @@ synth_cast :: fn(eng &Engine, id u32) {
         }
         if tbl.extra(id) == 1 and has_unwrap_protocol(db, lhs_type) and not (src_num and dst_num) {
             adapted := adapt_or_source(eng, lhs)
-            if db.type_failed or adapted == hir.hir_none() { ret }
+            if db.type_failed or adapted == no_id { ret }
             adapted_ty := db.get_node_type(adapted)
             if types.kind(adapted_ty) == type_defs.TyKind.union_ {
                 if types.union_contains(adapted_ty, rhs_type) {
@@ -783,18 +782,18 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     len_node := tbl.lhs(id)
     elem_node := tbl.rhs(id)
     elem_ty := synth_type_node(eng, elem_node)
-    if elem_ty == type_defs.ty_id_none() {
+    if elem_ty == no_id {
         db.type_error(elem_node, "invalid array element type")
-        ret type_defs.ty_id_error()
+        ret type_defs.ty_error
     }
     tyck.synth_node(eng, len_node)
     if not db.is_const(len_node) and tbl.kind(len_node) == hir.hir_kind.ident {
         sym := db.get_hir_symbol(len_node)
-        if sym.is_some() and db.binding_value(sym) == hir.hir_none() {
+        if sym.is_some() and db.binding_value(sym) == no_id {
             real_s := db.resolve_sym(sym)
             s_hir := db.get_sym_hir(real_s)
-            if (db.sym_tok_start(real_s) == id_none()) or
-                ((s_hir != id_none()) and (tbl.kind(s_hir) == hir.hir_kind.arg)) {
+            if (db.sym_tok_start(real_s) == no_id) or
+                ((s_hir != no_id) and (tbl.kind(s_hir) == hir.hir_kind.arg)) {
                 s := unify_ptr.tmp_slot()
                 inf_ty := types_ptr.alloc_infer(s)
                 db.set_const_type(id, inf_ty)
@@ -805,11 +804,11 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     len_val := eval_const(db, len_node)
     if len_val == 0 {
         db.type_error(len_node, "array length must be a constant integer > 0")
-        ret type_defs.ty_id_error()
+        ret type_defs.ty_error
     }
     if len_val >> 32 != 0 {
         db.type_error(len_node, "array length exceeds 32 bits")
-        ret type_defs.ty_id_error()
+        ret type_defs.ty_error
     }
     arr_ty := types_ptr.alloc_array(elem_ty, len_val as u32)
     db.set_const_type(id, arr_ty)
@@ -817,7 +816,7 @@ synth_array_type_node :: fn(eng &Engine, id u32) u32 {
     if slot == SlotId.none {
         slot = db.new_slot(id)
     }
-    db.bind_type(slot, type_defs.ty_id_type())
+    db.bind_type(slot, type_defs.ty_type)
     arr_ty
 }
 
@@ -861,11 +860,11 @@ synth_index :: fn(eng &Engine, id u32) {
 
     lhs_slot := db.get_slot(lhs)
     lhs_ty := unify_ptr.resolve_type(lhs_slot)
-    if lhs_ty == type_defs.ty_id_none() or types_ptr.kind(lhs_ty) == type_defs.TyKind.infer {
+    if lhs_ty == no_id or types_ptr.kind(lhs_ty) == type_defs.TyKind.infer {
         lhs_ty = unify_ptr.resolve_type_deep(types_ptr, lhs_slot)
     }
-    if lhs_ty == type_defs.ty_id_none() { lhs_ty = db.get_node_type(lhs) }
-    if lhs_ty == type_defs.ty_id_none() { lhs_ty = db.get_const_type(lhs) }
+    if lhs_ty == no_id { lhs_ty = db.get_node_type(lhs) }
+    if lhs_ty == no_id { lhs_ty = db.get_const_type(lhs) }
     k := types_ptr.kind(lhs_ty)
 
     idx_slot := db.get_slot(idx)
@@ -879,7 +878,7 @@ synth_index :: fn(eng &Engine, id u32) {
             ret
         }
         field := import("./reflection").lookup_field(eng, id, target, idx).1
-        db.bind_type(db.ensure_slot(id), type_defs.ty_id_type())
+        db.bind_type(db.ensure_slot(id), type_defs.ty_type)
         db.set_const_type(id, field)
         db.set_is_const(id, true)
         ret
@@ -933,7 +932,7 @@ synth_index :: fn(eng &Engine, id u32) {
     if types_ptr.kind(t) == type_defs.TyKind.struct_ {
         ptr_name := db.interner.intern("ptr")
         field := types_ptr.field_type(t, ptr_name)
-        if field != type_defs.ty_id_none() and types_ptr.kind(field) == type_defs.TyKind.ptr {
+        if field != no_id and types_ptr.kind(field) == type_defs.TyKind.ptr {
             elem := types_ptr.payload(field)
             db.bind_type(db.ensure_slot(id), elem)
             db.set_const_type(id, elem)
