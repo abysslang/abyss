@@ -5,7 +5,7 @@ Nexus :: import("compiler/nexus/nexus").Nexus
 Ty :: keel.Ty
 Kind :: types.TyKind
 Arch :: import("core").target.Arch
-topo :: import("compiler/topo_sort")
+fmt :: import("std").fmt.fmt
 ul :: import("./union_layout")
 
 Niche :: ul.Niche
@@ -36,7 +36,6 @@ Record :: struct {
 LayoutCache :: struct {
     pointer_bytes u32
     shapes        List(Shape)
-    union_offsets List(u32)
     union_plans   List(UnionPlan)
     niches        List(Niche)
     niche_done    List(u8)
@@ -49,7 +48,6 @@ LayoutCache :: struct {
         .{
             pointer_bytes: if arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 }
             shapes:        List(Shape).zeroed(alloc.os_handle(), cap)
-            union_offsets: List(u32).zeroed(alloc.os_handle(), cap)
             union_plans:   List(UnionPlan).zeroed(alloc.os_handle(), cap)
             niches:        List(Niche).zeroed(alloc.os_handle(), cap)
             niche_done:    List(u8).zeroed(alloc.os_handle(), cap)
@@ -61,7 +59,6 @@ LayoutCache :: struct {
 
     destroy :: fn(self &Self) {
         self.shapes.destroy()
-        self.union_offsets.destroy()
         self.union_plans.destroy()
         self.niches.destroy()
         self.niche_done.destroy()
@@ -75,7 +72,6 @@ LayoutCache :: struct {
         if idx < self.shapes.len { ret }
         new_len := idx + 16
         self.shapes.grow_zeroed(new_len)
-        self.union_offsets.grow_zeroed(new_len)
         self.union_plans.grow_zeroed(new_len)
         self.niches.grow_zeroed(new_len)
         self.niche_done.grow_zeroed(new_len)
@@ -91,14 +87,17 @@ LayoutCache :: struct {
         cached := self.shapes.get(ty as u64)
         if cached.align != 0 { ret cached }
         table := &db.types
-        if depth == 64 {
-            queue := List(u32).new(alloc.os_handle())
-            queue.push(ty)
-            sorted := topo.topo_sort(db, &queue)
-            sorted.destroy()
-            queue.destroy()
-            if db.type_failed { ret Shape.new(0, 1) }
+        if cached.size != 0 {
+            site := db.member_site(ty)
+            message := fmt(&db.comptime_arena, "recursive value type has infinite size: '", .())
+            table.format_type(&message, ty, false)
+            db.type_error(
+                if site == hir_none() { node } else { site }
+                message.append("'; use a pointer for the recursive field").as_str()
+            )
+            ret Shape.new(0, 1)
         }
+        self.shapes.ptr[ty].size = 1
         res := match table.kind(ty) {
             .nominal {
                 if db.native_type_node(ty) != hir_none() {
@@ -288,10 +287,6 @@ LayoutCache :: struct {
         plan
     }
 
-    union_align :: fn(self &Self, db &Nexus, ty, node u32) u32 {
-        self.union_plan(db, ty, node).payload_offset
-    }
-
     ensure_record :: fn(self &Self, db &Nexus, ty, node u32, dynamic bool) u32 {
         self.ensure_ty(ty)
         cached := self.records.get(ty as u64)
@@ -406,97 +401,6 @@ read_constant :: fn(address &u8, size u64) u64 {
 
 align_up :: fn(size, align u32) u32 {
     (size + align - 1) & ~(align - 1)
-}
-
-shape :: fn(db &Nexus, ty, node u32) Shape {
-    shape_at(db, ty, node, 0)
-}
-
-shape_at :: fn(db &Nexus, ty, node, depth u32) Shape {
-    table := &db.types
-    if depth == 64 {
-        queue := List(u32).new(alloc.os_handle())
-        queue.push(ty)
-        sorted := topo.topo_sort(db, &queue)
-        sorted.destroy()
-        queue.destroy()
-        if db.type_failed { ret Shape.new(0, 1) }
-    }
-    match table.kind(ty) {
-        .nominal {
-            if db.native_type_node(ty) != hir_none() {
-                error(db, node, "AIR cannot determine the layout of a C header type")
-            }
-            ret shape_at(db, table.nominal_base(ty), node, depth + 1)
-        }
-        .array {
-            item := shape_at(db, table.get_array_type(ty), node, depth + 1)
-            size := item.size as u64 * table.get_array_len(ty) as u64
-            if size > 4294967295 as u64 {
-                db.type_error(node, "object size exceeds 4 GiB")
-                ret Shape.new(0, 1)
-            }
-            ret .{ size: size as u32, align: item.align }
-        }
-        .struct_ {
-            fields := table.get_struct_fields(ty)
-            offset: u32 = 0
-            alignment: u32 = 1
-            i: u64 = 1
-            while i < fields.len {
-                item := shape_at(db, fields.get(i), node, depth + 1)
-                offset = align_up(offset, item.align) + item.size
-                if alignment < item.align { alignment = item.align }
-                i = i + 2
-            }
-            ret .{ size: align_up(offset, alignment), align: alignment }
-        }
-        .union_ {
-            plan := union_plan(db, ty, node)
-            ret .{ size: plan.size, align: plan.align }
-        }
-        else {
-            size := match scalar(db, ty, node) {
-                .void_ { 0 as u32 }
-                .i1, .i8_, .u8_ { 1 as u32 }
-                .i16_, .u16_ { 2 as u32 }
-                .i32_, .u32_, .f32_ { 4 as u32 }
-                .i64_, .u64_, .f64_ { 8 as u32 }
-                .i128_, .u128_ { 16 as u32 }
-                .ptr { if db.target_arch == Arch.wasm32 { 4 as u32 } else { 8 as u32 } }
-            }
-            ret .{ size: size, align: if size == 0 { 1 as u32 } else { size } }
-        }
-    }
-}
-
-union_plan :: fn(db &Nexus, ty, node u32) UnionPlan {
-    cache := LayoutCache.new(db.types.len() as u64, db.target_arch)
-    plan := cache.union_plan(db, ty, node)
-    cache.destroy()
-    plan
-}
-
-union_align :: fn(db &Nexus, ty, node u32) u32 {
-    union_plan(db, ty, node).payload_offset
-}
-
-field :: fn(db &Nexus, ty, name, node u32, dynamic bool) Field {
-    fields := db.types.get_struct_fields(ty)
-    offset: u32 = 0
-    i: u64 = 0
-    while i < fields.len {
-        item_ty := fields.get(i + 1)
-        if not dynamic {
-            item := shape(db, item_ty, node)
-            offset = align_up(offset, item.align)
-            if fields.get(i) != name { offset = offset + item.size }
-        }
-        if fields.get(i) == name { ret .{ offset: offset, ty: item_ty, index: (i / 2) as u32 } }
-        i = i + 2
-    }
-    error(db, node, "field has no runtime offset")
-    .{ offset: 0, ty: types.ty_id_none(), index: 0 }
 }
 
 hir_none :: import("compiler/hir").hir_none

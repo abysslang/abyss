@@ -568,7 +568,7 @@ parse_destructure :: fn(p &Parser, pattern u32, use PatternUse) u32 {
 }
 
 parse_arguments :: fn(p &Parser, captures &List(u32), start Span) u32 {
-    args := List(u32).new(alloc.os_handle())
+    mark := p.db.glob_stack.len
     while p.peek() != Token.c_paren {
         if p.is_eof() {
             p.error_at("unclosed call, expected ')'", start)
@@ -579,13 +579,11 @@ parse_arguments :: fn(p &Parser, captures &List(u32), start Span) u32 {
             p.error("expected call argument")
             break
         }
-        args.push(arg)
+        p.db.glob_stack.push(arg)
         p.separator(Token.c_paren, "expected ',' or newline after call argument")
     }
     p.consume(Token.c_paren)
-    list := parse_common.add_list(p, &args)
-    args.destroy()
-    list
+    parse_common.finish_list(p, mark)
 }
 
 parse_call :: fn(p &Parser, lhs u32, captures &List(u32)) u32 {

@@ -113,85 +113,58 @@ process_methods :: fn(eng &Engine, methods u32) {
     }
 }
 
+record_layout :: fn(eng &Engine, id u32, generic, pending bool) u32 {
+    db := &eng.nexus
+    tbl := &db.hir
+    tuple := tbl.kind(id) != hir.hir_kind.struct_
+    nodes := db.get_list(if tuple { tbl.lhs(id) } else { tbl.rhs(id) })
+    names := if tuple { Slice(u32).empty() } else { db.get_list(tbl.lhs(id)) }
+    fields := List(u32).with_cap(alloc.os_handle(), nodes.len * 2)
+    defer fields.destroy()
+    for i, node in count(), nodes {
+        name := if tuple { db.tuple_field_name(i as u32) } else { tbl.lhs(names.get(i)) }
+        ty := if pending and tbl.kind(node) == hir.hir_kind.call {
+            db.types.alloc_infer(db.new_slot(node))
+        } else if generic {
+            specialize.eval_type_expr(eng, node)
+        } else { synth_type_node(eng, node) }
+        if generic and (ty == type_defs.ty_id_none() or ty == type_defs.ty_id_type()) {
+            db.type_error(node, "generic struct field requires a runtime value type")
+        } else if tuple {
+            common.check_tuple_element(db, node, ty)
+        } else if ty == type_defs.ty_id_none() {
+            db.type_error(node, "struct field requires a resolved type")
+        }
+        if db.type_failed { ret type_defs.ty_id_error() }
+        fields.push(name)
+        fields.push(ty)
+    }
+    if tuple { ret db.types.alloc_tuple(fields.as_slice()) }
+    if db.is_extern_struct(id) { ret db.types.alloc_extern_struct(fields.as_slice()) }
+    db.types.alloc_struct(fields.as_slice())
+}
+
 synth_struct :: fn(eng &Engine, id u32) {
     db := &eng.nexus
     tbl := &db.hir
-    types_ptr := &db.types
-
-    slot := db.new_slot(id)
-    names_list := tbl.lhs(id)
-    types_list := tbl.rhs(id)
-
-    names := db.get_list(names_list)
-    types := db.get_list(types_list)
-
     sym_id := db.get_hir_symbol(id)
     named := db.get_const_type(id)
-    if sym_id.is_some() {
-        if named == type_defs.ty_id_none() {
-            name_id := db.sym_name(sym_id)
-            name := db.interner.get(name_id)
-            named = types_ptr.alloc_nominal(type_defs.ty_id_none(), name, id)
-            db.set_const_type(id, named)
-            sym_hir := db.get_sym_hir(sym_id)
-            if sym_hir != id_none() {
-                db.set_const_type(sym_hir, named)
-                sym_slot := db.ensure_slot(sym_hir)
-                db.bind_type(sym_slot, type_defs.ty_id_type())
-            }
+    if sym_id.is_some() and named == type_defs.ty_id_none() {
+        named = db.types.alloc_nominal(
+            type_defs.ty_id_none()
+            db.interner.get(db.sym_name(sym_id))
+            id
+        )
+        db.set_const_type(id, named)
+        decl := db.get_sym_hir(sym_id)
+        if decl != id_none() {
+            db.set_const_type(decl, named)
+            db.bind_type(db.ensure_slot(decl), type_defs.ty_id_type())
         }
     }
-    fields_vec := List(u32).new(alloc.os_handle())
-
-    i: u64 = 0
-    while (i < names.len) and (i < types.len) {
-        names = db.get_list(names_list)
-        types = db.get_list(types_list)
-        name_node := names.ptr[i]
-        type_node := types.ptr[i]
-
-        name_id := tbl.lhs(name_node)
-
-        ty_val := db.get_const_type(type_node)
-        if ty_val == type_defs.ty_id_none() {
-            ty_val = synth_type_node(eng, type_node)
-        }
-        if ty_val == type_defs.ty_id_none() {
-            db.type_error(type_node, "struct field requires a resolved type")
-        }
-        fields_vec.push(name_id)
-        fields_vec.push(ty_val)
-        i = i + 1
-    }
-
-    ptr := null()
-    if fields_vec.len > 0 {
-        ptr = fields_vec.ptr_at(0)
-    }
-    slice: Slice(u32) = .{ ptr: ptr, len: fields_vec.len }
-
-    tyid := if db.is_extern_struct(id) {
-        types_ptr.alloc_extern_struct(slice)
-    } else {
-        types_ptr.alloc_struct(slice)
-    }
-    fields_vec.destroy()
-
-    if sym_id.is_some() {
-        types_ptr.set_nominal_base(named, tyid)
-    } else {
-        db.set_const_type(id, tyid)
-        if sym_id.is_some() {
-            sym_hir := db.get_sym_hir(sym_id)
-            if sym_hir != id_none() {
-                db.set_const_type(sym_hir, tyid)
-                sym_slot := db.ensure_slot(sym_hir)
-                db.bind_type(sym_slot, type_defs.ty_id_type())
-            }
-        }
-    }
-
-    db.bind_type(slot, type_defs.ty_id_type())
+    ty := record_layout(eng, id, false, false)
+    if sym_id.is_some() { db.types.set_nominal_base(named, ty) } else { db.set_const_type(id, ty) }
+    db.bind_type(db.new_slot(id), type_defs.ty_id_type())
     db.set_is_const(id, true)
 
     methods_id := tbl.extra(id)
@@ -205,20 +178,7 @@ synth_struct :: fn(eng &Engine, id u32) {
 
 synth_tuple :: fn(eng &Engine, id u32) {
     db := &eng.nexus
-    nodes := db.hir.lhs(id)
-    count := db.get_list(nodes).len
-    fields := List(u32).with_cap(alloc.os_handle(), count * 2)
-    index: u64 = 0
-    while index < count {
-        node := db.get_list(nodes).get(index)
-        ty := synth_type_node(eng, node)
-        common.check_tuple_element(db, node, ty)
-        fields.push(db.tuple_field_name(index as u32))
-        fields.push(ty)
-        index = index + 1
-    }
-    ty := db.types.alloc_tuple(fields.as_slice())
-    fields.destroy()
+    ty := record_layout(eng, id, false, false)
     if db.hir.kind(id) == hir.hir_kind.nominal_tuple {
         named := db.get_const_type(id)
         if db.types.kind(named) != type_defs.TyKind.nominal {

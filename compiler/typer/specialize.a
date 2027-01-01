@@ -146,31 +146,19 @@ specialize_nominal_impl :: fn(
     }
     fn_params_slice := db.get_list(tbl.lhs(func_node))
     body_id := tbl.extra(func_node)
-    struct_node := hir.hir_none()
-    if body_id != hir.hir_none() {
-        b_kind := tbl.kind(body_id)
-        if b_kind == hir.hir_kind.struct_ or b_kind == hir.hir_kind.nominal_tuple {
-            struct_node = body_id
-        } else if b_kind == hir.hir_kind.block {
-            items_list := tbl.lhs(body_id)
-            if items_list != hir.hir_none() {
-                items := db.get_list(items_list)
-                if items.len > 0 {
-                    last_item := items.ptr[items.len - 1]
-                    if tbl.kind(last_item) == hir.hir_kind.k_ret {
-                        struct_node = tbl.lhs(last_item)
-                    } else {
-                        struct_node = last_item
-                    }
-                }
-            }
+    struct_node := body_id
+    if body_id != id_none() and tbl.kind(body_id) == hir.hir_kind.block and
+        tbl.lhs(body_id) != id_none() {
+        items := db.get_list(tbl.lhs(body_id))
+        struct_node = if items.len == 0 { id_none() } else { items.get(items.len - 1) }
+        if struct_node != id_none() and tbl.kind(struct_node) == hir.hir_kind.k_ret {
+            struct_node = tbl.lhs(struct_node)
         }
     }
-
-    is_nom_struct := (struct_node != hir.hir_none()) and
+    is_nom_struct := struct_node != id_none() and
         (
-            (tbl.kind(struct_node) == hir.hir_kind.struct_) or
-                (tbl.kind(struct_node) == hir.hir_kind.nominal_tuple)
+            tbl.kind(struct_node) == hir.hir_kind.struct_ or
+                tbl.kind(struct_node) == hir.hir_kind.nominal_tuple
         )
     has_infer_arg := false
     for ty in concrete_args {
@@ -180,55 +168,18 @@ specialize_nominal_impl :: fn(
         nom_name := db.interner.get(db.sym_name(callee_sym))
         nom_ty := types_ptr.new_instance(nom_name, callee_sym, concrete_args)
         if not is_nom_struct { ret nom_ty }
-        db.use_body(db.new_body(func_node + 1, func_node, body_id + 1, null()))
+        end := struct_node
+        if tbl.kind(struct_node) == hir.hir_kind.struct_ {
+            for field in db.get_list(tbl.rhs(struct_node)) { if field > end { end = field } }
+        }
+        db.use_body(db.new_body(func_node + 1, func_node, end + 1, null()))
         bind_creator_params(eng, fn_params_slice, concrete_args)
-        is_nom_tuple := tbl.kind(struct_node) == hir.hir_kind.nominal_tuple
         db.set_const_type(struct_node, nom_ty)
         types_ptr.record_nominal_struct_node(types_ptr.nominal_origin(nom_ty), struct_node)
         if not has_infer_arg { db.add_mono_nominal(callee_sym, concrete_args, nom_ty) }
-
-        names_list := if is_nom_tuple { hir.hir_none() } else { tbl.lhs(struct_node) }
-        types_list := if is_nom_tuple { tbl.lhs(struct_node) } else { tbl.rhs(struct_node) }
-        types_len := db.get_list(types_list).len
-
-        fields_vec := List(u32).new(alloc.os_handle())
-        f_i: u64 = 0
-        while f_i < types_len and not db.type_failed {
-            f_name_id := db.tuple_field_name(f_i as u32)
-            if not is_nom_tuple {
-                names := db.get_list(names_list)
-                if f_i >= names.len { break }
-                f_name_id = tbl.lhs(names.get(f_i))
-            }
-
-            f_ty_node := db.get_list(types_list).get(f_i)
-            f_ty := if has_infer_arg and tbl.kind(f_ty_node) == hir.hir_kind.call {
-                types_ptr.alloc_infer(db.new_slot(f_ty_node))
-            } else {
-                eval_type_expr(eng, f_ty_node)
-            }
-            if (f_ty == type_defs.ty_id_none()) or (f_ty == type_defs.ty_id_type()) {
-                db.type_error(
-                    f_ty_node
-                    "generic struct field requires a runtime value type"
-                )
-            }
-            fields_vec.push(f_name_id)
-            fields_vec.push(f_ty)
-            f_i = f_i + 1
-        }
-
-        defer fields_vec.destroy()
+        layout := import("./decl").record_layout(eng, struct_node, true, has_infer_arg)
         if db.type_failed { ret type_defs.ty_id_error() }
-        f_slice := fields_vec.as_slice()
-        structural_ty := if is_nom_tuple {
-            types_ptr.alloc_tuple(f_slice)
-        } else if db.is_extern_struct(struct_node) {
-            types_ptr.alloc_extern_struct(f_slice)
-        } else {
-            types_ptr.alloc_struct(f_slice)
-        }
-        types_ptr.set_nominal_base(nom_ty, structural_ty)
+        types_ptr.set_nominal_base(nom_ty, layout)
         ret nom_ty
     }
     if struct_node != hir.hir_none() {

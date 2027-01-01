@@ -576,22 +576,21 @@ process_mono_funcs :: fn(eng &Engine) {
 process_mono_funcs_impl :: fn(eng &Engine) {
     db := &eng.nexus
     if db.type_failed { ret }
-    changed := true
-    while changed {
-        changed = false
-        mono_i := db.mono_first_pending
-        while mono_i < db.mono_funcs.len {
-            mono_sym := db.mono_funcs.get(mono_i).mono_sym
-            done := db.mono_body(mono_sym) != null() or db.mono_failed(mono_sym)
-            if not done {
-                tyck_mono_function(eng, mono_sym)
-                done = db.mono_body(mono_sym) != null() or db.mono_failed(mono_sym)
-                if done { changed = true }
+    while db.mono_first_pending < db.mono_funcs.len {
+        changed := false
+        i := db.mono_first_pending
+        while i < db.mono_funcs.len {
+            item := db.mono_funcs.ptr_at(i)
+            if item.body == null() and not item.failed {
+                tyck_mono_function(eng, item.mono_sym)
+                item = db.mono_funcs.ptr_at(i)
+                if item.body != null() or item.failed { changed = true }
             }
-            if mono_i == db.mono_first_pending and done {
-                db.mono_first_pending = mono_i + 1
+            if i == db.mono_first_pending and (item.body != null() or item.failed) {
+                db.mono_first_pending += 1
             }
-            mono_i = mono_i + 1
+            i += 1
         }
+        if not changed { break }
     }
 }

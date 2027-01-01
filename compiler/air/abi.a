@@ -38,14 +38,12 @@ dependent :: fn(db &Nexus, cache &List(u8), ty u32) bool {
     result
 }
 
-lower :: fn(
-    db          &Nexus
-    air         &keel.Program
-    cache       &List(u32)
-    scratch     &List(abi.Field)
-    ty, node    u32
-    interpreted bool
-) u32 {
+lower :: fn(module &import("./lower").Module, ty, node u32) u32 {
+    db := module.db
+    air := &module.air
+    cache := &module.abi_types
+    scratch := &module.abi_scratch
+    interpreted := module.interpreted
     cache.grow_zeroed(ty as u64 + 1)
     found := cache.get(ty as u64)
     if found != 0 { ret found }
@@ -66,13 +64,13 @@ lower :: fn(
         match table.kind(ty) {
             .ptr {
                 value.kind = abi.Kind.pointer
-                value.inner = lower(db, air, cache, scratch, table.payload(ty), node, interpreted)
+                value.inner = lower(module, table.payload(ty), node)
                 {}
             }
             .struct_, .nominal {
                 value.kind = abi.Kind.record
                 for pair in table.get_struct_fields(ty).chunks(2) {
-                    child := lower(db, air, cache, scratch, pair.get(1), node, interpreted)
+                    child := lower(module, pair.get(1), node)
                     scratch.push(.{ ty: child, name: Str.empty() })
                 }
             }
@@ -86,13 +84,13 @@ lower :: fn(
                     for item in table.union_members(ty) {
                         scratch.push(
                             .{
-                                ty:   lower(db, air, cache, scratch, item, node, interpreted)
+                                ty:   lower(module, item, node)
                                 name: Str.empty()
                             }
                         )
                     }
                 } else {
-                    plan := storage.union_plan(db, ty, node)
+                    plan := module.union_plan(ty, node)
                     if plan.kind == storage.UnionKind.tag_only {
                         value.kind = abi.Kind.scalar
                         value.scalar = plan.tag_ty()
@@ -103,15 +101,7 @@ lower :: fn(
                         ret key
                     }
                     if plan.kind == storage.UnionKind.niche {
-                        inner_key := lower(
-                            db
-                            air
-                            cache
-                            scratch
-                            plan.payload_ty
-                            node
-                            interpreted
-                        )
+                        inner_key := lower(module, plan.payload_ty, node)
                         inner_val := air.abi_type(inner_key)
                         air.abi_types.set(key as u64 - 1, inner_val)
                         air.abi_order.push(key)
@@ -120,10 +110,10 @@ lower :: fn(
                     value.kind = abi.Kind.union_
                     value.scalar = plan.tag_ty()
                     for item in table.union_members(ty) {
-                        if storage.shape(db, item, node).size == 0 { cont }
+                        if module.shape(item, node).size == 0 { cont }
                         scratch.push(
                             .{
-                                ty:   lower(db, air, cache, scratch, item, node, interpreted)
+                                ty:   lower(module, item, node)
                                 name: Str.empty()
                             }
                         )
@@ -132,32 +122,16 @@ lower :: fn(
             }
             .array {
                 value.kind = abi.Kind.array
-                value.inner = lower(
-                    db
-                    air
-                    cache
-                    scratch
-                    table.get_array_type(ty)
-                    node
-                    interpreted
-                )
+                value.inner = lower(module, table.get_array_type(ty), node)
                 value.count = table.get_array_len(ty)
                 {}
             }
             .func {
                 value.kind = abi.Kind.function
-                value.inner = lower(
-                    db
-                    air
-                    cache
-                    scratch
-                    table.func_return(ty)
-                    node
-                    interpreted
-                )
+                value.inner = lower(module, table.func_return(ty), node)
                 for param in table.func_params(ty) {
                     if param == types.ty_id_type() or param == types.ty_id_unit() { cont }
-                    child := lower(db, air, cache, scratch, param, node, interpreted)
+                    child := lower(module, param, node)
                     if child == 0 { cont }
                     scratch.push(.{ ty: child, name: Str.empty() })
                 }
