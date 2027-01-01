@@ -294,6 +294,8 @@ For package proofs on Linux x86-64, use [Sonar Seal](../../../docs/04-reference/
 
 For a linked `fn` manifest, `./seal prove ELF SPEC -o CERT --json` records the derivation. Use `./seal check ELF SPEC CERT --json` with independently pinned inputs and checker. The certificate binds the full ELF, specification and model. Report trusted translation and runtime assumptions even after replay. See [certificate replay](../../../pods/seal/README.md#replaying-a-certificate) and [the packet examples](../../../pods/seal/examples/pktvault/) for `layout`, hexadecimal and infix expressions, `map` and `fold` cuts, wide frames and bounded stack borrowing. Recheck each optimized executable separately. A scalar rebuild cannot certify a vectorized binary.
 
+For compiler work, use the [architecture reference](./references/architecture.md). Read instance-specific facts through `db.hir.facts(id)` and slot helpers on Nexus. Use `no_id` for missing raw indices, `.none` for typed IDs and constants such as `types.ty_bool` for primitive types. Use `types.children(ty)` for a read-only walk of structural children. Field names and nominal creator arguments have their own APIs.
+
 The repository provides the `./abyss` driver script:
 
 Command | Purpose
@@ -302,8 +304,8 @@ Command | Purpose
 `./abyss b <file.a>` | Compile `.a` file to optimized native binary via C backend.
 `abyssc b --verbose <file.a>` | Emit compact, color-free, high-signal diagnostics on stderr optimized for scripts and AI agents (also works with `r`).
 `./abyss br <file.a>` | Build and immediately execute native binary.
-`./abyss test [filter]` | Run the compiler test suite across C and AIR interpretation.
-`./abyss bench [--elf] [source]` | Measure compile time, phase time and heap requests, throughput, peak RSS, and changes from daily records. Hosted ELF builds report link time separately.
+`./abyss test [filter]` | Run compiler fixtures across C and the AIR interpreter, plus ELF and JIT on supported Linux hosts.
+`./abyss bench [--elf] [source]` | Compare compile time, throughput, peak RSS, compiler source and executable sizes. Detailed samples use serial optimization. Timed samples use the normal optimizer. Hosted ELF builds report link time separately.
 `./abyss bootstrap [n]` | Verify multi-generation bit-identical self-hosting fixed-point.
 `./abyss promote [n]` | Verify and promote compiler binary to `./abyssc`.
 `./abyss fmt [--width N] <path> ...` | Format files or directories in place. The default target is 100 columns.

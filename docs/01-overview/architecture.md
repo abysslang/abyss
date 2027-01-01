@@ -29,7 +29,7 @@ Abyss is a self-hosted compiler. It lowers typed HIR to Keel AIR for interpretat
 ```
 
 1. **Lex and parse.** Each resolved file is tokenized and parsed into HIR nodes. Modules are parsed on demand, so a program only pays for what it imports.
-   The hand-written recursive-descent + Pratt parser is strictly single-pass and linear (`O(n)`) with zero backtracking and no module-level global state. It is hard-locked to a maximum lookahead of 2 tokens via `peek_next` (no `peek_at` and zero 3-token lookahead anywhere in the parser). Roughly 97% of decisions are resolved from the current token alone (`LL(1)`); only two sites inspect the next token: `begins_declaration` (for keyword-less `name:` / `name::` declarations) and `.` in type position (distinguishing `Mod.Type` from `.{`, `.(`, and `.[` literals). Declarations, destructuring, and `match x in value` use cover-grammar left-factoring on the Pratt operand result, and line breaks act as implicit statement separators. Because struct literals start with `.{`, `if`, `while`, and `for` conditions need no Go/Rust-style `no_struct_literal` restriction flag. Control-flow headers (`if`, `while`, `for`) require braced `{ ... }` bodies so there is zero horizontal whitespace sensitivity on `.`; `else` branches remain optionally unbraced (`else expr`, `else if cond { ... }`, or `else { ... }`).
+   The recursive-descent parser uses Pratt parsing for expressions. It consumes tokens in order and writes HIR directly. Each argument list saves a position in the parser's scratch stack and copies its finished range to stable storage. A nested call can reuse the same stack without overwriting its caller's arguments. Control-flow headers require braced bodies. A struct literal begins with `.{`, so a condition can contain one without ambiguity.
    Structs, tuples and arrays share a layout for literal and pattern nodes. Each stores optional field names, an ordered list of children and an optional type qualifier. Tuple positions and array indices come from the order of the children. Only structs store field names in the syntax tree. Destructuring declarations, assignments, loop variables and match bindings use the same pattern checker and AIR projections.
 2. **Resolve modules and symbols.** `import` resolves a compile-time path to a file, which gets one module identity per compilation. Top-level declarations become members of a namespace value. Preludes (`core/prelude`, `std/prelude`) are loaded first so their names are available everywhere.
 3. **Type-check.** Bidirectional unification infers types, resolves generics, and monomorphizes concrete instantiations. A leading dot leaves the receiver open until the expected type is known. The checker propagates expected types into arguments, results and aggregate elements. It retries unresolved receivers at the end of each checked range. Each generic specialization resolves its own receivers. Match bindings are typed before their arm bodies during the same traversal. Errors point at the offending source location.
@@ -47,20 +47,26 @@ The checker and AIR lowering share one descriptor cache in Nexus. Type-level fie
 
 ## 2. Data-Oriented Compiler Core
 
-Classic compilers represent code as deeply nested, pointer-heavy trees. Every traversal chases pointers across the heap and stalls the CPU on cache misses.
+[Nexus](../../compiler/nexus/nexus.a) owns the state of one compilation. A 32-bit ID indexes a record. The largest `u32` is reserved for an absent ID. The compiler uses `no_id` for raw indices and `.none` for typed IDs.
 
-The Abyss compiler stores the program differently:
+| Key | Record | What it owns |
+| --- | --- | --- |
+| File | `SourceFile` | Path, source text, interned path key and module identity |
+| HIR expression | `Node` | Syntax, source span, control-flow and method ownership, default typing facts |
+| Active body and expression | `TypedNode` | Slot, symbol, constant, rewritten operands, branch selection, call target and coercion |
+| Symbol | `Symbol` | Declaration, resolution state, address requirement and specialization index |
+| Type | `Type` | Kind, flags, payload and link for hash collisions |
+| Unification slot | `Slot` | Parent, rank, origin and type |
 
-- Tokens, HIR nodes, unification slots and symbols each use a dense array of records. A unification slot keeps its parent, rank, origin and type together. Path compression and rank keep repeated lookups cheap.
-- Nominal types and constant arguments use a hash of the argument words followed by an exact comparison. Type parameters and compile-time values stay out of the runtime calling convention.
-- A call target is indexed by the original symbol, concrete signature, template signature, owner type and enclosing typed frame. Resolving an inferred signature updates the index. Repeated calls reuse the target without scanning other specializations of the same symbol.
-- Nexus uses distinct 32-bit IDs for HIR nodes, types, symbols, files, unification slots, and monomorphizations. The maximum `u32` represents an absent ID.
-- Symbols refer directly to declarations. A symbol ID never encodes a second kind of reference. Root paths, exports and visibility caches live together in `visibility.State`.
-- Each generic record or nominal tuple specialization gets its own typed body for the constructor body. Resolving a second instance during argument inference preserves the method signature the caller is still checking.
-- Child lists have stable arena storage. A specialization can add lists without invalidating an existing slice.
-- Passes sweep those arrays linearly, keeping caches warm.
+`HirTable.facts(id)` looks for the innermost active frame covering the expression, walks its parents and falls back to the source node. A specialization shares syntax with its template. A record constructor only needs a frame through its field types. Method bodies are checked separately. Nested specializations restore the caller's frame. Child lists live in stable arena storage.
 
-The typer usually visits HIR in order. Generic instances can revisit their template bodies. Nexus uses flat `SideTable(Key, Value)` arrays for indexed metadata such as constant types and symbol references. HIR operands and type records that hold different kinds of data still use packed `u32` words. Nexus skips completed specializations when it resumes pending work.
+The call target index uses the original symbol, concrete and template signatures, owner type and enclosing frame. Resolving a signature updates that index. The specialization queue advances past completed entries. Nominal and constant instantiations compare all argument words on hash hits.
+
+`TypeStorage.children` iterates element types, field types, union members or a function's parameters followed by its result. Inference, visibility and ABI checks share that order. Each pass decides how to handle nominal boundaries, creator arguments and cycles. The type checker builds ordinary records, tuples and specialized records through the same field layout routine.
+
+The checker marks the underlying symbol when a write, explicit address or receiver adjustment needs storage. Lowering reads the mark directly. A local binding carries the owning AIR function so a previous function's SSA value cannot leak into a later one.
+
+Each AIR module has a target-specific layout cache indexed by type. The first request for a record calculates alignment, size and field offsets together. Nominal wrappers reuse the base layout. Re-entering an unfinished value layout diagnoses an infinite size. Pointers have a fixed size and terminate that walk. ABI declarations, niche selection and union plans reuse these entries. C header types retain their native field indices.
 
 The parser records the enclosing function for each `ret`. A `for cmpt` body shares its HIR across iterations. Each index or field gets a typed frame with its own constant values, types and local functions. Lowering emits the frames in order. Specialization never feeds strings back into the parser.
 
@@ -116,6 +122,8 @@ memory. Keel revisits the CFG when these changes expose new simplifications and
 limits the amount of code copied by inlining. Short, side-effect-free integer
 branches can inline as value selections.
 
+For programs with at least 256 AIR functions, supported threaded hosts distribute local optimization across up to four workers. Each worker owns a workspace and edits disjoint functions. A failed spawn runs its batch on the calling thread. All workers finish before inlining and again before pruning. Small programs and hosts without threads run serially.
+
 Use `-O0` to skip builder folding and optimization passes, `-O1` for local and CFG optimizations without inlining, `-O2` for the default native pipeline, and `-O3` for larger inlining budgets. Direct runs default to `-O0`. Comptime always uses unoptimized AIR when it needs the interpreter. Use `./abyss bench --target elf -O0` to measure native emission at that level.
 
 Keel's AIR dump functions print function bodies as basic blocks and SSA values,
@@ -160,6 +168,12 @@ knows the glibc layouts and constants used by the standard library. Use C99
 for arbitrary C header layouts and constants, or for other platforms.
 
 The CPU emitter produces a flat machine image containing text, data, symbols, and relocations. The ELF writer serializes that image, while the JIT applies relocations directly in memory. For calls beyond x86-64's relative branch range, it uses short stubs with full-width targets. The Linux memory layer makes text read and execute only after linking; writable globals remain in non-executable pages. CPU encoding and calling conventions, the object format, and OS memory allocation are separate parts of the backend. A new platform needs its own ABI or loader where those contracts differ; Windows JIT and other CPU targets are not implemented.
+
+### Measuring compiler changes
+
+Run `./abyss bench --runs 9 --warmup 2 --profile-runs 4` from the repository root to measure a self-build to C99. Compile time covers the compiler's work. Process time also includes startup and shutdown. The default benchmark stops after writing C. Use `--target elf` to measure object emission and report hosted link time separately.
+
+Timing samples use `--profile=summary` and the normal optimizer. Detailed samples use serial optimization because phase timing and allocation accounting share one active phase. Use those samples to locate expensive work. Their phase times do not add up to the parallel wall time. The runner compares output digests outside the timed interval. Each JSON record distinguishes the input and its imports from the workspace's `compiler/**/*.a` footprint and the measured executable. With `--compiler`, the selected binary can come from another revision.
 
 ## 5. Self-Hosting and Fixed-Point Determinism
 

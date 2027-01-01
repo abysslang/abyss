@@ -99,6 +99,8 @@ Every formal release publishes a deterministic, curated set of artifacts:
 
 Use the sizes of the published assets and report only verification that ran. To update an existing GitHub release, wait for the tag workflow to publish its artifacts, then run `gh release edit <VERSION> --notes-file <FILE>`.
 
+When reporting compiler performance, identify the workload, compiler build, target, optimization level, sample count and statistic. Separate compile, process and link times. Detailed profiles use serial optimization and include instrumentation overhead. Report `compiler/` source size independently of imported code, generated output and binary size. For an isolated comparison run both compilers on the same input revision.
+
 ### Voice & Tone
 - **Minimalist & Structured**: Concise, logical, and cleanly segmented.
 - **English Only**: International, objective, technical prose.

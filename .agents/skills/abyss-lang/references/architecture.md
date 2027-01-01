@@ -77,9 +77,10 @@ The parser records a return's owner directly. Generic calls and typed iteration 
 
 - **String Interner**: Deduplicated string pool returning `u32` symbol IDs.
 - **Tokens**: A stream stores one contiguous vector of token records. AbyssLS owns its cached copies.
-- **HirTable**: Flat pool of HIR nodes (kind, left, right, extra). `compiler/hir.a` also defines the per-specialization `TypedBody` stored by Nexus.
+- `HirTable` stores a dense array of `Node` records. Source spans, method owners and branch owners belong to the source node. Resolve slots, symbols, operand rewrites and constants through `facts(id)`, which searches active typed bodies before the default record. Use `db.get_slot`, `db.new_slot` or `db.ensure_slot`. Restore the previous body on return. Do not retain node pointers across HIR growth.
+- File metadata lives in `db.files`, external declarations in `db.foreign` and the monomorphization index on the symbol. Keep secondary indexes for lookups by other keys. Argument parsing uses a mark on the shared scratch stack and commits the finished list to arena storage.
 - **Function signatures**: The list pool stores parameters followed by a separate list of compile-time pattern bindings. Use `get_list` on the function's left field for parameters and `signature_bindings` for captures. Captured names resolve through ordinary lexical symbols to their declaration. The parser passes the binding collector only through the signature pattern.
-- **Types**: Unified type table containing primitive, struct, union, and pointer types.
+- `TypeStorage` keeps kind, flags, payload and collision link together. `children(ty)` borrows type storage for a read-only iteration. Function parameters precede the result. Records yield field types in stored order. Inference and visibility handle nominal creator arguments explicitly. Share `record_layout` across tuple and named record constructors.
 - **Diagnostics**: A lazy flat buffer of file IDs, byte spans, and message data. The lexer and parser record errors without rendering them. Recovery keeps a failed declaration's name with an error HIR node; the typer uses the error type to stop checking dependent declarations without repeating the error. Read `nexus.diagnostics` after building an entry and gate AIR lowering on an empty buffer. The CLI renders the buffer to stderr once: a minimal hairline format with dimmed context and red inline highlight on color terminals (falling back to a plain underline row when color is disabled), or compact color-free key-value records via `render_verbose` when `--verbose` is passed.
 - **Language server**: `pods/abyssls` calls `Engine.build_entry` directly. Supply a slice of module source overlays for unsaved buffers, and use Nexus symbol and type metadata for editor queries. Use `diagnostics.format_message` for CLI-compatible text; convert byte spans to UTF-16 positions at the protocol boundary.
 
@@ -113,6 +114,10 @@ aggregates as byte storage and passes them by address. Mutable locals use stack 
 expression joins pass SSA values as block arguments. The frontend supplies ABI
 signatures and target header references explicitly. Keel uses them for ABI
 wrappers and resolves layouts in the selected backend.
+
+The checker calls `require_address` when a place needs storage. Lowering keys a local by its symbol and checks the owning AIR function. `LayoutCache` holds a stable, arena-backed entry for each requested type. Reuse its shape, field positions, niche, union plan and ABI key. Re-entry into an unfinished value layout is a cycle. Keep native header field access dynamic.
+
+Local optimization can run on up to four workers for 256 or more functions on threaded hosts. Keep scratch state private, join before inlining and pruning, and preserve output order. Summary profiling follows the normal path. Detailed profiling is serial. Compare the same input, target and optimization level. The benchmark checks output digests and reports workspace source size separately from all imported inputs.
 
 Keel runs its shared native in-place optimization pipeline from `pods/keel/opt`
 before emission and AIR dumps (`pipeline.a` iterates passes to a bounded fixed
