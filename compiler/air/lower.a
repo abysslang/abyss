@@ -59,40 +59,40 @@ Lit :: struct {
     len    u64
 }
 
+Local :: struct {
+    owner          Symbol
+    address, value Val
+}
+
 Module :: struct {
-    level            opt.Level
-    comptime         bool
-    interpreted      bool
-    db               &Nexus
-    arena            &Arena
-    air              Program
-    symbols          List(Symbol)
-    scoped           Map(u64, Symbol)
-    strings          List(Symbol)
-    literals         List(Lit)
-    pending          List(Pending)
-    globals          List(GlobalInit)
-    statics          List(StaticInit)
-    static_cache     Map(u64, Symbol)
-    metadata         List(Metadata)
-    reflected        Map(u64, Symbol)
-    layout           LayoutCache
-    abi_types        List(u32)
-    abi_layouts      List(u8)
-    abi_scratch      List(AbiField)
-    locals           List(Val)
-    local_kinds      List(u8)
-    local_dirty      List(SymbolId)
-    init_locals      List(Val)
-    init_kinds       List(u8)
-    init_dirty       List(SymbolId)
-    heap             HeapHooks
-    sym_ptr_name     u32
-    sym_len_name     u32
-    sym_index_name   u32
-    sym_fields_name  u32
-    sym_members_name u32
-    sym_params_name  u32
+    level               opt.Level
+    comptime            bool
+    interpreted         bool
+    db                  &Nexus
+    arena               &Arena
+    air                 Program
+    symbols             List(Symbol)
+    scoped              Map(u64, Symbol)
+    strings             List(Symbol)
+    literals            List(Lit)
+    pending             List(Pending)
+    globals             List(GlobalInit)
+    statics             List(StaticInit)
+    static_cache        Map(u64, Symbol)
+    metadata            List(Metadata)
+    reflected           Map(u64, Symbol)
+    layout              LayoutCache
+    abi_types           List(u32)
+    abi_layouts         List(u8)
+    abi_scratch         List(AbiField)
+    locals, init_locals List(Local)
+    heap                HeapHooks
+    sym_ptr_name        u32
+    sym_len_name        u32
+    sym_index_name      u32
+    sym_fields_name     u32
+    sym_members_name    u32
+    sym_params_name     u32
     new :: fn(db &Nexus, arena &Arena, arch Arch) Self {
         sym_cap := db.sym_count() as u64 + 16
         ty_cap := db.types.kinds.len + 16
@@ -119,12 +119,8 @@ Module :: struct {
             abi_types:        List(u32).zeroed(alloc.os_handle(), ty_cap)
             abi_layouts:      List(u8).zeroed(alloc.os_handle(), ty_cap)
             abi_scratch:      List(AbiField).new(alloc.os_handle())
-            locals:           List(Val).zeroed(alloc.os_handle(), sym_cap)
-            local_kinds:      List(u8).zeroed(alloc.os_handle(), sym_cap)
-            local_dirty:      List(SymbolId).new(alloc.os_handle())
-            init_locals:      List(Val).empty(alloc.os_handle())
-            init_kinds:       List(u8).empty(alloc.os_handle())
-            init_dirty:       List(SymbolId).empty(alloc.os_handle())
+            locals:           List(Local).zeroed(alloc.os_handle(), sym_cap)
+            init_locals:      List(Local).empty(alloc.os_handle())
             heap:             HeapHooks.find(db)
             sym_ptr_name:     db.interner.intern("ptr")
             sym_len_name:     db.interner.intern("len")
@@ -151,11 +147,7 @@ Module :: struct {
         self.abi_layouts.destroy()
         self.abi_scratch.destroy()
         self.locals.destroy()
-        self.local_kinds.destroy()
-        self.local_dirty.destroy()
         self.init_locals.destroy()
-        self.init_kinds.destroy()
-        self.init_dirty.destroy()
     }
 
     intern_data :: fn(self &Self, bytes Str) Symbol {
@@ -386,38 +378,23 @@ Context :: struct {
     module      &Module
     db          &Nexus
     out         keel.Function
-    locals      &List(Val)
-    local_kinds &List(u8)
-    local_dirty &List(SymbolId)
+    locals      &List(Local)
     loop        &LoopExit
     owner       Symbol
     return_ty   u32
     return_slot Val
     defers      List(u32)
 
-    new :: fn(
-        module      &Module
-        result      u32
-        locals      &List(Val)
-        local_kinds &List(u8)
-        local_dirty &List(SymbolId)
-    ) Self {
-        for sym in *local_dirty {
-            locals.set(sym as u64, Val.none)
-            local_kinds.set(sym as u64, 0)
-        }
-        local_dirty.clear()
+    new :: fn(module &Module, result u32, owner Symbol, locals &List(Local)) Self {
         out := keel.Function.new()
         out.fold_on_emit = module.level != opt.Level.o0
         .{
-            module:      module
-            db:          module.db
-            out:         out
-            locals:      locals
-            local_kinds: local_kinds
-            local_dirty: local_dirty
-            loop:        null()
-            owner:       Symbol.none
+            module: module
+            db:     module.db
+            out:    out
+            locals: locals
+            loop:   null()
+            owner
             return_ty:   result
             return_slot: Val.none
             defers:      List(u32).new(alloc.os_handle())
@@ -428,59 +405,28 @@ Context :: struct {
         self.out.current != Block.none
     }
 
-    ensure_local_cap :: fn(self &Self, idx u64) {
-        if idx < self.locals.len { ret }
-        self.locals.grow_zeroed(idx + 16)
-        self.local_kinds.grow_zeroed(idx + 16)
-    }
-
-    mark_need_slot :: fn(self &Self, sym SymbolId) {
-        if sym.is_none() { ret }
+    bind :: fn(self &Self, sym SymbolId, address, value Val) {
         idx := sym as u64
-        self.ensure_local_cap(idx)
-        if self.local_kinds.get(idx) == 0 {
-            self.local_dirty.push(sym)
-            self.local_kinds.set(idx, 3)
-        }
+        if idx >= self.locals.len { self.locals.grow_zeroed(idx + 16) }
+        self.locals.ptr[idx] = .{ owner: self.owner, address, value }
     }
 
-    needs_slot :: fn(self &Self, sym SymbolId) bool {
-        if sym.is_none() or sym as u64 >= self.local_kinds.len { ret false }
-        self.local_kinds.get(sym as u64) == 3
-    }
+    bind_local :: fn(self &Self, sym SymbolId, slot Val) { self.bind(sym, slot, Val.none) }
 
-    bind_local :: fn(self &Self, sym SymbolId, slot Val) {
-        idx := sym as u64
-        self.ensure_local_cap(idx)
-        if self.local_kinds.get(idx) == 0 { self.local_dirty.push(sym) }
-        self.locals.set(idx, slot)
-        self.local_kinds.set(idx, 1)
-    }
-
-    bind_val :: fn(self &Self, sym SymbolId, value Val) {
-        idx := sym as u64
-        self.ensure_local_cap(idx)
-        if self.local_kinds.get(idx) == 0 { self.local_dirty.push(sym) }
-        self.locals.set(idx, value)
-        self.local_kinds.set(idx, 2)
+    lookup :: fn(self &Self, sym SymbolId) &Local {
+        if sym as u64 >= self.locals.len { ret null() }
+        entry := self.locals.ptr_at(sym as u64)
+        if entry.owner == self.owner { entry } else { null() }
     }
 
     find_local :: fn(self &Self, sym SymbolId) Val {
-        if sym.is_none() or sym as u64 >= self.locals.len { ret Val.none }
-        if self.local_kinds.get(sym as u64) != 1 { ret Val.none }
-        self.locals.get(sym as u64)
+        entry := self.lookup(sym)
+        if entry == null() { Val.none } else { entry.address }
     }
 
     find_val :: fn(self &Self, sym SymbolId) Val {
-        if sym.is_none() or sym as u64 >= self.locals.len { ret Val.none }
-        if self.local_kinds.get(sym as u64) != 2 { ret Val.none }
-        self.locals.get(sym as u64)
-    }
-
-    has_local :: fn(self &Self, sym SymbolId) bool {
-        if sym.is_none() or sym as u64 >= self.local_kinds.len { ret false }
-        kind := self.local_kinds.get(sym as u64)
-        kind == 1 or kind == 2
+        entry := self.lookup(sym)
+        if entry == null() { Val.none } else { entry.value }
     }
 
     offset :: fn(self &Self, base Val, bytes u32) Val {
@@ -572,7 +518,8 @@ Context :: struct {
 
     local :: fn(self &Self, name, ty u32, value Val) {
         sym := self.db.get_hir_symbol(name)
-        if not self.needs_slot(sym) and not storage.aggregate(self.db, ty) {
+        if sym.is_none() { ret }
+        if not self.db.symbols.ptr[sym as u64].addressed and not storage.aggregate(self.db, ty) {
             scalar := storage.scalar(self.db, ty, name)
             if scalar == Ty.void_ { ret }
             bound := if value != Val.none {
@@ -580,7 +527,7 @@ Context :: struct {
             } else {
                 self.out.constant(scalar, 0)
             }
-            self.bind_val(sym, bound)
+            self.bind(sym, Val.none, bound)
             ret
         }
         address := self.slot(ty, name)
@@ -652,7 +599,7 @@ quiet :: fn(ctx &Context, node u32, except_sym SymbolId) bool {
         .ident {
             if db.is_const(node) and db.has_const_val(node) { ret true }
             sym := db.get_hir_symbol(node)
-            ret sym != except_sym and ctx.has_local(sym) and
+            ret sym != except_sym and ctx.lookup(sym) != null() and
                 not storage.aggregate(db, db.get_node_type(node))
         }
         .struct_init, .tuple_init, .array_init {
@@ -1487,7 +1434,6 @@ name_value :: fn(ctx &Context, node, ty u32, dest Val) Val {
                 frame := db.associated_body(db.get_const_type(table.lhs(node)), declaration)
                 if frame != null() { db.use_body(frame) }
             }
-            mark_addressed(ctx, init)
             value := expr_into(ctx, init, dest)
             db.use_body(parent)
             if not ctx.open() { ret Val.none }
@@ -2104,129 +2050,6 @@ lower_body :: fn(module &Module, pending Pending) {
     profile.leave(timing)
 }
 
-mark_ident_slot :: fn(ctx &Context, node u32) {
-    sym := ctx.db.get_hir_symbol(node)
-    if sym.is_none() { ret }
-    ctx.mark_need_slot(sym)
-    resolved := ctx.db.resolve_sym(sym)
-    if resolved != sym and resolved.is_some() { ctx.mark_need_slot(resolved) }
-}
-
-mark_place_sym :: fn(ctx &Context, node u32) {
-    db := ctx.db
-    table := &db.hir
-    cur := node
-    while cur != none() {
-        kind := table.kind(cur)
-        if kind == k.ident {
-            mark_ident_slot(ctx, cur)
-            ret
-        }
-        if kind != k.member and kind != k.index { ret }
-        base := table.lhs(cur)
-        if base == none() or db.types.kind(db.get_node_type(base)) == Kind.ptr { ret }
-        cur = base
-    }
-}
-
-mark_addressed :: fn(ctx &Context, node u32) {
-    if node == none() { ret }
-    db := ctx.db
-    table := &db.hir
-    kind := table.kind(node)
-    left := table.lhs(node)
-    right := table.rhs(node)
-    extra := table.extra(node)
-    match kind {
-        .unary_addr_of {
-            mark_place_sym(ctx, left)
-            mark_addressed(ctx, left)
-        }
-        .binary_assign, .binary_assign_add, .binary_assign_sub, .binary_assign_mul, .binary_assign_div, .binary_assign_mod, .binary_assign_bit_and, .binary_assign_bit_or, .binary_assign_bit_xor, .binary_assign_shl, .binary_assign_shr {
-            mark_place_sym(ctx, left)
-            mark_addressed(ctx, left)
-            mark_addressed(ctx, right)
-        }
-        .call {
-            mark_addressed(ctx, left)
-            for arg in items(db, db.call_args(node)) { mark_addressed(ctx, arg) }
-        }
-        .unroll {
-            frames := db.unrolled.get(db.get_slot(node))
-            if frames == null() { ret }
-            for frame in *frames {
-                previous := db.use_body(frame)
-                mark_addressed(ctx, extra)
-                db.use_body(previous)
-            }
-        }
-        .block {
-            for item in items(db, left) { mark_addressed(ctx, item) }
-        }
-        .struct_init, .tuple_init, .array_init {
-            for item in items(db, right) { mark_addressed(ctx, item) }
-        }
-        .k_if {
-            mark_addressed(ctx, left)
-            mark_addressed(ctx, right)
-            mark_addressed(ctx, extra)
-        }
-        .k_loop {
-            if table.kind(left) == k.k_for {
-                for iter in items(db, table.rhs(left)) {
-                    if table.kind(iter) == k.for_iter {
-                        mark_addressed(ctx, table.lhs(iter))
-                        mark_addressed(ctx, table.rhs(iter))
-                    } else {
-                        mark_addressed(ctx, iter)
-                    }
-                }
-            } else {
-                mark_addressed(ctx, table.lhs(left))
-            }
-            mark_addressed(ctx, right)
-            mark_addressed(ctx, extra)
-        }
-        .k_match {
-            mark_addressed(ctx, left)
-            for arm in items(db, right) {
-                for pattern in items(db, table.lhs(arm)) { mark_addressed(ctx, pattern) }
-                mark_addressed(ctx, table.rhs(arm))
-            }
-        }
-        .destructure {
-            if right != none() {
-                for target in items(db, right) {
-                    mark_place_sym(ctx, target)
-                    mark_addressed(ctx, target)
-                }
-            }
-            mark_addressed(ctx, extra)
-        }
-        .var { mark_addressed(ctx, extra) }
-        .binary_or {
-            if db.has_or_unwrap(node) {
-                info := db.get_or_unwrap(node)
-                mark_addressed(ctx, info.source)
-                if info.check != none() { mark_addressed(ctx, info.check) }
-                if info.unwrap != none() { mark_addressed(ctx, info.unwrap) }
-                mark_addressed(ctx, right)
-            } else {
-                mark_addressed(ctx, left)
-                mark_addressed(ctx, right)
-            }
-        }
-        .binary_add, .binary_sub, .binary_mul, .binary_div, .binary_mod, .binary_eq_eq, .binary_neq, .binary_lt, .binary_lt_eq, .binary_gt, .binary_gt_eq, .binary_and, .binary_bit_and, .binary_bit_or, .binary_bit_xor, .binary_shl, .binary_shr, .index {
-            mark_addressed(ctx, left)
-            mark_addressed(ctx, right)
-        }
-        .member, .unary_neg, .unary_not, .unary_bit_not, .unary_deref, .cast, .k_ret, .k_defer, .k_break {
-            mark_addressed(ctx, left)
-        }
-        else {}
-    }
-}
-
 lower_body_impl :: fn(module &Module, pending Pending) {
     db := module.db
     sym := pending.source
@@ -2238,14 +2061,7 @@ lower_body_impl :: fn(module &Module, pending Pending) {
     body_view := if pending.body != null() { pending.body } else { db.mono_body(sym) }
     previous := db.use_body(body_view)
     sig := func_type(db, sym, node)
-    ctx := Context.new(
-        module
-        db.types.func_return(sig)
-        &module.locals
-        &module.local_kinds
-        &module.local_dirty
-    )
-    ctx.owner = pending.target
+    ctx := Context.new(module, db.types.func_return(sig), pending.target, &module.locals)
     decl := module.air.get(pending.target)
     signature := if decl.count == 0 { Slice(Ty).empty() } else {
         Slice(Ty).new(module.air.types.ptr_at(decl.params as u64), decl.count as u64)
@@ -2258,7 +2074,6 @@ lower_body_impl :: fn(module &Module, pending Pending) {
         index = 1
     }
     body := db.hir.extra(node)
-    mark_addressed(&ctx, body)
     args := items(db, db.hir.lhs(node))
     params := db.types.func_params(sig)
     template := template_params(db, sym)
@@ -2297,13 +2112,7 @@ lower_initializers :: fn(module &Module, lowered, index, prepared, static_index 
     if *index == module.globals.len and *prepared == module.metadata.len and
         *static_index == module.statics.len { ret Symbol.none }
     target := module.air.declare("$init", Slice(Ty).empty(), Ty.void_, false)
-    ctx := Context.new(
-        module
-        types.ty_id_unit()
-        &module.init_locals
-        &module.init_kinds
-        &module.init_dirty
-    )
+    ctx := Context.new(module, types.ty_id_unit(), target, &module.init_locals)
     ctx.out.begin(ctx.out.block())
     while not module.db.type_failed and
         (
@@ -2324,7 +2133,6 @@ lower_initializers :: fn(module &Module, lowered, index, prepared, static_index 
         if *static_index < module.statics.len {
             item := module.statics.get(*static_index)
             prev := module.db.use_body(item.body)
-            mark_addressed(&ctx, item.source)
             address := ctx.out.address(item.target)
             value := expr(&ctx, item.source)
             if not ctx.open() {
@@ -2338,7 +2146,6 @@ lower_initializers :: fn(module &Module, lowered, index, prepared, static_index 
         init := module.globals.get(*index)
         name := module.db.hir.lhs(init.source)
         node := module.db.hir.extra(init.source)
-        mark_addressed(&ctx, node)
         address := ctx.out.address(init.target)
         value := expr(&ctx, node)
         if not ctx.open() { storage.error(module.db, node, "global initializer cannot terminate") }

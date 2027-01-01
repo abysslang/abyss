@@ -108,6 +108,7 @@ Symbol :: struct {
     constant       bool
     resolving      bool
     mono_resolving bool
+    addressed      bool
 }
 
 Nexus :: struct {
@@ -347,6 +348,7 @@ Nexus :: struct {
                 constant:       false
                 resolving:      false
                 mono_resolving: false
+                addressed:      false
             }
         )
         id
@@ -471,6 +473,26 @@ Nexus :: struct {
             sym = target
         }
         sym
+    }
+
+    require_address :: fn(self &Self, node u32) {
+        while node != ir.hir_none() {
+            match self.hir.kind(node) {
+                .ident {
+                    sym := self.get_hir_symbol(node)
+                    if sym.is_some() {
+                        self.symbols.ptr[sym as u64].addressed = true
+                        self.symbols.ptr[self.resolve_sym(sym) as u64].addressed = true
+                    }
+                    ret
+                }
+                .member, .index {
+                    node = self.hir.lhs(node)
+                    if self.types.kind(self.get_node_type(node)) == type_defs.TyKind.ptr { ret }
+                }
+                else { ret }
+            }
+        }
     }
 
     global_var :: fn(self &Self, sym_id ids.SymbolId) u32 {
